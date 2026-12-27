@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -151,7 +152,7 @@ const { createRoot } = await import("react-dom/client");
 const { ToastContainer } = await import("react-toastify");
 const { LocaleProvider } = await import("@/shared/providers");
 const { msg } = await import("@/shared/lib/messages");
-const { SkillsSync } = await import("./SkillsSync");
+const { SkillsSync, useSkillsSync } = await import("./SkillsSync");
 const { forgetResource, useResourceAccount } = await import("@/shared/hooks/use-cached-resource");
 after(() => dom.window.close());
 
@@ -172,11 +173,12 @@ const confirmLabel = () => msg("settings.skills.sync.turn_on");
 const checked = () => button(switchLabel())!.getAttribute("aria-checked");
 
 let switchAccount: (account: string) => void = () => {};
+const Page = () => <SkillsSync control={useSkillsSync()} />;
 /** The settings of one account, which start new for the next one. */
 function Account() {
   const [account, setAccount] = React.useState("first");
   switchAccount = setAccount;
-  return <SkillsSync key={useResourceAccount(account)} />;
+  return <Page key={useResourceAccount(account)} />;
 }
 
 /** Mount the row with a first state, run `body`, and unmount it. */
@@ -680,6 +682,14 @@ void test("the folder path keeps its direction in the right-to-left languages", 
       ),
       locale,
     );
+});
+
+void test("the switch for all says in every language that it covers plugins", () => {
+  const plugins =
+    /plugin|إضاف|افزونه|תוספ|प्लगइन|プラグイン|플러그인|плаг[иі]н|eklenti|外掛程式|插件/i;
+  assert.equal(FULL_TRANSLATION_LOCALES.length, 17);
+  for (const locale of FULL_TRANSLATION_LOCALES)
+    assert.match(buildActiveCatalog(locale)["settings.skills.sync.description"]!, plugins, locale);
 });
 
 void test("copies of an account that is not connected show no name, only how to reach them", () =>

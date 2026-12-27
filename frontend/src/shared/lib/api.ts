@@ -1454,7 +1454,8 @@ export interface InstalledPlugin {
   has_logo: boolean;
   enabled: boolean;
   copies: PluginCopy[];
-  skills: PluginSkill[];
+  /** A `command` is one file, so the sync does not send it. */
+  skills: Array<PluginSkill & { command: boolean }>;
   servers: PluginServer[];
 }
 

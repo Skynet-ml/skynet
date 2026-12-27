@@ -5902,7 +5902,7 @@
   "settings.skills.sync.one_on": "{name} syncs with the web. Click to stop.",
   "settings.skills.sync.one_waiting": "{name} waits for your approval. Click to stop.",
   "settings.skills.sync.one_part": "Only a part of {name} syncs. Click to stop.",
-  "settings.skills.sync.description": "Keeps your own skills the same on this computer (~/.claude/skills) and in the web chat. All files of these skills are stored on Skynet's servers.",
+  "settings.skills.sync.description": "Keeps your own skills the same on this computer (~/.claude/skills) and in the web chat. All files of these skills are stored on Skynet's servers. This switch also covers your plugins.",
   "settings.skills.sync.never": "Not synced yet",
   "settings.skills.sync.running": "Syncing…",
   "settings.skills.sync.last": "Last sync: {time}",

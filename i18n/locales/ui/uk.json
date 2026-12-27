@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "Синхронізацію {name} увімкнено. Натисніть, щоб зупинити.",
   "settings.skills.sync.one_waiting": "Синхронізація {name} чекає на ваше схвалення. Натисніть, щоб зупинити.",
   "settings.skills.sync.one_part": "Синхронізується лише частина {name}. Натисніть, щоб зупинити.",
-  "settings.skills.sync.description": "Підтримує ваші власні навички однаковими на цьому комп’ютері (~/.claude/skills) і у вебчаті. Усі файли цих навичок зберігаються на серверах Skynet.",
+  "settings.skills.sync.description": "Підтримує ваші власні навички однаковими на цьому комп’ютері (~/.claude/skills) і у вебчаті. Усі файли цих навичок зберігаються на серверах Skynet. Цей перемикач діє і на ваші плагіни.",
   "settings.skills.sync.never": "Синхронізації ще не було",
   "settings.skills.sync.running": "Синхронізація…",
   "settings.skills.sync.last": "Остання синхронізація: {time}",

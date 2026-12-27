@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} wird synchronisiert. Zum Beenden klicken.",
   "settings.skills.sync.one_waiting": "{name} wartet auf deine Freigabe. Zum Beenden klicken.",
   "settings.skills.sync.one_part": "{name} ist nur teilweise synchronisiert. Zum Beenden klicken.",
-  "settings.skills.sync.description": "Hält deine eigenen Skills auf diesem Computer (~/.claude/skills) und im Web-Chat gleich. Alle Dateien dieser Skills werden auf den Servern von Skynet gespeichert.",
+  "settings.skills.sync.description": "Hält deine eigenen Skills auf diesem Computer (~/.claude/skills) und im Web-Chat gleich. Alle Dateien dieser Skills werden auf den Servern von Skynet gespeichert. Dieser Schalter gilt auch für deine Plugins.",
   "settings.skills.sync.never": "Noch nicht synchronisiert",
   "settings.skills.sync.running": "Synchronisierung läuft…",
   "settings.skills.sync.last": "Letzte Synchronisierung: {time}",

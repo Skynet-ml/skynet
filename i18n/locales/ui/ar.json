@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "مزامنة {name} مشغّلة. انقر لإيقافها.",
   "settings.skills.sync.one_waiting": "مزامنة {name} تنتظر موافقتك. انقر لإيقافها.",
   "settings.skills.sync.one_part": "تمت مزامنة جزء من {name} فقط. انقر لإيقافها.",
-  "settings.skills.sync.description": "تُبقي مهاراتك الخاصة متطابقة على هذا الكمبيوتر (⁦~/.claude/skills⁩) وفي محادثة الويب. تُخزَّن كل ملفات هذه المهارات على خوادم Skynet.",
+  "settings.skills.sync.description": "تُبقي مهاراتك الخاصة متطابقة على هذا الكمبيوتر (⁦~/.claude/skills⁩) وفي محادثة الويب. تُخزَّن كل ملفات هذه المهارات على خوادم Skynet. يشمل هذا المفتاح إضافاتك أيضًا.",
   "settings.skills.sync.never": "لم تتم المزامنة بعد",
   "settings.skills.sync.running": "جارٍ المزامنة…",
   "settings.skills.sync.last": "آخر مزامنة: {time}",

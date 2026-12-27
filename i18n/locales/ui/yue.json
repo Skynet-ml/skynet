@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} 同緊網頁版同步。撳一下就停止。",
   "settings.skills.sync.one_waiting": "{name} 等緊你批准。撳一下就停止。",
   "settings.skills.sync.one_part": "{name} 得一部分同步緊。撳一下就停止。",
-  "settings.skills.sync.description": "令你自己嘅技能喺呢部電腦（~/.claude/skills）同網頁對話保持一樣。呢啲技能嘅所有檔案都會儲存喺 Skynet 嘅伺服器。",
+  "settings.skills.sync.description": "令你自己嘅技能喺呢部電腦（~/.claude/skills）同網頁對話保持一樣。呢啲技能嘅所有檔案都會儲存喺 Skynet 嘅伺服器。呢個開關亦適用於你嘅外掛程式。",
   "settings.skills.sync.never": "未同步過",
   "settings.skills.sync.running": "同步緊…",
   "settings.skills.sync.last": "上次同步：{time}",

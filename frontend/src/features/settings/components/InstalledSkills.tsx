@@ -53,7 +53,7 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
-import { skipText, useSkillsSync } from "./SkillsSync";
+import { SkillsSync, skipText, useSkillsSync, type SkillsSyncControl } from "./SkillsSync";
 
 export const SKILLS = "local:installed-skills";
 const ACTION = "text-muted-foreground hover:text-foreground";
@@ -121,8 +121,8 @@ export function IconAction({
   );
 }
 
-/** One skill or plugin in the sync: `part` when some of it does not sync. */
-export type SyncState = "off" | "on" | "waiting" | "part";
+/** One skill or plugin in the sync: `part` when some of it does not sync, `unknown` when nobody can tell. */
+export type SyncState = "off" | "on" | "waiting" | "part" | "unknown";
 
 /** The sync button of one skill or plugin. `note` replaces the tooltip when it says more. */
 export function SyncButton({
@@ -144,6 +144,7 @@ export function SyncButton({
     on: formatMsg("settings.skills.sync.one_on", values),
     waiting: formatMsg("settings.skills.sync.one_waiting", values),
     part: formatMsg("settings.skills.sync.one_part", values),
+    unknown: `${values.name}: ${msg("localUsage.valueUnknown")}`,
   }[state];
   return (
     <IconAction
@@ -155,6 +156,8 @@ export function SyncButton({
           "text-[var(--warning)] hover:text-[var(--warning)]",
       )}
       disabled={disabled}
+      // The note can hide the state from the name.
+      aria-pressed={state !== "off"}
       onClick={() => onToggle(state === "off")}
     >
       <CloudArrowUp className="size-4" />
@@ -463,11 +466,20 @@ function SkillRow({
   );
 }
 
+/** Settings → Skills in the Mac app. Both parts share one sync, so only one action runs at a time. */
+export function LocalSkills() {
+  const sync = useSkillsSync();
+  return (
+    <div className="flex flex-col gap-8">
+      <SkillsSync control={sync} />
+      <InstalledSkills sync={sync} />
+    </div>
+  );
+}
+
 /** Every skill of the CLIs on this Mac, with the CLIs that have it. A click opens the skill. */
-export function InstalledSkills() {
+function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
   const { data, failed, loading, reload } = useCachedResource(SKILLS, getInstalledSkills);
-  // `SkillsSync` stands above this list and reads the state again.
-  const sync = useSkillsSync(false);
   const [query, setQuery] = React.useState("");
   const [skill, setSkill] = React.useState<InstalledSkill | null>(null);
   const [open, setOpen] = React.useState(false);
@@ -583,6 +595,7 @@ export function InstalledSkills() {
                   busy={busy.has(entry.id)}
                   sync={
                     sync.data &&
+                    entry.enabled &&
                     folder && (
                       <SyncButton
                         name={entry.name}
@@ -607,7 +620,6 @@ export function InstalledSkills() {
           </ul>
         </>
       )}
-      {sync.dialog}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           showCloseButton={false}

@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "Синхронизация {name} включена. Нажмите, чтобы остановить.",
   "settings.skills.sync.one_waiting": "Синхронизация {name} ждёт вашего одобрения. Нажмите, чтобы остановить.",
   "settings.skills.sync.one_part": "Синхронизируется только часть {name}. Нажмите, чтобы остановить.",
-  "settings.skills.sync.description": "Поддерживает ваши собственные навыки одинаковыми на этом компьютере (~/.claude/skills) и в веб-чате. Все файлы этих навыков хранятся на серверах Skynet.",
+  "settings.skills.sync.description": "Поддерживает ваши собственные навыки одинаковыми на этом компьютере (~/.claude/skills) и в веб-чате. Все файлы этих навыков хранятся на серверах Skynet. Этот переключатель действует и на ваши плагины.",
   "settings.skills.sync.never": "Синхронизации ещё не было",
   "settings.skills.sync.running": "Синхронизация…",
   "settings.skills.sync.last": "Последняя синхронизация: {time}",

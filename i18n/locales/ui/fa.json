@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} با وب همگام می‌شود. برای توقف کلیک کنید.",
   "settings.skills.sync.one_waiting": "{name} منتظر تأیید شماست. برای توقف کلیک کنید.",
   "settings.skills.sync.one_part": "فقط بخشی از {name} همگام می‌شود. برای توقف کلیک کنید.",
-  "settings.skills.sync.description": "مهارت‌های خودتان را روی این رایانه (⁦~/.claude/skills⁩) و در گفتگوی وب یکسان نگه می‌دارد. همهٔ فایل‌های این مهارت‌ها روی سرورهای Skynet ذخیره می‌شوند.",
+  "settings.skills.sync.description": "مهارت‌های خودتان را روی این رایانه (⁦~/.claude/skills⁩) و در گفتگوی وب یکسان نگه می‌دارد. همهٔ فایل‌های این مهارت‌ها روی سرورهای Skynet ذخیره می‌شوند. این کلید افزونه‌های شما را هم در بر می‌گیرد.",
   "settings.skills.sync.never": "هنوز همگام نشده",
   "settings.skills.sync.running": "در حال همگام‌سازی…",
   "settings.skills.sync.last": "آخرین همگام‌سازی: {time}",

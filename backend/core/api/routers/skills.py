@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from functools import partial
 from hashlib import sha256
 from typing import Annotated, Any, Literal
 
@@ -267,8 +268,8 @@ def create_skills_router(*, job_store) -> APIRouter:
             The new skill.
         """
         skill = read_upload(files)
-        enforce_storage_quota(job_store, username, skill.byte_size)
-        skill_id = store_skill(job_store.engine, username, skill, written_by=writer)
+        room = partial(enforce_storage_quota, job_store, username)
+        skill_id = store_skill(job_store.engine, username, skill, written_by=writer, check_room=room)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
@@ -288,8 +289,8 @@ def create_skills_router(*, job_store) -> APIRouter:
             The changed skill.
         """
         skill = read_upload(files)
-        enforce_storage_quota(job_store, username, skill.byte_size)
-        replace_skill(job_store.engine, username, skill_id, digest, skill, written_by=writer)
+        room = partial(enforce_storage_quota, job_store, username)
+        replace_skill(job_store.engine, username, skill_id, digest, skill, written_by=writer, check_room=room)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 

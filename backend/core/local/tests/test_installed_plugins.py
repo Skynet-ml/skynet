@@ -60,6 +60,17 @@ def test_one_plugin_in_three_clis_is_one_row(fake: PluginHome) -> None:
     assert row["servers"] == [{"name": "files", "type": "stdio", "address": "npx"}]
 
 
+def test_a_command_is_told_apart_from_a_skill(fake: PluginHome) -> None:
+    """The page needs it, because a command does not sync."""
+    root = fake.add_claude()
+    (root / "commands").mkdir()
+    (root / "commands" / "ship.md").write_text("---\ndescription: Ship it\n---\nShip.")
+
+    rows = installed_plugins.summary(_one())["skills"]
+
+    assert {row["name"]: row["command"] for row in rows} == {"tidy": False, "ship": True}
+
+
 @pytest.mark.parametrize(
     ("server", "shown"),
     [

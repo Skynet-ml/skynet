@@ -338,12 +338,9 @@ function AskedList({ preview, servers, taken }: Asked) {
 
 /**
  * The skills sync and its actions, for the switch for all and for the button of each skill and plugin.
- * Render `dialog` once: nothing leaves this Mac before the user confirms the list in it.
- *
- * Args:
- *   poll: Read the state again while the sync is on. One caller on a screen is enough.
+ * Call it once on a screen and render `dialog` once: nothing leaves this Mac before the user confirms the list in it.
  */
-export function useSkillsSync(poll = true) {
+export function useSkillsSync() {
   const { data, failed, loading, reload, set, stale } = useCachedResource(
     "local:skills-sync",
     getLocalSkillsSync,
@@ -357,10 +354,10 @@ export function useSkillsSync(poll = true) {
   const [asking, setAsking] = React.useState(false);
 
   React.useEffect(() => {
-    if (!poll || !on || busy) return;
+    if (!on || busy) return;
     const timer = setInterval(reload, POLL_MS);
     return () => clearInterval(timer);
-  }, [poll, on, busy, reload]);
+  }, [on, busy, reload]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -439,14 +436,18 @@ export function useSkillsSync(poll = true) {
   };
 }
 
-/** How the sync goes, and the plugins that wait for the user. */
+export type SkillsSyncControl = ReturnType<typeof useSkillsSync>;
+
+/** How the sync goes, and the plugins that wait for the user. `unsent` are the plugins with a server to add. */
 export function SyncStatus({
   sync,
+  unsent = [],
   busy,
   onReview,
   onSend,
 }: {
   sync: RunningSync;
+  unsent?: string[];
   busy: boolean;
   onReview: () => void;
   onSend: (approval: { name: string; digest: string; side: "mac" }) => void;
@@ -455,7 +456,10 @@ export function SyncStatus({
     row.side === "mac" && row.plugin ? [{ ...row, plugin: row.plugin }] : [],
   );
   // One line stands for all of them, not one line for each skill. A possible key needs its own answer.
-  const ids = new Set(rows.filter(({ secret }) => !secret).map(({ plugin }) => plugin));
+  const ids = new Set([
+    ...rows.filter(({ secret }) => !secret).map(({ plugin }) => plugin),
+    ...unsent,
+  ]);
   const waiting = [...ids].map((id) => sync.plugins[id]?.name ?? id);
   const secrets = rows.filter(({ secret }) => secret);
   return (
@@ -523,9 +527,9 @@ function SecretRow({ name, busy, onSend }: { name: string; busy: boolean; onSend
  * Settings → Skills in the Mac app: the switch that keeps the user's own skills
  * the same on this Mac and in the web chat (SKY-1407), and the plugins with them.
  */
-export function SkillsSync() {
+export function SkillsSync({ control }: { control: SkillsSyncControl }) {
   const { data, sync, failed, loading, reload, busy, change, approve, toggle, review, dialog } =
-    useSkillsSync();
+    control;
   // `SyncStatus` shows the plugins that wait.
   const waiting = sync?.waiting.filter((row) => row.side === "web" || !row.plugin);
 

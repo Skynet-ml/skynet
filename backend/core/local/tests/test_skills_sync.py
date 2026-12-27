@@ -35,7 +35,7 @@ from sqlalchemy.pool import StaticPool
 from ...api import rate_limit
 from ...api.auth import AuthenticatedUser, get_authenticated_user
 from ...api.errors import DomainError
-from ...api.routers.local_hosted_link import create_local_hosted_link_router
+from ...api.routers.local_hosted_link import SkillsSyncUpdate, create_local_hosted_link_router
 from ...api.routers.skills import create_skills_router
 from ...config import settings
 from ...service_gateway.agents import web_skills
@@ -3118,6 +3118,18 @@ class Plugins:
         for path, data in {"SKILL.md": _text(body), **(extra or {})}.items():
             (folder / path).write_bytes(data)
 
+    def write_command(self, plugin: str, name: str) -> None:
+        """Write a command of a plugin, as its CLI does.
+
+        Args:
+            plugin: The plugin.
+            name: The command.
+        """
+        self.enabled.setdefault(plugin, True)
+        folder = self.folder / plugin / "commands"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.md").write_bytes(_text(name))
+
     def listed(self) -> list[Any]:
         """List the plugins.
 
@@ -3139,8 +3151,9 @@ class Plugins:
         Returns:
             The copy.
         """
-        files = sorted((self.folder / plugin / "skills").glob("*/SKILL.md"))
-        skills = tuple(SimpleNamespace(name=file.parent.name, skill=SimpleNamespace(path=file)) for file in files)
+        files = [(file.parent.name, file) for file in sorted((self.folder / plugin / "skills").glob("*/SKILL.md"))]
+        files += [(file.stem, file) for file in sorted((self.folder / plugin / "commands").glob("*.md"))]
+        skills = tuple(SimpleNamespace(name=name, skill=SimpleNamespace(path=file)) for name, file in files)
         return SimpleNamespace(enabled=enabled, skills=skills, servers=self.servers.get(plugin, ()))
 
     def files(self) -> dict[str, tuple[bytes, int]]:
@@ -3206,6 +3219,45 @@ def test_one_skill_off_deletes_nothing_and_joins_again(mac: Mac, web: Web) -> No
     assert set(web.skills()) == {"one"}
     _set(mac, "skill", "one")
     _same(mac, web, one="1")
+
+
+@pytest.mark.parametrize("again", ["skill", "all"])
+@pytest.mark.parametrize("deleted_on", ["mac", "web"])
+def test_a_skill_that_was_off_offline_joins_again(
+    mac: Mac, web: Web, hosted: FakeHosted, deleted_on: str, again: skills_sync.Kind
+) -> None:
+    """A deletion while the skill was off is no deletion of the other side, also when no run saw the switch."""
+    mac.write("one", "1")
+    mac.write("two", "2")
+    mac.on()
+    hosted.reachable = False
+    assert _set(mac, "skill", "one", on=False)["error"] == "offline"
+    if deleted_on == "mac":
+        mac.remove("one")
+    hosted.reachable = True
+    if deleted_on == "web":
+        web.delete("one")
+    skills_sync.switch(mac.engine, _USER, again, "one" if again == "skill" else None, on=True)
+    assert mac.sync()["copies"] == []
+    _same(mac, web, one="1", two="2")
+
+
+def test_an_own_skill_that_was_off_offline_stays_next_to_a_plugin_skill(
+    mac: Mac, web: Web, hosted: FakeHosted, plugins: Plugins
+) -> None:
+    """The plugin's skill of the same name does not take the place of the user's own one."""
+    mac.write("lint", "own")
+    mac.write("two", "2")
+    mac.on()
+    plugins.write("tools", "lint", "plugin")
+    hosted.reachable = False
+    skills_sync.switch(mac.engine, _USER, "skill", "lint", on=False)
+    mac.remove("lint")
+    mac.sync()
+    hosted.reachable = True
+    _set(mac, "all")
+    assert mac.sync()["copies"] == []
+    _same(mac, web, lint="own", two="2")
 
 
 def test_all_skills_off_one_by_one_is_no_deletion(mac: Mac, web: Web) -> None:
@@ -3305,6 +3357,115 @@ def test_a_plugin_never_replaces_another_skill(mac: Mac, web: Web, plugins: Plug
     }
 
 
+@pytest.mark.parametrize("body", ["first", "second"])
+def test_a_plugin_never_takes_the_skill_of_another_plugin(mac: Mac, web: Web, plugins: Plugins, body: str) -> None:
+    """The skill of a plugin that is off now stays, and the name is free again when the user deletes it."""
+    plugins.write("first", "lint", "first")
+    _set(mac, "plugin", "first")
+    _set(mac, "plugin", "first", on=False)
+    plugins.write("second", "lint", body)
+    status = _set(mac, "plugin", "second")
+    assert [(row["name"], row["reason"]) for row in status["skipped"]] == [("lint", "taken")]
+    plugins.write("second", "lint", "update")
+    _set(mac, "plugin", "second")
+    assert web.skills()["lint"]["SKILL.md"] == _text("first")
+    web.delete("lint")
+    _set(mac, "plugin", "second")
+    assert web.skills()["lint"]["SKILL.md"] == _text("update")
+
+
+def test_two_plugins_with_equal_files_share_one_skill(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The first one sends it, and it counts for both."""
+    plugins.write("first", "lint", "same")
+    plugins.write("second", "lint", "same")
+    _set(mac, "plugins")
+    status = mac.sync()
+    assert status["skipped"] == []
+    assert [(row["total"], row["synced"]) for row in status["plugins"].values()] == [(1, 1), (1, 1)]
+
+
+def test_a_plugin_never_owns_a_skill_that_the_account_already_had(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """Equal files are no proof that the plugin sent them, so its update leaves the user's skill alone."""
+    web.put("lint", "l")
+    plugins.write("tools", "lint", "l")
+    status = _set(mac, "plugin", "tools")
+    assert [(row["name"], row["reason"]) for row in status["skipped"]] == [("lint", "taken")]
+    plugins.write("tools", "lint", "update")
+    _set(mac, "plugin", "tools")
+    assert web.skills()["lint"]["SKILL.md"] == _text("l")
+
+
+@pytest.mark.parametrize("off", ["plugin", "all"])
+def test_a_switch_during_an_upload_keeps_the_record_of_the_plugin(
+    mac: Mac, web: Web, plugins: Plugins, monkeypatch: pytest.MonkeyPatch, off: Any
+) -> None:
+    """The skill arrived, so it does not come back later as the user's own one."""
+    mac.write("mine", "m")
+    plugins.write("tools", "lint", "l")
+    handle, switched = web.handle, []
+
+    def switch_off(request: httpx.Request) -> httpx.Response:
+        """Turn the switch off after the server took the skill and before the Mac reads the answer.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        answer = handle(request)
+        if request.method == "POST" and "lint" in web.skills() and not switched:
+            switched.append(off)
+            skills_sync.switch(mac.engine, _USER, off, "tools" if off == "plugin" else None, on=False)
+        return answer
+
+    monkeypatch.setattr(web, "handle", switch_off)
+    _set(mac, "all")
+    assert switched
+    if off == "all":
+        mac.on()
+        skills_sync.switch(mac.engine, _USER, "plugin", "tools", on=False)
+    status = mac.sync()
+    assert status["waiting"] == []
+    assert set(mac.skills()) == {"mine"}
+    plugins.write("tools", "lint", "update")
+    _set(mac, "plugin", "tools")
+    assert web.skills()["lint"]["SKILL.md"] == _text("update")
+
+
+def test_a_command_of_a_plugin_is_no_skill_that_must_sync(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """A plugin with commands is complete when its skills are in the account."""
+    plugins.write("tools", "lint", "l")
+    plugins.write_command("tools", "deploy")
+    status = _set(mac, "plugin", "tools")
+    assert (status["skipped"], status["plugins"]["tools"]["total"], status["plugins"]["tools"]["synced"]) == ([], 1, 1)
+    assert set(web.skills()) == {"lint"}
+
+
+def test_equal_skills_need_no_state_write_each(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass over many skills that did not change writes the state a fixed number of times."""
+    for number in range(30):
+        mac.write(f"mine-{number}", "m")
+    mac.on()
+    write = MagicMock(side_effect=skills_sync._write_json)
+    monkeypatch.setattr(skills_sync, "_write_json", write)
+    mac.sync()
+    assert write.call_count < 10
+    assert len(web.skills()) == 30
+
+
+def test_a_new_version_needs_room_only_for_its_growth(mac: Mac, web: Web) -> None:
+    """An almost full account takes a new version of the same size, and refuses a larger one."""
+    mac.write("one", "1", extra={"d.txt": b"a" * 5000})
+    mac.on()
+    web.quota = web.stored() + 100
+    mac.write("one", "2", extra={"d.txt": b"a" * 5000})
+    assert mac.sync()["skipped"] == []
+    assert web.skills()["one"]["SKILL.md"] == _text("2")
+    mac.write("one", "3", extra={"d.txt": b"a" * 6000})
+    assert mac.sync()["skipped"] == [{"name": "one", "reason": "full"}]
+
+
 def test_a_plugin_skill_with_a_secret_needs_its_own_approval(mac: Mac, web: Web, plugins: Plugins) -> None:
     """The consent to a whole plugin does not send a skill that seems to hold a secret."""
     plugins.write("tools", "lint", "l")
@@ -3324,6 +3485,12 @@ def test_the_number_of_skills_has_no_limit(mac: Mac, web: Web, plugins: Plugins)
     status = _set(mac, "all")
     assert status["skipped"] == []
     assert len(web.skills()) == 60
+
+
+def test_one_approval_can_cover_more_than_1000_skills() -> None:
+    """A first sync of many skills fits in one request."""
+    rows = [{"name": f"s{number}", "digest": "d", "side": "mac"} for number in range(1001)]
+    assert len(SkillsSyncUpdate.model_validate({"on": True, "approved": rows}).approved) == 1001
 
 
 def test_one_plugin_on_or_off_changes_no_other_choice(mac: Mac, web: Web, plugins: Plugins) -> None:

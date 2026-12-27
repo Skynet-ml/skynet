@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} वेब से सिंक होता है। रोकने के लिए क्लिक करें।",
   "settings.skills.sync.one_waiting": "{name} आपकी मंज़ूरी का इंतज़ार कर रहा है। रोकने के लिए क्लिक करें।",
   "settings.skills.sync.one_part": "{name} का सिर्फ़ एक हिस्सा सिंक होता है। रोकने के लिए क्लिक करें।",
-  "settings.skills.sync.description": "आपके अपने स्किल को इस कंप्यूटर (~/.claude/skills) और वेब चैट में एक जैसा रखता है। इन स्किल की सभी फ़ाइलें Skynet के सर्वर पर रखी जाती हैं।",
+  "settings.skills.sync.description": "आपके अपने स्किल को इस कंप्यूटर (~/.claude/skills) और वेब चैट में एक जैसा रखता है। इन स्किल की सभी फ़ाइलें Skynet के सर्वर पर रखी जाती हैं। यह स्विच आपके प्लगइन पर भी लागू होता है।",
   "settings.skills.sync.never": "अभी तक सिंक नहीं हुआ",
   "settings.skills.sync.running": "सिंक हो रहा है…",
   "settings.skills.sync.last": "पिछला सिंक: {time}",

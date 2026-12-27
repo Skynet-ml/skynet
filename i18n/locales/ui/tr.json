@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} web ile eşitleniyor. Durdurmak için tıklayın.",
   "settings.skills.sync.one_waiting": "{name} onayınızı bekliyor. Durdurmak için tıklayın.",
   "settings.skills.sync.one_part": "{name} yalnızca kısmen eşitleniyor. Durdurmak için tıklayın.",
-  "settings.skills.sync.description": "Kendi becerilerinizi bu bilgisayarda (~/.claude/skills) ve web sohbetinde aynı tutar. Bu becerilerin tüm dosyaları Skynet'in sunucularında saklanır.",
+  "settings.skills.sync.description": "Kendi becerilerinizi bu bilgisayarda (~/.claude/skills) ve web sohbetinde aynı tutar. Bu becerilerin tüm dosyaları Skynet'in sunucularında saklanır. Bu anahtar eklentilerinizi de kapsar.",
   "settings.skills.sync.never": "Henüz eşitlenmedi",
   "settings.skills.sync.running": "Eşitleniyor…",
   "settings.skills.sync.last": "Son eşitleme: {time}",

@@ -897,8 +897,18 @@ def summary(plugin: InstalledPlugin) -> dict[str, Any]:
     for copy in plugin.copies:
         source = {"slug": copy.slug, "name": copy.cli}
         for file in copy.skills:
-            row = {"id": file.id, "name": file.name, "description": file.skill.description, "sources": []}
-            sources = skills.setdefault(file.name, row)["sources"]
+            row = {
+                "id": file.id,
+                "name": file.name,
+                "description": file.skill.description,
+                "sources": [],
+                "command": True,
+            }
+            shown = skills.setdefault(file.name, row)
+            # The sync sends the folder of a skill. A command is one file without a folder of its own.
+            if file.skill.path.name == SKILL_FILE:
+                shown["command"] = False
+            sources = shown["sources"]
             if source not in sources:
                 sources.append(source)
         for server in copy.servers:

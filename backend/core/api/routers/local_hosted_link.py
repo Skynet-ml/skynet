@@ -70,7 +70,7 @@ class SkillsSyncTarget(BaseModel):
 class SkillsSyncUpdate(BaseModel):
     on: bool
     target: SkillsSyncTarget | None = None
-    approved: list[ApprovedSkill] = Field(default_factory=list, max_length=1000)
+    approved: list[ApprovedSkill] = Field(default_factory=list)
 
 
 # Request body of POST /local/skills-sync/copies/{copy_id}/restore. ``approved`` is the digest of the shown version.

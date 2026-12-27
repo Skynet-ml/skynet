@@ -155,15 +155,20 @@ function UninstallAction({
 /** The state of one plugin, from its skills and servers. `urls` is null while the account's servers are unknown. */
 function pluginSync(
   sync: LocalSkillsSync,
-  id: string,
+  { id, servers }: InstalledPlugin,
   urls: ReadonlySet<string> | null,
 ): SyncState {
   if (!sync.on || !(sync.choice.plugins[id] ?? sync.choice.all_plugins)) return "off";
   const parts = sync.plugins[id];
   if (!parts) return "on";
   if (parts.waiting > 0) return "waiting";
-  const missing = urls !== null && parts.servers.some(({ url }) => !urls.has(url));
-  return parts.synced < parts.total || missing ? "part" : "on";
+  // The sync leaves out a server that needs a key, and it writes the names in lower case.
+  const sent = new Set(parts.servers.map(({ name }) => name));
+  const kept = servers.some(({ name, type }) => type === "http" && !sent.has(name.toLowerCase()));
+  if (parts.synced < parts.total || kept) return "part";
+  if (parts.servers.length === 0) return "on";
+  if (urls === null) return "unknown";
+  return parts.servers.some(({ url }) => !urls.has(url)) ? "part" : "on";
 }
 
 interface PluginActions {
@@ -509,6 +514,7 @@ export function InstalledPlugins() {
     connections,
     loading: serversLoading,
     error: serversFailed,
+    hostedFailed,
   } = useMcpConnections(
     Object.values(sync.sync?.plugins ?? {}).some(({ servers }) => servers.length > 0),
   );
@@ -685,19 +691,28 @@ export function InstalledPlugins() {
     setConfirmingInstall(true);
   };
 
+  const held = connections.filter(({ legacy }) => !legacy);
   const urls =
-    serversLoading || serversFailed
+    serversLoading || serversFailed || hostedFailed
       ? null
-      : new Set(connections.filter(({ legacy }) => !legacy).map((held) => held.server_url));
-  const syncButton = ({ id, name, enabled, skills, servers }: InstalledPlugin) =>
+      : new Set(held.map(({ server_url: url }) => url));
+  const names = new Set(held.map(({ name }) => name));
+  // The review cannot add a server whose name another server uses, so that one does not ask.
+  const unsent = Object.entries(sync.sync?.plugins ?? {})
+    .filter(([, { servers }]) =>
+      servers.some(({ name, url }) => urls && !urls.has(url) && !names.has(name)),
+    )
+    .map(([id]) => id);
+  const syncButton = (plugin: InstalledPlugin) =>
     sync.data &&
-    enabled &&
-    (skills.length > 0 || servers.some(({ type }) => type === "http")) && (
+    plugin.enabled &&
+    (plugin.skills.some(({ command }) => !command) ||
+      plugin.servers.some(({ type }) => type === "http")) && (
       <SyncButton
-        name={name}
-        state={pluginSync(sync.data, id, urls)}
+        name={plugin.name}
+        state={pluginSync(sync.data, plugin, urls)}
         disabled={sync.busy}
-        onToggle={(on) => sync.toggle({ kind: "plugin", name: id }, on)}
+        onToggle={(on) => sync.toggle({ kind: "plugin", name: plugin.id }, on)}
       />
     );
 
@@ -741,6 +756,7 @@ export function InstalledPlugins() {
         {!!data?.length && sync.sync && Object.keys(sync.sync.plugins).length > 0 && (
           <SyncStatus
             sync={sync.sync}
+            unsent={unsent}
             busy={sync.busy}
             onReview={sync.review}
             onSend={sync.approve}

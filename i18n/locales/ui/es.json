@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} se sincroniza con la web. Haz clic para detenerlo.",
   "settings.skills.sync.one_waiting": "{name} espera tu aprobación. Haz clic para detenerlo.",
   "settings.skills.sync.one_part": "Solo se sincroniza una parte de {name}. Haz clic para detenerlo.",
-  "settings.skills.sync.description": "Mantiene iguales tus propias habilidades en este ordenador (~/.claude/skills) y en el chat web. Todos los archivos de estas habilidades se guardan en los servidores de Skynet.",
+  "settings.skills.sync.description": "Mantiene iguales tus propias habilidades en este ordenador (~/.claude/skills) y en el chat web. Todos los archivos de estas habilidades se guardan en los servidores de Skynet. Este interruptor también incluye tus plugins.",
   "settings.skills.sync.never": "Aún sin sincronizar",
   "settings.skills.sync.running": "Sincronizando…",
   "settings.skills.sync.last": "Última sincronización: {time}",

@@ -23,7 +23,7 @@ import tarfile
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -31,7 +31,7 @@ from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy import CursorResult, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -316,7 +316,28 @@ def _one_line(description: str) -> str:
     return " ".join(description.split())[:MAX_DESCRIPTION_CHARS]
 
 
-def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str) -> str:
+def _lock_uploads(session: Session, username: str) -> None:
+    """Let one upload of an account run at a time, until the transaction ends.
+
+    Args:
+        session: The open transaction.
+        username: The account.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        # Two uploads at the same time must not both take the last free bytes.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"account-skills:{username}"}
+        )
+
+
+def store_skill(
+    engine: Any,
+    username: str,
+    skill: UploadedSkill,
+    *,
+    written_by: str,
+    check_room: Callable[[int], None] | None = None,
+) -> str:
     """Add a skill to an account.
 
     Args:
@@ -324,6 +345,7 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by:
         username: The account.
         skill: The checked skill.
         written_by: ``web`` for the web session, or the token that sent it.
+        check_room: Refuses the bytes to add when the account has no room for them.
 
     Returns:
         The new skill's id.
@@ -335,6 +357,9 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by:
     now = datetime.now(UTC)
     try:
         with Session(engine) as session, session.begin():
+            _lock_uploads(session, username)
+            if check_room is not None:
+                check_room(skill.byte_size)
             session.add(
                 AccountSkillModel(
                     id=row_id,
@@ -382,7 +407,14 @@ def _check_version(session: Session, username: str, skill_id: str, digest: str) 
 
 
 def replace_skill(
-    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, *, written_by: str
+    engine: Any,
+    username: str,
+    skill_id: str,
+    digest: str,
+    skill: UploadedSkill,
+    *,
+    written_by: str,
+    check_room: Callable[[int], None] | None = None,
 ) -> None:
     """Give a skill new files. It keeps its id, its name and its on or off state.
 
@@ -393,12 +425,18 @@ def replace_skill(
         digest: The digest of the files that this version replaces.
         skill: The checked new version.
         written_by: ``web`` for the web session, or the token that sent it.
+        check_room: Refuses the bytes to add when the account has no room for them. A version that is not larger
+            always fits.
 
     Raises:
         DomainError: When the skill is gone or changed.
     """
     with Session(engine) as session, session.begin():
+        _lock_uploads(session, username)
         _check_version(session, username, skill_id, digest)
+        held = session.scalar(select(AccountSkillModel.byte_size).where(AccountSkillModel.id == skill_id)) or 0
+        if check_room is not None and skill.byte_size > held:
+            check_room(skill.byte_size - held)
         session.execute(
             update(AccountSkillModel)
             .where(AccountSkillModel.id == skill_id)

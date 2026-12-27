@@ -5902,7 +5902,7 @@
   "settings.skills.sync.one_on": "הסנכרון של {name} פועל. לחיצה תעצור אותו.",
   "settings.skills.sync.one_waiting": "הסנכרון של {name} מחכה לאישור שלך. לחיצה תעצור אותו.",
   "settings.skills.sync.one_part": "רק חלק מ-{name} מסתנכרן. לחיצה תעצור את הסנכרון.",
-  "settings.skills.sync.description": "שומר על המיומנויות שלך זהות במחשב הזה (⁦~/.claude/skills⁩) ובצ'אט באינטרנט. כל הקבצים של המיומנויות האלה נשמרים בשרתים של Skynet.",
+  "settings.skills.sync.description": "שומר על המיומנויות שלך זהות במחשב הזה (⁦~/.claude/skills⁩) ובצ'אט באינטרנט. כל הקבצים של המיומנויות האלה נשמרים בשרתים של Skynet. המתג הזה חל גם על התוספים שלך.",
   "settings.skills.sync.never": "עדיין לא סונכרן",
   "settings.skills.sync.running": "מסנכרן…",
   "settings.skills.sync.last": "סנכרון אחרון: {time}",

@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} 正与网页版同步。点击可停止。",
   "settings.skills.sync.one_waiting": "{name} 正在等待你批准。点击可停止。",
   "settings.skills.sync.one_part": "{name} 只有一部分在同步。点击可停止。",
-  "settings.skills.sync.description": "让你自己的技能在这台电脑（~/.claude/skills）和网页对话中保持一致。这些技能的所有文件都存储在 Skynet 的服务器上。",
+  "settings.skills.sync.description": "让你自己的技能在这台电脑（~/.claude/skills）和网页对话中保持一致。这些技能的所有文件都存储在 Skynet 的服务器上。此开关也适用于你的插件。",
   "settings.skills.sync.never": "尚未同步",
   "settings.skills.sync.running": "正在同步…",
   "settings.skills.sync.last": "上次同步：{time}",

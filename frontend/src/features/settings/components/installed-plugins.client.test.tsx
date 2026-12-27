@@ -499,7 +499,7 @@ void test("a plugin shows its own logo, and its CLI's logo when it has none", as
 
 void test("the sync button of each plugin shows its own state", async () => {
   const server = { name: "docs", url: "https://docs.example/mcp" };
-  const skills = [{ id: "helper", name: "helper", description: "", sources: [] }];
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [], command: false }];
   const names = ["whole", "partial", "no-server", "asks", "off"];
   answers["GET /local/plugins"] = {
     plugins: [...names.map((name) => plugin(name, { skills })), plugin("empty")],
@@ -528,7 +528,7 @@ void test("the sync button of each plugin shows its own state", async () => {
 
 void test("one plugin goes with its servers, and a server that fails does not stop the next one", async () => {
   const servers = ["one", "two"].map((name) => ({ name, url: `https://${name}.example/path-key` }));
-  const skills = [{ id: "helper", name: "helper", description: "", sources: [] }];
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [], command: false }];
   const row = { total: 1, synced: 1, waiting: 0, servers: [] };
   const held: unknown[] = [];
   answers["GET /local/plugins"] = {
@@ -589,4 +589,129 @@ void test("one plugin goes with its servers, and a server that fails does not st
     approved: [],
     target: { kind: "plugin", name: "other" },
   });
+});
+
+const row = { total: 1, synced: 1, waiting: 0, servers: [] as unknown[] };
+const helper = { id: "helper", name: "helper", description: "", sources: [], command: false };
+const docs = { name: "docs", url: "https://docs.example/mcp" };
+const onMac = { name: "Docs", type: "http" as const, address: "docs.example" };
+const part = (name: string) => `Only a part of \u2068${name}\u2069 syncs. Click to stop.`;
+const whole = (name: string) => `\u2068${name}\u2069 syncs with the web. Click to stop.`;
+const HOSTED = "/local/hosted";
+/** Link the Mac to an account, whose list the page then reads through the proxy. */
+const link = () =>
+  dom.window.localStorage.setItem(
+    "skynet.local.hosted-identity",
+    JSON.stringify({ name: "n", email: null }),
+  );
+afterEach(() => dom.window.localStorage.removeItem("skynet.local.hosted-identity"));
+const unknown = (name: string) => `\u2068${name}\u2069: Unknown`;
+
+void test("a plugin with a web server that must stay on this Mac syncs only in part", async () => {
+  answers["GET /local/plugins"] = {
+    plugins: [
+      plugin("keyed", { servers: [onMac] }),
+      plugin("plain", { servers: [onMac] }),
+      plugin("program", { skills: [helper], servers: [{ ...onMac, type: "stdio" }] }),
+    ],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    keyed: { ...row, total: 0, synced: 0 },
+    plain: { ...row, total: 0, synced: 0, servers: [docs] },
+    program: row,
+  });
+  answers["GET /mcp/connections"] = { connections: [] };
+  answers[`GET ${HOSTED}/mcp/connections`] = {
+    connections: [{ id: "docs", name: "docs", server_url: docs.url }],
+  };
+  link();
+  await mount(<InstalledPlugins />);
+  await until("the plain server", () => button(whole("plain")));
+  assert.ok(button(part("keyed")));
+  assert.ok(button(whole("program")));
+});
+
+void test("a server that the account does not have shows the review, which adds it", async () => {
+  const taken = { name: "files", url: "https://files.example/mcp" };
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("notes", { skills: [helper] }), plugin("clash", { skills: [helper] })],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    notes: { ...row, servers: [docs] },
+    clash: { ...row, servers: [taken] },
+  });
+  answers["GET /local/skills-sync/preview"] = {
+    send: [],
+    skipped: [],
+    plugins: [{ id: "notes", name: "notes", servers: [docs], send: [], skipped: [] }],
+  };
+  const held: unknown[] = [{ id: "files", name: "files", server_url: "https://other.example/mcp" }];
+  answers["GET /mcp/connections"] = { connections: [] };
+  answers[`GET ${HOSTED}/mcp/connections`] = () => ({ connections: held });
+  answers[`GET ${HOSTED}/mcp/connections/directory`] = { presets: [] };
+  answers[`POST ${HOSTED}/mcp/connections`] = ({ name, url }: { name: string; url: string }) => {
+    const connection = { id: name, name, server_url: url, tool_approvals: { "*": "prompt" } };
+    held.push(connection);
+    return { connection, authorize_url: null };
+  };
+  link();
+  const container = await mount(<InstalledPlugins />);
+  const review = await until("the review", () => button("Review", container));
+  const text = review.closest("li")!.textContent!;
+  assert.ok(text.includes("notes"));
+  // Its name is in use, so a review could not add it.
+  assert.ok(!text.includes("clash"));
+  await click("Review", container);
+  const ask = await until("the question", () => dialog("docs.example"));
+  await click("Approve", ask);
+  await until("the whole plugin", () => button(whole("notes")));
+  assert.deepEqual(
+    changes().map(({ method, path }) => `${method} ${path}`),
+    [`POST ${HOSTED}/mcp/connections`],
+  );
+  assert.ok(!button("Review", container));
+});
+
+void test("an account that cannot be read gives an unknown state, not a guess", async () => {
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("notes", { skills: [helper] }), plugin("plain", { skills: [helper] })],
+  };
+  answers["GET /local/skills-sync"] = syncState({ notes: { ...row, servers: [docs] }, plain: row });
+  answers["PUT /local/skills-sync"] = syncState({ plain: row });
+  // The Mac's own list can be read, and the one of the linked account cannot.
+  answers["GET /mcp/connections"] = { connections: [] };
+  link();
+  const container = await mount(<InstalledPlugins />);
+  const target = await until("the unknown state", () => button(unknown("notes")));
+  await until("the hosted read", () =>
+    calls.some(({ path }) => path === `${HOSTED}/mcp/connections`),
+  );
+  await settle();
+  assert.ok(button(unknown("notes")));
+  assert.equal(target.getAttribute("aria-pressed"), "true");
+  assert.ok(button(whole("plain")));
+  assert.ok(!button("Review", container));
+  await click(unknown("notes"));
+  assert.deepEqual(changes()[0]?.body, {
+    on: false,
+    approved: [],
+    target: { kind: "plugin", name: "notes" },
+  });
+});
+
+void test("a plugin that has only commands has no sync button", async () => {
+  const command = { ...helper, id: "run", name: "run", command: true };
+  answers["GET /local/plugins"] = {
+    plugins: [
+      plugin("commands", { skills: [command] }),
+      plugin("mixed", { skills: [command, helper] }),
+    ],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    commands: { ...row, total: 0, synced: 0 },
+    mixed: row,
+  });
+  await mount(<InstalledPlugins />);
+  await until("the mixed plugin", () => button(whole("mixed")));
+  assert.ok(!button(whole("commands")));
 });

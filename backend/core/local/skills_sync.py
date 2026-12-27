@@ -690,9 +690,11 @@ def _plugin_skills(choice: Mapping[str, Any]) -> list[tuple[str, str, dict[str, 
             continue
         skills: dict[str, LocalSkill] = {}
         for file in (file for copy in plugin.copies if copy.enabled for file in copy.skills):
+            # A command of a plugin is one file in a folder of many. It has no folder to send, so it is no skill here.
+            if file.skill.path.name != SKILL_FILE:
+                continue
             folder = Path(file.skill.path.parent)
-            # A command of a plugin is one file in a folder of many, so it has no folder to send.
-            skill = _local_skill(folder) if file.skill.path.name == SKILL_FILE else None
+            skill = _local_skill(folder)
             if skill is None:
                 skill = LocalSkill(file.name, refusal="refused")
             key = _name_key(skill.name)
@@ -738,21 +740,26 @@ def _plan_plugins(
         new, changed, same, skipped = [], [], [], {}
         for key, skill in skills.items():
             theirs, record = hosted.get(key), records.get(key)
+            if record is not None and record["plugin"] != plugin_id:
+                record = None
             if skill.refusal is not None:
                 skipped[key] = skill.refusal
             elif key in own or claimed.get(key, skill.digest) != skill.digest:
                 skipped[key] = "taken"
-            elif theirs is not None and theirs.digest == skill.digest:
+            elif key in claimed:
+                # An earlier plugin has the same files, and one copy in the account is enough.
+                continue
+            elif theirs is not None and theirs.digest == skill.digest and _came_from_plugin(record, theirs):
                 same.append(key)
             elif theirs is None and record is not None and not record.get("again"):
                 # The user deleted it in the account. Only a new "on" of the plugin sends it again.
                 skipped[key] = "removed"
             elif theirs is None:
-                if key not in claimed:
-                    new.append(key)
+                new.append(key)
             elif _came_from_plugin(record, theirs) and record is not None and record["digest"] == theirs.digest:
                 changed.append(key)
             else:
+                # The user or another plugin put it there, so it is not this plugin's to change, also with equal files.
                 skipped[key] = "taken"
         claimed |= {key: skills[key].digest for key in (*new, *changed, *same)}
         plans.append(_Plugin(plugin_id, name, skills, (*changed, *new), tuple(same), skipped, servers))
@@ -972,29 +979,57 @@ class _Run:
             sent: True when this Mac just sent these files, and the server confirmed it.
         """
         with self.state() as state:
-            if sent:
-                state["sent"][key] = digest
-            elif state["sent"].get(key) != digest:
-                # An older version of this Mac must not come back with a stolen token.
-                state["sent"].pop(key, None)
-            for agreed in state["agreed"].values():
-                agreed.pop(key, None)
-            state["pairs"][key] = {"id": skill_id, "digest": digest, "seen": time.time() + self.account.offset}
+            self.set_pair(state, key, skill_id, digest, sent=sent)
+
+    def set_pair(self, state: dict[str, Any], key: str, skill_id: str, digest: str, *, sent: bool = False) -> None:
+        """Change a state as :meth:`pair` does.
+
+        Args:
+            state: The state to change.
+            key: The skill's name key.
+            skill_id: The hosted id.
+            digest: The digest of the files.
+            sent: True when this Mac just sent these files, and the server confirmed it.
+        """
+        if sent:
+            state["sent"][key] = digest
+        elif state["sent"].get(key) != digest:
+            # An older version of this Mac must not come back with a stolen token.
+            state["sent"].pop(key, None)
+        for agreed in state["agreed"].values():
+            agreed.pop(key, None)
+        state["pairs"][key] = {"id": skill_id, "digest": digest, "seen": time.time() + self.account.offset}
 
     def came_from(self, key: str, skill_id: str, local: LocalSkill) -> None:
         """Record that the account holds a plugin's skill. This uses up the user's approval.
+
+        A switch during the upload stops the run, but the skill is in the account then. Without the record it would
+        come back as the user's own, so this writes to the state of the account and not to the one of the run.
 
         Args:
             key: The skill's name key.
             skill_id: The hosted id.
             local: The plugin's skill.
+
+        Raises:
+            _StoppedError: When the state is not the one of this account any more.
         """
         record = {"id": skill_id, "digest": local.digest, "plugin": local.plugin}
         if self.from_plugins.get(key) == record:
             return
-        with self.state() as state:
-            state["from_plugins"][key] = record
-            state["agreed"]["mac"].pop(key, None)
+        with _state_lock:
+            records = _kept_records(self.account.account)
+            try:
+                state = json.loads((_base() / "state.json").read_text(encoding="utf-8"))
+                same = state["account"] == self.account.account
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                same = False
+            if not same:
+                raise _StoppedError
+            state["from_plugins"] = {**records, key: record}
+            if "agreed" in state:
+                state["agreed"]["mac"].pop(key, None)
+            _write_json(_base() / "state.json", state)
         self.from_plugins[key] = record
 
     def forget(self, key: str) -> None:
@@ -1222,9 +1257,7 @@ class _Run:
         name = local.name if local else hosted.name if hosted else key
         plugin = {"plugin": local.plugin} if local and local.plugin else {}
         try:
-            if action in {"none", "pair"} and local and hosted:
-                self.pair(key, hosted.id, hosted.digest)
-            elif action == "forget":
+            if action == "forget":
                 self.forget(key)
             elif action == "push" and local:
                 self.push(key, local, hosted, pair)
@@ -1687,15 +1720,6 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
     if (local is None and (pairs or os.path.lexists(run.root))) or _folder_id(run.root) != folder:
         raise _RefusedError("folder")
     local = local or {}
-    # A skill that the user took out is not a deletion on any side. The record of what this Mac sent stays true.
-    out = [key for key in pairs if not _covers(choice, key)]
-    if out:
-        pairs = {key: pair for key, pair in pairs.items() if key not in out}
-        with run.state() as current:
-            current["pairs"] = pairs
-            for agreed in current["agreed"].values():
-                for key in out:
-                    agreed.pop(key, None)
     known = state.get("folder")
     lost = not _same_folder(known, folder) or _lost_all(pairs, local)
     if lost:
@@ -1741,8 +1765,16 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
                 continue
         steps.append((action, key, mine, theirs, pair))
     plans = _plan_plugins(groups, {*local, *pairs}, account.skills, run.from_plugins)
+    equal = [(key, theirs) for action, key, _mine, theirs, _pair in steps if action in {"none", "pair"} and theirs]
+    if equal:
+        # One write for all of them: a write for each one makes a pass over many skills slow.
+        with run.state() as current:
+            for key, theirs in equal:
+                run.set_pair(current, key, theirs.id, theirs.digest)
     # Deletions make room in the account for the additions.
-    for step in sorted(steps, key=lambda step: not step[0].startswith("delete")):
+    for step in sorted(
+        (step for step in steps if step[0] not in {"none", "pair"}), key=lambda step: not step[0].startswith("delete")
+    ):
         run.step(*step)
     for plan in plans:
         run.send_plugin(plan)
@@ -1987,6 +2019,11 @@ def switch(
                 "choice": None,
             }
         current["choice"] = _chosen(current["choice"], kind, name, on=on)
+        # A skill that the user took out is not a deletion on any side, also when no run comes before it is on again.
+        # The record of what this Mac sent stays true.
+        for key in [key for key in current["pairs"] if not _covers(current["choice"], key)]:
+            for records in (current["pairs"], *current["agreed"].values()):
+                records.pop(key, None)
         if on:
             current["from_plugins"] = _send_again(current["from_plugins"], kind, name)
         if not (current["choice"]["all"] or current["choice"]["all_plugins"]) and not any(

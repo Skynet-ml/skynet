@@ -7,10 +7,12 @@ staging or production.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from threading import Barrier, BrokenBarrierError
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -19,6 +21,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 
 from core.api.errors import DomainError
+from core.api.routers._helpers import enforce_storage_quota
 from core.config import app_env
 from core.service_gateway.agents import web_skills
 from core.storage.models import Base
@@ -50,6 +53,71 @@ def engine() -> Iterator[Engine]:
         with admin.begin() as teardown:
             teardown.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         admin.dispose()
+
+
+@pytest.mark.parametrize("replacing", [False, True])
+def test_uploads_at_one_time_do_not_pass_the_quota(engine: Engine, replacing: bool) -> None:
+    """Four uploads compete for the storage that has room for one of them."""
+    names = ["a", "b", "c", "d"]
+    old, new = ([web_skills.read_upload([(f"{name}/SKILL.md", body)]) for name in names] for body in (b"", b"Body."))
+    ids = [web_skills.store_skill(engine, "alice", skill, written_by=_LINK) for skill in old] if replacing else []
+    growth = new[0].byte_size - (old[0].byte_size if replacing else 0)
+
+    def used(_username: str) -> SimpleNamespace:
+        """Read the stored bytes, and hold the upload before its write so that all of them meet.
+
+        Args:
+            _username: The account.
+
+        Returns:
+            The total.
+        """
+        with engine.connect() as connection:
+            total = connection.execute(text("SELECT coalesce(sum(byte_size), 0) FROM account_skills")).scalar_one()
+        time.sleep(0.3)
+        return SimpleNamespace(total=total)
+
+    quota = used("alice").total + growth
+    store = SimpleNamespace(get_effective_user_storage_quota=lambda _username: quota, compute_user_storage=used)
+
+    def upload(number: int) -> str:
+        """Send one skill.
+
+        Args:
+            number: Its place in the list.
+
+        Returns:
+            ``stored``, or the code of the refusal.
+        """
+
+        def room(incoming: int) -> None:
+            """Check the quota as the route does.
+
+            Args:
+                incoming: The bytes to add.
+            """
+            enforce_storage_quota(store, "alice", incoming)
+
+        try:
+            if replacing:
+                web_skills.replace_skill(
+                    engine,
+                    "alice",
+                    ids[number],
+                    old[number].digest,
+                    new[number],
+                    written_by=_LINK,
+                    check_room=room,
+                )
+            else:
+                web_skills.store_skill(engine, "alice", new[number], written_by=_LINK, check_room=room)
+        except DomainError as error:
+            return error.code
+        return "stored"
+
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(upload, range(4)))
+    assert sorted(answers) == ["stored"] + ["user.storage.quota_exceeded"] * 3
 
 
 def test_a_change_and_a_deletion_at_one_time_do_not_lose_the_change(engine: Engine) -> None:

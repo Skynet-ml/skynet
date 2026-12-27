@@ -5417,7 +5417,7 @@
   "settings.skills.sync.one_on": "{name} はウェブと同期しています。クリックすると停止します。",
   "settings.skills.sync.one_waiting": "{name} は承認待ちです。クリックすると停止します。",
   "settings.skills.sync.one_part": "{name} は一部だけ同期しています。クリックすると停止します。",
-  "settings.skills.sync.description": "このコンピューター（~/.claude/skills）とウェブのチャットで、自分のスキルを同じ内容に保ちます。これらのスキルのすべてのファイルはSkynetのサーバーに保存されます。",
+  "settings.skills.sync.description": "このコンピューター（~/.claude/skills）とウェブのチャットで、自分のスキルを同じ内容に保ちます。これらのスキルのすべてのファイルはSkynetのサーバーに保存されます。このスイッチはプラグインにも適用されます。",
   "settings.skills.sync.never": "まだ同期していません",
   "settings.skills.sync.running": "同期中…",
   "settings.skills.sync.last": "前回の同期: {time}",
