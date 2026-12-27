@@ -327,6 +327,18 @@ def test_an_approved_folder_inside_a_repository_follows_the_rules_above_it(tmp_p
     assert _refusal(lambda: computer.read("secrets.json")) == "not_found"
 
 
+@pytest.mark.parametrize(
+    "folder", ["secrets", "secrets/app", "SECRETS/app", "node_modules/lib", ".git/hooks", ".env.d/app", ".ssh/app"]
+)
+def test_an_approved_folder_in_an_ignored_folder_gives_nothing(tmp_path: Path, folder: str) -> None:
+    """Git ignores everything below an ignored folder, also when the person approved a folder in it."""
+    _write(tmp_path / "repo", {".git/HEAD": "ref", ".gitignore": "secrets/\n", f"{folder}/token.txt": "1"})
+    computer = Computer(tmp_path / "repo" / folder)
+    assert _refusal(computer.names) == "not_found"
+    assert _refusal(lambda: computer.read("token.txt")) == "not_found"
+    assert _refusal(lambda: computer.found("token")) == "not_found"
+
+
 def test_another_letter_case_does_not_reach_a_file(computer: Computer) -> None:
     """The path must be the exact name on the disk, so no second name gets past a rule."""
     assert _refusal(lambda: computer.read("src/MAIN.PY")) == "not_found"

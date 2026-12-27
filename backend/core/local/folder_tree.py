@@ -507,7 +507,8 @@ class ListedFolder:
 def open_listed(root: Path, hidden: Callable[[Path, str], bool]) -> Generator[ListedFolder]:
     """Open a folder for a listing that is safe against links that change.
 
-    When the folder is inside a Git repository, the ``.gitignore`` files above it apply too.
+    When the folder is inside a Git repository, the ``.gitignore`` files above it apply too,
+    also to the folder itself.
 
     Args:
         root: The real path of the folder.
@@ -517,7 +518,7 @@ def open_listed(root: Path, hidden: Callable[[Path, str], bool]) -> Generator[Li
         The open folder.
 
     Raises:
-        OSError: When the folder cannot be opened or is a link.
+        OSError: When the folder cannot be opened, is a link, or is in a folder that the repository keeps out.
     """
     descriptor = open_root(root)
     try:
@@ -528,6 +529,15 @@ def open_listed(root: Path, hidden: Callable[[Path, str], bool]) -> Generator[Li
         for name in rel.split("/") if rel else ():
             base = above.relative_to(repo).as_posix() if above != repo else ""
             rules = _with_gitignore(above, base, rules)
+            name_rel = f"{base}/{name}" if base else name
+            # Git also ignores everything below an ignored folder, so a kept start folder needs kept folders above it.
+            if (
+                not _name_kept(name)
+                or not _kind_kept(above / name, name_rel, True, False, rules)
+                or _ignored(name_rel, True, rules, any_case=True)
+                or hidden(above, name)
+            ):
+                raise FileNotFoundError(errno.ENOENT, "The listing has no such folder", rel)
             above /= name
         yield _listed_folder(descriptor, root, rel, rules, hidden)
     finally:
