@@ -50,6 +50,8 @@ _TURN_CHARS = 500_000
 _MAX_EVENT_CHARS = 1_000_000
 _CUT_CONTENT_CHARS = 100_000
 _NAME_CHARS = 256
+# The fields with a real model value, in a stored message, in its tool calls and in an event of a turn.
+_MODEL_FIELDS = frozenset({"model", "served_model"})
 
 
 class Follower(Protocol):
@@ -122,6 +124,7 @@ class Topics:
         self.limits_now: Callable[[], Limits | None] = lambda: None
         self.snapshot_fields: Callable[[str, Sequence[Any], bool], Mapping[str, Any]] = lambda *_: {}
         self.after_turn: Callable[[LiveTurn], None] = lambda _turn: None
+        self.shown_model: Callable[[str], tuple[str, str] | None] = lambda _value: None
 
     @property
     def list_feed(self) -> Feed:
@@ -207,6 +210,7 @@ class Topics:
             text: Its JSON text.
         """
         chat_id = turn.chat_id
+        text = self._without_models(text)
         if len(text) > _MAX_EVENT_CHARS:
             self.refresh_chat(chat_id)
         else:
@@ -227,6 +231,20 @@ class Topics:
         else:
             return
         self.refresh_list()
+
+    def _without_models(self, text: str) -> str:
+        """Replace each real model value in the JSON of an event.
+
+        Args:
+            text: The JSON.
+
+        Returns:
+            The JSON for a phone.
+        """
+        # Most events are small pieces of text with no model, and need no second read.
+        if not any(f'"{name}"' in text for name in (*_MODEL_FIELDS, "model_tags")):
+            return text
+        return json.dumps(_show_models(json.loads(text), self.shown_model), ensure_ascii=False)
 
     def _tell_waiting(self, turn: LiveTurn, call_id: str) -> None:
         """Tell the push listener about a request.
@@ -474,7 +492,7 @@ class Topics:
         turns = self._turns.running(chat_id)
         # Read before the messages: what comes later is after this number, and a turn that ends writes a mark.
         position = feed.position
-        live = _describe_turn(turns[-1]) if turns else None
+        live = _describe_turn(turns[-1], self._without_models) if turns else None
         fields: dict[str, Any] = {
             "log_id": feed.log_id,
             "last_event_id": feed.event_id(position),
@@ -504,12 +522,12 @@ class Topics:
         except (DomainError, NoResultFound):
             raise ChatMissingError from None
         settings = turns[-1].settings if turns else self.settings_of(chat_id)
-        if settings.model and _is(settings.model, MODEL):
-            chat["model"] = settings.model
+        if settings.model and (known := self.shown_model(settings.model)) and _is(known[0], MODEL):
+            chat["model"], chat["model_label"] = known[0], _plain(known[1])[:_NAME_CHARS]
         shown: list[dict[str, Any]] = []
         left = _MESSAGES_CHARS
         for index in range(len(messages) - 1, max(-1, len(messages) - 1 - MAX_SNAPSHOT_MESSAGES), -1):
-            item = _message(index, messages[index], _MESSAGES_CHARS)
+            item = _message(index, messages[index], _MESSAGES_CHARS, self.shown_model)
             left -= len(item["data"])
             if shown and left < 0:
                 break
@@ -540,19 +558,47 @@ def approved_folder(limits: Limits, path: str) -> Folder | None:
     return next((folder for folder in limits.folders if _holds(folder.path, path)), None)
 
 
-def _message(index: int, message: Any, most: int) -> dict[str, Any]:
+def _show_models(value: Any, shown: Callable[[str], tuple[str, str] | None]) -> Any:
+    """Replace each real model value by what a phone may see.
+
+    Args:
+        value: The JSON value of a message or an event.
+        shown: Gives the id and the label of a value, or ``None``.
+
+    Returns:
+        A new value. A field or a tag whose model must stay on the computer is not in it.
+    """
+    if isinstance(value, list):
+        return [_show_models(item, shown) for item in value]
+    if not isinstance(value, dict):
+        return value
+    found: dict[str, Any] = {}
+    for name, item in value.items():
+        if name == "model_tags" and isinstance(item, list):
+            pairs = [shown(str(tag.get("value"))) for tag in item if isinstance(tag, dict)]
+            found[name] = [{"value": pair[0], "label": pair[1]} for pair in pairs if pair is not None]
+        elif name in _MODEL_FIELDS and isinstance(item, str):
+            if (pair := shown(item)) is not None:
+                found[name] = pair[0]
+        else:
+            found[name] = _show_models(item, shown)
+    return found
+
+
+def _message(index: int, message: Any, most: int, shown: Callable[[str], tuple[str, str] | None]) -> dict[str, Any]:
     """Write one stored message for a phone.
 
     Args:
         index: Its place in the chat.
         message: The ``ConversationMessage``.
         most: The most characters.
+        shown: Gives the id and the label of a real model value, or ``None``.
 
     Returns:
         The id and the JSON of the message. A message that is too large comes without its tool calls and is marked
         with ``cut``.
     """
-    value = message.model_dump(mode="json", exclude_none=True)
+    value = _show_models(message.model_dump(mode="json", exclude_none=True), shown)
     text = json.dumps(value, ensure_ascii=False)
     if len(text) > most:
         kept = {name: value[name] for name in ("role", "model", "id", "created_at", "from_device") if name in value}
@@ -560,11 +606,12 @@ def _message(index: int, message: Any, most: int) -> dict[str, Any]:
     return {"message_id": str(message.id) if message.id is not None else f"lost-{index}", "data": _plain(text)}
 
 
-def _describe_turn(turn: LiveTurn) -> dict[str, Any]:
+def _describe_turn(turn: LiveTurn, shown: Callable[[str], str]) -> dict[str, Any]:
     """Write a running turn with its newest events.
 
     Args:
         turn: The turn.
+        shown: Writes the JSON of an event for a phone.
 
     Returns:
         The id, the start and the JSON ``{"events": [...], "cut": bool}``. ``cut`` tells that older events are gone.
@@ -575,7 +622,7 @@ def _describe_turn(turn: LiveTurn) -> dict[str, Any]:
         left -= len(text)
         if left < 0:
             break
-        newest.append(text)
+        newest.append(shown(text))
     cut = "true" if turn.dropped or len(newest) < len(turn.texts) else "false"
     data = '{"events":[' + ",".join(reversed(newest)) + f'],"cut":{cut}}}'
     return {"turn_id": turn.id, "started_at": turn.started_at, "data": data}

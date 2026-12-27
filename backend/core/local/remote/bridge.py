@@ -21,7 +21,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import Engine
@@ -67,7 +67,7 @@ from .relay import (
     Transport,
 )
 from .topics import PushListener, Topics, approved_folder
-from .turns import LiveTurn, LiveTurns, TurnSettings, live_turns
+from .turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings, live_turns
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +227,7 @@ class Bridge:
         self._topics.settings_of = self._settings_of
         self._topics.limits_now = lambda: self._limits
         self._topics.snapshot_fields = self._snapshot_fields
+        self._topics.shown_model = self.handlers["new_chat"].shown_model
         self._topics.after_turn = self._after_turn
         self._turns.is_known_phone = self._is_known_phone
 
@@ -236,7 +237,27 @@ class Bridge:
         Args:
             routes: The functions.
         """
-        self._agent = routes
+
+        async def start(message: RemoteTurn) -> LiveTurn:
+            """Start a turn, and learn a new chat at once: its row allows it also while "all chats" is off.
+
+            Args:
+                message: The message of the phone.
+
+            Returns:
+                The turn.
+            """
+            turn = await routes.start(message)
+            if message.new_chat is not None:
+                try:
+                    await asyncio.to_thread(self._read_state)
+                except Exception as error:
+                    # The turn runs, so the phone gets its answer. Nothing else is allowed until the next good read.
+                    logger.warning("The limits for phones were not read (%s)", type(error).__name__)
+                self._topics.refresh_list()
+            return turn
+
+        self._agent = replace(routes, start=start)
 
     def _agent_routes(self) -> AgentRoutes:
         """Return the functions of the chat routes.

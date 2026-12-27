@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from fastapi import FastAPI
 from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...api.auth import AuthenticatedUser, get_authenticated_user
@@ -838,12 +839,33 @@ async def test_a_text_waits_for_the_running_turn(world: World) -> None:
     assert first["body"]["turn_id"]
 
 
-async def test_a_handler_can_start_a_new_chat(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The start takes a chat that does not exist yet with its ids, and the handler gives the folder and the reason."""
-    monkeypatch.setattr(agent_history, "local_folder", Path)
-    handler = world.bridge.handlers["new_chat"]
-    chat_id, turn_id = str(uuid4()), str(uuid4())
-    place: list[str] = [str(world.project / "sub")]
+NEW_CHAT = {
+    "client_turn_id": "t",
+    "text": "a new chat",
+    "model": MODEL,
+    "fast": False,
+    "plan_mode": False,
+    "permission_mode": "supervised",
+    "language": "en",
+    "time_zone": "UTC",
+    "repository": {"repository_id": "r", "branch": "main"},
+}
+
+
+def build_new_chat(bridge: Bridge, project: Path, chat_id: str, turn_id: str) -> list[str]:
+    """Give a bridge a handler that starts a chat as the later one does.
+
+    Args:
+        bridge: The bridge.
+        project: The folder of the chat.
+        chat_id: The id of each chat that it starts.
+        turn_id: The id of its turn.
+
+    Returns:
+        The folder that the handler names for the limits. A test changes it.
+    """
+    handler = bridge.handlers["new_chat"]
+    place = [str(project)]
 
     async def start(context: Any) -> Result:
         """Start the chat as the later handler does."""
@@ -851,7 +873,7 @@ async def test_a_handler_can_start_a_new_chat(world: World, monkeypatch: pytest.
             "user_message": context.body["text"],
             "model": MODEL,
             "trust_mode": context.body["permission_mode"],
-            "workspace": {"repo_provider": "local", "repo_path": str(world.project)},
+            "workspace": {"repo_provider": "local", "repo_path": str(project)},
         }
         turn = await handler.services.agent().start(
             RemoteTurn(
@@ -868,31 +890,180 @@ async def test_a_handler_can_start_a_new_chat(world: World, monkeypatch: pytest.
 
     replace_part(handler, "policy_folder", lambda _command, _limits: place[0])
     replace_part(handler, "limit_refused", lambda error, _command: Result(Code.NOT_ALLOWED, reason=error.reason))
-    world.bridge._commands["new_chat.start"] = start
+    bridge._commands["new_chat.start"] = start
+    return place
+
+
+async def test_a_handler_can_start_a_new_chat(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The start takes a chat that does not exist yet with its ids, and the handler gives the folder and the reason."""
+    monkeypatch.setattr(agent_history, "local_folder", Path)
+    chat_id, turn_id = str(uuid4()), str(uuid4())
+    place = build_new_chat(world.bridge, world.project, chat_id, turn_id)
     phone = await world.phone()
-    body = {
-        "client_turn_id": "t",
-        "text": "a new chat",
-        "model": MODEL,
-        "fast": False,
-        "plan_mode": False,
-        "permission_mode": "supervised",
-        "language": "en",
-        "time_zone": "UTC",
-        "repository": {"repository_id": "r", "branch": "main"},
-    }
-    wide = await phone.ask("new_chat.start", {**body, "permission_mode": "auto"})
+    wide = await phone.ask("new_chat.start", {**NEW_CHAT, "permission_mode": "auto"})
     assert (wide["code"], wide["reason"]) == ("not_allowed", "mode")
     place[0] = str(world.project.parent / "other")
-    assert (await phone.ask("new_chat.start", body))["reason"] == "folder"
+    assert (await phone.ask("new_chat.start", NEW_CHAT))["reason"] == "folder"
     place[0] = str(world.project)
-    assert (await phone.ask("new_chat.start", body))["body"] == {"chat_id": chat_id, "turn_id": turn_id}
+    assert (await phone.ask("new_chat.start", NEW_CHAT))["body"] == {"chat_id": chat_id, "turn_id": turn_id}
     await until(lambda: len(world.messages(chat_id)) == 2)
     row = next(row for row in world.rows(AgentConversationModel) if row.id == chat_id)
     assert (row.username, row.repo_path, row.title) == (USER, str(world.project), "a new chat")
     # A second start with the same id stores nothing and runs no turn.
-    assert (await phone.ask("new_chat.start", body))["code"] == "failed"
+    assert (await phone.ask("new_chat.start", NEW_CHAT))["code"] == "failed"
     assert (len(world.messages(chat_id)), len(world.calls)) == (2, 1)
+
+
+async def test_a_phone_sees_the_chat_that_it_started_while_all_chats_is_off(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new chat is on the phone at once and after a restart, and the person can take it out for good."""
+    monkeypatch.setattr(agent_history, "local_folder", Path)
+    world.limits(all_chats=False)
+    chat_id = str(uuid4())
+    build_new_chat(world.bridge, world.project, chat_id, str(uuid4()))
+    phone = await world.phone()
+    assert (await phone.ask("chats.open", {}, chat=CHAT))["code"] == "not_allowed"
+    assert (await phone.ask("new_chat.start", NEW_CHAT))["code"] == "ok"
+    # No wait: the memory of the bridge knows it too, not only the database.
+    assert world.bridge._limits is not None
+    assert world.bridge._limits.chats[chat_id]
+    assert (await phone.ask("chats.open", {}, chat=chat_id))["code"] == "ok"
+    listed = (await phone.ask("chats.list"))["body"]["chats"]
+    assert [chat["chat_id"] for chat in listed] == [chat_id]
+    await until(lambda: len(world.messages(chat_id)) == 2)
+
+    await world.bridge.stop()
+    again = Bridge(world.engine, world.store, world.relay, first_delay=0.01)
+    again.attach_agent(world.bridge._agent_routes())
+    build_new_chat(again, world.project, chat_id, str(uuid4()))
+    await again.start()
+    try:
+        await until(lambda: again.connection == "online")
+        phone = await FakePhone(world.relay).connect()
+        assert (await phone.ask("chats.open", {}, chat=chat_id))["code"] == "ok"
+        await on_thread(policy.set_chat, world.engine, USER, chat_id, False)
+        await on_thread(again.limits_changed)
+        assert (await phone.ask("new_chat.start", NEW_CHAT))["code"] == "failed"
+        assert (await phone.ask("chats.open", {}, chat=chat_id))["code"] == "not_allowed"
+    finally:
+        await again.stop()
+    assert {row.conversation_id: row.allowed for row in world.rows(RemoteControlChatModel)}[chat_id] is False
+    assert len(world.messages(chat_id)) == 2
+
+
+def test_only_a_new_chat_goes_on_the_phone_with_no_question(world: World) -> None:
+    """A stored chat, a changed one, and a new row with the id of a chat that was taken out all fail."""
+    with Session(world.engine) as session:
+        row = session.get_one(AgentConversationModel, TAKEN)
+        with pytest.raises(ValueError, match="new chat"):
+            policy.allow_started_chat(session, row)
+        row.title = "changed"
+        with pytest.raises(ValueError, match="new chat"):
+            policy.allow_started_chat(session, row)
+    with Session(world.engine) as session:
+        copy = AgentConversationModel(id=TAKEN, username=USER, title="copy")
+        with pytest.raises(ValueError, match="new chat"):
+            policy.allow_started_chat(session, copy)
+        session.add(copy)
+        policy.allow_started_chat(session, copy)
+        with pytest.raises(IntegrityError):
+            session.commit()
+    assert [(row.conversation_id, row.allowed) for row in world.rows(RemoteControlChatModel)] == [(TAKEN, False)]
+
+
+PRIVATE_MODELS = (
+    "openai//home/person/private-weights.gguf",
+    "openai/home/person/private-weights.gguf",
+    "custom::openai/C:\\private-weights",
+    "ollama/private-weights latest",
+    "openrouter/a/b/private-weights",
+    "~/private-weights",
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("claude/opus-5", ("claude/opus-5", "opus-5")),
+        ("gpt-5.5", ("gpt-5.5", "gpt-5.5")),
+        ("openrouter/org/model:free", ("openrouter/org/model:free", "model:free")),
+        ("openrouter::openrouter/org/model", ("openrouter::openrouter/org/model", "model")),
+        ("", None),
+        *((value, None) for value in PRIVATE_MODELS),
+    ],
+)
+def test_only_a_plain_model_name_is_shown(value: str, shown: tuple[str, str] | None) -> None:
+    """Without the handler of the new chats, a value that can be a path or a private name stays on the computer."""
+    handler = stub_module("new_chat").Handler(None)
+    assert handler.shown_model(value) == shown
+
+
+@pytest.mark.parametrize("value", PRIVATE_MODELS)
+async def test_a_private_model_never_reaches_the_phone(world: World, value: str) -> None:
+    """Not in the chat, a stored message, its tags, stats and calls, the running turn, or a live event."""
+    call = {"id": "c", "tool": "subagent", "payload": {"arguments": {"model": value, "task": "look"}}}
+    meta = {
+        "turn_settings": TurnSettings(model=value).stored(),
+        "model_tags": [{"value": value, "label": "private-weights"}, {"value": MODEL, "label": "M1"}],
+    }
+    with Session(world.engine) as session, session.begin():
+        session.add(AgentMessageModel(conversation_id=CHAT, role="user", content="hi", router_metadata=meta))
+        session.add(
+            AgentMessageModel(
+                conversation_id=CHAT,
+                role="assistant",
+                content="ok",
+                model=value,
+                tool_calls=[call],
+                router_metadata={"served_model": value, "stats": {"model": value, "seconds": 1}},
+            )
+        )
+    go, end = asyncio.Event(), asyncio.Event()
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Send one event before and one after the phone opens the chat."""
+        yield {"event": "tool_start", "data": {"id": "c", "arguments": {"model": value, "task": "early"}}}
+        await go.wait()
+        yield {"event": "done", "data": {"assistant_message": "late", "model": value, "served_model": MODEL}}
+        await end.wait()
+
+    phone = await world.phone()
+    settings_now = TurnSettings(model=value)
+    turn = LiveTurn(CHAT, USER, settings_now, TurnEnd())
+    live_turns._turns[CHAT] = [turn]
+    try:
+        events = source()
+        first = await anext(events)
+        world.bridge._topics.turn_event(turn, first, turn.add(first))
+        opened = (await phone.ask("chats.open", {}, chat=CHAT))["body"]
+        await phone.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
+        go.set()
+        last = await anext(events)
+        world.bridge._topics.turn_event(turn, last, turn.add(last))
+        event = await phone.event("chat.event")
+    finally:
+        live_turns._turns.pop(CHAT)
+    text = json.dumps([opened, event], ensure_ascii=False)
+    assert "private-weights" not in text
+    assert "early" in text
+    assert "model" not in opened["chat"]
+    messages = [json.loads(message["data"]) for message in opened["messages"]]
+    assert messages[0]["model_tags"] == [{"value": MODEL, "label": "m1"}]
+    assert "model" not in messages[1]
+    assert json.loads(event["data"])["data"] == {"assistant_message": "late", "served_model": MODEL}
+
+
+async def test_a_handler_names_the_models(world: World) -> None:
+    """The hook of the handler gives the id and the label for a private value."""
+    value = PRIVATE_MODELS[0]
+    world.bridge._topics.shown_model = lambda _value: ("m-123", "My model")
+    with Session(world.engine) as session, session.begin():
+        session.add(AgentMessageModel(conversation_id=CHAT, role="assistant", content="ok", model=value))
+    phone = await world.phone()
+    opened = (await phone.ask("chats.open", {}, chat=CHAT))["body"]
+    assert (opened["chat"]["model"], opened["chat"]["model_label"]) == ("m-123", "My model")
+    assert json.loads(opened["messages"][0]["data"])["model"] == "m-123"
 
 
 async def test_the_facts_for_a_handler(world: World) -> None:

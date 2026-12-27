@@ -79,7 +79,7 @@ from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.remote.handlers.base import AgentRoutes
-from ...local.remote.policy import LimitError
+from ...local.remote.policy import LimitError, allow_started_chat
 from ...local.remote.turns import (
     DEVICE_KEY,
     SETTINGS_KEY,
@@ -1806,7 +1806,8 @@ def _ensure_conversation(
         environment_id: The caller's environment for a new conversation.
         extra_repositories: The repositories added to a new conversation's own one.
         by_user: False for a follow-up turn, which the user did not read.
-        new_id: The id for a new conversation that a paired phone starts. It never comes from a request.
+        new_id: The id for a new conversation that a paired phone starts, which the phone may then see. It never
+            comes from a request.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1831,6 +1832,7 @@ def _ensure_conversation(
                 # The owner's own message: they read the chat to write it.
                 row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
+        by_phone = new_id is not None
         new_id = new_id or str(uuid4())
         title = schedule_title or _derive_title(user_message, media_name)
         row = AgentConversationModel(
@@ -1848,6 +1850,8 @@ def _ensure_conversation(
         if environment_id is not None:
             row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
+        if by_phone:
+            allow_started_chat(session, row)
         return new_id, title
 
 
