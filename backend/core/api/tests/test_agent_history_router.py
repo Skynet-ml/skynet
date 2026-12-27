@@ -20,6 +20,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -77,8 +78,12 @@ from ..routers.agent_history import (
 from ..routers.generalist_agent import (
     _change_chat_environment,
     _chat_environment,
+    _end_turn_mark,
     _ensure_conversation,
+    _persist_assistant_turn,
+    _persist_user_turn,
     _plain_chat_state,
+    _ReplyPart,
 )
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
@@ -2638,3 +2643,112 @@ def test_a_bad_page_request_is_refused(params: dict[str, int | str]) -> None:
     _seed_long(store, 2)
 
     assert client.get("/agent/conversations/c-1", params=params).status_code == 422
+
+
+@pytest.fixture(
+    params=[
+        "sqlite",
+        pytest.param(
+            "postgresql",
+            marks=pytest.mark.skipif(
+                not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+                reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+            ),
+        ),
+    ]
+)
+def steered(request: pytest.FixtureRequest) -> Iterator[tuple[Callable[..., dict[str, Any]], str, Callable[[], None]]]:
+    """Give a chat whose running turn got two steers, stored as the agent route stores them.
+
+    Args:
+        request: Names the database.
+
+    Yields:
+        A read of the chat with query parameters, the running turn's id, and a call that ends the turn.
+    """
+    engine = None
+    if request.param == "postgresql":
+        url = cast(str, app_env("APP_TEST_DB_URL"))
+        migrate_test_db(url)
+        engine = create_engine(url)
+    owner, chat = f"steer-{uuid4().hex[:8]}", str(uuid4())
+    client, store = _client(AuthenticatedUser(username=owner, role="user", groups=()), engine)
+    _seed(store, (chat, owner))
+    _seed_turns(store, chat, [("user", "old"), ("assistant", "old reply")])
+    asked = _persist_user_turn(store, chat, "ask")
+    steers = [_persist_user_turn(store, chat, text, steer=True) for text in ("steer 1", "steer 2")]
+    _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+
+    def read(**params: int) -> dict[str, Any]:
+        """Read the chat, or one page of it."""
+        return client.get(f"/agent/conversations/{chat}", params=params).json()
+
+    def end() -> None:
+        """End the turn: its reply, then its mark, then the chat's state, as the agent route does."""
+        parts = [
+            _ReplyPart(steer_id=steer, content=f"part {n}", metadata={}, calls=0, thoughts=0)
+            for n, steer in enumerate(steers, 1)
+        ]
+        _persist_assistant_turn(store, chat, "reply", [], "m", user_message_id=asked, earlier=parts)
+        _end_turn_mark(store, asked)
+        _set_row(store, chat, activity=None)
+
+    yield read, str(asked), end
+    if engine is not None:
+        with Session(engine) as session:
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == chat))
+            session.commit()
+        engine.dispose()
+
+
+def test_a_page_of_a_running_turn_is_read_again_when_the_turn_is_over(
+    steered: tuple[Callable[..., dict[str, Any]], str, Callable[[], None]],
+) -> None:
+    """The end of a turn stores parts of its reply between its steers, which the client has already."""
+    read, asked, end = steered
+    during = read(limit=2)
+    assert [m["content"] for m in during["messages"]] == ["steer 1", "steer 2"]
+    assert during["turn_id"] == asked
+    end()
+
+    page = read(limit=2)
+    assert page["turn_id"] is None
+    messages = page["messages"]
+    while asked not in {str(m["id"]) for m in messages}:
+        messages = read(limit=2, before_id=messages[0]["id"])["messages"] + messages
+    while (page := read(limit=2, before_id=messages[0]["id"]))["messages"]:
+        messages = page["messages"] + messages
+
+    turn = ["ask", "part 1", "steer 1", "part 2", "steer 2", "reply"]
+    assert [m["content"] for m in messages] == ["old", "old reply", *turn]
+    assert messages == read()["messages"]
+
+
+@pytest.mark.parametrize("ends", ["before", "after"])
+def test_a_turn_that_ends_during_a_read_leaves_no_old_page_without_a_turn_id(
+    steered: tuple[Callable[..., dict[str, Any]], str, Callable[[], None]], monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """A page either has the whole reply, or a ``turn_id`` that tells the client to read it again.
+
+    Args:
+        steered: The chat with a running turn.
+        monkeypatch: Ends the turn next to the read of the running turn.
+        ends: On which side of that read the turn ends.
+    """
+    read, asked, end = steered
+    running = agent_history._running_turns
+
+    def race(*args: Any) -> tuple[dict[str, str], dict[str, str]]:
+        """End the turn just before or just after the read of the running turn."""
+        if ends == "before":
+            end()
+        found = running(*args)
+        if ends == "after":
+            end()
+        return found
+
+    monkeypatch.setattr(agent_history, "_running_turns", race)
+    page = read(limit=3)
+
+    assert page["turn_id"] == (None if ends == "before" else asked)
+    assert [m["content"] for m in page["messages"]] == ["part 2", "steer 2", "reply"]

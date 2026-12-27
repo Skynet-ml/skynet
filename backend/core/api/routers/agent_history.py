@@ -243,7 +243,8 @@ class ConversationDetail(BaseModel):
     has_more: bool | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Whether the chat has older messages than this page. Only a read with ``limit`` has it.",
+        description="Whether the chat has older messages than this page. Only a read with ``limit`` has it. "
+        "A page with a ``turn_id`` can change until that turn ends.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
 
@@ -746,6 +747,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         messages exist. The next page takes the first message's ``id`` as ``before_id``.
         A reply that Skynet lost has no ``id``. It follows its turn's last message
         and does not count in ``limit``. ``tool_names`` covers only the page.
+
+        A page with a ``turn_id`` is not final: when that turn ends, parts of its reply
+        can take places between messages that the client has. When the turn is over, read
+        again from the newest page down to the message whose ``id`` is that ``turn_id``.
 
         Args:
             conversation_id: UUID of the conversation to load.
@@ -1408,6 +1413,9 @@ def conversation_detail(
     """
     # Read before the rows: a subagent leaves this list only after its end is stored.
     live = open_late_calls(row.id)
+    # Also before the rows: a turn stores its reply before it takes its mark away, so rows without the reply
+    # never come with a null ``turn_id``.
+    turn_id = _running_turns(session, [row], reader)[1].get(row.id) if run_started_at is None else None
     shown = [AgentMessageModel.conversation_id == row.id]
     if run_started_at is not None:
         shown += _until_run(session, row.id, _aware(run_started_at))
@@ -1494,7 +1502,7 @@ def conversation_detail(
         tool_names=_named_tools(msgs, owner=row.username if own else None),
         owned=owned,
         has_more=has_more,
-        turn_id=_running_turns(session, [row], reader)[1].get(row.id),
+        turn_id=turn_id,
     )
     return _for_reader(detail, row, reader)
 
