@@ -86,6 +86,9 @@ class DesktopLinkModel(Base):
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # ``desktop`` or ``phone`` (SKY-1709). The server sets it one time, from the link code.
     client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
+    # The one open challenge for the computer key (SKY-1736), stored as its hash. A use clears both.
+    remote_challenge_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    remote_challenge_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DesktopTokenModel(Base):
@@ -135,6 +138,73 @@ class DesktopLinkCodeModel(Base):
     link_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
+
+
+class RemoteComputerModel(Base):
+    """A computer on which a person turned on phone control (SKY-1736).
+
+    ``id`` comes from the public key of the computer, so another key is another
+    computer. ``link_id`` is the desktop link that proved the key last.
+    """
+
+    __tablename__ = "remote_computers"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    # Random. It names the computer in a removal, so a phone that is not paired never gets ``id``.
+    removal_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The last removal by a person. A link that was approved before it cannot bring the computer back.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemotePhoneModel(Base):
+    """One pairing of a phone with a computer (SKY-1736).
+
+    ``link_id`` is the phone link of the session that paired. The pairing ends
+    with ``removed_at`` or with that link. The row stays after the end, so a
+    removed device key can never pair again.
+    """
+
+    __tablename__ = "remote_phones"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The id that both devices make from the two keys of the phone (contracts/remote-control). ``id`` names the pairing.
+    phone_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    command_public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set only when the computer says that it deleted the phone.
+    removal_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemoteAuditModel(Base):
+    """One phone control action, kept for 90 days (SKY-1736).
+
+    It never holds a text, code, an argument, a chat title or a folder name.
+    ``actor`` is ``web``, ``computer``, the id of a :class:`RemotePhoneModel` or the link id of a phone.
+    """
+
+    __tablename__ = "remote_audit"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String(40), nullable=False)
+    computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    command_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class McpOAuthClientModel(Base):
@@ -463,6 +533,29 @@ class PushSubscriptionModel(Base):
     p256dh: Mapped[str] = mapped_column(String(255), nullable=False)
     auth: Mapped[str] = mapped_column(String(255), nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MobileDeviceModel(Base):
+    """One iPhone that gets push notifications, owned by one phone link (SKY-1737).
+
+    Each registration makes a new row, so ``created_at`` is the time when the
+    phone last registered its token. ``token`` addresses the phone at Apple;
+    never log or export it.
+    """
+
+    __tablename__ = "mobile_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    locale: Mapped[str] = mapped_column(String(35), nullable=False)
+    app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2358,11 +2451,24 @@ class AgentMessageModel(Base):
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
     tool_schema_hashes: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)
     router_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # On a user row, the id that the client gave the send. The index below makes a repeated send find this row,
+    # so it never starts a second turn. A copied row does not keep it.
+    client_turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
     )
 
-    __table_args__ = (Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),
+        Index(
+            "uq_agent_messages_conv_client_turn",
+            "conversation_id",
+            "client_turn_id",
+            unique=True,
+            postgresql_where=text("client_turn_id IS NOT NULL"),
+            sqlite_where=text("client_turn_id IS NOT NULL"),
+        ),
+    )
 
 
 class ConversationEmbeddingModel(Base):

@@ -11,6 +11,7 @@ import {
   EVENT_ICONS,
   EVENT_KEYS,
   EVENT_TYPES,
+  type GridEventType,
   HELD_CHANNELS,
   LOCAL_CHANNELS,
   cellEditable,
@@ -22,6 +23,7 @@ import {
   chromeCellAction,
   currentPushSubscription,
   heldChannels,
+  iosGridReady,
   localOffReason,
   pushPermission,
   requestNativePermission,
@@ -45,7 +47,6 @@ import {
   type LocalNotificationChannels,
   type SlackConnection,
   type NotificationChannel,
-  type NotificationEventType,
   type NotificationPreferences,
   type NotificationPreferencesPatch,
 } from "@/shared/lib/api";
@@ -150,7 +151,7 @@ function Tip({
   );
 }
 
-function EventHeader({ event }: { event: NotificationEventType }) {
+function EventHeader({ event }: { event: GridEventType }) {
   const EventIcon = EVENT_ICONS[event];
   const keys = EVENT_KEYS[event];
   return (
@@ -167,11 +168,13 @@ function EventHeader({ event }: { event: NotificationEventType }) {
 function ChannelHeader({
   channel,
   slackReady,
+  iosReady,
   local,
   localGrid,
 }: {
   channel: GridChannel;
   slackReady: boolean;
+  iosReady: boolean;
   local: LocalNotificationChannels | null;
   localGrid: boolean;
 }) {
@@ -179,8 +182,8 @@ function ChannelHeader({
   const live =
     channel === "macos"
       ? localOffReason(channel, local) === null
-      : channelLive(channel, slackReady);
-  const detail = channelHeaderTip(channel, slackReady, local, localGrid)
+      : channelLive(channel, slackReady, iosReady);
+  const detail = channelHeaderTip(channel, slackReady, local, localGrid, iosReady)
     .filter((key) => key !== CHANNEL_KEYS[channel])
     .map((key) => msg(key))
     .join(" ");
@@ -195,19 +198,29 @@ function ChannelHeader({
 }
 
 interface CellProps {
-  event: NotificationEventType;
+  event: GridEventType;
   channel: GridChannel;
   checked: boolean;
   disabled: boolean;
   slackReady: boolean;
+  iosReady: boolean;
   local: LocalNotificationChannels | null;
   onChange: (on: boolean) => void;
 }
 
 /** One grid cell as a switch: the desktop table. */
-function SwitchCell({ event, channel, checked, disabled, slackReady, local, onChange }: CellProps) {
+function SwitchCell({
+  event,
+  channel,
+  checked,
+  disabled,
+  slackReady,
+  iosReady,
+  local,
+  onChange,
+}: CellProps) {
   if (!cellExists(event, channel)) return null;
-  const locked = !cellEditable(event, channel, slackReady, local);
+  const locked = !cellEditable(event, channel, slackReady, local, iosReady);
   const label = `${msg(EVENT_KEYS[event].label)}: ${msg(CHANNEL_KEYS[channel])}`;
   return (
     <Switch
@@ -220,10 +233,19 @@ function SwitchCell({ event, channel, checked, disabled, slackReady, local, onCh
 }
 
 /** One grid cell as an icon toggle: the phone row. */
-function IconCell({ event, channel, checked, disabled, slackReady, local, onChange }: CellProps) {
+function IconCell({
+  event,
+  channel,
+  checked,
+  disabled,
+  slackReady,
+  iosReady,
+  local,
+  onChange,
+}: CellProps) {
   const ChannelIcon = CHANNEL_ICONS[channel];
   if (!cellExists(event, channel)) return <span className="size-11" aria-hidden="true" />;
-  const locked = !cellEditable(event, channel, slackReady, local);
+  const locked = !cellEditable(event, channel, slackReady, local, iosReady);
   const label = `${msg(EVENT_KEYS[event].label)}: ${msg(CHANNEL_KEYS[channel])}`;
   return (
     <TooltipButton tooltip={label}>
@@ -249,7 +271,7 @@ function IconCell({ event, channel, checked, disabled, slackReady, local, onChan
 }
 
 /** The bone of an event's row header: its icon and its label, at their real size. */
-function EventBone({ event }: { event: NotificationEventType }) {
+function EventBone({ event }: { event: GridEventType }) {
   const EventIcon = EVENT_ICONS[event];
   return (
     <span className="inline-flex min-w-0 items-center gap-3 text-sm font-medium">
@@ -541,7 +563,7 @@ export function NotificationsTab() {
   };
 
   // The macOS column lives on its own local route; same optimistic save as the grid.
-  const writeMacosCell = async (event: NotificationEventType, on: boolean) => {
+  const writeMacosCell = async (event: GridEventType, on: boolean) => {
     if (!local) return;
     const before = local;
     setLocal({ ...local, macos: { ...local.macos, [event]: on } });
@@ -557,7 +579,7 @@ export function NotificationsTab() {
   // Turning macOS on asks for permission first; this click is the user gesture it needs.
   const turnOnMacos = async () => (await requestNativePermission()) === "granted";
 
-  const writeCell = (event: NotificationEventType, channel: NotificationChannel, on: boolean) => {
+  const writeCell = (event: GridEventType, channel: NotificationChannel, on: boolean) => {
     const now = latest.current;
     if (!now) return;
     const grid = { ...now.grid, [event]: { ...now.grid[event], [channel]: on } };
@@ -566,7 +588,7 @@ export function NotificationsTab() {
 
   // Turning a Chrome cell on in a browser that can't receive pushes yet asks for
   // permission first (this click is the user gesture Chrome requires).
-  const setCell = async (event: NotificationEventType, channel: GridChannel, on: boolean) => {
+  const setCell = async (event: GridEventType, channel: GridChannel, on: boolean) => {
     if (channel === "macos") {
       if (on && !(await turnOnMacos())) return;
       return void writeMacosCell(event, on);
@@ -627,11 +649,12 @@ export function NotificationsTab() {
   };
 
   const disabled = signedOut || prefs === null;
-  // The grid follows the Local/Web pick; only the web account's grid can reach Slack.
+  // The grid follows the Local/Web pick; only the web account's grid can reach Slack and the iPhone.
   const localGrid = isLocalMode() && !webPicked();
   const slackReady = slackGridReady(slackConfigured(slack), localGrid);
+  const iosReady = iosGridReady(prefs?.ios_configured ?? false, localGrid);
   const columns = local ? LOCAL_CHANNELS : CHANNELS;
-  const cellProps = (event: NotificationEventType, channel: GridChannel): CellProps => ({
+  const cellProps = (event: GridEventType, channel: GridChannel): CellProps => ({
     event,
     channel,
     checked: cellShownOn(
@@ -640,10 +663,12 @@ export function NotificationsTab() {
         : (prefs?.grid[event]?.[channel] ?? false),
       channel,
       local,
+      iosReady,
     ),
     disabled:
       disabled || (channel === "chrome" && subscribing) || (channel === "slack" && slackConnecting),
     slackReady,
+    iosReady,
     local,
     onChange: (on) => void setCell(event, channel, on),
   });
@@ -687,6 +712,7 @@ export function NotificationsTab() {
                           <ChannelHeader
                             channel={channel}
                             slackReady={slackReady}
+                            iosReady={iosReady}
                             local={local}
                             localGrid={localGrid}
                           />
@@ -829,14 +855,14 @@ export function NotificationsTab() {
               {holdable.map((channel) => {
                 const ChannelIcon = CHANNEL_ICONS[channel];
                 const on = heldNow.includes(channel);
-                // Local runs never post to Slack, so holding Slack here would do nothing.
-                const slackLocked = channel === "slack" && localGrid;
+                // Local runs never reach Slack or the iPhone, so holding them here would do nothing.
+                const webOnly = localGrid && (channel === "slack" || channel === "ios");
                 return (
                   <DropdownMenuItem
                     key={channel}
                     role="menuitemcheckbox"
                     aria-checked={on}
-                    disabled={slackLocked}
+                    disabled={webOnly}
                     // Picking several channels is the point; keep the menu open.
                     onSelect={(e) => {
                       e.preventDefault();
@@ -849,9 +875,9 @@ export function NotificationsTab() {
                     />
                     <span className="flex min-w-0 flex-1 flex-col">
                       {msg(CHANNEL_KEYS[channel])}
-                      {slackLocked && (
+                      {webOnly && (
                         <span className="max-w-56 text-pretty text-xs text-muted-foreground">
-                          {msg("notifications.slack.local_grid")}
+                          {msg(`notifications.${channel}.local_grid`)}
                         </span>
                       )}
                     </span>
