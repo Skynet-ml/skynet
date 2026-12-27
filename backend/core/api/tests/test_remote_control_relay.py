@@ -520,6 +520,38 @@ async def test_a_mailbox_has_a_size_and_never_drops_an_unread_message(store: Rel
         await store.attach("box", "two", cursor, 45)
 
 
+async def test_each_phone_has_its_own_share_of_the_mailbox(store: RelayStore) -> None:
+    """A full share refuses only its phone. It comes free when the messages are sent on, and the order stays."""
+    body = "x" * (relay.PHONE_SHARE_BYTES // 4)
+    cursor = await store.attach("box", "one", None, 45)
+    for number in range(3):
+        await store.put("box", [Item({}, f"{number}{body}")], need_reader=True, sender="a")
+    for _ in range(2):
+        with pytest.raises(DomainError) as refused:
+            await store.put("box", [Item({}, body)], need_reader=True, sender="a")
+        assert refused.value.code == "remote.queue_full"
+    small = [Item({}, "b") for _ in range(relay.PHONE_SHARE_MESSAGES)]
+    assert all(await store.put("box", small, need_reader=True, sender="b"))
+    with pytest.raises(DomainError):
+        await store.put("box", small[:1], need_reader=True, sender="b")
+    # The first message of A is sent on. That frees the place of one message, and nothing of B.
+    first = (await store.read("box", "one", cursor.after, None))[0]
+    await store.read("box", "one", first.id, None)
+    assert await store.put("box", [Item({}, f"3{body}")], need_reader=True, sender="a") == [True]
+    with pytest.raises(DomainError):
+        await store.put("box", [Item({}, body)], need_reader=True, sender="a")
+    with pytest.raises(DomainError):
+        await store.put("box", small[:1], need_reader=True, sender="b")
+    rest, after = await _read(store, "one", Cursor(cursor.epoch, first.id), 3 + len(small))
+    assert [text[0] for text in rest] == ["1", "2", *["b"] * len(small), "3"]
+    await store.read("box", "one", after.after, None)
+    assert all(await store.put("box", small, need_reader=True, sender="b"))
+    # A new session starts with empty shares.
+    await store.attach("box", "two", None, 45)
+    for sender in ("a", "b"):
+        assert all(await store.put("box", small, need_reader=True, sender=sender))
+
+
 async def test_messages_end_after_ten_minutes_in_memory() -> None:
     """An old message is gone, a cursor before it is refused, and a mailbox with no heartbeat ends."""
     now = [1_000_000.0]
@@ -545,7 +577,8 @@ async def test_messages_end_after_their_life_in_redis(
     redis_server: RedisServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Redis deletes an old message also while its reader stays, and each key has an end."""
-    short = relay._LUA_COMMON.replace(f"= {relay.MESSAGE_SECONDS * 1000},", "= 500,").replace("30000", "0")
+    short = relay._LUA_COMMON.replace(f"LIFE = {relay.MESSAGE_SECONDS * 1000}", "LIFE = 500")
+    assert short != relay._LUA_COMMON
     monkeypatch.setattr(relay, "_LUA_COMMON", short)
     monkeypatch.setattr(relay, "_LUA_READ", relay._LUA_READ.replace("30000", "0"))
     store = RedisStore(redis_server.url)
@@ -556,6 +589,8 @@ async def test_messages_end_after_their_life_in_redis(
     await store.put("box", [Item({}, "new", "s:2")], need_reader=True)
     await asyncio.sleep(0.3)
     [new] = await store.read("box", "one", old.id, None)
+    state = redis_server.client.hgetall(next(key for key in redis_server.client.keys("*") if key.endswith("}")))
+    assert state["n:"] == "1"
     keys = redis_server.client.keys("*")
     assert keys
     assert all(redis_server.client.ttl(key) >= 0 for key in keys)
@@ -564,6 +599,28 @@ async def test_messages_end_after_their_life_in_redis(
     with pytest.raises(DomainError):
         await store.attach("box", "two", cursor, 45)
     assert (await store.attach("box", "two", Cursor(cursor.epoch, new.id), 45)).after == new.id
+    # When the whole stream ends, its messages count no more.
+    await asyncio.sleep(0.6)
+    await store.put("box", [Item({}, "last", "s:3")], need_reader=True, sender="a")
+    state = redis_server.client.hgetall(next(key for key in redis_server.client.keys("*") if key.endswith("}")))
+    assert "n:" not in state
+    assert state["n:a"] == "1"
+
+
+@needs_redis
+async def test_the_regular_clean_up_keeps_what_a_reader_can_need_again(
+    redis_server: RedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A message that was sent on stays for its 10 minutes, because the connection can break before it arrives."""
+    monkeypatch.setattr(relay, "_LUA_READ", relay._LUA_READ.replace("> 30000", "> -1"))
+    store = RedisStore(redis_server.url)
+    start = await store.attach("box", "one", None, 45)
+    for sender in ("", "a"):
+        await store.put("box", [Item({}, f"text {sender}")], need_reader=True, sender=sender)
+    bodies, after = await _read(store, "one", start, 2)
+    await store.read("box", "one", after.after, None)
+    again = await store.attach("box", "two", start, 45)
+    assert (await _read(store, "two", again, 2))[0] == bodies
 
 
 async def test_a_limit_is_one_count_and_a_refusal_costs_nothing(store: RelayStore) -> None:
@@ -1272,6 +1329,32 @@ async def test_a_full_batch_of_one_message_passes(home: Home, monkeypatch: pytes
     for _ in range(3):
         assert await home.command(home.stop_command(text)) == (200, 1)
         assert await home.got(computer, 1) == [text]
+
+
+@needs_redis
+async def test_the_backlog_of_one_phone_does_not_stop_another_phone(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The computer reads nothing now. Phone A fills its share, and the stop of phone B still arrives after it."""
+    monkeypatch.setattr(settings, "remote_control_commands_per_minute", 1000)
+    second = _phone_link(home.engine)
+    channel = home.new_channel(home.pair(second))
+    store = RedisStore(home.redis_url)
+    start = await store.attach(relay.computer_box(ALICE, home.key.id), "slow", None, 45)
+    sent = []
+    # Smaller and smaller, so that not even a stop fits any more.
+    for size in (100_000, 10_000, 1_000, 0):
+        while (answer := await home.command(home.stop_command("x" * size))) == (200, 1):
+            sent.append("x" * size)
+        assert answer == (429, "remote.queue_full")
+    assert await home.command(channel.seal("chats.stop", "stop"), phone=second) == (200, 1)
+    computer = await home.computer(after=str(start))
+    await computer.next("ready")
+    assert await home.got(computer, len(sent)) == sent
+    assert await home.got(computer, 1, channel) == ["stop"]
+    # The computer has all, so phone A can send again.
+    await asyncio.sleep(1.2)
+    assert await home.command(home.stop_command("again")) == (200, 1)
 
 
 @needs_redis

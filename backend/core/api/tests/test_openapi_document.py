@@ -75,4 +75,13 @@ def test_the_relay_routes_describe_their_streams_and_batches(app_client) -> None
         assert list(route["get"]["responses"]["200"]["content"]) == ["text/event-stream"]
         assert "Last-Event-ID" in {parameter["name"] for parameter in route["get"]["parameters"]}
         assert route["post"]["requestBody"]["content"]["application/json"]["schema"]["required"] == ["messages"]
+    batches = {
+        path: paths[f"/remote-control/computers/{{computer_id}}/{path}"]["post"]["requestBody"]["content"][
+            "application/json"
+        ]["schema"]["properties"]["messages"]
+        for path in ("commands", "events")
+    }
+    # An empty batch of a computer is its heartbeat. A phone has no use for one, and the server refuses it.
+    assert batches["commands"]["minItems"] == 1
+    assert "minItems" not in batches["events"]
     assert list(paths["/remote-control/pairing"]["get"]["responses"]["200"]["content"]) == ["text/event-stream"]

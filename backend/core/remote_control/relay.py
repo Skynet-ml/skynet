@@ -101,6 +101,10 @@ MAX_BATCH_MESSAGES = 100
 # One mailbox. A large answer of a computer has at most 64 parts, and its reader empties the mailbox meanwhile.
 MAX_MAILBOX_BYTES = 8 * 1024 * 1024
 MAX_MAILBOX_MESSAGES = 2000
+# All phones of a computer share its mailbox, so each one has its own part of it. The number of paired phones is limited,
+# and all phones that only pair have one part together.
+PHONE_SHARE_BYTES = 1536 * 1024
+PHONE_SHARE_MESSAGES = 400
 # File parts and terminal input come many at a time: a picture of 5 MB is 40 parts, and each key press is one input.
 PARTS_PER_MINUTE = 600
 PAIRING_SECONDS = 300
@@ -428,6 +432,23 @@ def pairing_box(link_id: str) -> str:
     return _box("pairing", link_id)
 
 
+def _sender(link_id: str | None) -> str:
+    """Name a phone in the mailbox of a computer.
+
+    Args:
+        link_id: The link of a paired phone, or ``None`` for each phone that only pairs.
+
+    Returns:
+        The sender.
+    """
+    return link_id or "pairing"
+
+
+def _share(sender: str) -> tuple[int, int]:
+    """Return the most bytes and messages of one sender in a mailbox."""
+    return (PHONE_SHARE_BYTES, PHONE_SHARE_MESSAGES) if sender else (MAX_MAILBOX_BYTES, MAX_MAILBOX_MESSAGES)
+
+
 class RelayStore(Protocol):
     """Where the messages wait. All functions raise 503 ``remote.unavailable`` when it does not answer."""
 
@@ -465,7 +486,7 @@ class RelayStore(Protocol):
         """
         ...
 
-    async def put(self, box: str, items: Sequence[Item], *, need_reader: bool) -> list[bool]:
+    async def put(self, box: str, items: Sequence[Item], *, need_reader: bool, sender: str = "") -> list[bool]:
         """Add all messages in one step, or none.
 
         Args:
@@ -473,6 +494,8 @@ class RelayStore(Protocol):
             items: The messages in order.
             need_reader: Refuse when no reader is attached now. Else a mailbox
                 whose reader can still come back is enough.
+            sender: The phone, for the mailbox of a computer. Each sender has its
+                own share, so the messages of one phone never refuse another one.
 
         Returns:
             For each message, True when it is new and False for a repeat.
@@ -529,10 +552,11 @@ class RelayStore(Protocol):
 
 # Each script is one atomic step for all API copies. The time is the time of Redis, so the copies share one clock.
 # Hash of a mailbox: ``epoch``, ``reader``, ``open`` (1 while a reader is attached), ``last`` (newest id), ``pos`` (last
-# id that the reader sent on), ``gone`` (newest id that was deleted), ``bytes`` and ``swept`` (time of the last clean-up).
+# id that the reader sent on), ``gone`` (newest id that was deleted), ``swept`` (time of the last clean-up), and for each
+# sender ``b:<sender>`` and ``n:<sender>`` (its bytes and messages in the stream).
 _LUA_COMMON = f"""
 local H, S, D = KEYS[1], KEYS[2], KEYS[3]
-local LIFE, CAP, MOST = {MESSAGE_SECONDS * 1000}, {MAX_MAILBOX_BYTES}, {MAX_MAILBOX_MESSAGES}
+local LIFE = {MESSAGE_SECONDS * 1000}
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 local function parts(id)
@@ -548,21 +572,27 @@ local function gone()
   if redis.call('EXISTS', S) == 0 then return redis.call('HGET', H, 'last') end
   return redis.call('HGET', H, 'gone')
 end
--- Deletes what is too old, and what the reader already sent on when the space is needed.
-local function sweep(size, count)
-  local deleted, bytes = gone(), 0
-  if redis.call('EXISTS', S) == 1 then bytes = tonumber(redis.call('HGET', H, 'bytes')) end
-  local pos, length = redis.call('HGET', H, 'pos'), redis.call('XLEN', S)
-  while true do
-    local first = redis.call('XRANGE', S, '-', '+', 'COUNT', 1)[1]
-    if not first then break end
-    local full = bytes + size > CAP or length + count > MOST
-    if parts(first[1]) >= now - LIFE and (not full or newer(first[1], pos)) then break end
-    redis.call('XDEL', S, first[1])
-    deleted, length, bytes = first[1], length - 1, bytes - #first[2][2] - #first[2][4]
+-- Deletes what is too old, and what the reader already sent on when the sender needs the space. Tells if it fits.
+local function sweep(sender, size, count, cap, most)
+  local deleted = gone()
+  if redis.call('EXISTS', S) == 0 then
+    for _, name in ipairs(redis.call('HKEYS', H)) do
+      if string.match(name, '^[bn]:') then redis.call('HDEL', H, name) end
+    end
   end
-  redis.call('HSET', H, 'gone', deleted, 'bytes', bytes, 'swept', now)
-  return bytes + size <= CAP and length + count <= MOST
+  local pos, full = redis.call('HGET', H, 'pos'), nil
+  while true do
+    full = tonumber(redis.call('HGET', H, 'b:' .. sender) or 0) + size > cap
+      or tonumber(redis.call('HGET', H, 'n:' .. sender) or 0) + count > most
+    local first = redis.call('XRANGE', S, '-', '+', 'COUNT', 1)[1]
+    if not first or (parts(first[1]) >= now - LIFE and (not full or newer(first[1], pos))) then break end
+    redis.call('XDEL', S, first[1])
+    deleted = first[1]
+    redis.call('HINCRBY', H, 'b:' .. first[2][6], -#first[2][2] - #first[2][4])
+    redis.call('HINCRBY', H, 'n:' .. first[2][6], -1)
+  end
+  redis.call('HSET', H, 'gone', deleted, 'swept', now)
+  return not full
 end
 """
 _LUA_ATTACH = """
@@ -572,9 +602,9 @@ if epoch ~= '' then
   if newer(gone(), after) or newer(after, redis.call('HGET', H, 'last')) then return 0 end
   redis.call('HSET', H, 'reader', reader, 'open', 1, 'pos', after)
 else
-  redis.call('DEL', S, D)
+  redis.call('DEL', H, S, D)
   redis.call('HSET', H, 'epoch', fresh, 'reader', reader, 'open', 1, 'last', '0-0', 'pos', '0-0',
-    'gone', '0-0', 'bytes', 0, 'swept', now)
+    'gone', '0-0', 'swept', now)
 end
 redis.call('EXPIRE', H, ttl)
 return 1
@@ -584,7 +614,7 @@ local reader, after, ttl = ARGV[1], ARGV[2], ARGV[3]
 local present = redis.call('HGET', H, 'reader')
 if not present then return 'remote.stream_reset' end
 if present ~= reader then return 'remote.stream_replaced' end
-if now - redis.call('HGET', H, 'swept') > 30000 then sweep(0, 0) end
+if now - redis.call('HGET', H, 'swept') > 30000 then sweep('', 0, 0, math.huge, math.huge) end
 if newer(gone(), after) then return 'remote.stream_reset' end
 redis.call('HSET', H, 'pos', after)
 if ttl ~= '' then redis.call('EXPIRE', H, ttl) end
@@ -594,8 +624,9 @@ _LUA_PUT = """
 local present = redis.call('HGET', H, 'open')
 if not present or (ARGV[1] == '1' and present ~= '1') then return 'offline' end
 redis.call('ZREMRANGEBYSCORE', D, '-inf', now - LIFE)
+local sender, cap, most = ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4])
 local answer, fresh, seen, size = {}, {}, {}, 0
-for i = 2, #ARGV, 3 do
+for i = 5, #ARGV, 3 do
   local id = ARGV[i]
   if id ~= '' and (seen[id] or redis.call('ZSCORE', D, id)) then
     answer[#answer + 1] = 0
@@ -605,17 +636,18 @@ for i = 2, #ARGV, 3 do
   end
 end
 if #fresh == 0 then return answer end
-if not sweep(size, #fresh) then return 'full' end
+if not sweep(sender, size, #fresh, cap, most) then return 'full' end
 local last = redis.call('HGET', H, 'last')
 for _, i in ipairs(fresh) do
   local ms, seq = parts(last)
   if now > ms then ms, seq = now, 0 else seq = seq + 1 end
   last = string.format('%.0f-%.0f', ms, seq)
-  redis.call('XADD', S, last, 'm', ARGV[i + 1], 'b', ARGV[i + 2])
+  redis.call('XADD', S, last, 'm', ARGV[i + 1], 'b', ARGV[i + 2], 'f', sender)
   if ARGV[i] ~= '' then redis.call('ZADD', D, now, ARGV[i]) end
 end
 redis.call('HSET', H, 'last', last)
-redis.call('HINCRBY', H, 'bytes', size)
+redis.call('HINCRBY', H, 'b:' .. sender, size)
+redis.call('HINCRBY', H, 'n:' .. sender, #fresh)
 redis.call('PEXPIRE', S, LIFE)
 redis.call('PEXPIRE', D, LIFE)
 return answer
@@ -742,13 +774,13 @@ class RedisStore:
             await self._run(self._redis.xread({keys[1]: after}, count=1, block=int(_READ_WAIT_SECONDS * 1000)))
         return []
 
-    async def put(self, box: str, items: Sequence[Item], *, need_reader: bool) -> list[bool]:
+    async def put(self, box: str, items: Sequence[Item], *, need_reader: bool, sender: str = "") -> list[bool]:
         """See :meth:`RelayStore.put`."""
-        args: list[str] = []
+        args: list[Any] = [int(need_reader), sender, *_share(sender)]
         for item in items:
             meta, body = self._seal(item) if item.is_readable else (item.meta, item.body)
             args += (item.dedup_id, json.dumps(meta), body)
-        answer = await self._run(self._put(keys=self._keys(box), args=[int(need_reader), *args]))
+        answer = await self._run(self._put(keys=self._keys(box), args=args))
         if answer == "offline":
             raise DomainError("remote.offline", status=409)
         if answer == "full":
@@ -810,26 +842,26 @@ class _MemoryBox:
     last: str = "0-0"
     pos: str = "0-0"
     gone: str = "0-0"
-    entries: deque[tuple[Entry, int]] = field(default_factory=deque)
+    # Each message with its sender and size.
+    entries: deque[tuple[Entry, str, int]] = field(default_factory=deque)
     seen: dict[str, float] = field(default_factory=dict)
 
-    def sweep(self, now: float, size: int, count: int) -> bool:
-        """Delete what is too old, and what was sent on when the space is needed.
+    def sweep(self, now: float, sender: str = "", sizes: Sequence[int] = ()) -> bool:
+        """Delete what is too old, and what was sent on when the sender needs the space.
 
         Args:
             now: Present time in seconds.
-            size: Bytes that must fit.
-            count: Messages that must fit.
+            sender: Who sends new messages.
+            sizes: The bytes of each new message.
 
         Returns:
             Whether they fit.
         """
         oldest = (now - MESSAGE_SECONDS) * 1000
+        cap, most = _share(sender)
         while True:
-            full = (
-                sum(length for _, length in self.entries) + size > MAX_MAILBOX_BYTES
-                or len(self.entries) + count > MAX_MAILBOX_MESSAGES
-            )
+            own = [size for _, name, size in self.entries if name == sender]
+            full = bool(sizes) and (sum(own) + sum(sizes) > cap or len(own) + len(sizes) > most)
             if not self.entries:
                 return not full
             first = _order(self.entries[0][0].id)
@@ -885,19 +917,19 @@ class MemoryStore:
                 raise StreamEndedError("remote.stream_reset")
             if found.reader != reader:
                 raise StreamEndedError("remote.stream_replaced")
-            found.sweep(self._clock(), 0, 0)
+            found.sweep(self._clock())
             if _order(found.gone) > _order(after):
                 raise StreamEndedError("remote.stream_reset")
             found.pos = after
             if ttl is not None:
                 found.ends = self._clock() + ttl
-            entries = [entry for entry, _ in found.entries if _order(entry.id) > _order(after)]
+            entries = [entry for entry, _, _ in found.entries if _order(entry.id) > _order(after)]
             if entries:
                 return entries[:_READ_COUNT]
             await asyncio.sleep(0.02)
         return []
 
-    async def put(self, box: str, items: Sequence[Item], *, need_reader: bool) -> list[bool]:
+    async def put(self, box: str, items: Sequence[Item], *, need_reader: bool, sender: str = "") -> list[bool]:
         """See :meth:`RelayStore.put`."""
         found, now = self._find(box), self._clock()
         if found is None or (need_reader and not found.open):
@@ -913,13 +945,13 @@ class MemoryStore:
             if is_new:
                 fresh.append(item)
         sizes = [len(json.dumps(item.meta)) + len(item.body.encode()) for item in fresh]
-        if fresh and not found.sweep(now, sum(sizes), len(fresh)):
+        if fresh and not found.sweep(now, sender, sizes):
             raise DomainError("remote.queue_full", status=429)
         for item, size in zip(fresh, sizes, strict=True):
             ms, sequence = _order(found.last)
             present = int(now * 1000)
             found.last = f"{present}-0" if present > ms else f"{ms}-{sequence + 1}"
-            found.entries.append((Entry(found.last, dict(item.meta), item.body), size))
+            found.entries.append((Entry(found.last, dict(item.meta), item.body), sender, size))
             if item.dedup_id:
                 found.seen[item.dedup_id] = now
         return answer
@@ -1711,7 +1743,12 @@ class Relay:
             names: The ids of the phone.
         """
         try:
-            await self._require_store().put(box, [Item({"event": "phone_connected", **names})], need_reader=False)
+            await self._require_store().put(
+                box,
+                [Item({"event": "phone_connected", **names})],
+                need_reader=False,
+                sender=_sender(names["phone_link_id"] if names["pairing_id"] else None),
+            )
         except DomainError as error:
             # A computer that connects later asks for the phones itself.
             if error.code != "remote.offline":
@@ -1861,7 +1898,9 @@ class Relay:
             for message in messages
         ]
         try:
-            is_new = await store.put(computer_box(username, computer), items, need_reader=True)
+            is_new = await store.put(
+                computer_box(username, computer), items, need_reader=True, sender=_sender(phone and phone.link_id)
+            )
         except DomainError as refusal:
             await run_in_threadpool(self._read, _set_audit_result, rows, refusal.code)
             raise

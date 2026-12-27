@@ -113,21 +113,22 @@ _MESSAGE_SCHEMA = {
 }
 
 
-def _batch_docs(items: dict[str, Any]) -> dict[str, Any]:
+def _batch_docs(items: dict[str, Any], **limits: int) -> dict[str, Any]:
     """Describe the body of a batch route, which reads its body itself to stop at the size limit.
 
     Args:
         items: Schema of one message in the batch.
+        **limits: More limits of the list.
 
     Returns:
         The additions to the OpenAPI operation.
     """
-    batch = {"type": "array", "items": items, "maxItems": MAX_BATCH_MESSAGES}
+    batch = {"type": "array", "items": items, "maxItems": MAX_BATCH_MESSAGES, **limits}
     schema = {"type": "object", "required": ["messages"], "properties": {"messages": batch}}
     return {"requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}}
 
 
-_COMMAND_DOCS = _batch_docs(_MESSAGE_SCHEMA)
+_COMMAND_DOCS = _batch_docs(_MESSAGE_SCHEMA, minItems=1)
 _EVENT_DOCS = _batch_docs(
     {
         "type": "object",
