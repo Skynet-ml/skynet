@@ -99,9 +99,6 @@ def registration_message(challenge: bytes, computer: str, link_id: str) -> bytes
     return canonical("skynet-remote/server/register", challenge, computer, link_id)
 
 
-# --- Rows ---
-
-
 def _live_link(now: datetime, *, phone: bool) -> tuple[ColumnElement[bool], ...]:
     """Build the conditions for a link row of the right kind that can still sign in.
 
@@ -290,9 +287,6 @@ def _own_computer(session: Session, username: str, computer: str, link_id: str) 
     if row is None or row.link_id != link_id:
         raise DomainError("remote.computer_not_found", status=404)
     return row
-
-
-# --- The computer ---
 
 
 def create_challenge(session: Session, link_id: str, now: datetime) -> str:
@@ -620,9 +614,6 @@ def confirm_removal(session: Session, username: str, computer: str, link_id: str
             now=now,
         )
     session.commit()
-
-
-# --- The web and the phone ---
 
 
 def account_devices(
