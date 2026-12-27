@@ -11,10 +11,19 @@ export function visibleText(text: string): string {
   return text.replace(INVISIBLE, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 }
 
-/** One argument with a clear border: quotes when it holds more than plain characters. */
+// Backslashes that would change how the quote, the end or the escape after them reads.
+const UNCLEAR_BACKSLASHES = new RegExp(`\\\\+(?="|$|u\\{|${INVISIBLE.source})`, "gu");
+
+/**
+ * One argument with a clear border: quotes when it holds more than plain characters.
+ *
+ * A Windows path keeps its single backslashes. Only an unclear backslash is
+ * doubled, so two different arguments never look the same.
+ */
 function quote(text: string): string {
-  if (/^[\w@%+=:,./~^-]+$/.test(text)) return text;
-  const quoted = `"${visibleText(text.replace(/["\\]/g, "\\$&"))}"`;
+  if (/^[\w@%+=:,./\\~^-]*[\w@%+=:,./~^-]$/.test(text)) return text;
+  const clear = text.replace(UNCLEAR_BACKSLASHES, "$&$&").replace(/"/g, '\\"');
+  const quoted = `"${visibleText(clear)}"`;
   // An isolate stops a right-to-left argument from moving the arguments next to it.
   return /[^\x20-\x7e]/.test(quoted) ? `\u2066${quoted}\u2069` : quoted;
 }

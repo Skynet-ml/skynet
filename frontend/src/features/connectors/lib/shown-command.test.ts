@@ -96,7 +96,7 @@ void test("a normal command is shown in full", () => {
       "docker run -i --rm -e MY_TOKEN ghcr.io/x/y:latest",
     ],
     ["srv", ["localhost:3000", "h.example:8080"], "srv localhost:3000 h.example:8080"],
-    ["srv", ["C:\\data", "./x", "~/y"], 'srv "C:\\\\data" ./x ~/y'],
+    ["srv", ["C:\\data", "./x", "~/y"], "srv C:\\data ./x ~/y"],
   ];
   for (const [command, args, text] of cases)
     assert.deepEqual(shownCommand(command, args), { text, hidden: false }, text);
@@ -136,4 +136,30 @@ void test("a URL shows its host, and hides each part that can hold a secret", ()
   assert.equal(shownUrl("https://x.example/s/abc/mcp").text, "https://x.example/•••/•••/mcp");
   assert.equal(shownUrl(`https://${UUID}.x.example/mcp`).text, "https://•••.x.example/mcp");
   assert.equal(shownUrl("https://x.example\u202e/mcp").text.includes("\u202e"), false);
+});
+
+void test("a Windows path keeps its single backslashes", () => {
+  const show = (...words: string[]) => shownApproval({ command: words })[0]![1];
+  assert.equal(
+    show("C:\\py\\python.exe", "C:\\My Files\\s.py"),
+    'C:\\py\\python.exe "C:\\My Files\\s.py"',
+  );
+  assert.equal(show("\\\\server\\share"), "\\\\server\\share");
+  assert.equal(show("C:\\data\\", "x"), '"C:\\data\\\\" x');
+  assert.equal(show('a\\" b'), '"a\\\\\\" b"');
+  assert.equal(show("C:\\u{202e}"), '"C:\\\\u{202e}"');
+  assert.equal(show("C:\\\u202e"), '"C:\\\\\\u{202e}"');
+});
+
+void test("two different argument lists never look the same", () => {
+  const pieces = ["\\", '"', " ", "a", "u{202e}", "\u202e"];
+  const grow = (words: string[]) => words.flatMap((word) => pieces.map((piece) => word + piece));
+  const two = [...pieces, ...grow(pieces)];
+  const lists = [
+    ...[...two, ...grow(grow(pieces)), ...grow(grow(grow(pieces)))].map((word) => [word]),
+    ...two.flatMap((first) => two.map((second) => [first, second])),
+  ];
+  const shown = new Set(lists.map((command) => shownApproval({ command })[0]![1]));
+  const real = new Set(lists.map((command) => JSON.stringify(command)));
+  assert.equal(shown.size, real.size);
 });
