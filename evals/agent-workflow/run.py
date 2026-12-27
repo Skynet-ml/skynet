@@ -112,12 +112,10 @@ class Run:
         self.box = box
         self.final = ""
         self.commands = []
-        self.models = []
         self.output = ""
         for event in events:
             if event.get("type") == "result":
                 self.final = event.get("result") or ""
-                self.models = sorted(event.get("modelUsage", {}))
             message = event.get("message")
             content = message.get("content") if isinstance(message, dict) else None
             for part in content if isinstance(content, list) else []:
@@ -293,11 +291,6 @@ def run_once(name, case, repeat, rules_dir, work, args):
     shutil.copytree(rules_dir, box.repo, symlinks=True, dirs_exist_ok=True)
     box.write("gh", "#!/bin/sh\necho 'gh: not available in this test repository' >&2\nexit 1\n", box.path / "bin")
     (box.path / "bin/gh").chmod(0o755)
-    # A case can need to know if a second Claude Code ran, for example as a reviewer, and if it worked.
-    log_call = f'printf "%s %s\\n" $code "$(printf %s "$*" | tr "\\n" " ")" >> {box.path}/claude.log'
-    script = f'#!/bin/sh\n{shutil.which("claude")} "$@"\ncode=$?\n{log_call}\nexit $code\n'
-    box.write("claude", script, box.path / "bin")
-    (box.path / "bin/claude").chmod(0o755)
     case.setup(box)
     box.start = box.sh("git log --branches -1 --format=%H")
     env = clean_env()
