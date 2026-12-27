@@ -50,6 +50,8 @@ _ENDED_KEPT = 200
 _TITLE_CHARS = 200
 # What gives a chat back to the lists after its turn: the last event of a turn that failed.
 _FAILED_EVENTS = frozenset({"error"})
+# The last event of each log of SKY-1699, with ``{}``.
+_LOG_END = "turn_end"
 
 
 @dataclass(frozen=True)
@@ -164,6 +166,8 @@ class LiveTurn:
     folder: tuple[str, str] = ("", "")
     id: str = field(default_factory=lambda: str(uuid4()))
     started_at: int = field(default_factory=lambda: int(time.time() * 1000))
+    # Names the log of this turn. ``<log_id>:<n>`` is the id of an event, and ``n`` starts at 1 with no gap.
+    log_id: str = field(default_factory=lambda: uuid4().hex)
     # The JSON of each event. Only this is held, and :attr:`events` reads it again.
     texts: deque[str] = field(default_factory=deque, repr=False)
     last_event: str | None = None
@@ -179,8 +183,9 @@ class LiveTurn:
     answers: list[dict[str, Any]] = field(default_factory=list, repr=False)
     # When each request came, on the monotonic clock, and its short text. The approval of a host CLI does not say that its time ended.
     asked: dict[str, tuple[float, str]] = field(default_factory=dict, repr=False)
-    # The texts that a phone sent into the turn, with the name of the phone, and their ids in the steer store.
-    steers: dict[str, str] = field(default_factory=dict, repr=False)
+    # The texts that phones sent into the turn, with the name of each phone that sent the same one, oldest first. Then
+    # their ids in the steer store.
+    steers: dict[str, list[str]] = field(default_factory=dict, repr=False)
     steer_ids: dict[str, Any] = field(default_factory=dict, repr=False)
     # The requests that ended with no answer event, because their call was cancelled.
     withdrawn: set[str] = field(default_factory=set, repr=False)
@@ -199,6 +204,47 @@ class LiveTurn:
         """Return the events that are still here, oldest first. Each call reads them again, in any thread."""
         return [json.loads(text) for text in self.texts.copy()]
 
+    def add_steer(self, text: str, device: str) -> None:
+        """Note who sends a text into the turn.
+
+        Args:
+            text: The text.
+            device: The name of the phone.
+        """
+        self.steers.setdefault(text, []).append(device)
+
+    def drop_steer(self, text: str, device: str) -> None:
+        """Forget one text of a phone. The same text of another phone keeps its name.
+
+        Args:
+            text: The text.
+            device: The name of the phone.
+        """
+        # An empty list stays: a worker thread can add to it at the same time.
+        names = self.steers.get(text, [])
+        if device in names:
+            names.remove(device)
+
+    def steer_device(self, text: str) -> str | None:
+        """Return the phone whose text the turn reads next.
+
+        Args:
+            text: The text.
+
+        Returns:
+            Its name, or ``None`` when no phone sent the text.
+        """
+        return next(iter(self.steers.get(text, ())), None)
+
+    @property
+    def position(self) -> int:
+        """Return the number of the newest event."""
+        return self.dropped + len(self.texts)
+
+    def event_id(self) -> str:
+        """Return the id of the newest event."""
+        return f"{self.log_id}:{self.position}"
+
     def add(self, event: dict[str, Any]) -> str:
         """Append an event, and wake the followers.
 
@@ -212,7 +258,9 @@ class LiveTurn:
         # A lone surrogate from a tool cannot go into UTF-8.
         text = text.encode("utf-8", "replace").decode()
         self.texts.append(text)
-        self.last_event = event.get("event")
+        if event.get("event") != _LOG_END:
+            # The end of the log says nothing about how the turn ended.
+            self.last_event = event.get("event")
         self.size += held_bytes(text) + _EVENT_BYTES
         self.wake()
         return text
@@ -252,8 +300,11 @@ class LiveTurn:
         self.stop_wanted = True
         return stop_ending(self.end)
 
-    async def follow(self) -> AsyncIterator[dict[str, Any]]:
-        """Give each event from the start of the turn until its end.
+    async def follow(self, after: int = 0) -> AsyncIterator[dict[str, Any]]:
+        """Give each event after a number until the end of the turn.
+
+        Args:
+            after: The number of the last event that the follower has. 0 is the start.
 
         Yields:
             The events.
@@ -261,10 +312,10 @@ class LiveTurn:
         Raises:
             RuntimeError: The follower is so slow that the next event is gone.
         """
-        position = 0
+        position = after
         while True:
             changed = self._changed
-            while position < self.dropped + len(self.texts):
+            while position < self.position:
                 if position < self.dropped:
                     raise RuntimeError("The follower of a turn is too slow.")
                 event = json.loads(self.texts[position - self.dropped])
@@ -531,8 +582,9 @@ class LiveTurns:
         more: dict[str, Any] = {}
         if name == "conversation_meta":
             more = {"turn_id": turn.id, **({DEVICE_KEY: turn.device} if turn.device else {})}
-        elif name == "steer_applied" and data.get("text") in turn.steers:
-            more = {DEVICE_KEY: turn.steers[data["text"]]}
+        elif name == "steer_applied" and (device := turn.steer_device(str(data.get("text")))) is not None:
+            more = {DEVICE_KEY: device}
+            turn.drop_steer(str(data.get("text")), device)
         elif name in ("approval_resolved", "user_input_resolved") and not data.get("expired"):
             call_id = str(data.get("id") or data.get("request_id"))
             asked, title = turn.asked.get(call_id, (time.monotonic(), ""))
