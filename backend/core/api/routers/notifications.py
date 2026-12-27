@@ -256,7 +256,7 @@ def create_notifications_router(*, job_store) -> APIRouter:
 
         Args:
             user: Authenticated caller.
-            tab: ``focused`` (near-budget, failed, finished) or ``everything``.
+            tab: ``focused`` (near-budget, failed, finished and the chat events) or ``everything``.
             cursor: ``next_cursor`` from the previous page.
             limit: Page size.
             chat_events: Whether the app can show the chat events.
