@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dispatchGeneralistEvent, storedNotices, storedTodos } from "./stream-events.ts";
+import { dispatchGeneralistEvent, parseEventId, storedNotices, storedTodos } from "./stream-events.ts";
 import type { GeneralistAgentHandlers } from "./stream.ts";
 
 type Call = [name: string, ...args: unknown[]];
@@ -805,4 +805,17 @@ test("start steps reach their handler; an unknown step or state is left out", ()
     ["startSteps", [{ id: "traffic", state: "failed" }]],
     ["startSteps", [{ id: "traffic_unknown", state: "failed" }]],
   ]);
+});
+
+test("the first event of a detached turn names it, and only the log's own ids count", () => {
+  const { calls, handlers } = recorder();
+  const meta = { conversation_id: "c1", title: "T" };
+  const seen: unknown[] = [];
+  handlers.onConversationMeta = (ev) => seen.push(ev);
+  for (const turn_id of ["7", 7, undefined]) dispatchGeneralistEvent(handlers, "conversation_meta", { ...meta, turn_id }, () => "");
+  assert.deepEqual(seen, [{ ...meta, turn_id: "7" }, meta, meta]);
+  assert.deepEqual(calls, []);
+  const log = "0123456789abcdef";
+  assert.deepEqual(parseEventId(`${log}:12`), { log, n: 12 });
+  for (const id of [undefined, "", "12", `${log}:`, `${log}:x`, `x${log}:1`]) assert.equal(parseEventId(id), null);
 });
