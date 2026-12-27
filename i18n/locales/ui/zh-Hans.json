@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "不在手机上",
   "agent.phone.take_out": "手机控制已开启。点击可将此对话从手机上移除。",
   "agent.phone.put_back": "此对话不在手机上。点击可将它放到手机上。",
-  "settings.phone.change_ended": "这个问题已结束，因此没有任何更改。请重试。",
   "settings.phone.log.show": "显示命令",
   "settings.phone.pair.description": "只配对你自己的手机。"
 }

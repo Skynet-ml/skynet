@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "スマートフォンにありません",
   "agent.phone.take_out": "スマートフォンからの操作はオンです。クリックすると、このチャットをスマートフォンから外します。",
   "agent.phone.put_back": "このチャットはスマートフォンにありません。クリックすると追加します。",
-  "settings.phone.change_ended": "この確認は終了したため、何も変更されていません。もう一度お試しください。",
   "settings.phone.log.show": "コマンドを表示",
   "settings.phone.pair.description": "自分のスマートフォンだけをペアリングしてください。"
 }

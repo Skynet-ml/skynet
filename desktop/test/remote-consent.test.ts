@@ -33,10 +33,14 @@ const wire = (of: RemoteChange) => ({
 });
 
 describe("proveChange", () => {
-  it("gives the same proof as the backend for its fixed example", () => {
+  it("gives the same proof as the backend for its fixed examples", () => {
     // test_the_exact_bytes_of_a_proof in backend/core/local/tests/test_remote_policy.py.
     expect(proveChange(TEST_SECRET, change("raise_mode", { mode: "auto" }))).toBe(
       "28a688d7fad96ed2030f633d3022b95f7e062162fa8166c06356796b9d919f23",
+    );
+    // A name that is not ASCII: the length counts bytes, not characters.
+    expect(proveChange(TEST_SECRET, change("allow_phone", { phone_id: "phone-1", name: "\u05d8\u05dc\u05e4\u05d5\u05df", digits: "000042" }))).toBe(
+      "dcccb2c8a646bfaa979a7d3bcc945d60ee38e4a8549f8d3b2906c9e4f6f30383",
     );
   });
 
@@ -153,12 +157,14 @@ describe("createConsent", () => {
   let requests: { method: string; url: string; authorization: string; body: string }[];
   let waiting: RemoteChange | null;
   let confirmStatus: number;
+  let confirmCode: string;
   let raw: ((of: RemoteChange) => unknown) | null;
 
   beforeEach(async () => {
     requests = [];
     waiting = { ...change("raise_mode", { mode: "auto" }), expiresAt: Math.floor(Date.now() / 1000) + 120 };
     confirmStatus = 200;
+    confirmCode = "";
     raw = null;
     server = http.createServer(async (req, res) => {
       let body = "";
@@ -168,7 +174,7 @@ describe("createConsent", () => {
         res.writeHead(status, { "content-type": "application/json" }).end(status === 204 ? undefined : JSON.stringify(value));
       if (req.method === "DELETE") return answer(204, null);
       if (!waiting) return answer(410, { code: "local.remote.change_ended" });
-      if (req.method === "POST") return answer(confirmStatus, {});
+      if (req.method === "POST") return answer(confirmStatus, { code: confirmCode });
       return answer(200, raw ? raw(waiting) : wire(waiting));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -262,24 +268,31 @@ describe("createConsent", () => {
       return 1;
     });
     try {
-      expect(await late.confirm("change-1")).toBe("ended");
+      expect(await late.confirm("change-1")).toBe("change_ended");
       expect(posts()).toEqual([]);
       // The clock is still late, so now the change is over before a dialog can show.
-      expect(await late.confirm("change-1")).toBe("ended");
+      expect(await late.confirm("change-1")).toBe("change_ended");
       expect(late.show).toHaveBeenCalledOnce();
     } finally {
       vi.restoreAllMocks();
     }
-    for (confirmStatus of [410, 409]) expect(await setup(1).confirm("change-1")).toBe("ended");
+    confirmStatus = 410;
+    expect(await setup(1).confirm("change-1")).toBe("change_ended");
     waiting = null;
     const gone = setup(1);
-    expect(await gone.confirm("change-1")).toBe("ended");
+    expect(await gone.confirm("change-1")).toBe("change_ended");
     expect(gone.show).not.toHaveBeenCalled();
   });
 
   it("does not say confirmed when the backend refuses the proof", async () => {
     confirmStatus = 403;
     expect(await setup(1).confirm("change-1")).toBe("failed");
+    // The two answers for a phone that tell the person what to do.
+    confirmStatus = 409;
+    for (const [code, result] of [["pairing_ended", "pairing_ended"], ["phone_known", "phone_known"], ["other", "failed"]]) {
+      confirmCode = `local.remote.${code}`;
+      expect(await setup(1).confirm("change-1")).toBe(result);
+    }
   });
 });
 

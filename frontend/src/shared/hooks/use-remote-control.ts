@@ -11,6 +11,7 @@ import {
   type RemoteControlAnswer,
   type RemoteControlState,
 } from "@/shared/lib/api";
+import { tI18n } from "@/shared/lib/i18n";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -48,7 +49,9 @@ const POLL_MS = 5_000;
 /** Ask the person about a waiting change in the native dialog, and say why it did not happen. */
 export async function confirmPhoneChange(bridge: PhoneControlBridge, id: string): Promise<string> {
   const result = await bridge.confirm(id);
-  if (result === "ended") toast.error(msg("settings.phone.change_ended"));
+  // The desktop app gives these codes of the backend, and the backend catalog has their texts.
+  if (["change_ended", "pairing_ended", "phone_known"].includes(result))
+    toast.error(tI18n(`local.remote.${result}`));
   else if (result === "busy") toast.error(msg("settings.phone.dialog_busy"));
   // A Cancel is the person's own answer.
   else if (result !== "confirmed" && result !== "refused")

@@ -234,7 +234,7 @@ void test("a switch that goes off needs no dialog, also while another dialog is 
     await click(rowSwitch("settings.phone.label"));
     assert.deepEqual(calls.slice(1), ['PUT /switches/enabled {"on":false}']);
     assert.equal(rowSwitch("settings.phone.label")?.getAttribute("aria-checked"), "false");
-    await React.act(async () => answer("ended"));
+    await React.act(async () => answer("change_ended"));
     await settle();
     assert.equal(rowSwitch("settings.phone.label")?.getAttribute("aria-checked"), "false");
   } finally {

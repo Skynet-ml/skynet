@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "फ़ोन पर नहीं",
   "agent.phone.take_out": "फ़ोन से नियंत्रण चालू है। इस चैट को फ़ोन से हटाने के लिए क्लिक करें।",
   "agent.phone.put_back": "यह चैट फ़ोन पर नहीं है। इसे फ़ोन पर रखने के लिए क्लिक करें।",
-  "settings.phone.change_ended": "यह सवाल खत्म हो गया है, इसलिए कुछ नहीं बदला। फिर से कोशिश करें।",
   "settings.phone.log.show": "कमांड दिखाएँ",
   "settings.phone.pair.description": "केवल अपना फ़ोन जोड़ें।"
 }

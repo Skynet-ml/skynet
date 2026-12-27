@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "No está en el teléfono",
   "agent.phone.take_out": "El control desde el teléfono está activado. Haz clic para quitar este chat del teléfono.",
   "agent.phone.put_back": "Este chat no está en el teléfono. Haz clic para ponerlo en el teléfono.",
-  "settings.phone.change_ended": "Esta pregunta ha terminado, así que no ha cambiado nada. Inténtalo de nuevo.",
   "settings.phone.log.show": "Mostrar los comandos",
   "settings.phone.pair.description": "Vincula solo tu propio teléfono."
 }

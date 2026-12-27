@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "לא בטלפון",
   "agent.phone.take_out": "השליטה מהטלפון פועלת. לחצו כדי להוציא את השיחה הזו מהטלפון.",
   "agent.phone.put_back": "השיחה הזו לא בטלפון. לחצו כדי להוסיף אותה לטלפון.",
-  "settings.phone.change_ended": "השאלה הזו כבר לא פתוחה, ולכן דבר לא השתנה. נסו שוב.",
   "settings.phone.log.show": "הצגת הפקודות",
   "settings.phone.pair.description": "צמדו רק את הטלפון שלכם."
 }

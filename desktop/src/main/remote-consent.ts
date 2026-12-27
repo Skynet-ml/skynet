@@ -23,8 +23,8 @@ const ACTIONS: Record<string, readonly string[]> = {
 };
 
 export type Language = "en" | "he";
-/** How a change ended. "ended" is a change that ran out, was used, or whose pairing ended. */
-export type ConsentResult = "confirmed" | "refused" | "ended" | "busy" | "failed";
+/** How a change ended. The names with an underscore are the backend's codes with no `local.remote.` before them. */
+export type ConsentResult = "confirmed" | "refused" | "busy" | "failed" | "change_ended" | "pairing_ended" | "phone_known";
 
 export interface RemoteChange {
   id: string;
@@ -290,7 +290,7 @@ export function createConsent(deps: ConsentDeps): (id: unknown) => Promise<Conse
         signal: AbortSignal.timeout(20_000),
       });
     const answer = await call("GET");
-    if (answer.status === 410) return "ended";
+    if (answer.status === 410) return "change_ended";
     const change = answer.ok ? parseChange(await answer.json(), id) : null;
     const text = change && consentText(change, await deps.language());
     if (!change || !text) {
@@ -298,7 +298,7 @@ export function createConsent(deps: ConsentDeps): (id: unknown) => Promise<Conse
       return "failed";
     }
     const ended = () => Date.now() >= change.expiresAt * 1000;
-    if (ended()) return "ended";
+    if (ended()) return "change_ended";
     // Cancel is the default and the first button, so Enter, Escape and a closed dialog all change nothing.
     const { response } = await deps.show({
       type: "warning",
@@ -314,12 +314,14 @@ export function createConsent(deps: ConsentDeps): (id: unknown) => Promise<Conse
       await call("DELETE").catch(() => undefined);
       return "refused";
     }
-    if (ended()) return "ended";
+    if (ended()) return "change_ended";
     const stored = await call("POST", "/confirm", { proof: proveChange(backend.consentSecret, change) });
     if (stored.ok) return "confirmed";
     deps.log(`phone control: the backend refused an answer (HTTP ${stored.status})`);
-    // 409: the pairing of the phone ended while the dialog was open.
-    return stored.status === 410 || stored.status === 409 ? "ended" : "failed";
+    if (stored.status === 410) return "change_ended";
+    // Only these two need another step of the person. The text for them is in the web app.
+    const { code } = (await stored.json().catch(() => ({}))) as { code?: unknown };
+    return code === "local.remote.pairing_ended" ? "pairing_ended" : code === "local.remote.phone_known" ? "phone_known" : "failed";
   };
 
   return async (id) => {

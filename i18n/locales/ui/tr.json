@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "Telefonda değil",
   "agent.phone.take_out": "Telefondan kontrol açık. Bu sohbeti telefondan çıkarmak için tıklayın.",
   "agent.phone.put_back": "Bu sohbet telefonda değil. Telefona koymak için tıklayın.",
-  "settings.phone.change_ended": "Bu soru sona erdi, bu yüzden hiçbir şey değişmedi. Yeniden deneyin.",
   "settings.phone.log.show": "Komutları göster",
   "settings.phone.pair.description": "Yalnızca kendi telefonunuzu eşleştirin."
 }

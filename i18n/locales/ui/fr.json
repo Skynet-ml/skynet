@@ -5952,7 +5952,6 @@
   "agent.phone.not_on_phone": "Pas sur le téléphone",
   "agent.phone.take_out": "Le contrôle par téléphone est activé. Cliquez pour retirer cette discussion du téléphone.",
   "agent.phone.put_back": "Cette discussion n’est pas sur le téléphone. Cliquez pour l’y mettre.",
-  "settings.phone.change_ended": "Cette question est terminée, donc rien n’a changé. Réessayez.",
   "settings.phone.log.show": "Afficher les commandes",
   "settings.phone.pair.description": "Associez seulement votre propre téléphone."
 }

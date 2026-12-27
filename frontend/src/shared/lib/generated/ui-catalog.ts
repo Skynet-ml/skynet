@@ -3962,7 +3962,6 @@ export type MessageKey =
   | "settings.phone.all_chats.label"
   | "settings.phone.awake.description"
   | "settings.phone.awake.label"
-  | "settings.phone.change_ended"
   | "settings.phone.connected"
   | "settings.phone.description"
   | "settings.phone.dialog_busy"
