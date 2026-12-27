@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "اتصال محلي",
   "settings.phone.route.description": "يمكن للهاتف الاتصال مباشرة بهذا الكمبيوتر. يفتح ذلك منفذًا مشفّرًا واحدًا في كل شبكة ينضم إليها هذا الكمبيوتر. قد يسألك النظام عن جدار الحماية. على Windows، اسمح بالشبكات الخاصة فقط. إذا رفضت، يظل الهاتف يتصل عبر خادمنا.",
   "settings.phone.session_approval.label": "«السماح لهذه الجلسة» على الهاتف",
-  "settings.phone.session_approval.description": "يمكن للهاتف الموافقة على إجراء حتى نهاية الجلسة.",
+  "settings.phone.session_approval.description": "يمكن للهاتف المقترن عندئذٍ السماح للوكيل بتشغيل كل أمر بلا سؤال، حتى تنتهي جلسته.",
   "settings.phone.awake.label": "إبقاء هذا الكمبيوتر نشطًا أثناء عمل الوكيل",
   "settings.phone.awake.description": "يعمل هذا فقط أثناء دور الوكيل. يظل الكمبيوتر المحمول المغلق يدخل في وضع السكون.",
   "settings.phone.login.label": "البدء عند تسجيل الدخول",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "التحكم من الهاتف قيد التشغيل. انقر لإزالة هذه المحادثة من الهاتف.",
   "agent.phone.put_back": "هذه المحادثة ليست على الهاتف. انقر لإضافتها إلى الهاتف.",
   "settings.phone.log.show": "عرض الأوامر",
-  "settings.phone.pair.description": "أقرن هاتفك أنت فقط."
+  "settings.phone.pair.description": "أقرن هاتفك أنت فقط.",
+  "agent.phone.from": "من {name}",
+  "agent.phone.answered": "تمت الإجابة على {name}",
+  "settings.phone.offline_note": "عندما يكون هذا الكمبيوتر في وضع السكون أو مطفأً، أو يكون {term.appName} مغلقًا، يعرضه الهاتف كغير متصل."
 }

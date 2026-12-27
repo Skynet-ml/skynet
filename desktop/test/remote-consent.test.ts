@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { MessageBoxOptions } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ConsentDeps, consentText, createConsent, type Language, parseChange, proveChange, type RemoteChange, visible } from "../src/main/remote-consent";
+import { type ConsentDeps, consentText, createConsent, type Language, parseChange, proveChange, readRemoteControl, type RemoteChange, visible } from "../src/main/remote-consent";
 import { loadOrCreateSecrets, SECRETS_FILE, type SecretsCipher, STACK_SECRETS_FILE, WEB_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
 import { buildChildEnv } from "../src/main/shell-env";
 
@@ -101,6 +101,9 @@ describe("consentText", () => {
       "A paired phone can then change files and run most commands on this computer with no question.",
     );
     expect(detail(change("turn_on", { switch: "full_access" }))).toBe("A paired phone can then run any command on this computer with no question.");
+    expect(detail(change("turn_on", { switch: "session_approval" }))).toBe(
+      "A paired phone can then allow an agent to run every command without a question, until its session ends.",
+    );
   });
 
   it("has its own text for each change, in both languages", () => {
@@ -292,6 +295,28 @@ describe("createConsent", () => {
     for (const [code, result] of [["pairing_ended", "pairing_ended"], ["phone_known", "phone_known"], ["other", "failed"]]) {
       confirmCode = `local.remote.${code}`;
       expect(await setup(1).confirm("change-1")).toBe(result);
+    }
+  });
+});
+
+describe("readRemoteControl", () => {
+  it("reads the state, knows a backend with no phone control, and throws for an error", async () => {
+    let status = 200;
+    const server = http.createServer((req, res) => {
+      const known = req.url === "/local/remote-control" && /^Bearer /.test(req.headers.authorization ?? "");
+      res.writeHead(known ? status : 400).end(JSON.stringify({ enabled: true, turn_running: true }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const read = () => readRemoteControl({ origin, authSecret: TEST_AUTH_SECRET, consentSecret: TEST_SECRET });
+    try {
+      expect(await read()).toEqual({ enabled: true, turn_running: true });
+      status = 404;
+      expect(await read()).toEqual({});
+      status = 500;
+      await expect(read()).rejects.toThrow("HTTP 500");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

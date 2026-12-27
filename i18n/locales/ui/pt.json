@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Ligação local",
   "settings.phone.route.description": "O telemóvel pode ligar-se diretamente a este computador. Isto abre uma porta encriptada em cada rede a que este computador se liga. O sistema pode perguntar sobre a firewall. No Windows, permita apenas redes privadas. Se recusar, o telemóvel continua a ligar-se através do nosso servidor.",
   "settings.phone.session_approval.label": "“Permitir nesta sessão” no telemóvel",
-  "settings.phone.session_approval.description": "O telemóvel pode aprovar uma ação para o resto de uma sessão.",
+  "settings.phone.session_approval.description": "Um telemóvel emparelhado pode então permitir que um agente execute todos os comandos sem perguntar, até a sessão dele terminar.",
   "settings.phone.awake.label": "Manter este computador ativo enquanto um agente trabalha",
   "settings.phone.awake.description": "Funciona apenas durante um turno. Um portátil fechado entra em suspensão na mesma.",
   "settings.phone.login.label": "Iniciar ao entrar",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "O controlo pelo telemóvel está ativado. Clique para retirar este chat do telemóvel.",
   "agent.phone.put_back": "Este chat não está no telemóvel. Clique para o colocar no telemóvel.",
   "settings.phone.log.show": "Mostrar os comandos",
-  "settings.phone.pair.description": "Emparelhe apenas o seu próprio telemóvel."
+  "settings.phone.pair.description": "Emparelhe apenas o seu próprio telemóvel.",
+  "agent.phone.from": "De {name}",
+  "agent.phone.answered": "Respondido em {name}",
+  "settings.phone.offline_note": "Quando este computador está em suspensão ou desligado, ou o {term.appName} está fechado, o telemóvel mostra-o como offline."
 }

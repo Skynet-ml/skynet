@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Local connection",
   "settings.phone.route.description": "The phone can connect straight to this computer. This opens one encrypted port on each network that this computer joins. Your system can ask about the firewall. On Windows, allow private networks only. If you refuse, the phone still connects through our server.",
   "settings.phone.session_approval.label": "“Allow for this session” on the phone",
-  "settings.phone.session_approval.description": "The phone can approve an action for the rest of a session.",
+  "settings.phone.session_approval.description": "A paired phone can then allow an agent to run every command without a question, until its session ends.",
   "settings.phone.awake.label": "Keep this computer awake while an agent works",
   "settings.phone.awake.description": "It works only during a turn. A laptop with a closed lid still goes to sleep.",
   "settings.phone.login.label": "Start at login",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "Phone control is on. Click to take this chat off the phone.",
   "agent.phone.put_back": "This chat is not on the phone. Click to put it on the phone.",
   "settings.phone.log.show": "Show the commands",
-  "settings.phone.pair.description": "Pair only your own phone."
+  "settings.phone.pair.description": "Pair only your own phone.",
+  "agent.phone.from": "From {name}",
+  "agent.phone.answered": "Answered on {name}",
+  "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline."
 }

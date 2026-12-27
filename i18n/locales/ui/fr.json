@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Connexion locale",
   "settings.phone.route.description": "Le téléphone peut se connecter directement à cet ordinateur. Cela ouvre un port chiffré sur chaque réseau que cet ordinateur rejoint. Votre système peut poser une question sur le pare-feu. Sous Windows, autorisez seulement les réseaux privés. Si vous refusez, le téléphone se connecte toujours par notre serveur.",
   "settings.phone.session_approval.label": "« Autoriser pour cette session » sur le téléphone",
-  "settings.phone.session_approval.description": "Le téléphone peut approuver une action pour le reste d’une session.",
+  "settings.phone.session_approval.description": "Un téléphone associé peut alors autoriser un agent à exécuter toutes les commandes sans question, jusqu’à la fin de sa session.",
   "settings.phone.awake.label": "Garder cet ordinateur éveillé pendant qu’un agent travaille",
   "settings.phone.awake.description": "Actif seulement pendant un tour. Un ordinateur portable fermé se met quand même en veille.",
   "settings.phone.login.label": "Lancer à l’ouverture de session",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "Le contrôle par téléphone est activé. Cliquez pour retirer cette discussion du téléphone.",
   "agent.phone.put_back": "Cette discussion n’est pas sur le téléphone. Cliquez pour l’y mettre.",
   "settings.phone.log.show": "Afficher les commandes",
-  "settings.phone.pair.description": "Associez seulement votre propre téléphone."
+  "settings.phone.pair.description": "Associez seulement votre propre téléphone.",
+  "agent.phone.from": "Depuis {name}",
+  "agent.phone.answered": "Réponse donnée sur {name}",
+  "settings.phone.offline_note": "Quand cet ordinateur est en veille ou éteint, ou que {term.appName} est fermé, le téléphone l’affiche hors ligne."
 }

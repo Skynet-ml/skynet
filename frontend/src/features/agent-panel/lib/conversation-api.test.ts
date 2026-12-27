@@ -341,6 +341,23 @@ test("an old stored tag loads with its place when that is certain, and else not 
   }
 });
 
+test("a user message keeps the name of the phone that sent it, and no other row takes one", async () => {
+  const realFetch = globalThis.fetch;
+  const turn = (role: string, from_device: unknown) => ({ role, content: "hi", created_at: ROW.created_at, from_device });
+  const messages = [turn("user", "My iPhone"), turn("assistant", "My iPhone"), turn("user", ""), turn("user", 1), turn("user", null)];
+  globalThis.fetch = async () =>
+    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shared = await getSharedChat("t");
+    assert.deepEqual(
+      shared?.conversation.messages.map((m) => m.fromDevice),
+      ["My iPhone", undefined, undefined, undefined, undefined],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("toSummary counts background work only when some runs", () => {
   assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
   assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);

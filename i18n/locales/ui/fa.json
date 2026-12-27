@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "اتصال محلی",
   "settings.phone.route.description": "تلفن می‌تواند مستقیم به این رایانه وصل شود. این کار در هر شبکه‌ای که رایانه به آن وصل شود یک درگاه رمزگذاری‌شده باز می‌کند. ممکن است سیستم دربارهٔ دیوار آتش بپرسد. در Windows فقط شبکه‌های خصوصی را مجاز کنید. اگر رد کنید، تلفن همچنان از طریق سرور ما وصل می‌شود.",
   "settings.phone.session_approval.label": "«اجازه برای این نشست» در تلفن",
-  "settings.phone.session_approval.description": "تلفن می‌تواند یک عمل را تا پایان نشست تأیید کند.",
+  "settings.phone.session_approval.description": "تلفن جفت‌شده در این صورت می‌تواند به عامل اجازه دهد تا پایان نشستش هر فرمانی را بدون پرسش اجرا کند.",
   "settings.phone.awake.label": "بیدار نگه داشتن این رایانه هنگام کار عامل",
   "settings.phone.awake.description": "فقط هنگام یک نوبت کار می‌کند. لپ‌تاپ بسته همچنان به خواب می‌رود.",
   "settings.phone.login.label": "شروع هنگام ورود",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "کنترل از تلفن روشن است. برای برداشتن این گفتگو از تلفن کلیک کنید.",
   "agent.phone.put_back": "این گفتگو در تلفن نیست. برای افزودن آن به تلفن کلیک کنید.",
   "settings.phone.log.show": "نمایش فرمان‌ها",
-  "settings.phone.pair.description": "فقط تلفن خودتان را جفت کنید."
+  "settings.phone.pair.description": "فقط تلفن خودتان را جفت کنید.",
+  "agent.phone.from": "از {name}",
+  "agent.phone.answered": "در {name} پاسخ داده شد",
+  "settings.phone.offline_note": "وقتی این رایانه در حالت خواب یا خاموش است، یا {term.appName} بسته است، تلفن آن را آفلاین نشان می‌دهد."
 }

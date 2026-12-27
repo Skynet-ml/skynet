@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "ローカル接続",
   "settings.phone.route.description": "スマートフォンはこのコンピューターに直接接続できます。このコンピューターが参加する各ネットワークで、暗号化されたポートが 1 つ開きます。システムがファイアウォールについて確認することがあります。Windows ではプライベートネットワークだけを許可してください。拒否しても、スマートフォンは当社のサーバー経由で接続します。",
   "settings.phone.session_approval.label": "スマートフォンでの「このセッションで許可」",
-  "settings.phone.session_approval.description": "スマートフォンは、セッションの残りの間、操作を承認できます。",
+  "settings.phone.session_approval.description": "ペアリングしたスマートフォンは、エージェントのセッションが終わるまで、すべてのコマンドを確認なしで実行することを許可できるようになります。",
   "settings.phone.awake.label": "エージェントの作業中はこのコンピューターをスリープさせない",
   "settings.phone.awake.description": "エージェントの応答中だけ有効です。閉じたノートパソコンはスリープします。",
   "settings.phone.login.label": "ログイン時に起動",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "スマートフォンからの操作はオンです。クリックすると、このチャットをスマートフォンから外します。",
   "agent.phone.put_back": "このチャットはスマートフォンにありません。クリックすると追加します。",
   "settings.phone.log.show": "コマンドを表示",
-  "settings.phone.pair.description": "自分のスマートフォンだけをペアリングしてください。"
+  "settings.phone.pair.description": "自分のスマートフォンだけをペアリングしてください。",
+  "agent.phone.from": "{name} から",
+  "agent.phone.answered": "{name} で回答済み",
+  "settings.phone.offline_note": "このコンピューターがスリープ中か電源オフのとき、または {term.appName} を閉じているとき、スマートフォンにはオフラインと表示されます。"
 }

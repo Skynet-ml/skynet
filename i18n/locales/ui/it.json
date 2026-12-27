@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Connessione locale",
   "settings.phone.route.description": "Il telefono può connettersi direttamente a questo computer. Si apre così una porta crittografata su ogni rete a cui il computer si collega. Il sistema può fare una domanda sul firewall. Su Windows, consenti solo le reti private. Se rifiuti, il telefono si connette comunque tramite il nostro server.",
   "settings.phone.session_approval.label": "“Consenti per questa sessione” sul telefono",
-  "settings.phone.session_approval.description": "Il telefono può approvare un’azione per il resto di una sessione.",
+  "settings.phone.session_approval.description": "Un telefono associato può quindi consentire a un agente di eseguire ogni comando senza chiedere, fino alla fine della sua sessione.",
   "settings.phone.awake.label": "Tieni attivo questo computer mentre un agente lavora",
   "settings.phone.awake.description": "Funziona solo durante un turno. Un portatile chiuso va comunque in stop.",
   "settings.phone.login.label": "Avvia all’accesso",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "Il controllo dal telefono è attivo. Fai clic per togliere questa chat dal telefono.",
   "agent.phone.put_back": "Questa chat non è sul telefono. Fai clic per metterla sul telefono.",
   "settings.phone.log.show": "Mostra i comandi",
-  "settings.phone.pair.description": "Associa solo il tuo telefono."
+  "settings.phone.pair.description": "Associa solo il tuo telefono.",
+  "agent.phone.from": "Da {name}",
+  "agent.phone.answered": "Risposta data su {name}",
+  "settings.phone.offline_note": "Quando questo computer è in stop o spento, o {term.appName} è chiuso, il telefono lo mostra offline."
 }

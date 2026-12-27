@@ -105,6 +105,8 @@ export interface SteerApplied {
   text: string;
   modelParts?: ModelParts;
   message_id?: number;
+  /** The paired phone that sent the message. */
+  from_device?: string;
 }
 
 /** One write of the chat by this turn, so the tab knows which saved state it shows. */
@@ -120,6 +122,8 @@ interface ConversationMetaPayload extends SavedTimes {
   title: string;
   /** The saved row of the turn's user message. */
   user_message_id?: number;
+  /** The paired phone that sent the turn's user message. */
+  from_device?: string;
   /** The server ran a turn by itself just before this one, and this tab may not show it. */
   after_wake?: boolean;
 }
@@ -179,8 +183,11 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
-  onUserInputResolved?: (requestId: string, expired: boolean) => void;
+  /**
+   * The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer.
+   * `answeredBy` is the device that gave the answers; "computer" is this desk.
+   */
+  onUserInputResolved?: (requestId: string, expired: boolean, answeredBy?: string) => void;
   /** The user answered these questions, but the CLI could no longer take the answers. */
   onUserInputUndelivered?: (ev: {
     questions: UserInputQuestion[];

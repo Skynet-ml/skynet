@@ -10,9 +10,11 @@ export const REMOTE_POWER_FILE = "remote-power.json";
 /**
  * Keep the computer awake while a turn runs. The web app reports the start and the end of each turn, also of a
  * turn that fails or that the user stops. When its page goes away, nobody reports the end, so `endAll` ends them all.
+ * `RemoteTurns` reports the turns that no window follows. The lock ends when neither one says that a turn runs.
  */
 export class KeepAwake {
   private readonly turns = new Set<string>();
+  private remote = false;
   private lock: number | null = null;
   private on: boolean;
 
@@ -45,19 +47,82 @@ export class KeepAwake {
     this.update();
   }
 
+  /** Whether the backend says that a turn runs. */
+  setRemote(running: boolean): void {
+    this.remote = running;
+    this.update();
+  }
+
+  /** End the turns that the page reported. */
   endAll(): void {
     this.turns.clear();
     this.update();
   }
 
   private update(): void {
-    const needed = this.on && this.turns.size > 0;
+    const needed = this.on && (this.turns.size > 0 || this.remote);
     // The screen can still turn off. A closed laptop sleeps in any case.
     if (needed && this.lock === null) this.lock = this.blocker.start("prevent-app-suspension");
     else if (!needed && this.lock !== null) {
       this.blocker.stop(this.lock);
       this.lock = null;
     }
+  }
+}
+
+const POLL_MS = 15_000;
+const SILENCE_MS = 60_000;
+
+/**
+ * Ask the backend for turns that no window follows, such as a turn that a phone started. It asks only while "keep
+ * awake" and phone control are on. Phone control goes on only with a dialog of this process, so `poke` after a
+ * dialog is enough to start again. `poke` also after a wake, a start of the backend and a change of the setting.
+ */
+export class RemoteTurns {
+  private run = 0;
+  private next: NodeJS.Timeout | undefined;
+  private silence: NodeJS.Timeout | undefined;
+
+  constructor(
+    /** Null while the backend does not run. It throws when the backend does not answer. */
+    private readonly read: () => Promise<{ enabled?: unknown; turn_running?: unknown } | null>,
+    private readonly awake: KeepAwake,
+  ) {}
+
+  poke(): void {
+    if (!this.awake.enabled) return this.stop();
+    clearTimeout(this.next);
+    this.listen();
+    void this.ask(++this.run);
+  }
+
+  private async ask(run: number): Promise<void> {
+    const state = await this.read().catch(() => undefined);
+    // A later poke or a stop makes this answer old.
+    if (run !== this.run) return;
+    if (state !== undefined) {
+      // A backend that does not know the field changes nothing.
+      if (state?.enabled !== true || typeof state.turn_running !== "boolean") return this.stop();
+      this.listen();
+      this.awake.setRemote(state.turn_running);
+    }
+    this.next = setTimeout(() => void this.ask(run), POLL_MS);
+  }
+
+  /** Give the backend a new minute. After it, no turn of a silent backend holds the lock. */
+  private listen(): void {
+    clearTimeout(this.silence);
+    this.silence = setTimeout(() => {
+      this.awake.endAll();
+      this.awake.setRemote(false);
+    }, SILENCE_MS);
+  }
+
+  private stop(): void {
+    this.run += 1;
+    clearTimeout(this.next);
+    clearTimeout(this.silence);
+    this.awake.setRemote(false);
   }
 }
 
@@ -99,6 +164,7 @@ export function handlePowerIpc(
   ipc: Pick<IpcMain, "handle">,
   trusted: (event: IpcMainInvokeEvent) => boolean,
   awake: KeepAwake,
+  remoteTurns: Pick<RemoteTurns, "poke">,
   app: Pick<App, "isPackaged" | "getLoginItemSettings" | "setLoginItemSettings">,
   platform?: Platform,
 ): void {
@@ -106,7 +172,11 @@ export function handlePowerIpc(
   ipc.handle("remote:power", (event) => (trusted(event) ? state() : null));
   ipc.handle("remote:keep-awake", (event, on: unknown) => {
     if (!trusted(event) || typeof on !== "boolean") return null;
-    awake.setEnabled(on);
+    try {
+      awake.setEnabled(on);
+    } finally {
+      remoteTurns.poke();
+    }
     return state();
   });
   ipc.handle("remote:start-at-login", (event, on: unknown) => {

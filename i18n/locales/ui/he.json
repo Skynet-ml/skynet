@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "חיבור מקומי",
   "settings.phone.route.description": "הטלפון יכול להתחבר ישירות למחשב הזה. לשם כך נפתח פורט מוצפן אחד בכל רשת שהמחשב מתחבר אליה. ייתכן שהמערכת תשאל על חומת האש. ב־Windows, אשרו רק רשתות פרטיות. אם תסרבו, הטלפון עדיין יתחבר דרך השרת שלנו.",
   "settings.phone.session_approval.label": "“אישור לסשן הזה” בטלפון",
-  "settings.phone.session_approval.description": "הטלפון יכול לאשר פעולה עד סוף הסשן.",
+  "settings.phone.session_approval.description": "טלפון מצומד יוכל לאפשר לסוכן להריץ כל פקודה בלי לשאול, עד שהסשן שלו מסתיים.",
   "settings.phone.awake.label": "המחשב נשאר ער בזמן שסוכן עובד",
   "settings.phone.awake.description": "זה פועל רק בזמן שהסוכן עונה. מחשב נייד סגור עדיין עובר למצב שינה.",
   "settings.phone.login.label": "הפעלה בכניסה למחשב",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "השליטה מהטלפון פועלת. לחצו כדי להוציא את השיחה הזו מהטלפון.",
   "agent.phone.put_back": "השיחה הזו לא בטלפון. לחצו כדי להוסיף אותה לטלפון.",
   "settings.phone.log.show": "הצגת הפקודות",
-  "settings.phone.pair.description": "צמדו רק את הטלפון שלכם."
+  "settings.phone.pair.description": "צמדו רק את הטלפון שלכם.",
+  "agent.phone.from": "נשלח מ־{name}",
+  "agent.phone.answered": "נענה ב־{name}",
+  "settings.phone.offline_note": "כשהמחשב הזה ישן או כבוי, או כש־{term.appName} סגור, הטלפון מציג אותו כלא מחובר."
 }

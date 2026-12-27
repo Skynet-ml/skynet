@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Conexión local",
   "settings.phone.route.description": "El teléfono puede conectarse directamente a este ordenador. Esto abre un puerto cifrado en cada red a la que se une este ordenador. Tu sistema puede preguntar por el cortafuegos. En Windows, permite solo redes privadas. Si lo rechazas, el teléfono sigue conectándose a través de nuestro servidor.",
   "settings.phone.session_approval.label": "«Permitir en esta sesión» en el teléfono",
-  "settings.phone.session_approval.description": "El teléfono puede aprobar una acción para el resto de una sesión.",
+  "settings.phone.session_approval.description": "Un teléfono vinculado puede entonces permitir que un agente ejecute todos los comandos sin preguntar, hasta que termine su sesión.",
   "settings.phone.awake.label": "Mantener este ordenador activo mientras trabaja un agente",
   "settings.phone.awake.description": "Solo funciona durante un turno. Un portátil cerrado entra igualmente en reposo.",
   "settings.phone.login.label": "Abrir al iniciar sesión",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "El control desde el teléfono está activado. Haz clic para quitar este chat del teléfono.",
   "agent.phone.put_back": "Este chat no está en el teléfono. Haz clic para ponerlo en el teléfono.",
   "settings.phone.log.show": "Mostrar los comandos",
-  "settings.phone.pair.description": "Vincula solo tu propio teléfono."
+  "settings.phone.pair.description": "Vincula solo tu propio teléfono.",
+  "agent.phone.from": "Desde {name}",
+  "agent.phone.answered": "Respondido en {name}",
+  "settings.phone.offline_note": "Cuando este ordenador está en reposo o apagado, o {term.appName} está cerrado, el teléfono lo muestra sin conexión."
 }

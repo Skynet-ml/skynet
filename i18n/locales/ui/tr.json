@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Yerel bağlantı",
   "settings.phone.route.description": "Telefon bu bilgisayara doğrudan bağlanabilir. Bu, bilgisayarın katıldığı her ağda şifreli bir bağlantı noktası açar. Sisteminiz güvenlik duvarını sorabilir. Windows’ta yalnızca özel ağlara izin verin. Reddederseniz telefon yine sunucumuz üzerinden bağlanır.",
   "settings.phone.session_approval.label": "Telefonda “Bu oturum için izin ver”",
-  "settings.phone.session_approval.description": "Telefon bir işlemi oturumun geri kalanı için onaylayabilir.",
+  "settings.phone.session_approval.description": "Eşleştirilmiş bir telefon bu durumda bir ajanın, oturumu bitene kadar her komutu sormadan çalıştırmasına izin verebilir.",
   "settings.phone.awake.label": "Ajan çalışırken bu bilgisayarı uyanık tut",
   "settings.phone.awake.description": "Yalnızca ajan yanıt verirken çalışır. Kapağı kapalı bir dizüstü bilgisayar yine uyku moduna geçer.",
   "settings.phone.login.label": "Oturum açılışında başlat",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "Telefondan kontrol açık. Bu sohbeti telefondan çıkarmak için tıklayın.",
   "agent.phone.put_back": "Bu sohbet telefonda değil. Telefona koymak için tıklayın.",
   "settings.phone.log.show": "Komutları göster",
-  "settings.phone.pair.description": "Yalnızca kendi telefonunuzu eşleştirin."
+  "settings.phone.pair.description": "Yalnızca kendi telefonunuzu eşleştirin.",
+  "agent.phone.from": "Gönderen: {name}",
+  "agent.phone.answered": "{name} üzerinde yanıtlandı",
+  "settings.phone.offline_note": "Bu bilgisayar uykuda veya kapalıyken ya da {term.appName} kapalıyken telefon onu çevrimdışı gösterir."
 }

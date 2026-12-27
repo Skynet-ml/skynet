@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "Lokale Verbindung",
   "settings.phone.route.description": "Das Telefon kann sich direkt mit diesem Computer verbinden. Dafür öffnet sich in jedem Netzwerk, dem dieser Computer beitritt, ein verschlüsselter Port. Ihr System kann nach der Firewall fragen. Lassen Sie unter Windows nur private Netzwerke zu. Wenn Sie ablehnen, verbindet sich das Telefon weiterhin über unseren Server.",
   "settings.phone.session_approval.label": "„Für diese Sitzung erlauben“ auf dem Telefon",
-  "settings.phone.session_approval.description": "Das Telefon kann eine Aktion für den Rest einer Sitzung genehmigen.",
+  "settings.phone.session_approval.description": "Ein gekoppeltes Telefon kann dann einem Agenten erlauben, jeden Befehl ohne Rückfrage auszuführen, bis dessen Sitzung endet.",
   "settings.phone.awake.label": "Diesen Computer wach halten, während ein Agent arbeitet",
   "settings.phone.awake.description": "Dies gilt nur, solange der Agent antwortet. Ein zugeklappter Laptop geht trotzdem in den Ruhezustand.",
   "settings.phone.login.label": "Bei der Anmeldung starten",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "Steuerung per Telefon ist an. Klicken Sie, um diesen Chat vom Telefon zu nehmen.",
   "agent.phone.put_back": "Dieser Chat ist nicht auf dem Telefon. Klicken Sie, um ihn auf das Telefon zu legen.",
   "settings.phone.log.show": "Befehle anzeigen",
-  "settings.phone.pair.description": "Koppeln Sie nur Ihr eigenes Telefon."
+  "settings.phone.pair.description": "Koppeln Sie nur Ihr eigenes Telefon.",
+  "agent.phone.from": "Von {name}",
+  "agent.phone.answered": "Beantwortet auf {name}",
+  "settings.phone.offline_note": "Wenn dieser Computer schläft oder aus ist oder {term.appName} geschlossen ist, zeigt das Telefon ihn als offline an."
 }

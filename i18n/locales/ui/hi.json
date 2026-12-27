@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "स्थानीय कनेक्शन",
   "settings.phone.route.description": "फ़ोन सीधे इस कंप्यूटर से जुड़ सकता है। इससे हर उस नेटवर्क पर एक एन्क्रिप्टेड पोर्ट खुलता है जिससे यह कंप्यूटर जुड़ता है। आपका सिस्टम फ़ायरवॉल के बारे में पूछ सकता है। Windows पर केवल निजी नेटवर्क को अनुमति दें। मना करने पर भी फ़ोन हमारे सर्वर से जुड़ता है।",
   "settings.phone.session_approval.label": "फ़ोन पर “इस सत्र के लिए अनुमति दें”",
-  "settings.phone.session_approval.description": "फ़ोन किसी कार्रवाई को सत्र के बाकी समय के लिए मंज़ूरी दे सकता है।",
+  "settings.phone.session_approval.description": "तब जोड़ा गया फ़ोन एजेंट को उसका सत्र खत्म होने तक बिना पूछे हर कमांड चलाने की अनुमति दे सकता है।",
   "settings.phone.awake.label": "एजेंट के काम करते समय इस कंप्यूटर को जगाए रखें",
   "settings.phone.awake.description": "यह केवल एजेंट के जवाब देने के दौरान काम करता है। बंद किया हुआ लैपटॉप फिर भी स्लीप में जाता है।",
   "settings.phone.login.label": "लॉगिन पर शुरू करें",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "फ़ोन से नियंत्रण चालू है। इस चैट को फ़ोन से हटाने के लिए क्लिक करें।",
   "agent.phone.put_back": "यह चैट फ़ोन पर नहीं है। इसे फ़ोन पर रखने के लिए क्लिक करें।",
   "settings.phone.log.show": "कमांड दिखाएँ",
-  "settings.phone.pair.description": "केवल अपना फ़ोन जोड़ें।"
+  "settings.phone.pair.description": "केवल अपना फ़ोन जोड़ें।",
+  "agent.phone.from": "{name} से",
+  "agent.phone.answered": "{name} पर जवाब दिया गया",
+  "settings.phone.offline_note": "जब यह कंप्यूटर स्लीप में या बंद होता है, या {term.appName} बंद होता है, तो फ़ोन इसे ऑफ़लाइन दिखाता है।"
 }

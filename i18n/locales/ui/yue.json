@@ -5937,7 +5937,7 @@
   "settings.phone.route.label": "本地連線",
   "settings.phone.route.description": "手機可以直接連接呢部電腦。咁樣會喺呢部電腦加入嘅每個網絡打開一個加密連接埠。系統可能會問防火牆嘅問題。喺 Windows，請只允許私人網絡。如果你拒絕，手機仍然會經我哋嘅伺服器連線。",
   "settings.phone.session_approval.label": "手機上嘅「喺呢個工作階段允許」",
-  "settings.phone.session_approval.description": "手機可以喺工作階段餘下時間批准一項操作。",
+  "settings.phone.session_approval.description": "已配對嘅手機之後可以允許代理唔使問就執行所有指令，直到佢嘅工作階段完結。",
   "settings.phone.awake.label": "代理工作嗰陣保持呢部電腦唔瞓覺",
   "settings.phone.awake.description": "只會喺代理回覆期間有效。冚咗嘅手提電腦仍然會進入睡眠。",
   "settings.phone.login.label": "登入時啟動",
@@ -5953,5 +5953,8 @@
   "agent.phone.take_out": "手機控制已開啟。撳一下就可以喺手機拎走呢個對話。",
   "agent.phone.put_back": "呢個對話唔喺手機上。撳一下就可以放上手機。",
   "settings.phone.log.show": "顯示指令",
-  "settings.phone.pair.description": "只可以配對你自己嘅手機。"
+  "settings.phone.pair.description": "只可以配對你自己嘅手機。",
+  "agent.phone.from": "嚟自 {name}",
+  "agent.phone.answered": "已經喺 {name} 回答",
+  "settings.phone.offline_note": "呢部電腦瞓覺、熄機或者 {term.appName} 閂咗嗰陣，手機會顯示佢離線。"
 }

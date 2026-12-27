@@ -140,7 +140,7 @@ const TEXTS: Record<Language, Texts> = {
       ],
       session_approval: [
         "Allow “Allow for this session” on your phone?",
-        "A paired phone can then approve an action for the rest of a session. The agent does not ask about that action again.",
+        "A paired phone can then allow an agent to run every command without a question, until its session ends.",
       ],
     },
     modes: {
@@ -199,7 +199,7 @@ const TEXTS: Record<Language, Texts> = {
       ],
       session_approval: [
         "לאפשר בטלפון את “אישור לסשן הזה”?",
-        "טלפון מצומד יוכל לאשר פעולה עד סוף הסשן. הסוכן לא ישאל שוב על הפעולה הזו.",
+        "טלפון מצומד יוכל לאפשר לסוכן להריץ כל פקודה בלי לשאול, עד שהסשן שלו מסתיים.",
       ],
     },
     modes: {
@@ -265,6 +265,28 @@ export interface ConsentBackend {
   consentSecret: string;
 }
 
+/** Call a phone control route of the local backend as the local user. */
+function callBackend(backend: ConsentBackend, method: string, route = "", body?: unknown): Promise<Response> {
+  return fetch(`${backend.origin}/local/remote-control${route}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${mintSessionToken(backend.authSecret, LOCAL_USER_EMAIL)}`,
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+  });
+}
+
+/** Read the state of phone control. An empty object is a backend with no phone control. */
+export async function readRemoteControl(backend: ConsentBackend): Promise<{ enabled?: unknown; turn_running?: unknown }> {
+  const answer = await callBackend(backend, "GET");
+  if (answer.status === 404) return {};
+  if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+  return ((await answer.json()) ?? {}) as { enabled?: unknown; turn_running?: unknown };
+}
+
 export interface ConsentDeps {
   /** Null while the local backend does not run. */
   backend: () => ConsentBackend | null;
@@ -278,17 +300,7 @@ export function createConsent(deps: ConsentDeps): (id: unknown) => Promise<Conse
   let open = false;
 
   const ask = async (id: string, backend: ConsentBackend): Promise<ConsentResult> => {
-    const call = (method: string, suffix = "", body?: unknown) =>
-      fetch(`${backend.origin}/local/remote-control/changes/${id}${suffix}`, {
-        method,
-        headers: {
-          authorization: `Bearer ${mintSessionToken(backend.authSecret, LOCAL_USER_EMAIL)}`,
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: "error",
-        signal: AbortSignal.timeout(20_000),
-      });
+    const call = (method: string, suffix = "", body?: unknown) => callBackend(backend, method, `/changes/${id}${suffix}`, body);
     const answer = await call("GET");
     if (answer.status === 410) return "change_ended";
     const change = answer.ok ? parseChange(await answer.json(), id) : null;

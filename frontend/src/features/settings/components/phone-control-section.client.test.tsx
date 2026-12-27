@@ -246,6 +246,7 @@ void test("only a supported group has a switch", async () => {
   await mount({ supported_groups: ["git", "someday"], git: true });
   assert.equal(rowSwitch("settings.phone.git.label")?.getAttribute("aria-checked"), "true");
   assert.ok(rowSwitch("settings.phone.session_approval.label"));
+  assert.ok(document.body.textContent!.includes(msg("settings.phone.offline_note")));
   for (const group of ["terminal", "files", "route"] as const)
     assert.equal(rowSwitch(`settings.phone.${group}.label`), undefined);
 });

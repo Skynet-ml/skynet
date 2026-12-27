@@ -166,6 +166,7 @@ function Section({
           {state.connection && (
             <div className="flex flex-col items-start gap-2 py-2 ps-7 text-xs text-muted-foreground">
               <span role="status">{msg(CONNECTION_KEYS[state.connection])}</span>
+              <span>{msg("settings.phone.offline_note")}</span>
               {connectedPhones(state).map(({ phone_id, name }) => (
                 <span key={phone_id} className="flex max-w-full items-center gap-2 text-foreground">
                   <span role="status" className="min-w-0 truncate">

@@ -748,6 +748,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const runtimesRef = React.useRef(new Map<string, SessionRuntime>());
   // The subagent calls that the user asked to stop and that have not ended yet.
   const stopAskedRef = React.useRef(new Set<string>());
+  // The approvals that the server says are answered, also those that a phone answered.
+  const resolvedApprovalsRef = React.useRef(new Set<string>());
   const streamingKeysRef = React.useRef(new Set<string>());
   const queueRef = React.useRef<string[]>([]);
 
@@ -1245,6 +1247,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           notices: [...(last.notices ?? []), { ...notice, at: Date.now() }],
         }));
 
+      // The card of an approval or a question goes away, so this line says who answered it.
+      const pushAnsweredBy = (device: string | undefined) => {
+        if (device && device !== "computer")
+          pushNotice({
+            level: "info",
+            kind: "answered_by",
+            message: msg("agent.phone.answered", { name: `\u2068${device}\u2069` }),
+            retryInS: null,
+          });
+      };
+
       const releaseSlot = () => {
         rt.controller = null;
         endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
@@ -1263,13 +1276,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();
       const steerQueue = steerQueueFor(key);
-      const applySteer = ({ ids, text, modelParts, message_id }: SteerApplied) => {
+      const applySteer = ({ ids, text, modelParts, message_id, from_device }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
         if (!text.trim()) return;
         const message: AgentMessage = {
           role: "user", content: text, steer: true, createdAt: Date.now(),
           ...(modelParts?.length ? { modelParts } : {}),
           ...(message_id !== undefined ? { id: message_id } : {}),
+          ...(from_device ? { fromDevice: from_device } : {}),
         };
         const previousAnchor = steerAnchor;
         steerAnchor = message;
@@ -1435,10 +1449,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, ev),
               });
               const messageId = ev.user_message_id;
-              if (messageId !== undefined) {
+              if (messageId !== undefined || ev.from_device) {
+                const saved = {
+                  ...(messageId !== undefined ? { id: messageId } : {}),
+                  ...(ev.from_device ? { fromDevice: ev.from_device } : {}),
+                };
                 patchMessages(key, (prev) =>
                   prev[run.userIndex]?.role === "user"
-                    ? prev.map((m, i) => (i === run.userIndex ? { ...m, id: messageId } : m))
+                    ? prev.map((m, i) => (i === run.userIndex ? { ...m, ...saved } : m))
                     : prev,
                 );
               }
@@ -1503,8 +1521,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               ]);
               patchSession(key, { statusLabel: waitLabel() });
             },
-            onUserInputResolved: (requestId, expired) => {
+            onUserInputResolved: (requestId, expired, answeredBy) => {
               if (ended()) return;
+              pushAnsweredBy(answeredBy);
               // With no answer the user may still give one, or be in the middle of it, so the card stays.
               patchInputs(key, (inputs) => [
                 ...inputs.filter((entry) => entry.request.requestId !== requestId),
@@ -1657,6 +1676,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onPendingApproval: (ev) => {
               if (ended()) return;
               if (ev.auto_review) markAutoReviewDenied(key, ev.id, true);
+              resolvedApprovalsRef.current.delete(ev.id);
               // A CLI can ask several approvals at once; a repeat of one id replaces it.
               patchApprovals(key, (prev) => [...prev.filter((pa) => pa.id !== ev.id), ev]);
               patchSession(key, {
@@ -1665,6 +1685,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onApprovalResolved: (ev) => {
               if (ended()) return;
+              resolvedApprovalsRef.current.add(ev.id);
+              pushAnsweredBy(ev.answered_by);
               if (ev.approved && ev.scope === "conversation") rt.chatAllowedTools.add(ev.tool);
               // "Approve anyway" runs the call, so it no longer counts as denied.
               patchMessages(key, (prev) => withApprovalResolved(prev, ev));
@@ -2799,6 +2821,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const source = runtime?.source ?? "local";
       const turn = runtime?.controller;
       const resolved = await confirmGeneralistApproval(pa.id, approved, source, choice);
+      // A phone answered first, and its event came while this answer was on its way.
+      if (!resolved && resolvedApprovalsRef.current.has(pa.id)) return true;
       if (!resolved) {
         // The confirm never reached the stream's process (network blip or a
         // different replica) — silently dropping it leaves the tool hanging

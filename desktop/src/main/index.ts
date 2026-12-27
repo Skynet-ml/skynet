@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
@@ -36,8 +36,8 @@ import { executableName, installedNames, isWindows } from "./platform";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { type ConsentBackend, createConsent } from "./remote-consent";
-import { endTurnsWithPage, handlePowerIpc, KeepAwake, REMOTE_POWER_FILE } from "./remote-power";
+import { type ConsentBackend, createConsent, readRemoteControl } from "./remote-consent";
+import { endTurnsWithPage, handlePowerIpc, KeepAwake, REMOTE_POWER_FILE, RemoteTurns } from "./remote-power";
 import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, WEB_SECRETS_FILE, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { queuesRecheck, rerunStep } from "../shared/timeline";
@@ -132,6 +132,7 @@ const keepAwake = new KeepAwake(
   { start: (type) => powerSaveBlocker.start(type), stop: (id) => powerSaveBlocker.stop(id) },
   path.join(dataDir, REMOTE_POWER_FILE),
 );
+const remoteTurns = new RemoteTurns(async () => consentBackend && readRemoteControl(consentBackend), keepAwake);
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -609,6 +610,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   // the link, because the local link row can outlive a revoked link (SKY-329).
   hostedLink = new HostedLinkClient(apiOrigin, secrets.backendAuthSecret);
   consentBackend = { origin: apiOrigin, authSecret: secrets.backendAuthSecret, consentSecret: secrets.remoteConsentSecret };
+  remoteTurns.poke();
   await hostedLink.ensureLocalUser();
   let result: LinkCheck = "unreachable";
   try {
@@ -874,6 +876,7 @@ async function stopStack(): Promise<void> {
   stopReconnect();
   hostedLink = null;
   consentBackend = null;
+  remoteTurns.poke();
   signInUrl = null;
   const fe = frontend;
   const be = api;
@@ -1145,8 +1148,13 @@ const confirmRemoteChange = createConsent({
   log,
 });
 // The page sends only the id of the change. The main process reads the change from the backend.
-ipcMain.handle("remote:confirm", (event, id: unknown) => (fromAppPage(event) ? confirmRemoteChange(id) : "failed"));
-handlePowerIpc(ipcMain, fromAppPage, keepAwake, app);
+ipcMain.handle("remote:confirm", async (event, id: unknown) => {
+  if (!fromAppPage(event)) return "failed";
+  const result = await confirmRemoteChange(id);
+  if (result === "confirmed") remoteTurns.poke();
+  return result;
+});
+handlePowerIpc(ipcMain, fromAppPage, keepAwake, remoteTurns, app);
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
@@ -1212,6 +1220,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     log(`Skynet desktop ${app.getVersion()} starting`);
     registerAppScheme();
+    powerMonitor.on("resume", () => remoteTurns.poke());
     clearCopiedFiles(copiedFilesDir);
     // Secure DNS first, the system resolver as fallback: some networks fail to
     // resolve the hosted sign-in page through the system resolver.

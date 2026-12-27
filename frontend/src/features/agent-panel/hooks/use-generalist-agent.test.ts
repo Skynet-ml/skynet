@@ -1295,6 +1295,50 @@ test("several approvals wait at once, and each answer settles only its own call 
   }
 });
 
+test("an approval and a question that a phone answered leave a line that names it, and no card", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][]; approvalOk?: boolean };
+  g.approvalCalls = [];
+  const lines = () => (agent().messages.at(-1)?.notices ?? []).map((notice) => notice.kind);
+  const ask = (id: string) => ({ id, tool: "Bash", arguments: {}, kind: "command", title: id });
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onPendingApproval!(ask("a1")));
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true, answered_by: "My iPhone" }));
+    assert.deepEqual(agent().pendingApprovals, []);
+    assert.deepEqual(lines(), ["answered_by"]);
+
+    await act(() => h.onUserInputRequest!({ requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] }));
+    await act(() => h.onUserInputResolved!("q1", false, "My iPhone"));
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(lines(), ["answered_by", "answered_by"]);
+
+    // The person at the desk knows their own answer.
+    await act(() => h.onPendingApproval!(ask("a2")));
+    await act(() => h.onApprovalResolved!({ id: "a2", tool: "Bash", approved: true, answered_by: "computer" }));
+    assert.equal(lines().length, 2);
+
+    // The desk answers too late: the phone's answer comes first, and the card must not come back.
+    await act(() => h.onPendingApproval!(ask("a3")));
+    g.approvalOk = false;
+    await act(async () => {
+      const late = agent().confirmApproval("a3", false);
+      h.onApprovalResolved!({ id: "a3", tool: "Bash", approved: true, answered_by: "My iPhone" });
+      await late;
+    });
+    assert.deepEqual(agent().pendingApprovals, []);
+
+    await act(() => h.onSteerApplied!({ ids: ["s1"], text: "also this", from_device: "My iPhone" }));
+    assert.equal(agent().messages.find((m) => m.content === "also this")?.fromDevice, "My iPhone");
+    assert.equal(agent().messages[0]?.fromDevice, undefined);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalOk;
+    await unmount();
+  }
+});
+
 test("Cancel turn declines the approval and stops the turn; a subagent stop stops only that running subagent", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as { approvalCalls?: unknown[][]; subagentStops?: string[]; subagentStopOutcome?: string };
