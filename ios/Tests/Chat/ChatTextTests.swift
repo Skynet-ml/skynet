@@ -20,8 +20,8 @@ import Testing
     private static let todoStates: [ChatTodoStep.Status] = [.pending, .inProgress, .completed]
 
     private static let screenKeys = [
-        "title", "search", "untitled", "pinned", "activity.working", "activity.waiting", "empty.title", "empty.body",
-        "no_match.title", "no_match.body", "offline", "rename.action", "rename.title", "rename.failed",
+        "search", "untitled", "pinned", "activity.working", "activity.waiting", "empty_title", "empty_text",
+        "no_match.title", "no_match.body", "rename.action", "rename.title", "rename.failed",
         "delete.action", "delete.title", "delete.body", "delete.failed", "none", "older", "new", "reconnecting",
         "you", "work.running", "work.ended", "work.show", "work.hide", "thinking", "plan", "compaction", "unknown",
         "todos.title", "todos.cut", "start.repository", "start.setup", "start.sandbox", "start.agent",

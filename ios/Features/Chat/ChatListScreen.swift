@@ -6,6 +6,7 @@ import SwiftUI
 /// The person's cloud chats. It needs a navigation stack around it, for its title and search field.
 struct ChatListScreen: View {
     let store: ChatListStore
+    let balance: BalanceModel
     let onOpen: (ChatSummary) -> Void
     @State private var isRenaming = false
     @State private var renamed: ChatSummary?
@@ -16,28 +17,31 @@ struct ChatListScreen: View {
 
     var body: some View {
         List {
-            // An empty view still takes the height of a row.
-            if state.notUpToDate != nil || state.notice != nil {
-                ChatMessages(
-                    notUpToDate: state.notUpToDate,
-                    noticeKey: state.notice?.textKey,
-                    onRetry: { refresh() },
-                    onCloseNotice: { model.dismissNotice() }
-                )
-                .listRowSeparator(.hidden)
-                .listRowBackground(ColorTokens.background.color)
+            Section {
+                messages
+                content
+            } header: {
+                SkynetText(Localized.text("mobile.chat.cloud"), style: TypeTokens.label, color: ColorTokens.text2)
+                    .accessibilityAddTraits(.isHeader)
             }
-            content
+            // No build defines it. The remote control issues put their section here and remove the condition.
+            #if REMOTE_CONTROL
+            Section {}
+            #endif
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ColorTokens.background.color)
-        .navigationTitle(Text(verbatim: Localized.text("mobile.chat.title")))
+        .navigationTitle(Text(verbatim: Localized.text("mobile.tab.chat")))
         .searchable(
             text: Binding(get: { state.search }, set: { model.setSearch($0) }),
             prompt: Text(verbatim: Localized.text("mobile.chat.search"))
         )
-        .refreshable { await model.refresh() }
+        .refreshable {
+            async let balanceLoad: Void = balance.load()
+            await model.refresh()
+            await balanceLoad
+        }
         .modifier(ChatDeleteDialog(chat: state.deletePrompt, model: model))
         .alert(
             Text(verbatim: Localized.text("mobile.chat.rename.title")),
@@ -54,6 +58,24 @@ struct ChatListScreen: View {
             cancelButton
         }
         .chatWhileOnScreen(start: { model.start() }, stop: { model.stop() })
+        .onChatNetworkChange { model.networkChanged(isOnline: $0) }
+    }
+
+    @ViewBuilder private var messages: some View {
+        // An empty view still takes the height of a row.
+        Group {
+            if balance.state == .empty { EmptyBalanceBanner(balance: balance) }
+            if state.staleTextKey != nil || state.notice != nil {
+                ChatMessages(
+                    staleTextKey: state.staleTextKey,
+                    noticeKey: state.notice?.textKey,
+                    onRetry: { refresh() },
+                    onCloseNotice: { model.dismissNotice() }
+                )
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(ColorTokens.background.color)
     }
 
     @ViewBuilder private var content: some View {
@@ -66,8 +88,8 @@ struct ChatListScreen: View {
                 actionTitle: Localized.text("mobile.common.retry"))
         case .empty:
             message(
-                .chatCircle, title: Localized.text("mobile.chat.empty.title"),
-                text: Localized.text("mobile.chat.empty.body"))
+                .chatCircle, title: Localized.text("mobile.chat.empty_title"),
+                text: Localized.text("mobile.chat.empty_text"))
         case .noMatch:
             message(
                 .magnifyingGlass, title: Localized.text("mobile.chat.no_match.title"),
