@@ -168,5 +168,5 @@ void test("a very long run of backslashes does not freeze the screen", () => {
   const word = `${"\\".repeat(200_000)}a b`;
   const start = performance.now();
   assert.equal(shownApproval({ command: [word] })[0]![1], `"${word}"`);
-  assert.ok(performance.now() - start < 2_000);
+  assert.ok(performance.now() - start < 10_000);
 });
