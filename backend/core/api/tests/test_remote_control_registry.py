@@ -259,6 +259,8 @@ COMPUTER_CALLS = [
     # The relay (SKY-1700). The devices use the same two paths in opposite directions.
     ("GET", "/remote-control/computers/x/commands"),
     ("POST", "/remote-control/computers/x/events"),
+    ("POST", "/remote-control/computers/x/offers"),
+    ("DELETE", "/remote-control/computers/x/offers/z"),
 ]
 RELAY_PHONE_CALLS = [
     ("GET", "/remote-control/pairing"),
@@ -303,7 +305,7 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         for method in route.methods
     }
     named = {
-        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{phone_id}"))
+        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{phone_id}").replace("/z", "/{offer_id}"))
         for method, path in COMPUTER_CALLS + PHONE_CALLS + WEB_CALLS
     }
     assert served == named

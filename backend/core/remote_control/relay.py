@@ -31,6 +31,14 @@ connection does not show that a computer still runs. After 45 seconds with no
 seconds for all open streams of the process, and holds no connection between two
 reads. It states how fast a stream ends. Redis has no part in it.
 
+**Presence.** The state of a mailbox shows if its reader is there. The stream of
+a phone tells when its computer goes offline and comes back, and the stream of a
+computer tells the same about each phone. Both read the state each 3 seconds, so
+it works between API copies, after a killed copy and after a loss of Redis.
+
+``contracts/remote-control/relay.md`` has the routes, events, codes and times for
+the two devices.
+
 No function here logs a message or the text of a Redis error, because such an
 error can repeat the arguments of a command.
 """
@@ -52,7 +60,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple, NoReturn, Protocol
+from typing import Any, Literal, NamedTuple, NoReturn, Protocol
 
 from cryptography.fernet import InvalidToken
 from fastapi.concurrency import run_in_threadpool
@@ -91,7 +99,14 @@ from .session import _HEADER_READERS, MAX_MESSAGE_WIRE_BYTES, SESSION_ID_BYTES
 logger = logging.getLogger(__name__)
 
 # The staging and production load balancers close a connection after 120 idle seconds (``alb_idle_timeout``).
-HEARTBEAT_SECONDS = 15.0
+HEARTBEAT_SECONDS = 20.0
+# What ``relay.md`` tells both devices: no byte for this time means that the connection is dead. Close it and connect
+# again. It is two heartbeats and a margin. Only the devices use it.
+SILENCE_SECONDS = 45.0
+# How often a stream looks if the other side is still there.
+PRESENCE_SECONDS = 3.0
+# An open stream reads its mailbox each second. One that did not for this time has a dead copy or a blocked device.
+BEAT_LIMIT_SECONDS = 15
 CHECK_SECONDS = 3.0
 CHECK_LIMIT_SECONDS = 5.0
 _CHECK_TIMEOUT = "5000ms"
@@ -115,6 +130,8 @@ PAIRING_SECONDS = 300
 # New sessions for each mailbox. A change of the network continues with a cursor and does not count, so this has room
 # for a phone that also loses its session each 3 seconds.
 NEW_STREAMS_PER_MINUTE = 20
+# Pairing offers of one account. Each new connection of the computer gives the open offer again.
+OFFERS_PER_MINUTE = 20
 
 _READ_COUNT = 8
 _READ_WAIT_SECONDS = 1.0
@@ -474,6 +491,9 @@ def _share(sender: str) -> tuple[int, int]:
     return (PHONE_SHARE_BYTES, PHONE_SHARE_MESSAGES) if sender else (MAX_MAILBOX_BYTES, MAX_MAILBOX_MESSAGES)
 
 
+Presence = Literal["open", "closed", "gone"]
+
+
 class RelayStore(Protocol):
     """Where the messages wait. All functions raise 503 ``remote.unavailable`` when it does not answer."""
 
@@ -538,8 +558,16 @@ class RelayStore(Protocol):
         """Say that a stream closed. A newer reader keeps the mailbox."""
         ...
 
-    async def has_reader(self, box: str) -> bool:
-        """Return whether a reader is attached now."""
+    async def presence(self, boxes: Sequence[str]) -> list[Presence]:
+        """Tell about each mailbox if its reader is there.
+
+        Args:
+            boxes: The mailboxes.
+
+        Returns:
+            ``open`` while a stream reads it, ``closed`` while the reader can
+            still come back, and ``gone`` when the mailbox ended.
+        """
         ...
 
     async def take(self, limits: Sequence[Limit]) -> tuple[str, int] | None:
@@ -567,17 +595,22 @@ class RelayStore(Protocol):
         ...
 
     async def remember(self, key: str, value: str, ttl: int) -> None:
-        """Store a small value for ``ttl`` seconds."""
+        """Store a small value for ``ttl`` seconds. A store outside this process encrypts it."""
         ...
 
     async def recall(self, key: str) -> str | None:
         """Return a small value, or ``None`` when it is gone."""
         ...
 
+    async def forget(self, key: str) -> None:
+        """Delete a small value."""
+        ...
+
 
 # Each script is one atomic step for all API copies. The time is the time of Redis, so the copies share one clock.
 # Hash of a mailbox: ``epoch``, ``reader``, ``open`` (1 while a reader is attached), ``last`` (newest id), ``pos`` (last
-# id that the reader sent on), ``gone`` (newest id that was deleted), ``swept`` (time of the last clean-up), and for each
+# id that the reader sent on), ``gone`` (newest id that was deleted), ``swept`` (time of the last clean-up), ``beat`` (time
+# of the last read), and for each
 # sender ``b:<sender>`` and ``n:<sender>`` (its bytes and messages in the stream).
 _LUA_COMMON = f"""
 local H, S, D = KEYS[1], KEYS[2], KEYS[3]
@@ -625,11 +658,11 @@ local reader, epoch, after, fresh, ttl = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARG
 if epoch ~= '' then
   if redis.call('HGET', H, 'epoch') ~= epoch then return 0 end
   if newer(gone(), after) or newer(after, redis.call('HGET', H, 'last')) then return 0 end
-  redis.call('HSET', H, 'reader', reader, 'open', 1, 'pos', after)
+  redis.call('HSET', H, 'reader', reader, 'open', 1, 'pos', after, 'beat', now)
 else
   redis.call('DEL', H, S, D)
   redis.call('HSET', H, 'epoch', fresh, 'reader', reader, 'open', 1, 'last', '0-0', 'pos', '0-0',
-    'gone', '0-0', 'swept', now)
+    'gone', '0-0', 'swept', now, 'beat', now)
 end
 redis.call('EXPIRE', H, ttl)
 return 1
@@ -641,7 +674,7 @@ if not present then return 'remote.stream_reset' end
 if present ~= reader then return 'remote.stream_replaced' end
 if now - redis.call('HGET', H, 'swept') > 30000 then sweep('', 0, 0, math.huge, math.huge) end
 if newer(gone(), after) then return 'remote.stream_reset' end
-redis.call('HSET', H, 'pos', after)
+redis.call('HSET', H, 'pos', after, 'beat', now)
 if ttl ~= '' then redis.call('EXPIRE', H, ttl) end
 return redis.call('XRANGE', S, '(' .. after, '+', 'COUNT', {_READ_COUNT})
 """
@@ -680,6 +713,21 @@ return answer
 _LUA_DETACH = """
 if redis.call('HGET', KEYS[1], 'reader') == ARGV[1] then redis.call('HSET', KEYS[1], 'open', 0) end
 """
+_LUA_PRESENCE = """
+local t = redis.call('TIME')
+local answer = {}
+for i, key in ipairs(KEYS) do
+  local state = redis.call('HMGET', key, 'open', 'beat')
+  if not state[1] then
+    answer[i] = 'gone'
+  elseif state[1] == '1' and t[1] * 1000 + math.floor(t[2] / 1000) - state[2] <= ARGV[1] * 1000 then
+    answer[i] = 'open'
+  else
+    answer[i] = 'closed'
+  end
+end
+return answer
+"""
 _LUA_TAKE = """
 for i, key in ipairs(KEYS) do
   if tonumber(redis.call('GET', key) or 0) + ARGV[3 * i - 2] > tonumber(ARGV[3 * i - 1]) then
@@ -710,6 +758,7 @@ class RedisStore:
         self._put = self._redis.register_script(_LUA_COMMON + _LUA_PUT)
         self._detach = self._redis.register_script(_LUA_DETACH)
         self._take = self._redis.register_script(_LUA_TAKE)
+        self._presence = self._redis.register_script(_LUA_PRESENCE)
         self._log_again_at = 0.0
 
     @staticmethod
@@ -740,43 +789,32 @@ class RedisStore:
         raise _unavailable()
 
     @staticmethod
-    def _seal(item: Item) -> tuple[dict[str, Any], str]:
-        """Encrypt a readable body with the cipher of the stored secrets.
+    def _encrypt(text: str) -> str:
+        """Encrypt a readable text with the cipher of the stored secrets.
 
         Args:
-            item: The message.
+            text: The text.
 
         Returns:
-            The meta with a mark, and the encrypted body.
+            The encrypted text.
 
         Raises:
             DomainError: 503 ``remote.unavailable`` when the server has no usable key.
         """
         try:
-            return {**item.meta, _SEALED: True}, vault_cipher().encrypt(item.body.encode()).decode()
+            return vault_cipher().encrypt(text.encode()).decode()
         except (DomainError, ValueError) as error:
             logger.warning("Phone control relay: no usable vault key, so no phone can pair (%s)", type(error).__name__)
         raise _unavailable()
 
     @staticmethod
-    def _entry(id_: str, meta: dict[str, Any], body: str) -> Entry:
-        """Read one stored message, and decrypt it when :meth:`_seal` made it.
-
-        Args:
-            id_: The stream id.
-            meta: The stored meta.
-            body: The stored body.
-
-        Returns:
-            The message. Its body is ``None`` when the key does not fit.
-        """
-        if not meta.pop(_SEALED, False):
-            return Entry(id_, meta, body)
+    def _decrypt(text: str) -> str | None:
+        """Decrypt a text of :meth:`_encrypt`, or return ``None`` when the key does not fit."""
         try:
-            return Entry(id_, meta, vault_cipher().decrypt(body.encode()).decode())
+            return vault_cipher().decrypt(text.encode()).decode()
         except (InvalidToken, DomainError, ValueError) as error:
-            logger.warning("Phone control relay: dropped a message that does not decrypt (%s)", type(error).__name__)
-        return Entry(id_, meta, None)
+            logger.warning("Phone control relay: dropped a text that does not decrypt (%s)", type(error).__name__)
+        return None
 
     async def attach(self, box: str, reader: str, cursor: Cursor | None, ttl: int) -> Cursor:
         """See :meth:`RelayStore.attach`."""
@@ -794,7 +832,12 @@ class RedisStore:
             if isinstance(answer, str):
                 raise StreamEndedError(answer)
             if answer or not wait:
-                return [self._entry(id_, json.loads(fields[1]), fields[3]) for id_, fields in answer]
+                entries = []
+                for id_, fields in answer:
+                    meta, body = json.loads(fields[1]), fields[3]
+                    is_sealed = meta.pop(_SEALED, False)
+                    entries.append(Entry(id_, meta, self._decrypt(body) if is_sealed else body))
+                return entries
             # Only wakes this reader. The script reads again, so an old reader never gets a message.
             await self._run(self._redis.xread({keys[1]: after}, count=1, block=int(_READ_WAIT_SECONDS * 1000)))
         return []
@@ -803,7 +846,9 @@ class RedisStore:
         """See :meth:`RelayStore.put`."""
         args: list[Any] = [int(need_reader), sender, *_share(sender)]
         for item in items:
-            meta, body = self._seal(item) if item.is_readable else (item.meta, item.body)
+            is_readable = item.is_readable
+            meta = {**item.meta, _SEALED: True} if is_readable else item.meta
+            body = self._encrypt(item.body) if is_readable else item.body
             args += (item.dedup_id, json.dumps(meta), body)
         answer = await self._run(self._put(keys=self._keys(box), args=args))
         if answer == "offline":
@@ -820,9 +865,11 @@ class RedisStore:
         """See :meth:`RelayStore.detach`."""
         await self._run(self._detach(keys=self._keys(box)[:1], args=[reader]))
 
-    async def has_reader(self, box: str) -> bool:
-        """See :meth:`RelayStore.has_reader`."""
-        return await self._run(self._redis.hget(self._keys(box)[0], "open")) == "1"
+    async def presence(self, boxes: Sequence[str]) -> list[Presence]:
+        """See :meth:`RelayStore.presence`."""
+        if not boxes:
+            return []
+        return await self._run(self._presence(keys=[self._keys(box)[0] for box in boxes], args=[BEAT_LIMIT_SECONDS]))
 
     async def take(self, limits: Sequence[Limit]) -> tuple[str, int] | None:
         """See :meth:`RelayStore.take`."""
@@ -843,11 +890,16 @@ class RedisStore:
 
     async def remember(self, key: str, value: str, ttl: int) -> None:
         """See :meth:`RelayStore.remember`."""
-        await self._run(self._redis.set(f"{_KEY_PREFIX}{key}", value, ex=ttl))
+        await self._run(self._redis.set(f"{_KEY_PREFIX}{key}", self._encrypt(value), ex=ttl))
 
     async def recall(self, key: str) -> str | None:
         """See :meth:`RelayStore.recall`."""
-        return await self._run(self._redis.get(f"{_KEY_PREFIX}{key}"))
+        value = await self._run(self._redis.get(f"{_KEY_PREFIX}{key}"))
+        return None if value is None else self._decrypt(value)
+
+    async def forget(self, key: str) -> None:
+        """See :meth:`RelayStore.forget`."""
+        await self._run(self._redis.delete(f"{_KEY_PREFIX}{key}"))
 
 
 def _order(entry_id: str) -> tuple[int, int]:
@@ -863,6 +915,7 @@ class _MemoryBox:
     epoch: str
     reader: str
     ends: float
+    beat: float
     open: bool = True
     last: str = "0-0"
     pos: str = "0-0"
@@ -922,7 +975,7 @@ class MemoryStore:
         if cursor is None:
             # The one place that adds a mailbox, so it also drops the ended ones.
             self._boxes = {name: value for name, value in self._boxes.items() if value.ends > now}
-            self._boxes[box] = _MemoryBox(secrets.token_hex(8), reader, now + ttl)
+            self._boxes[box] = _MemoryBox(secrets.token_hex(8), reader, now + ttl, now)
             return Cursor(self._boxes[box].epoch, "0-0")
         found = self._find(box)
         if (
@@ -931,7 +984,7 @@ class MemoryStore:
             or not _order(found.gone) <= _order(cursor.after) <= _order(found.last)
         ):
             _refuse_cursor()
-        found.reader, found.open, found.pos, found.ends = reader, True, cursor.after, now + ttl
+        found.reader, found.open, found.pos, found.ends, found.beat = reader, True, cursor.after, now + ttl, now
         return cursor
 
     async def read(self, box: str, reader: str, after: str, ttl: int | None) -> list[Entry]:
@@ -945,7 +998,7 @@ class MemoryStore:
             found.sweep(self._clock())
             if _order(found.gone) > _order(after):
                 raise StreamEndedError("remote.stream_reset")
-            found.pos = after
+            found.pos, found.beat = after, self._clock()
             if ttl is not None:
                 found.ends = self._clock() + ttl
             entries = [entry for entry, _, _ in found.entries if _order(entry.id) > _order(after)]
@@ -991,9 +1044,17 @@ class MemoryStore:
         if (found := self._find(box)) is not None and found.reader == reader:
             found.open = False
 
-    async def has_reader(self, box: str) -> bool:
-        """See :meth:`RelayStore.has_reader`."""
-        return (found := self._find(box)) is not None and found.open
+    async def presence(self, boxes: Sequence[str]) -> list[Presence]:
+        """See :meth:`RelayStore.presence`."""
+        answer: list[Presence] = []
+        for box in boxes:
+            found = self._find(box)
+            if found is None:
+                answer.append("gone")
+            else:
+                is_read = found.open and self._clock() - found.beat <= BEAT_LIMIT_SECONDS
+                answer.append("open" if is_read else "closed")
+        return answer
 
     async def take(self, limits: Sequence[Limit]) -> tuple[str, int] | None:
         """See :meth:`RelayStore.take`."""
@@ -1030,6 +1091,10 @@ class MemoryStore:
         value, ends = self._values.get(key, ("", 0.0))
         return value if ends > self._clock() else None
 
+    async def forget(self, key: str) -> None:
+        """See :meth:`RelayStore.forget`."""
+        self._values.pop(key, None)
+
 
 def build_store() -> RelayStore | None:
     """Choose the store of this process.
@@ -1054,14 +1119,9 @@ class Phone:
     pairing_id: str
     phone_id: str
 
-    def names(self) -> dict[str, str | None]:
+    def names(self) -> dict[str, str]:
         """Return the ids in the form of the stream."""
-        return {"phone_link_id": self.link_id, "pairing_id": self.pairing_id, "phone_id": self.phone_id}
-
-
-def _unpaired(link_id: str) -> dict[str, str | None]:
-    """Return the names of a phone that is not paired yet. The computer needs the link to add it."""
-    return {"phone_link_id": link_id, "pairing_id": None, "phone_id": None}
+        return {"phone_id": self.phone_id, "pairing_id": self.pairing_id}
 
 
 @dataclass(frozen=True)
@@ -1104,8 +1164,8 @@ def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamK
           ``desktop.link_revoked`` or 409 ``remote.phone_control_off``;
         * phone: 404 ``remote.computer_not_found``, also for the computer of
           another account; 401 ``desktop.link_revoked``; 409
-          ``remote.phone_control_off``; 409 ``remote.offline`` for a computer
-          that signed out; 403 ``remote.not_paired``.
+          ``remote.phone_control_off``; 409 ``remote.computer_signed_out``; 403
+          ``remote.not_paired``.
     """
     now = datetime.now(UTC)
     wanted = {key.computer for key in keys if key.computer}
@@ -1168,7 +1228,7 @@ def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamK
         if not computer.enabled:
             raise DomainError("remote.phone_control_off", status=409)
         if not computer.linked:
-            raise DomainError("remote.offline", status=409)
+            raise DomainError("remote.computer_signed_out", status=409)
         if not key.is_phone:
             return ComputerAccess(
                 paired={phone.link_id: phone for phone, ended in own if not ended},
@@ -1469,6 +1529,7 @@ class RelayStream(Response):
         self._loop = asyncio.get_running_loop()
         self._stopped, self._changed = asyncio.Event(), asyncio.Event()
         self._refusal: asyncio.Future[str] = self._loop.create_future()
+        self._is_online = False
         self._sent_at = 0.0
 
     def stop(self) -> None:
@@ -1523,10 +1584,20 @@ class RelayStream(Response):
             ready: dict[str, Any] = {"resumed": self._resumed}
             if isinstance(self._access, ComputerAccess):
                 ready |= self._removed_list()
+            elif self.key.computer:
+                with contextlib.suppress(DomainError):
+                    self._is_online = await self._computer_presence() == "open"
+                ready["computer_online"] = self._is_online
             await self._emit(send, "ready", ready, str(self._cursor))
             tasks = [
                 asyncio.create_task(part)
-                for part in (self._messages(send), self._refused(), self._removals(send), self._left(receive))
+                for part in (
+                    self._messages(send),
+                    self._refused(),
+                    self._removals(send),
+                    self._presence(send),
+                    self._left(receive),
+                )
             ]
             tasks.append(asyncio.create_task(self._stopped.wait()))
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -1611,7 +1682,7 @@ class RelayStream(Response):
                 data = dict(entry.meta)
                 event = data.pop("event", "message")
                 if event == "message":
-                    data["message"] = entry.body
+                    data["text"] = entry.body
                 await self._emit(send, event, data, f"{self._cursor.epoch}.{entry.id}")
             if self._loop.time() - self._sent_at >= HEARTBEAT_SECONDS:
                 await send({"type": "http.response.body", "body": b": ping\n\n", "more_body": True})
@@ -1647,6 +1718,66 @@ class RelayStream(Response):
                 self._ended.add(pairing_id)
                 return False
         return True
+
+    async def _presence(self, send: Send) -> str:
+        """Tell the device when the other side leaves and comes back.
+
+        Args:
+            send: The ASGI send channel.
+
+        Returns:
+            Never.
+        """
+        if not self.key.computer:
+            await asyncio.Event().wait()
+        told: dict[str, bool] = {}
+        proved_at = self._loop.time()
+        while True:
+            # A short time without Redis says nothing about the other side.
+            with contextlib.suppress(DomainError):
+                if isinstance(self._access, ComputerAccess):
+                    told = await self._phones_presence(send, self._access, told)
+                elif (state := await self._computer_presence()) == "gone":
+                    proved_at = -OFFLINE_SECONDS
+                else:
+                    proved_at = self._loop.time()
+                    if state == "open" and not self._is_online:
+                        self._is_online = True
+                        await self._emit(send, "computer_online", {})
+            if self._is_online and self._loop.time() - proved_at >= OFFLINE_SECONDS:
+                self._is_online = False
+                await self._emit(send, "computer_offline", {"code": "remote.offline"})
+            await asyncio.sleep(PRESENCE_SECONDS)
+
+    async def _computer_presence(self) -> Presence:
+        """Read if the computer of this phone is there.
+
+        Its mailbox ends 45 seconds after its last ``POST``, so ``gone`` means
+        offline. ``closed`` is only a new connection of the computer.
+        """
+        return (await self._store.presence([computer_box(self.key.username, self.key.computer)]))[0]
+
+    async def _phones_presence(self, send: Send, access: ComputerAccess, told: dict[str, bool]) -> dict[str, bool]:
+        """Tell the computer about each paired phone, and then about each change.
+
+        Args:
+            send: The ASGI send channel.
+            access: The paired phones.
+            told: What the computer knows, by pairing id.
+
+        Returns:
+            What it knows now.
+        """
+        phones = tuple(access.paired.values())
+        states = await self._store.presence(
+            [phone_box(self.key.username, self.key.computer, phone.link_id) for phone in phones]
+        )
+        now = {}
+        for phone, state in zip(phones, states, strict=True):
+            now[phone.pairing_id] = is_there = state == "open"
+            if told.get(phone.pairing_id) != is_there:
+                await self._emit(send, "presence", {**phone.names(), "connected": is_there})
+        return now
 
     async def _removals(self, send: Send) -> str:
         """Send the list of removed phones to the computer after each change.
@@ -1770,19 +1901,19 @@ class Relay:
             access=access,
         )
 
-    async def _tell_computer(self, box: str, names: dict[str, str | None]) -> None:
+    async def _tell_computer(self, box: str, phone: Phone) -> None:
         """Tell a computer that a phone opened a new stream, because the computer starts each session.
 
         Args:
             box: The mailbox of the computer.
-            names: The ids of the phone.
+            phone: The phone.
         """
         try:
             await self._require_store().put(
                 box,
-                [Item({"event": "phone_connected", **names})],
+                [Item({"event": "phone_connected", **phone.names()})],
                 need_reader=False,
-                sender=_sender(names["phone_link_id"] if names["pairing_id"] else None),
+                sender=_sender(phone.link_id),
             )
         except DomainError as error:
             # A computer that connects later asks for the phones itself.
@@ -1807,13 +1938,11 @@ class Relay:
 
         async def greet(access: ComputerAccess) -> None:
             """Name the phones that are connected already."""
-            store = self._require_store()
-            for link in await run_in_threadpool(self._read, pairing_links, username):
-                phone = access.paired.get(link)
-                if phone and await store.has_reader(phone_box(username, computer, link)):
-                    await self._tell_computer(box, phone.names())
-                if await store.has_reader(pairing_box(link)):
-                    await self._tell_computer(box, _unpaired(link))
+            phones = tuple(access.paired.values())
+            boxes = [phone_box(username, computer, phone.link_id) for phone in phones]
+            for phone, state in zip(phones, await self._require_store().presence(boxes), strict=True):
+                if state == "open":
+                    await self._tell_computer(box, phone)
 
         key = StreamKey(False, username, link_id, computer)
         return await self._open(box, last_event_id, OFFLINE_SECONDS, None, greet, key)
@@ -1833,14 +1962,17 @@ class Relay:
 
         async def greet(phone: Phone) -> None:
             """Ask the computer for a new session."""
-            await self._tell_computer(computer_box(username, computer), phone.names())
+            await self._tell_computer(computer_box(username, computer), phone)
 
         box = phone_box(username, computer, link_id)
         life = MESSAGE_SECONDS
         return await self._open(box, last_event_id, life, life, greet, StreamKey(True, username, link_id, computer))
 
     async def pairing_stream(self, username: str, link_id: str, last_event_id: str | None) -> RelayStream:
-        """Open the stream of a phone that wants to pair. It gets the offers of each own computer.
+        """Open the stream of a phone that wants to pair.
+
+        A typed code names no computer. So the phone gets the open offer of each
+        computer of its account, and finds the right one by its MAC.
 
         Args:
             username: The account of the phone.
@@ -1851,15 +1983,75 @@ class Relay:
             The SSE answer.
         """
 
+        box = pairing_box(link_id)
+
         async def greet(_: None) -> None:
-            """Ask each computer that a phone can pair with for its offer."""
+            """Give the phone each offer that is open now."""
+            store = self._require_store()
             for computer in await run_in_threadpool(self._read, _open_computers, username):
-                await self._tell_computer(computer_box(username, computer), _unpaired(link_id))
+                if (offer := await self._open_offer(username, computer)) is not None:
+                    await store.put(box, [_offer_item(computer, offer[1])], need_reader=False)
 
         life = PAIRING_SECONDS
-        return await self._open(
-            pairing_box(link_id), last_event_id, life, life, greet, StreamKey(True, username, link_id)
-        )
+        return await self._open(box, last_event_id, life, life, greet, StreamKey(True, username, link_id))
+
+    async def _open_offer(self, username: str, computer: str) -> tuple[str, str] | None:
+        """Return the id and the text of the offer that a computer shows now, if any."""
+        stored = await self._require_store().recall(_box("offer", username, computer))
+        return None if stored is None else tuple(json.loads(stored))
+
+    async def open_offer(self, username: str, link_id: str, computer: str, offer_id: str, text: str) -> None:
+        """Let the phones of the account read the offer of a new pairing code, for 5 minutes.
+
+        A new offer ends the one before it. The same offer again extends it and
+        does not give new tries.
+
+        Args:
+            username: The account of the caller.
+            link_id: The desktop link of the caller.
+            computer: The computer id from the path.
+            offer_id: A name of the computer for the offer. It comes back with each request of a phone.
+            text: The ``pair.offer`` message.
+
+        Raises:
+            DomainError: 400 ``remote.invalid_message`` or
+                ``remote.wrong_device``, 429 ``remote.offer_rate``, or a
+                refusal of :func:`check_streams`.
+        """
+        store = self._require_store()
+        message = read_message(text, from_phone=False)
+        if message.kind != _PAIR_OFFER:
+            raise DomainError("remote.invalid_message", status=400)
+        await run_in_threadpool(self._read, computer_access, username, computer, link_id)
+        if message.computer_id != computer:
+            raise DomainError("remote.wrong_device", status=400)
+        opens = Limit("remote.offer_rate", _box("offers", username), 1, OFFERS_PER_MINUTE, 60)
+        if (refused := await store.take([opens])) is not None:
+            raise _too_many(*refused)
+        # First the value and then the phones. A phone that connects in between reads the value itself.
+        await store.remember(_box("offer", username, computer), json.dumps([offer_id, text]), PAIRING_SECONDS)
+        for phone in await run_in_threadpool(self._read, pairing_links, username):
+            try:
+                await store.put(pairing_box(phone), [_offer_item(computer, text)], need_reader=True)
+            except DomainError as refusal:
+                # A phone that does not pair now, or that does not read, must not stop the others.
+                if refusal.status_code == 503:
+                    raise
+
+    async def close_offer(self, username: str, link_id: str, computer: str, offer_id: str) -> None:
+        """End an offer, so that no phone can answer it. An id that is not open does nothing.
+
+        Args:
+            username: The account of the caller.
+            link_id: The desktop link of the caller.
+            computer: The computer id from the path.
+            offer_id: The name of the offer.
+        """
+        store = self._require_store()
+        await run_in_threadpool(self._read, computer_access, username, computer, link_id)
+        offer = await self._open_offer(username, computer)
+        if offer is not None and offer[0] == offer_id:
+            await store.forget(_box("offer", username, computer))
 
     async def send_commands(
         self, username: str, link_id: str, computer: str, texts: Sequence[str], require_consent: Callable[[], None]
@@ -1902,7 +2094,7 @@ class Relay:
         phone: Phone | None = None
         try:
             phone = await run_in_threadpool(self._read, phone_access, username, computer, link_id)
-            store = await self._admit(username, link_id, computer, phone, messages)
+            store, offer_id = await self._admit(username, link_id, computer, phone, messages)
         except DomainError as refusal:
             if commands:
                 # The refusal of a computer that is off or signed out does not name the phone.
@@ -1925,7 +2117,7 @@ class Relay:
         rows = await run_in_threadpool(audit, RESULT_OK) if commands else []
         items = [
             Item(
-                phone.names() if phone and not message.is_pairing else _unpaired(link_id),
+                phone.names() if phone and not message.is_pairing else {"offer_id": offer_id, "phone_link_id": link_id},
                 message.text,
                 message.dedup_id,
                 not message.is_encrypted,
@@ -1947,7 +2139,7 @@ class Relay:
 
     async def _admit(
         self, username: str, link_id: str, computer: str, phone: Phone | None, messages: Sequence[WireMessage]
-    ) -> RelayStore:
+    ) -> tuple[RelayStore, str | None]:
         """Check a batch before anything of it is stored, and count it against all limits in one step.
 
         A batch that is refused later still counts. Each of its commands writes
@@ -1961,7 +2153,7 @@ class Relay:
             messages: The batch.
 
         Returns:
-            The message store.
+            The message store, and the id of the offer that a pairing request answers.
 
         Raises:
             DomainError: 403 ``remote.not_paired``; 400 ``remote.wrong_device``;
@@ -1995,16 +2187,18 @@ class Relay:
                 raise DomainError("remote.batch_too_large", status=413, limit=most, unit=unit)
         store = self._require_store()
         limits = [limit for limit in (part_limit, command_limit) if limit.cost]
+        offer_id = None
         if tries:
             # The tries belong to the offer, so a new secret starts a new count.
-            offer = await store.recall(_box("offer", username, computer))
+            offer = await self._open_offer(username, computer)
             if offer is None:
                 raise DomainError("remote.not_pairing", status=409)
-            key = _box("tries", username, computer, offer)
+            offer_id = offer[0]
+            key = _box("tries", username, computer, offer[1])
             limits.insert(0, Limit("remote.pairing_tries", key, tries, tries_most, PAIRING_SECONDS))
         if (refused := await store.take(limits)) is not None:
             raise _too_many(*refused)
-        return store
+        return store, offer_id
 
     async def _audit_refusal(
         self, username: str, phone: Phone, computer: str, commands: Sequence[str], refusal: DomainError
@@ -2036,56 +2230,75 @@ class Relay:
         await run_in_threadpool(self._read, _add_audit_once_a_minute, *args)
 
     async def send_events(
-        self, username: str, link_id: str, computer: str, batch: Sequence[tuple[str, str]]
-    ) -> list[str]:
-        """Pass a batch of a computer to its phones. It is also the heartbeat of the computer.
+        self,
+        username: str,
+        link_id: str,
+        computer: str,
+        texts: Sequence[str],
+        phone_id: str | None,
+        phone_link_id: str | None,
+    ) -> int:
+        """Pass a batch of a computer to one phone: all messages, or none.
 
-        The messages for one phone go in together or not at all.
+        Each batch is also the heartbeat of the computer, also an empty one and
+        one that is refused after the check of the computer.
 
         Args:
             username: The account of the caller.
             link_id: The desktop link of the caller.
             computer: The computer id from the path.
-            batch: The link of the phone and the message, in order.
+            texts: The messages in order.
+            phone_id: The paired phone of a session.
+            phone_link_id: The phone of a pairing. Only one of the two is given.
 
         Returns:
-            For each message ``sent``, ``repeated``, or the code of its refusal.
+            The number of messages that are new.
+
+        Raises:
+            DomainError: 400 ``remote.invalid_message`` or
+                ``remote.wrong_device``; 403 ``remote.not_paired``; 409
+                ``remote.phone_offline`` for a phone that is away for more than
+                10 minutes; 429 ``remote.queue_full``; or a refusal of
+                :func:`check_streams`.
         """
         store = self._require_store()
-        messages = [(link, read_message(text, from_phone=False)) for link, text in batch]
+        messages = [read_message(text, from_phone=False) for text in texts]
         access = await run_in_threadpool(self._read, computer_access, username, computer, link_id)
-        links: set[str] = set()
-        if any(message.is_pairing for _, message in messages):
-            links = await run_in_threadpool(self._read, pairing_links, username)
         await store.touch(computer_box(username, computer), OFFLINE_SECONDS)
-        results = [""] * len(messages)
-        groups: dict[str, list[int]] = {}
-        for index, (link, message) in enumerate(messages):
-            if link not in (links if message.is_pairing else access.paired):
-                results[index] = "remote.not_paired"
-                continue
-            if _names_another(message, computer, access.paired.get(link)):
-                results[index] = "remote.wrong_device"
-                continue
-            box = pairing_box(link) if message.is_pairing else phone_box(username, computer, link)
-            groups.setdefault(box, []).append(index)
-            if message.kind == _PAIR_OFFER:
-                # A new secret makes a new offer, and with it a new count of tries.
-                await store.remember(_box("offer", username, computer), message.dedup_id, PAIRING_SECONDS)
-        for box, indexes in groups.items():
-            items = [
-                Item({"computer_id": computer}, message.text, message.dedup_id, not message.is_encrypted)
-                for message in (messages[i][1] for i in indexes)
-            ]
-            try:
-                answers = ["sent" if new else "repeated" for new in await store.put(box, items, need_reader=False)]
-            except DomainError as refusal:
-                if refusal.status_code == 503:
-                    raise
-                answers = [refusal.code] * len(indexes)
-            for index, answer in zip(indexes, answers, strict=True):
-                results[index] = answer
-        return results
+        if not messages:
+            return 0
+        is_pairing = phone_link_id is not None
+        if (phone_id is not None) == is_pairing or any(
+            message.is_pairing != is_pairing or message.kind == _PAIR_OFFER for message in messages
+        ):
+            raise DomainError("remote.invalid_message", status=400)
+        phone: Phone | None = None
+        if phone_link_id is not None:
+            if phone_link_id not in await run_in_threadpool(self._read, pairing_links, username):
+                raise DomainError("remote.not_paired", status=403)
+            box = pairing_box(phone_link_id)
+        else:
+            phone = next((phone for phone in access.paired.values() if phone.phone_id == phone_id), None)
+            if phone is None:
+                raise DomainError("remote.not_paired", status=403)
+            box = phone_box(username, computer, phone.link_id)
+        if any(_names_another(message, computer, phone) for message in messages):
+            raise DomainError("remote.wrong_device", status=400)
+        items = [
+            Item({"computer_id": computer}, message.text, message.dedup_id, not message.is_encrypted)
+            for message in messages
+        ]
+        try:
+            return sum(await store.put(box, items, need_reader=False))
+        except DomainError as refusal:
+            if refusal.code == "remote.offline":
+                raise DomainError("remote.phone_offline", status=409) from None
+            raise
+
+
+def _offer_item(computer: str, text: str) -> Item:
+    """Build the message with an offer for a phone that pairs."""
+    return Item({"computer_id": computer}, text, _text_id(text), True)
 
 
 def _names_another(message: WireMessage, computer: str, phone: Phone | None) -> bool:

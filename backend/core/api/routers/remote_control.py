@@ -129,21 +129,16 @@ def _batch_docs(items: dict[str, Any], **limits: int) -> dict[str, Any]:
 
 
 _COMMAND_DOCS = _batch_docs(_MESSAGE_SCHEMA, minItems=1)
-_EVENT_DOCS = _batch_docs(
-    {
-        "type": "object",
-        "required": ["phone_link_id", "message"],
-        "properties": {
-            "phone_link_id": {"type": "string", "description": "The phone, as the stream names it."},
-            "message": _MESSAGE_SCHEMA,
-        },
-    }
-)
+_EVENT_DOCS = _batch_docs(_MESSAGE_SCHEMA)
+_EVENT_DOCS["requestBody"]["content"]["application/json"]["schema"]["properties"] |= {
+    "phone_id": {"type": "string", "description": "The paired phone, for messages of a session."},
+    "phone_link_id": {"type": "string", "description": "The phone of a pairing request, for pairing messages."},
+}
 _STREAM_DOCS: dict[int | str, dict[str, Any]] = {
     200: {
         "description": (
             "SSE stream. `ready` comes first, then `message` for each message. `closed` gives the code of the end. "
-            "A comment comes each 15 seconds."
+            "A comment comes after 20 seconds with nothing to send. `contracts/remote-control/relay.md` has all events."
         ),
         "content": {"text/event-stream": {"schema": {"type": "string"}}},
     }
@@ -155,23 +150,22 @@ class _CommandBatch(BaseModel):
     messages: list[str] = Field(min_length=1)
 
 
-class _PhoneMessage(BaseModel):
-    phone_link_id: str
-    message: str
-
-
 class _EventBatch(BaseModel):
-    messages: list[_PhoneMessage]
+    messages: list[str]
+    phone_id: str | None = None
+    phone_link_id: str | None = None
 
 
-class CommandsSent(BaseModel):
-    sent: int = Field(description="Messages that went to the computer. A repeat of an earlier batch adds nothing.")
+class BatchSent(BaseModel):
+    sent: int = Field(description="Messages that are new. A repeat of an earlier batch adds nothing.")
 
 
-class EventsSent(BaseModel):
-    results: list[str] = Field(
-        description="For each message in order: `sent`, `repeated`, or the code of its refusal, such as `remote.offline`."
+class PairingOffer(BaseModel):
+    offer_id: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{1,64}$",
+        description="A name of the computer for this offer. It comes back with each request of a phone.",
     )
+    offer: str = Field(max_length=8192, description="The `pair.offer` message, as its JSON text.")
 
 
 class ComputerChallenge(BaseModel):
@@ -585,12 +579,16 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
 
     @router.post(
         "/computers/{computer_id}/events",
-        response_model=EventsSent,
+        response_model=BatchSent,
         openapi_extra=_EVENT_DOCS,
-        summary="Send messages of this computer to its phones",
+        summary="Send messages of this computer to one phone",
     )
-    async def send_events(computer_id: str, request: Request, computer: ComputerDep) -> EventsSent:
-        """Pass a batch to the phones. It also shows that the computer still runs.
+    async def send_events(computer_id: str, request: Request, computer: ComputerDep) -> BatchSent:
+        """Pass a batch to one phone. It also shows that the computer still runs, so an empty batch is good.
+
+        A batch with messages names its phone: `phone_id` for a session, or
+        `phone_link_id` for a pairing. `remote.phone_offline` means that the
+        phone is away for more than 10 minutes: end its session.
 
         Args:
             computer_id: The computer.
@@ -598,11 +596,40 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
             computer: Desktop principal with the ``remote`` scope.
 
         Returns:
-            What happened to each message.
+            The number of new messages.
         """
-        batch = await _read_batch(request, _EventBatch, lambda body: [item.message for item in body.messages])
-        messages = [(item.phone_link_id, item.message) for item in batch.messages]
-        return EventsSent(results=await relay.send_events(computer.username, computer.link_id, computer_id, messages))
+        batch = await _read_batch(request, _EventBatch, lambda body: body.messages)
+        return BatchSent(
+            sent=await relay.send_events(
+                computer.username, computer.link_id, computer_id, batch.messages, batch.phone_id, batch.phone_link_id
+            )
+        )
+
+    @router.post(
+        "/computers/{computer_id}/offers", status_code=204, summary="Show the offer of a new pairing code to the phones"
+    )
+    async def open_offer(computer_id: str, body: PairingOffer, computer: ComputerDep) -> None:
+        """Let the phones of the account read an offer for 5 minutes. A new offer ends the one before it.
+
+        Args:
+            computer_id: The computer.
+            body: The offer and its name.
+            computer: Desktop principal with the ``remote`` scope.
+        """
+        await relay.open_offer(computer.username, computer.link_id, computer_id, body.offer_id, body.offer)
+
+    @router.delete(
+        "/computers/{computer_id}/offers/{offer_id}", status_code=204, summary="End the offer of a pairing code"
+    )
+    async def close_offer(computer_id: str, offer_id: str, computer: ComputerDep) -> None:
+        """End an offer. An offer that is not open any more is no error.
+
+        Args:
+            computer_id: The computer.
+            offer_id: The name of the offer.
+            computer: Desktop principal with the ``remote`` scope.
+        """
+        await relay.close_offer(computer.username, computer.link_id, computer_id, offer_id)
 
     @router.get(
         "/computers/{computer_id}/events",
@@ -612,6 +639,9 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
     )
     async def phone_stream(computer_id: str, user: UserDep, last_event_id: LastEventId = None) -> RelayStream:
         """Stream each message of a computer to a paired phone.
+
+        `ready` tells if the computer is online. `computer_offline` and
+        `computer_online` tell each change.
 
         Args:
             computer_id: The computer.
@@ -625,11 +655,11 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
 
     @router.post(
         "/computers/{computer_id}/commands",
-        response_model=CommandsSent,
+        response_model=BatchSent,
         openapi_extra=_COMMAND_DOCS,
         summary="Send messages of this phone to a computer",
     )
-    async def send_commands(computer_id: str, request: Request, user: UserDep) -> CommandsSent:
+    async def send_commands(computer_id: str, request: Request, user: UserDep) -> BatchSent:
         """Pass a batch to a connected computer: all messages, or none.
 
         `remote.batch_too_large` has `limit` and `unit` (`bytes`, `messages`,
@@ -647,7 +677,7 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
         """
         link_id = _require_phone(user)
         batch = await _read_batch(request, _CommandBatch, lambda body: body.messages)
-        return CommandsSent(
+        return BatchSent(
             sent=await relay.send_commands(
                 user.username,
                 link_id,

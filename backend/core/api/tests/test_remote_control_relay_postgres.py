@@ -212,7 +212,7 @@ async def test_a_revoke_on_another_copy_closes_both_streams(
     response = await home.client.delete(f"{home.second}/settings/desktop-links/{home.mac.id}", headers=_web())
     assert response.status_code in {200, 204}, response.text
     codes = await asyncio.gather(computer.next("closed"), phone.next("closed"))
-    assert [code["code"] for code in codes] == ["desktop.link_revoked", "remote.offline"]
+    assert [code["code"] for code in codes] == ["desktop.link_revoked", "remote.computer_signed_out"]
     assert time.monotonic() - started < 5
     await asyncio.wait_for(asyncio.gather(computer.ended.wait(), phone.ended.wait()), 2)
 
@@ -282,7 +282,7 @@ async def test_a_marker_text_is_nowhere_on_the_server(
     """No row, log line, answer or Redis value has the text, also after faulty calls."""
     computer, phone = await _streams_on(home, home.first)
     assert await home.command(*(home.stop_command(f"{MARKER} {n}") for n in range(5))) == (200, 5)
-    assert await home.answer(home.answers.seal("remote.events", MARKER)) == ["sent"]
+    assert await home.answer(home.answers.seal("remote.events", MARKER)) == 1
     assert await home.got(phone, 1, home.answers) == [MARKER]
     assert len(await home.got(computer, 5)) == 5
     # Text that a faulty device forgot to encrypt.
@@ -291,8 +291,8 @@ async def test_a_marker_text_is_nowhere_on_the_server(
     for body in (MARKER, plain, unknown):
         for path in ("commands", "events"):
             headers = (home.phone if path == "commands" else home.mac).headers
-            message = body if path == "commands" else {"phone_link_id": home.phone.id, "message": body}
-            for content in (json.dumps({"messages": [message]}), json.dumps({"messages": body}), body):
+            names = {} if path == "commands" else {"phone_id": home.names["phone_id"]}
+            for content in (json.dumps({"messages": [body], **names}), json.dumps({"messages": body}), body):
                 response = await home.client.post(f"{home.first}{home.path}/{path}", headers=headers, content=content)
                 assert MARKER.lower() not in response.text.lower()
     with pytest.raises(SseError):
@@ -335,7 +335,7 @@ async def test_a_killed_copy_loses_and_repeats_nothing(home: Home, copies: list[
     assert ran == texts
     assert Counter(home.audit()) == {("chats.stop", "ok"): 12}
     answers = [home.answers.seal("remote.result", name) for name in texts]
-    assert await home.answer(*answers, copy=home.second) == ["sent"] * 12
+    assert await home.answer(*answers, copy=home.second) == 12
     assert await home.got(phone, 12, home.answers) == texts
 
 

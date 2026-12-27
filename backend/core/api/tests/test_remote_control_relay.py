@@ -47,6 +47,7 @@ from ...storage.models import Base, RemoteAuditModel, RemoteComputerModel, Remot
 from .. import phone_auth
 from ..auth import refuse_phone_off_list
 from ..errors import DomainError
+from ..routers import remote_control
 from ..routers.remote_control import create_remote_control_router
 from .test_desktop_link import _domain_error_json, _Store
 from .test_remote_control_registry import ALICE, BOB, Key, Link, _add_users, _phone_link, _web
@@ -173,6 +174,8 @@ class Sse:
     def __init__(self, response: httpx.Response) -> None:
         """Read the frames in a task."""
         self.frames: asyncio.Queue[tuple[str, dict[str, Any], str | None]] = asyncio.Queue()
+        # They come from a timer, so they have no fixed place between the other frames.
+        self.presence: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         self.last_id: str | None = None
         self.pings = 0
         self.ended = asyncio.Event()
@@ -194,7 +197,10 @@ class Sse:
                     data = json.loads(line[6:])
                 elif name:
                     self.last_id = id_ or self.last_id
-                    self.frames.put_nowait((name, data, id_))
+                    if name in {"presence", "computer_online", "computer_offline"}:
+                        self.presence.put_nowait((name, data))
+                    else:
+                        self.frames.put_nowait((name, data, id_))
                     name, data, id_ = "", {}, None
         except httpx.HTTPError:
             pass
@@ -296,6 +302,8 @@ class Home:
                     last_seen_at=now,
                 )
             )
+        # The contract id of each paired phone, by its link.
+        self.phone_ids: dict[str, str] = {}
         self.pairing = self.pair(self.phone)
         self.names = self.names_of(self.pairing)
         self.channel, self.answers = self.new_channel(), self.new_channel()
@@ -304,7 +312,7 @@ class Home:
         """Return the ids of a phone as the stream gives them."""
         with Session(self.engine) as session:
             row = session.get_one(RemotePhoneModel, pairing)
-            return {"phone_link_id": row.link_id, "pairing_id": row.id, "phone_id": row.phone_id}
+            return {"phone_id": row.phone_id, "pairing_id": row.id}
 
     def new_channel(self, pairing: str | None = None) -> Channel:
         """Start a session of a paired phone."""
@@ -329,6 +337,7 @@ class Home:
                 command_public_key=Key().public,
                 now=registry.datetime.now(registry.UTC),
             )
+            self.phone_ids[phone.id] = row.phone_id
             return row.id
 
     def remove(self, pairing: str | None = None) -> None:
@@ -355,12 +364,28 @@ class Home:
         return response.status_code, body.get("sent", body.get("code"))
 
     async def answer(self, *texts: str, copy: str | None = None, phone: Link | None = None) -> Any:
-        """Send a batch of the computer and return the results, or the code of its refusal."""
-        messages = [{"phone_link_id": (phone or self.phone).id, "message": text} for text in texts]
-        url = f"{copy or self.first}{self.path}/events"
-        response = await self.client.post(url, headers=self.mac.headers, json={"messages": messages})
-        body = response.json()
-        return body.get("results", body.get("code"))
+        """Send a batch of the computer to one phone and return the count of new messages, or the code."""
+        body: dict[str, Any] = {"messages": list(texts)}
+        if texts:
+            is_pairing = '"kind":"pair.' in texts[0].replace(" ", "")
+            link = phone or self.phone
+            body |= {"phone_link_id": link.id} if is_pairing else {"phone_id": self.phone_ids.get(link.id, "p" * 32)}
+        response = await self.client.post(
+            f"{copy or self.first}{self.path}/events", headers=self.mac.headers, json=body
+        )
+        answer = response.json()
+        return answer.get("sent", answer.get("code"))
+
+    async def offer(self, text: str, offer_id: str = "one", copy: str | None = None) -> tuple[int, str | None]:
+        """Open a pairing offer and return the status and the code of a refusal."""
+        url = f"{copy or self.first}{self.path}/offers"
+        response = await self.client.post(url, headers=self.mac.headers, json={"offer_id": offer_id, "offer": text})
+        return response.status_code, response.json()["code"] if response.content else None
+
+    async def close_offer(self, offer_id: str = "one") -> int:
+        """Close a pairing offer and return the status."""
+        url = f"{self.first}{self.path}/offers/{offer_id}"
+        return (await self.client.delete(url, headers=self.mac.headers)).status_code
 
     def stop_command(self, text: str = MARKER) -> str:
         """Seal a command that needs no consent."""
@@ -368,7 +393,7 @@ class Home:
 
     async def got(self, stream: Sse, count: int, channel: Channel | None = None) -> list[str]:
         """Return the texts of the next messages."""
-        return [(channel or self.channel).open((await stream.next("message", 10))["message"])[1] for _ in range(count)]
+        return [(channel or self.channel).open((await stream.next("message", 10))["text"])[1] for _ in range(count)]
 
     def audit(self) -> list[tuple[str, str]]:
         """Return the type and result of each command."""
@@ -431,6 +456,11 @@ def store(request: pytest.FixtureRequest) -> RelayStore:
     return RedisStore(request.getfixturevalue("redis_server").url)
 
 
+async def attached(store: RelayStore, box: str) -> bool:
+    """Return whether a stream reads the mailbox now."""
+    return await store.presence([box]) == ["open"]
+
+
 async def _read(store: RelayStore, reader: str, cursor: Cursor, count: int) -> tuple[list[str], Cursor]:
     """Read ``count`` bodies and return them with the next cursor."""
     bodies: list[str] = []
@@ -448,7 +478,7 @@ async def test_a_mailbox_keeps_the_order_and_a_new_reader_continues(store: Relay
     assert await store.put("box", items[:10], need_reader=True) == [True] * 10
     first, cursor = await _read(store, "one", start, 5)
     await store.detach("box", "one")
-    assert not await store.has_reader("box")
+    assert not await attached(store, "box")
     # The end of a batch can repeat the start of a lost one, and one batch can repeat itself.
     assert await store.put("box", [*items[8:], items[19]], need_reader=False) == [False] * 2 + [True] * 10 + [False]
     # A read of five can return more than the device got: it continues from its own cursor.
@@ -466,7 +496,7 @@ async def test_only_the_newest_reader_gets_messages(store: RelayStore) -> None:
     with pytest.raises(StreamEndedError, match=r"remote\.stream_replaced"):
         await store.read("box", "old", old.after, None)
     await store.detach("box", "old")
-    assert await store.has_reader("box")
+    assert await attached(store, "box")
     assert [entry.body for entry in await store.read("box", "new", new.after, None)] == ["text"]
 
 
@@ -569,9 +599,10 @@ async def test_messages_end_after_ten_minutes_in_memory() -> None:
     now[0] += 44
     await store.touch("box", 45)
     now[0] += 44
-    assert await store.has_reader("box")
+    # Nobody reads it, but its reader can come back.
+    assert await store.presence(["box"]) == ["closed"]
     now[0] += 2
-    assert not await store.has_reader("box")
+    assert await store.presence(["box"]) == ["gone"]
 
 
 @needs_redis
@@ -759,8 +790,8 @@ def _try_read(text: str, from_phone: bool) -> relay.WireMessage | None:
         return None
 
 
-def test_the_heartbeat_is_shorter_than_the_idle_limit_of_the_load_balancer() -> None:
-    """Both environments use the default of the Terraform variable."""
+def test_the_heartbeat_fits_the_load_balancer_and_the_silence_limit_of_the_devices() -> None:
+    """Both environments use the default of the Terraform variable. A device waits for two heartbeats and a margin."""
     terraform = Path(__file__).parents[4] / "infra" / "terraform"
     variable = (terraform / "modules/environment/variables.tf").read_text().split('variable "alb_idle_timeout"')[1]
     default = re.search(r"default\s*=\s*(\d+)", variable)
@@ -768,6 +799,45 @@ def test_the_heartbeat_is_shorter_than_the_idle_limit_of_the_load_balancer() -> 
     idle = int(default[1])
     assert not [path for path in (terraform / "environments").rglob("*.tf*") if "alb_idle_timeout" in path.read_text()]
     assert idle > relay.HEARTBEAT_SECONDS * 2
+    assert relay.HEARTBEAT_SECONDS * 2 < relay.SILENCE_SECONDS < relay.HEARTBEAT_SECONDS * 3
+
+
+def test_the_written_contract_has_every_event_and_code_of_the_relay() -> None:
+    """``relay.md`` is what the clients read, so a new name or time in the code needs a line there."""
+    contract = (Path(__file__).parents[4] / "contracts" / "remote-control" / "relay.md").read_text()
+    source = Path(relay.__file__).read_text() + Path(remote_control.__file__).read_text()
+    codes = set(re.findall(r'"(remote\.(?!ready|result|events)[a-z_]+|ai_consent\.required)"', source))
+    # The two codes of the read script.
+    codes |= {"remote.stream_reset", "remote.stream_replaced"}
+    assert len(codes) > 20
+    assert sorted(code for code in codes if f"`{code}`" not in contract) == []
+    events = set(re.findall(r'_emit\(\s*send,\s*"([a-z_]+)"', source)) | {
+        "phone_connected",
+        "message",
+        "computer_online",
+    }
+    assert events >= {"ready", "closed", "removed_phones", "presence", "computer_offline"}
+    assert sorted(event for event in events if f"`{event}`" not in contract) == []
+    for seconds in (relay.HEARTBEAT_SECONDS, relay.SILENCE_SECONDS, relay.OFFLINE_SECONDS):
+        assert f"{seconds:g} seconds" in contract
+
+
+@pytest.mark.parametrize("kind", ["computer", "phone", "pairing"])
+async def test_each_stream_has_an_idle_frame(engine: Engine, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """The relay sends it when it has nothing else to send, on each stream."""
+    monkeypatch.setattr(relay, "HEARTBEAT_SECONDS", 1.0)
+    copy = Copy(relay_app(engine, MemoryStore()))
+    async with http() as client:
+        home = Home(engine, client, copy.url, copy.url)
+        if kind == "pairing":
+            stream = await open_sse(client, f"{copy.url}/remote-control/pairing", home.phone.headers)
+        else:
+            stream = await (home.computer() if kind == "computer" else home.reader())
+        await stream.next("ready")
+        await asyncio.sleep(4.5)
+        assert 2 <= stream.pings <= 4
+        await stream.close()
+    copy.stop()
 
 
 # --- Two copies over HTTP ---
@@ -779,10 +849,10 @@ async def test_two_copies_pass_messages_in_order_over_reconnects(home: Home) -> 
     computer = await home.computer()
     assert await computer.next("ready") == {"resumed": False, "removed_phones": []}
     phone = await home.reader()
-    assert await phone.next("ready") == {"resumed": False}
+    assert await phone.next("ready") == {"resumed": False, "computer_online": True}
     assert await computer.next("phone_connected") == home.names
-    assert set(home.names) == {"phone_link_id", "pairing_id", "phone_id"}
-    assert len(set(home.names.values())) == 3
+    assert set(home.names) == {"pairing_id", "phone_id"}
+    assert len(set(home.names.values())) == 2
 
     texts = [f"{MARKER} {n}" for n in range(30)]
     sealed = [home.stop_command(text) for text in texts]
@@ -800,14 +870,14 @@ async def test_two_copies_pass_messages_in_order_over_reconnects(home: Home) -> 
     await computer.quiet()
 
     answers = [home.answers.seal("remote.events", text) for text in texts]
-    assert await home.answer(*answers[:10]) == ["sent"] * 10
+    assert await home.answer(*answers[:10]) == 10
     assert await home.got(phone, 10, home.answers) == texts[:10]
     await phone.close()
     # The phone is away. Its answers wait, and it continues on the other copy.
-    assert await home.answer(*answers[5:20], copy=home.second) == ["repeated"] * 5 + ["sent"] * 10
+    assert await home.answer(*answers[5:20], copy=home.second) == 10
     phone = await home.reader(home.first, phone.last_id)
     assert (await phone.next("ready"))["resumed"] is True
-    assert await home.answer(*answers[20:]) == ["sent"] * 10
+    assert await home.answer(*answers[20:]) == 10
     assert await home.got(phone, 20, home.answers) == texts[10:]
     await phone.quiet()
     # A phone that continues does not start a new session.
@@ -845,7 +915,7 @@ async def test_who_can_reach_a_computer(home: Home) -> None:
             assert response.status_code in {401, 403}, (method, part)
     # The computer cannot write to a phone of another account, or to one that it did not pair.
     for phone in (bob, stranger):
-        assert await home.answer(home.answers.seal("remote.events", ""), phone=phone) == ["remote.not_paired"]
+        assert await home.answer(home.answers.seal("remote.events", ""), phone=phone) == "remote.not_paired"
     home.remove()
     assert await phone_answers(home.phone) == {not_paired}
     home.phone.revoke()
@@ -862,7 +932,7 @@ async def test_a_message_names_the_devices_of_its_call(home: Home) -> None:
     other_phone, other_computer = Channel(home.key.id), Channel(phone_id=home.names["phone_id"])
     for channel in (other_phone, other_computer):
         assert await home.command(channel.seal("chats.stop", "")) == wrong
-        assert await home.answer(channel.seal("remote.events", "")) == ["remote.wrong_device"]
+        assert await home.answer(channel.seal("remote.events", "")) == "remote.wrong_device"
     assert await home.command(pair_request("c" * 32)) == wrong
     await computer.quiet()
 
@@ -873,7 +943,7 @@ async def test_a_message_names_the_devices_of_its_call(home: Home) -> None:
     [
         # A new key on the same link leaves this row with no link (SKY-1736).
         ({"link_id": "", "enabled": False}, "remote.computer_not_found", "remote.phone_control_off"),
-        ({"link_id": ""}, "remote.computer_not_found", "remote.offline"),
+        ({"link_id": ""}, "remote.computer_not_found", "remote.computer_signed_out"),
         ({"enabled": False}, "remote.phone_control_off", "remote.phone_control_off"),
     ],
 )
@@ -915,7 +985,7 @@ async def test_a_command_never_waits_for_a_computer(home: Home, monkeypatch: pyt
     await computer.next("ready")
     for _ in range(3):
         await asyncio.sleep(1)
-        assert await home.answer() == []
+        assert await home.answer() == 0
     # The connection stays open, but the computer stops.
     assert await home.command(home.stop_command("late")) == (200, 1)
     await home.got(computer, 1)
@@ -960,7 +1030,7 @@ async def test_the_newest_stream_wins_on_another_copy(home: Home) -> None:
     assert await home.command(home.stop_command("one")) == (200, 1)
     while (name := (await asyncio.wait_for(computer.frames.get(), 5)))[0] == "phone_connected":
         pass
-    assert home.channel.open(name[1]["message"])[1] == "one"
+    assert home.channel.open(name[1]["text"])[1] == "one"
 
 
 @needs_redis
@@ -1055,50 +1125,45 @@ async def test_a_phone_that_paired_a_moment_ago_reaches_the_computer(
 
 
 @needs_redis
-async def test_a_batch_that_failed_in_the_middle_repeats_no_pairing_message(
+async def test_a_batch_with_a_lost_answer_repeats_no_pairing_message(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Redis fails after a part of a batch, or its answer is lost. The device sends the batch again."""
+    """The batch went in, but the device gets 503 and sends it again. This holds in both directions."""
     new_phone = _phone_link(home.engine)
     computer = await home.computer()
     await computer.next("ready")
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    assert await home.offer(offer) == (204, None)
     phone = await open_sse(home.client, f"{home.second}/remote-control/pairing", new_phone.headers)
     await phone.next("ready")
-    await computer.next("phone_connected")
-    reader = await home.reader()
-    await reader.next("ready")
-    await computer.next("phone_connected")
-    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
-    real, calls = RedisStore.put, 0
+    await phone.next("message")
+    real, is_lost = RedisStore.put, True
 
     async def failing(store: RedisStore, *args: Any, **options: Any) -> list[bool]:
-        """Fail one time: before the second group of the computer, or after the message of the phone went in."""
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise DomainError("remote.unavailable", status=503)
+        """Lose each second answer."""
+        nonlocal is_lost
         answer = await real(store, *args, **options)
-        if calls == 5:
+        is_lost = not is_lost
+        if not is_lost:
             raise DomainError("remote.unavailable", status=503)
         return answer
 
     monkeypatch.setattr(RedisStore, "put", failing)
-    batch = {
-        "messages": [
-            {"phone_link_id": new_phone.id, "message": offer},
-            {"phone_link_id": home.phone.id, "message": home.answers.seal("remote.events", "text")},
-        ]
-    }
-    url = f"{home.first}{home.path}/events"
-    assert (await home.client.post(url, headers=home.mac.headers, json=batch)).status_code == 503
-    again = await home.client.post(url, headers=home.mac.headers, json=batch)
-    assert again.json() == {"results": ["repeated", "sent"]}
-    assert (await phone.next("message"))["message"] == offer
+    reveal = json.dumps(
+        {
+            "kind": "pair.reveal",
+            "computer_nonce": pairing.to_base64(b"n" * pairing.NONCE_BYTES),
+            "mac": pairing.to_base64(b"m" * 32),
+        }
+    )
+    assert await home.answer(reveal, phone=new_phone) == "remote.unavailable"
+    assert await home.answer(reveal, phone=new_phone) == 0
+    assert (await phone.next("message"))["text"] == reveal
     await phone.quiet()
     request = pair_request(home.key.id)
     assert await home.command(request, phone=new_phone) == (503, "remote.unavailable")
     assert await home.command(request, phone=new_phone) == (200, 0)
-    assert (await computer.next("message"))["message"] == request
+    assert (await computer.next("message"))["text"] == request
     await computer.quiet()
 
 
@@ -1141,7 +1206,7 @@ async def test_an_empty_redis_in_a_turn_starts_new_sessions_and_runs_nothing_twi
     assert await home.command(home.stop_command("command id 2")) == (200, 1)
     await work(computer)
     assert runs == {"command id 1": 1, "command id 2": 1}
-    assert await home.answer(home.answers.seal("remote.result", "done")) == ["sent"]
+    assert await home.answer(home.answers.seal("remote.result", "done")) == 1
     assert await home.got(phone, 1, home.answers) == ["done"]
 
 
@@ -1222,8 +1287,7 @@ async def test_a_batch_over_one_limit_takes_nothing_from_the_others(
     computer = await home.computer()
     await computer.next("ready")
     offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
-    # The phone has no pairing stream, but the server knows the offer now.
-    assert await home.answer(offer) == ["remote.offline"]
+    assert await home.offer(offer) == (204, None)
     assert await home.command(home.stop_command()) == (200, 1)
 
     def parts(count: int) -> list[str]:
@@ -1246,7 +1310,7 @@ async def test_a_batch_that_can_never_fit_a_limit_names_the_limit(home: Home, mo
     computer = await home.computer()
     await computer.next("ready")
     offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
-    await home.answer(offer)
+    assert await home.offer(offer) == (204, None)
 
     def commands(count: int, name: str = "chats.stop") -> list[str]:
         """Seal new commands."""
@@ -1300,7 +1364,7 @@ async def test_each_refusal_of_a_paired_phone_has_an_audit_row(home: Home, redis
     change(enabled=False)
     await refused(409, "remote.phone_control_off", *batch)
     change(enabled=True, link_id="")
-    await refused(409, "remote.offline", *batch)
+    await refused(409, "remote.computer_signed_out", *batch)
     change(link_id=home.mac.id)
     redis_server.stop()
     await refused(503, "remote.unavailable", *batch)
@@ -1357,7 +1421,7 @@ async def test_a_loop_of_new_streams_is_refused_and_a_reconnect_is_not(
     for number in range(3):
         stream = await open_again(copies[number % 2])
         await stream.next("ready")
-        if computer:
+        if computer and kind == "phone":
             await computer.next("phone_connected")
     limited = (429, "remote.stream_rate")
     for number in range(3):
@@ -1418,47 +1482,175 @@ async def test_the_backlog_of_one_phone_does_not_stop_another_phone(
 
 
 @needs_redis
-async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) -> None:
-    """A phone that knows no computer gets the offer. Five tries for one offer pass, and a new offer starts again."""
-    new_phone = _phone_link(home.engine)
+async def test_a_phone_reads_the_open_offers_and_its_tries_are_counted(home: Home) -> None:
+    """A typed code names no computer, so the phone gets each open offer of its account, early or late."""
+    new_phone, bob = _phone_link(home.engine), _phone_link(home.engine, BOB)
     pairings = [pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE) for _ in range(2)]
     offer, second_offer = (opened.offer() for opened in pairings)
 
-    async def pairing_stream(copy: str) -> Sse:
-        """Open the pairing stream of the new phone."""
-        return await open_sse(home.client, f"{copy}/remote-control/pairing", new_phone.headers)
+    async def pairing_stream(copy: str, phone: Link = new_phone) -> Sse:
+        """Open the pairing stream of a phone."""
+        stream = await open_sse(home.client, f"{copy}/remote-control/pairing", phone.headers)
+        await stream.next("ready")
+        return stream
 
-    # The phone comes first, then the computer: it still learns of the phone.
-    phone = await pairing_stream(home.second)
-    await phone.next("ready")
     computer = await home.computer()
     await computer.next("ready")
-    connected = {"phone_link_id": new_phone.id, "pairing_id": None, "phone_id": None}
-    assert await computer.next("phone_connected") == connected
-    phone = await pairing_stream(home.first)
-    await phone.next("ready")
-    assert await computer.next("phone_connected") == connected
-
+    # The phone is first: it gets the offer when the computer shows a code.
+    phone, stranger = await pairing_stream(home.second), await pairing_stream(home.first, bob)
     assert await home.command(pair_request(home.key.id), phone=new_phone) == (409, "remote.not_pairing")
-    assert await home.answer(offer, phone=new_phone) == ["sent"]
-    assert await phone.next("message") == {"computer_id": home.key.id, "message": offer}
+    assert await home.offer(offer) == (204, None)
+    assert await phone.next("message") == {"computer_id": home.key.id, "text": offer}
+    # The code is first, also for a second phone.
+    phone = await pairing_stream(home.first)
+    assert await phone.next("message") == {"computer_id": home.key.id, "text": offer}
     for _ in range(5):
         request = pair_request(home.key.id)
         assert await home.command(request, phone=new_phone) == (200, 1)
-        assert await computer.next("message") == {**connected, "message": request}
-    # The same offer again does not give new tries.
-    assert await home.answer(offer, phone=new_phone) == ["repeated"]
+        assert await computer.next("message") == {"offer_id": "one", "phone_link_id": new_phone.id, "text": request}
+    # The same offer again, for example after a new connection, does not give new tries.
+    assert await home.offer(offer) == (204, None)
+    await phone.quiet()
     request = pair_request(home.key.id)
     assert await home.command(request, phone=new_phone) == (429, "remote.pairing_tries")
-    assert await home.answer(second_offer, phone=new_phone) == ["sent"]
+    assert await home.offer(second_offer, "two") == (204, None)
+    assert (await phone.next("message"))["text"] == second_offer
     assert await home.command(request, phone=new_phone) == (200, 1)
+    assert (await computer.next("message"))["offer_id"] == "two"
+    # An old id closes nothing. After the close, no phone can ask.
+    assert await home.close_offer("one") == 204
+    assert await home.command(pair_request(home.key.id), phone=new_phone) == (200, 1)
+    assert await home.close_offer("two") == 204
+    assert await home.command(pair_request(home.key.id), phone=new_phone) == (409, "remote.not_pairing")
+    await (await pairing_stream(home.first, _phone_link(home.engine))).quiet()
+    await stranger.quiet()
     # Before the pairing, the phone can send nothing else, and the computer cannot send it a session message.
     assert await home.command(request, home.stop_command(), phone=new_phone) == (403, "remote.not_paired")
-    assert await home.answer(home.answers.seal("remote.events", ""), phone=new_phone) == ["remote.not_paired"]
+    assert await home.answer(home.answers.seal("remote.events", ""), phone=new_phone) == "remote.not_paired"
     new_phone.revoke()
     while (frame := await asyncio.wait_for(phone.frames.get(), 5))[0] == "message":
         pass
     assert frame[:2] == ("closed", {"code": "desktop.link_revoked"})
+
+
+@needs_redis
+async def test_an_offer_is_checked_and_limited(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only an offer of this computer opens a pairing, and only over its own route. An account has a limit."""
+    monkeypatch.setattr(relay, "OFFERS_PER_MINUTE", 2)
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    other = pairing.ComputerPairing(pairing.public_key_bytes(Key().private), ALICE).offer()
+    assert await home.offer(other) == (400, "remote.wrong_device")
+    assert await home.offer(home.answers.seal("remote.events", "")) == (400, "remote.invalid_message")
+    assert await home.answer(offer) == "remote.invalid_message"
+    for _ in range(2):
+        assert await home.offer(offer) == (204, None)
+    assert await home.offer(offer, copy=home.second) == (429, "remote.offer_rate")
+
+
+@needs_redis
+async def test_a_batch_has_one_phone_and_its_refusal_is_the_status(home: Home) -> None:
+    """The computer ends the session of a phone with no mailbox. A phone that is away for a moment gets it later."""
+    url = f"{home.first}{home.path}/events"
+    text = home.answers.seal("remote.events", "one")
+
+    async def post(body: dict[str, Any]) -> tuple[int, Any]:
+        """Send a raw body."""
+        response = await home.client.post(url, headers=home.mac.headers, json=body)
+        return response.status_code, response.json().get("sent", response.json().get("code"))
+
+    names = {"phone_id": home.names["phone_id"]}
+    assert await post({"messages": [text], **names}) == (409, "remote.phone_offline")
+    # The id of a batch is allowed and not necessary.
+    assert await post({"messages": [], "batch_id": "b"}) == (200, 0)
+    invalid = (400, "remote.invalid_message")
+    assert await post({"messages": [text]}) == invalid
+    assert await post({"messages": [text], **names, "phone_link_id": home.phone.id}) == invalid
+    assert await post({"messages": [text], "phone_link_id": home.phone.id}) == invalid
+    phone = await home.reader()
+    await phone.next("ready")
+    await phone.close()
+    assert await post({"messages": [text], **names, "batch_id": "b"}) == (200, 1)
+    assert await post({"messages": [text], **names, "batch_id": "b"}) == (200, 0)
+    phone = await home.reader(after=phone.last_id)
+    await phone.next("ready")
+    assert await phone.next("message") == {"computer_id": home.key.id, "text": text}
+
+
+@needs_redis
+async def test_the_phone_learns_that_its_computer_is_away_and_back(
+    home: Home, redis_server: RedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The devices are on different copies. The time counts from the last POST, and a lost Redis counts as away."""
+    monkeypatch.setattr(relay, "PRESENCE_SECONDS", 0.2)
+    monkeypatch.setattr(relay, "OFFLINE_SECONDS", 2)
+    phone = await home.reader()
+    assert await phone.next("ready") == {"resumed": False, "computer_online": False}
+    computer = await home.computer()
+    await computer.next("ready")
+    online, offline = ("computer_online", {}), ("computer_offline", {"code": "remote.offline"})
+    assert await asyncio.wait_for(phone.presence.get(), 2) == online
+    for _ in range(3):
+        await asyncio.sleep(1)
+        assert await home.answer() == 0
+    assert phone.presence.empty()
+    # The connection of the computer stays open, but it sends nothing any more: a computer that sleeps.
+    started = time.monotonic()
+    assert await asyncio.wait_for(phone.presence.get(), 5) == offline
+    assert 1.5 < time.monotonic() - started < 3
+    # A short break is no news. The phone hears only that the computer is back.
+    computer = await home.computer(home.second)
+    await computer.next("ready")
+    assert await asyncio.wait_for(phone.presence.get(), 2) == online
+    monkeypatch.setattr(relay, "OFFLINE_SECONDS", 45)
+    await home.answer()
+    await computer.close()
+    await asyncio.sleep(0.8)
+    computer = await home.computer(home.first, computer.last_id)
+    await asyncio.sleep(0.5)
+    assert phone.presence.empty()
+    # Redis loses all. The phone connects again and learns the new state at once.
+    redis_server.client.flushall()
+    assert (await phone.next("closed"))["code"] == "remote.stream_reset"
+    phone = await home.reader()
+    assert (await phone.next("ready"))["computer_online"] is False
+    computer = await home.computer()
+    assert await asyncio.wait_for(phone.presence.get(), 2) == online
+    # Redis is gone for longer than a computer may be silent.
+    monkeypatch.setattr(relay, "OFFLINE_SECONDS", 1)
+    redis_server.stop()
+    assert await asyncio.wait_for(phone.presence.get(), 5) == offline
+    assert not phone.ended.is_set()
+
+
+@needs_redis
+async def test_the_computer_learns_that_a_phone_left_and_came_back(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It gets the state of each paired phone, then each change, also for a phone whose copy was killed."""
+    monkeypatch.setattr(relay, "PRESENCE_SECONDS", 0.2)
+    monkeypatch.setattr(relay, "BEAT_LIMIT_SECONDS", 3)
+    phone = await home.reader()
+    await phone.next("ready")
+    computer = await home.computer()
+    await computer.next("ready")
+
+    async def next_presence() -> bool:
+        """Return the next state of the phone."""
+        name, data = await asyncio.wait_for(computer.presence.get(), 6)
+        assert name == "presence"
+        assert data == {**home.names, "connected": data["connected"]}
+        return data["connected"]
+
+    assert await next_presence() is True
+    await phone.close()
+    assert await next_presence() is False
+    phone = await home.reader(home.first, phone.last_id)
+    assert await next_presence() is True
+    await phone.close()
+    assert await next_presence() is False
+    # A copy that died leaves the mailbox open, but nobody reads it.
+    store = RedisStore(home.redis_url)
+    await store.attach(relay.phone_box(ALICE, home.key.id, home.phone.id), "dead", None, 600)
+    assert await next_presence() is True
+    assert await next_presence() is False
 
 
 def redis_dump(server: RedisServer) -> str:
@@ -1484,19 +1676,18 @@ async def test_a_real_pairing_leaves_no_account_or_phone_name_in_redis(home: Hom
     await computer.next("ready")
     phone = await open_sse(home.client, f"{home.second}/remote-control/pairing", link.headers)
     await phone.next("ready")
-    await computer.next("phone_connected")
 
     offer = on_computer.offer()
-    assert await home.answer(offer, phone=link) == ["sent"]
-    request = on_phone.request((await phone.next("message"))["message"])
+    assert await home.offer(offer) == (204, None)
+    request = on_phone.request((await phone.next("message"))["text"])
     assert await home.command(request, phone=link) == (200, 1)
-    asked = on_computer.receive_request((await computer.next("message"))["message"])
+    asked = on_computer.receive_request((await computer.next("message"))["text"])
     assert asked.phone_name == vectors.PHONE_NAME
-    assert await home.answer(asked.reveal, phone=link) == ["sent"]
-    assert on_phone.digits((await phone.next("message"))["message"]) == asked.digits
+    assert await home.answer(asked.reveal, phone=link) == 1
+    assert on_phone.digits((await phone.next("message"))["text"]) == asked.digits
     paired, result = on_computer.allow()
-    assert await home.answer(result, phone=link) == ["sent"]
-    on_phone.finish((await phone.next("message"))["message"], digits_confirmed=True)
+    assert await home.answer(result, phone=link) == 1
+    on_phone.finish((await phone.next("message"))["text"], digits_confirmed=True)
     assert paired.name == vectors.PHONE_NAME
 
     hello = {
@@ -1509,8 +1700,8 @@ async def test_a_real_pairing_leaves_no_account_or_phone_name_in_redis(home: Hom
     reader = await home.reader()
     await reader.next("ready")
     text = json.dumps({"kind": "session.hello", **hello})
-    assert await home.answer(text) == ["sent"]
-    assert (await reader.next("message"))["message"] == text
+    assert await home.answer(text) == 1
+    assert (await reader.next("message"))["text"] == text
 
     dump = redis_dump(redis_server)
     assert dump.count(":messages") >= 3
@@ -1527,7 +1718,7 @@ async def test_a_real_pairing_leaves_no_account_or_phone_name_in_redis(home: Hom
     assert box in dump
     # A repeat is still a repeat.
     assert await home.command(request, phone=link) == (200, 0)
-    assert await home.answer(text) == ["repeated"]
+    assert await home.answer(text) == 0
 
 
 def test_the_name_of_a_mailbox_needs_the_server_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1548,7 +1739,7 @@ async def test_a_pairing_message_that_cannot_be_decrypted_is_dropped(
     offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
     first = await home.computer()
     await first.next("ready")
-    await home.answer(offer)
+    assert await home.offer(offer) == (204, None)
     await first.close()
     store = RedisStore(home.redis_url)
     await store.attach(relay.computer_box(ALICE, home.key.id), "dead", Cursor.read(first.last_id or ""), 45)
@@ -1571,7 +1762,7 @@ async def test_a_server_with_no_key_does_not_store_a_pairing_message(
     computer = await home.computer()
     await computer.next("ready")
     offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
-    assert await home.answer(offer) == "remote.unavailable"
+    assert await home.offer(offer) == (503, "remote.unavailable")
     assert ALICE not in redis_dump(redis_server)
     assert await home.command(home.stop_command("hello")) == (200, 1)
     assert await home.got(computer, 1) == ["hello"]
@@ -1756,15 +1947,15 @@ async def test_a_phone_that_reads_nothing_is_cut_after_a_removal(home: Home, mon
     raw.sendall(f"GET {home.path}/events HTTP/1.1\r\nHost: x\r\nAuthorization: {token}\r\n\r\n".encode())
     store = RedisStore(home.redis_url)
     box = relay.phone_box(ALICE, home.key.id, home.phone.id)
-    while not await store.has_reader(box):  # noqa: ASYNC110 - the state is in Redis
+    while not await attached(store, box):  # noqa: ASYNC110 - the state is in Redis
         await asyncio.sleep(0.05)
     text = "x" * (180 * 1024)
-    while await home.answer(home.answers.seal("remote.events", text)) == ["sent"]:
+    while await home.answer(home.answers.seal("remote.events", text)) == 1:
         pass
-    assert await store.has_reader(box)
+    assert await attached(store, box)
     home.remove()
     started = time.monotonic()
-    while await store.has_reader(box):
+    while await attached(store, box):
         assert time.monotonic() - started < 5
         await asyncio.sleep(0.05)
     raw.close()
@@ -1785,7 +1976,7 @@ async def test_a_device_that_leaves_and_a_server_that_stops_leave_no_stream(
     await computer.close()
     await asyncio.sleep(0.5)
     assert not relay._STREAMS
-    assert not await store.has_reader(box)
+    assert not await attached(store, box)
     computer, phone = await home.computer(), await home.reader()
     await computer.next("ready")
     await phone.next("ready")
@@ -1819,7 +2010,7 @@ async def test_the_memory_store_serves_local_mode_and_a_hosted_server_needs_redi
         await computer.next("phone_connected")
         assert await home.command(home.stop_command("hello")) == (200, 1)
         assert await home.got(computer, 1) == ["hello"]
-        assert await home.answer(home.answers.seal("remote.events", "back")) == ["sent"]
+        assert await home.answer(home.answers.seal("remote.events", "back")) == 1
         assert await home.got(phone, 1, home.answers) == ["back"]
     monkeypatch.setattr(settings, "local_mode", True)
     assert isinstance(relay.build_store(), MemoryStore)
