@@ -290,7 +290,7 @@ def _add_row_in_every_storage_table(engine: Engine, username: str, unit: int) ->
                     name="s",
                     name_key="s",
                     instructions="",
-                    archive=b"",
+                    storage_key="k",
                     digest="d",
                     byte_size=unit << 7,
                     file_count=1,

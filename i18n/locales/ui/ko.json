@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "계정을 삭제할 수 없습니다",
   "settings.privacy.delete.label": "계정 삭제",
   "settings.privacy.export.action": "내보내기",
+  "settings.privacy.export.building": "파일을 준비하고 있습니다. 이 페이지를 닫아도 됩니다.",
+  "settings.privacy.export.ready": "파일은 {p1}까지 다운로드할 수 있습니다.",
   "settings.privacy.export.description": "계정의 모든 항목을 JSON, CSV, Excel, Pickle, Parquet 또는 Feather 형식으로 다운로드합니다.",
   "settings.privacy.export.error": "데이터를 내보낼 수 없습니다",
   "settings.privacy.export.label": "내 데이터 내보내기",

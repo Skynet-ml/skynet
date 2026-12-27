@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "تعذّر حذف حسابك",
   "settings.privacy.delete.label": "حذف الحساب",
   "settings.privacy.export.action": "تصدير",
+  "settings.privacy.export.building": "جارٍ تجهيز ملفك. يمكنك إغلاق هذه الصفحة.",
+  "settings.privacy.export.ready": "ملفك جاهز حتى {p1}.",
   "settings.privacy.export.description": "تنزيل كل محتويات حسابك كملف JSON أو CSV أو Excel أو Pickle أو Parquet أو Feather.",
   "settings.privacy.export.error": "تعذّر تصدير بياناتك",
   "settings.privacy.export.label": "تصدير بياناتي",

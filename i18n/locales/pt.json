@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "O {provider} não consegue executar este modelo. Escolha outro modelo ou outra CLI.",
     "workflow.validation_failed": "A verificação da configuração falhou: {error}",
     "accounts.email_taken": "Esse endereço de email já está registado.",
+    "accounts.export_not_ready": "Nenhuma exportação está pronta. Inicie a exportação novamente.",
     "accounts.invalid_credentials": "Email ou palavra-passe incorretos.",
     "accounts.invalid_email": "Endereço de email inválido.",
     "accounts.weak_password": "A palavra-passe deve ter pelo menos 8 caracteres.",

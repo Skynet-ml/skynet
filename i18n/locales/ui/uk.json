@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "Не вдалося видалити обліковий запис",
   "settings.privacy.delete.label": "Видалити обліковий запис",
   "settings.privacy.export.action": "Експортувати",
+  "settings.privacy.export.building": "Файл готується. Цю сторінку можна закрити.",
+  "settings.privacy.export.ready": "Файл доступний до: {p1}.",
   "settings.privacy.export.description": "Завантажити всі дані вашого облікового запису у форматі JSON, CSV, Excel, Pickle, Parquet або Feather.",
   "settings.privacy.export.error": "Не вдалося експортувати ваші дані",
   "settings.privacy.export.label": "Експортувати мої дані",

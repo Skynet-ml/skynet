@@ -72,6 +72,7 @@
     "accounts.email_not_verified": "Please verify your email before signing in.",
     "accounts.email_send_failed": "Couldn't send the verification email. Try again.",
     "accounts.email_taken": "That email address is already registered.",
+    "accounts.export_not_ready": "No export is ready. Start the export again.",
     "accounts.identity_in_use": "That account already signs in to a different {term.appName} account.",
     "accounts.identity_not_found": "That account isn't linked.",
     "accounts.last_sign_in_method": "This is your only way to sign in. Add a password or passkey first.",

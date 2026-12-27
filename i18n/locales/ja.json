@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider} ではこのモデルを実行できません。別のモデルか別の CLI を選んでください。",
     "workflow.validation_failed": "セットアップの確認に失敗しました: {error}",
     "accounts.email_taken": "そのメールアドレスはすでに登録されています。",
+    "accounts.export_not_ready": "準備済みのエクスポートはありません。もう一度エクスポートを開始してください。",
     "accounts.invalid_credentials": "メールアドレスまたはパスワードが正しくありません。",
     "accounts.invalid_email": "メールアドレスが無効です。",
     "accounts.weak_password": "パスワードは8文字以上にする必要があります。",

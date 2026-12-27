@@ -163,6 +163,7 @@
     "accounts.email_not_verified": "請喺登入前驗證你嘅電郵地址。",
     "accounts.email_send_failed": "發送唔到驗證電郵。請再試一次。",
     "accounts.email_taken": "呢個電郵地址已經註冊咗。",
+    "accounts.export_not_ready": "未有準備好嘅匯出檔案。請重新開始匯出。",
     "accounts.invalid_credentials": "電郵或密碼唔正確。",
     "accounts.invalid_email": "電郵地址格式無效。",
     "accounts.invalid_reset_code": "重設代碼唔正確或已經過期。",

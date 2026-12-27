@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "Hesabınız silinemedi",
   "settings.privacy.delete.label": "Hesabı sil",
   "settings.privacy.export.action": "Dışa aktar",
+  "settings.privacy.export.building": "Dosyanız hazırlanıyor. Bu sayfayı kapatabilirsiniz.",
+  "settings.privacy.export.ready": "Dosyanız şu zamana kadar hazır: {p1}.",
   "settings.privacy.export.description": "Hesabınızdaki her şeyi JSON, CSV, Excel, Pickle, Parquet veya Feather olarak indirin.",
   "settings.privacy.export.error": "Verileriniz dışa aktarılamadı",
   "settings.privacy.export.label": "Verilerimi dışa aktar",

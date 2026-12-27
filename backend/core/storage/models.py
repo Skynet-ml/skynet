@@ -2165,9 +2165,11 @@ class AccountSkillModel(Base):
     """A skill that a user added for the web chat (SKY-1404).
 
     ``name_key`` is the case-folded name, so two names cannot meet in one
-    folder on a Mac. ``archive`` is a gzip tar that the backend built from the
-    checked files, ``SKILL.md`` included. ``digest`` names the paths and the
-    contents of those files. ``listed`` is false for a skill that only the
+    folder on a Mac. ``storage_key`` names the object that holds a gzip tar,
+    which the backend built from the checked files, ``SKILL.md`` included.
+    ``archive`` holds the same tar for a skill that is not moved out of the
+    database yet, and it wins when both are set (SKY-1756). ``digest`` names
+    the paths and the contents of those files. ``listed`` is false for a skill that only the
     user may start. ``written_by`` names who wrote these files: ``web``
     for the web session, the link of a Mac, or ``api_token``. Null is not
     known, and the Mac sync asks its user about such files (SKY-1407).
@@ -2183,7 +2185,8 @@ class AccountSkillModel(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
-    archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    archive: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
     written_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -2212,6 +2215,35 @@ class AccountSkillDeletionModel(Base):
     deleted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class AccountExportModel(Base):
+    """The one saved data export of an account, or the build of it (SKY-1756).
+
+    ``id`` names one attempt, so an attempt that lost its row cannot finish
+    another one. ``state`` is ``building``, ``ready`` or ``failed``. The build
+    renews ``beat_at``; an old beat means that its server stopped.
+    ``storage_key`` is set before the object exists, so the orphan sweep never
+    takes a file that is still being written. A failed build names no object.
+    ``link_hash`` is the SHA-256 hash
+    of the token of a local download link. A bucket signs its own links.
+    """
+
+    __tablename__ = "account_exports"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), nullable=False)
+    format: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    byte_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    beat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    link_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.

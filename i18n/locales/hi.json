@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider} यह मॉडल नहीं चला सकता। कोई दूसरा मॉडल या दूसरा CLI चुनें।",
     "workflow.validation_failed": "सेटअप जाँच विफल रही: {error}",
     "accounts.email_taken": "यह ईमेल पता पहले से पंजीकृत है।",
+    "accounts.export_not_ready": "कोई एक्सपोर्ट तैयार नहीं है। एक्सपोर्ट फिर से शुरू करें।",
     "accounts.invalid_credentials": "गलत ईमेल या पासवर्ड।",
     "accounts.invalid_email": "अमान्य ईमेल पता।",
     "accounts.weak_password": "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।",

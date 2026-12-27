@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "لا يستطيع {provider} تشغيل هذا النموذج. اختر نموذجًا آخر أو أداة CLI أخرى.",
     "workflow.validation_failed": "فشل فحص الإعداد: {error}",
     "accounts.email_taken": "عنوان البريد الإلكتروني هذا مُسجّل بالفعل.",
+    "accounts.export_not_ready": "لا يوجد ملف تصدير جاهز. ابدأ التصدير من جديد.",
     "accounts.invalid_credentials": "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
     "accounts.invalid_email": "عنوان بريد إلكتروني غير صالح.",
     "accounts.weak_password": "يجب أن تتكوّن كلمة المرور من 8 أحرف على الأقل.",

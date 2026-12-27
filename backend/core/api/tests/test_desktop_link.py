@@ -160,7 +160,7 @@ def harness() -> Any:
         """
         return {"username": user.username, "admin": is_admin(user)}
 
-    @app.get("/account/export")
+    @app.get("/account/export/status")
     def account_export(user: _SessionUserDep) -> dict[str, str]:
         """Stand in for a sensitive route that the allowlist excludes.
 
@@ -562,7 +562,7 @@ def test_sync_token_is_refused_on_excluded_routes(harness: Any) -> None:
     client, _, _ = harness
     pair = _link(client)
     client.app.dependency_overrides.clear()
-    response = client.get("/account/export", headers=_bearer(pair["access_token"]))
+    response = client.get("/account/export/status", headers=_bearer(pair["access_token"]))
     assert response.status_code == 401
     assert _code(response) == "auth.desktop_token_not_allowed"
 
@@ -621,7 +621,7 @@ def test_a_wake_token_stops_with_its_link(harness: Any, monkeypatch: pytest.Monk
         _bearer(session_token("alice@example.test", key, link_id=link_id))
         for link_id in (mine["link_id"], other["link_id"], None)
     )
-    paths = ("/session-only", "/optimizations", "/account/export")
+    paths = ("/session-only", "/optimizations", "/account/export/status")
     assert [client.get(path, headers=wake).status_code for path in paths] == [200, 200, 200]
     with Session(engine) as session, session.begin():
         link = session.get_one(DesktopLinkModel, mine["link_id"])
@@ -706,7 +706,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/secrets", False),
     ("/telemetry/summary", False),
     ("/account/byok-routing", False),
-    ("/account/export", False),
+    ("/account/export/status", False),
     ("/account/delete", False),
     ("/agent/protected-settings", False),
     ("/agent/pull-requests/{pull_request_id}/follow-up", False),

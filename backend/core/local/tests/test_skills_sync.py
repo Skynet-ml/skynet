@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 from uuid import NAMESPACE_URL, uuid5
 
@@ -39,7 +39,9 @@ from ...api.routers.local_hosted_link import SkillsSyncUpdate, create_local_host
 from ...api.routers.skills import create_skills_router
 from ...config import settings
 from ...service_gateway.agents import web_skills
+from ...storage import account_files
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, Base
+from ...storage.object_store import LocalObjectStore
 from ...tests.windows_paths import make_junction, on_windows
 from .. import hosted_link, skills_sync
 from ..installed_plugins import InstalledPlugin, PluginServer
@@ -173,7 +175,7 @@ class Web:
             return {
                 row.name: {
                     file["path"]: file["text"].encode() if "text" in file else b""
-                    for file in web_skills.exported_files(row.archive)
+                    for file in web_skills.exported_files(account_files.account_store().get(cast(str, row.storage_key)))
                 }
                 for row in rows
             }
@@ -377,17 +379,21 @@ class Mac:
 
 
 @pytest.fixture
-def web(hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> Iterator[Web]:
+def web(hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Web]:
     """Put the real skill routes behind the fake link server.
 
     Args:
         hosted: The fake link server.
+        tmp_path: A temporary folder.
         monkeypatch: Pytest's monkeypatch fixture.
 
     Yields:
         The account.
     """
     monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    # The account is on another server, so its files are in no folder of a Mac.
+    account_objects = LocalObjectStore(tmp_path / "account-objects")
+    monkeypatch.setattr(account_files, "account_store", lambda: account_objects)
     account = Web()
     link = hosted.transport()
 

@@ -1,12 +1,14 @@
 """Self-service account data export and irreversible account deletion. [INTERNAL]
 
 Backs the GDPR/CCPA "download my data" and "delete my account" controls in
-Settings. Both routes are bearer-authenticated and act only on the caller's own
-identity (``user.username`` — the lowercased email every table keys on).
+Settings. The routes are bearer-authenticated and act only on the caller's own
+identity (``user.username`` — the lowercased email every table keys on). Only
+the download of an export needs no bearer: the token of its link is the proof
+(see :mod:`core.api.account_export_job`).
 Deletion hard-removes the account's own content and secrets and anonymizes the
 financial and audit records retention law requires be kept. Its only outside
-call deletes the account's tree packs from the tree bucket; it makes no call to
-Stripe or any other provider (see :mod:`core.api.account_data_service`).
+calls delete the account's tree packs, skills and export from the tree bucket;
+it makes no call to Stripe or any other provider (see :mod:`core.api.account_data_service`).
 """
 
 from __future__ import annotations
@@ -15,9 +17,9 @@ import logging
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ...local import app_terminal
@@ -25,15 +27,16 @@ from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
 from ...service_gateway.agents.chat_stop import stop_deleted_chat
 from ...service_gateway.agents.chat_workspace import drop_snapshots
+from ...storage.account_files import discard
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
 from ..account_data_service import (
     AccountImageActiveError,
     AccountRunsActiveError,
     delete_account,
     ensure_wallet,
-    export_account,
 )
-from ..account_export_formats import ExportFormat, render_export
+from ..account_export_formats import ExportFormat
+from ..account_export_job import ExportState, ExportStatus, export_link, export_status, linked_file, start_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .accounts import prove_account_owner
@@ -61,6 +64,20 @@ class AccountDeletionResult(BaseModel):
     )
 
 
+# The state of the caller's one export.
+class AccountExportStatus(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    state: ExportState = Field(description="none, building, ready or failed.")
+    format: str | None = Field(description="The format of the export; null without one.")
+    expires_at: datetime | None = Field(description="When a ready file is deleted; null for the other states.")
+
+
+# A link that works for a short time without a sign-in.
+class AccountExportLink(BaseModel):
+    url: str = Field(description="The link; a path on this API when the server sends the file itself.")
+
+
 def create_account_data_router(*, job_store) -> APIRouter:
     """Build the account data export + deletion router.
 
@@ -73,11 +90,13 @@ def create_account_data_router(*, job_store) -> APIRouter:
     """
     router = APIRouter()
 
-    @router.get(
-        "/account/export",
-        summary="Export all of the caller's account data as a file download",
+    @router.post(
+        "/account/export/start",
+        response_model=AccountExportStatus,
+        status_code=202,
+        summary="Start an export of all of the caller's account data",
     )
-    def export_my_data(
+    def start_my_export(
         user: AuthenticatedUserDep,
         export_format: Annotated[
             ExportFormat,
@@ -87,29 +106,73 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 "with one file per table; xlsx for one workbook with a sheet per table.",
             ),
         ] = "json",
-    ) -> StreamingResponse:
-        """Gather every record the caller owns into a downloadable file.
+    ) -> ExportStatus:
+        """Gather every record the caller owns into a file, in the background.
 
         Secrets (password hash, 2FA secrets, encrypted provider keys, token
         hashes) are never included — only the non-sensitive fact that each
-        exists. The response is served as a file attachment, in parts: the
-        account's skills can be larger than the memory of the API. An error
-        after the first part breaks the connection, so the download fails.
+        exists. A start while a build runs starts nothing and returns that build.
 
         Args:
             user: Authenticated caller; only their own data is gathered.
             export_format: File format to render the bundle in.
 
         Returns:
-            The rendered export as a file attachment.
+            The state of the build.
         """
-        with Session(job_store.engine) as session:
-            bundle = export_account(session, user.username)
-        rendered = render_export(bundle, export_format, datetime.now(UTC).date().isoformat())
-        return StreamingResponse(
-            rendered.content,
-            media_type=rendered.media_type,
-            headers={"Content-Disposition": f'attachment; filename="{rendered.filename}"'},
+        return start_export(job_store.engine, user.username, export_format)
+
+    @router.get(
+        "/account/export/status",
+        response_model=AccountExportStatus,
+        summary="Read the state of the caller's data export",
+    )
+    def read_my_export(user: AuthenticatedUserDep) -> ExportStatus:
+        """Tell whether the caller's export is being built, is ready or failed.
+
+        Args:
+            user: Authenticated caller.
+
+        Returns:
+            The state.
+        """
+        return export_status(job_store.engine, user.username)
+
+    @router.post(
+        "/account/export/link",
+        response_model=AccountExportLink,
+        summary="Make a download link for the caller's ready data export",
+    )
+    def link_my_export(user: AuthenticatedUserDep, response: Response) -> AccountExportLink:
+        """Make a link that downloads the export without a sign-in, for a short time.
+
+        Args:
+            user: Authenticated caller; the link is only for their own export.
+            response: The answer, marked as not cacheable.
+
+        Returns:
+            The link.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return AccountExportLink(url=export_link(job_store.engine, user.username))
+
+    @router.get("/account/export/file", response_class=FileResponse, include_in_schema=False)
+    def send_export(token: str) -> FileResponse:
+        """Send a saved export for a link that this server made. A bucket sends its files itself.
+
+        Args:
+            token: The token of the link. It is the only proof, because a browser download sends no bearer.
+
+        Returns:
+            The file, or the range of it that the browser asks for.
+        """
+        file = linked_file(job_store.engine, token)
+        return FileResponse(
+            file.path,
+            media_type=file.media_type,
+            filename=file.filename,
+            # The gzip middleware leaves an encoded answer alone. A compressed one has no ranges and no length.
+            headers={"Cache-Control": "no-store", "Content-Encoding": "identity"},
         )
 
     @router.post(
@@ -208,6 +271,7 @@ def create_account_data_router(*, job_store) -> APIRouter:
         # A new chat's shell has no saved chat until its first message.
         app_terminal.close_drafts(user.username)
         drop_snapshots(summary.trees.snapshots)
+        discard(summary.file_keys)
         try:
             delete_unused_packs(job_store.engine, summary.trees)
         except TreePurgeError:

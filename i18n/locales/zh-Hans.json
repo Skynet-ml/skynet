@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider} 无法运行此模型。请选择其他模型或其他 CLI。",
     "workflow.validation_failed": "设置检查失败：{error}",
     "accounts.email_taken": "该电子邮件地址已被注册。",
+    "accounts.export_not_ready": "没有已准备好的导出文件。请重新开始导出。",
     "accounts.invalid_credentials": "电子邮件或密码不正确。",
     "accounts.invalid_email": "电子邮件地址无效。",
     "accounts.weak_password": "密码长度至少为 8 个字符。",

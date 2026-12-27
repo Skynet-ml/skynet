@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from httpx import Response
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool, StaticPool
 
@@ -28,7 +28,8 @@ from ...service_gateway.agents.web_skills import (
     load_account_skill,
     skill_archives,
 )
-from ...storage.models import AccountSkillModel, Base, UserModel
+from ...storage.account_files import read_skill_archive
+from ...storage.models import Base, UserModel
 from ...storage.remote import RemoteDBJobStore
 from .. import rate_limit
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -192,8 +193,9 @@ def test_the_archive_holds_the_files_and_the_mode_of_a_script(app: SimpleNamespa
     """The backend packs regular files itself, so no client sets a mode, an owner or a link."""
     _add(app)
 
-    with Session(app.engine) as session:
-        archive = session.scalars(select(AccountSkillModel.archive)).one()
+    stored = read_skill_archive(app.engine)
+    assert stored is not None
+    archive = stored[1]
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as packed:
         entries = [(entry.name, entry.mode, entry.isreg(), entry.uid) for entry in packed]
     assert entries == [("SKILL.md", 0o644, True, 0), ("scripts/run.sh", 0o755, True, 0)]
@@ -214,8 +216,9 @@ def test_hebrew_names_and_descriptions_stay_exact(app: SimpleNamespace) -> None:
 
     assert added.status_code == 201, added.text
     assert (added.json()["name"], added.json()["description"]) == ("סיכום פגישה", "כותב סיכום של פגישה")
-    with Session(app.engine) as session:
-        archive = session.scalars(select(AccountSkillModel.archive)).one()
+    stored = read_skill_archive(app.engine)
+    assert stored is not None
+    archive = stored[1]
     assert exported_files(archive)[1] == {"path": "תבנית.md", "text": "שלום"}
 
 

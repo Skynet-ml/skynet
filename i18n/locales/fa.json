@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider} نمی‌تواند این مدل را اجرا کند. مدل یا CLI دیگری انتخاب کنید.",
     "workflow.validation_failed": "بررسی راه‌اندازی ناموفق بود: {error}",
     "accounts.email_taken": "این آدرس ایمیل قبلاً ثبت شده است.",
+    "accounts.export_not_ready": "هیچ برون‌بری آماده نیست. برون‌بری را دوباره شروع کنید.",
     "accounts.invalid_credentials": "ایمیل یا گذرواژه نادرست است.",
     "accounts.invalid_email": "آدرس ایمیل نامعتبر است.",
     "accounts.weak_password": "گذرواژه باید حداقل ۸ نویسه باشد.",

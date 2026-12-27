@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "No se pudo eliminar tu cuenta",
   "settings.privacy.delete.label": "Eliminar cuenta",
   "settings.privacy.export.action": "Exportar",
+  "settings.privacy.export.building": "Estamos preparando tu archivo. Puedes cerrar esta página.",
+  "settings.privacy.export.ready": "Tu archivo está disponible hasta: {p1}.",
   "settings.privacy.export.description": "Descarga todo el contenido de tu cuenta en JSON, CSV, Excel, Pickle, Parquet o Feather.",
   "settings.privacy.export.error": "No se pudieron exportar tus datos",
   "settings.privacy.export.label": "Exportar mis datos",

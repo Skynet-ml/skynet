@@ -7,8 +7,9 @@ As on the Mac, the first source wins a name clash.
 
 The files of an account skill come from an upload. :func:`read_upload` checks
 every path and size, and packs the files itself, so the archive that a sandbox
-unpacks holds only regular files inside one folder. This module never writes a
-skill to the server's disk and never runs one.
+unpacks holds only regular files inside one folder. The object store keeps the
+archive (see :mod:`core.storage.account_files`). This module never unpacks a
+skill on the server's disk and never runs one.
 """
 
 from __future__ import annotations
@@ -31,13 +32,14 @@ from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import Connection, CursorResult, delete, select, text, update
+from sqlalchemy import Connection, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
 from ...connectors import github
 from ...connectors.github_repo import load_token
+from ...storage.account_files import discard, put_skill_archive, read_skill_archive
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel
 from .chat_workspace import REPO_FOLDER, RepoChoice
 from .skills import MAX_DESCRIPTION_CHARS, MAX_SKILL_BYTES, SKILL_FILE, Skill, frontmatter_name, parse_skill
@@ -359,6 +361,8 @@ def store_skill(
     """
     row_id = str(uuid4())
     now = datetime.now(UTC)
+    # The upload to the store comes first, so no connection and no lock waits for it.
+    key = put_skill_archive(skill.archive)
     try:
         with Session(engine) as session, session.begin():
             _lock_uploads(session, username)
@@ -373,7 +377,7 @@ def store_skill(
                     description=skill.description,
                     listed=skill.listed,
                     instructions=skill.instructions,
-                    archive=skill.archive,
+                    storage_key=key,
                     digest=skill.digest,
                     written_by=written_by,
                     byte_size=skill.byte_size,
@@ -383,7 +387,12 @@ def store_skill(
                 )
             )
     except IntegrityError as error:
+        discard([key])
         raise DomainError("agent.skill.name_taken", status=409, name=skill.name) from error
+    except DomainError:
+        # Only a refusal proves that no row names the object. After a lost connection the row can exist.
+        discard([key])
+        raise
     return row_id
 
 
@@ -435,27 +444,38 @@ def replace_skill(
     Raises:
         DomainError: When the skill is gone or changed.
     """
-    with Session(engine) as session, session.begin():
-        _lock_uploads(session, username)
-        _check_version(session, username, skill_id, digest)
-        held = session.scalar(select(AccountSkillModel.byte_size).where(AccountSkillModel.id == skill_id)) or 0
-        if check_room is not None and skill.byte_size > held:
-            check_room(skill.byte_size - held, session.connection())
-        session.execute(
-            update(AccountSkillModel)
-            .where(AccountSkillModel.id == skill_id)
-            .values(
-                description=skill.description,
-                listed=skill.listed,
-                instructions=skill.instructions,
-                archive=skill.archive,
-                digest=skill.digest,
-                written_by=written_by,
-                byte_size=skill.byte_size,
-                file_count=skill.file_count,
-                updated_at=datetime.now(UTC),
+    key = put_skill_archive(skill.archive)
+    try:
+        with Session(engine) as session, session.begin():
+            _lock_uploads(session, username)
+            _check_version(session, username, skill_id, digest)
+            held, old_key = session.execute(
+                select(AccountSkillModel.byte_size, AccountSkillModel.storage_key).where(
+                    AccountSkillModel.id == skill_id
+                )
+            ).one()
+            if check_room is not None and skill.byte_size > held:
+                check_room(skill.byte_size - held, session.connection())
+            session.execute(
+                update(AccountSkillModel)
+                .where(AccountSkillModel.id == skill_id)
+                .values(
+                    description=skill.description,
+                    listed=skill.listed,
+                    instructions=skill.instructions,
+                    archive=None,
+                    storage_key=key,
+                    digest=skill.digest,
+                    written_by=written_by,
+                    byte_size=skill.byte_size,
+                    file_count=skill.file_count,
+                    updated_at=datetime.now(UTC),
+                )
             )
-        )
+    except DomainError:
+        discard([key])
+        raise
+    discard([old_key])
 
 
 def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None = None) -> None:
@@ -475,9 +495,12 @@ def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None =
         if digest is not None:
             _check_version(session, username, skill_id, digest)
         gone = session.execute(
-            delete(AccountSkillModel).where(AccountSkillModel.id == skill_id, AccountSkillModel.username == username)
-        )
-        if cast(CursorResult[Any], gone).rowcount == 0:
+            delete(AccountSkillModel)
+            .where(AccountSkillModel.id == skill_id, AccountSkillModel.username == username)
+            .returning(AccountSkillModel.storage_key),
+            execution_options={"synchronize_session": False},
+        ).one_or_none()
+        if gone is None:
             raise DomainError("agent.skill.not_found", status=404)
         session.add(AccountSkillDeletionModel(skill_id=skill_id, username=username, deleted_at=now))
         session.execute(
@@ -486,6 +509,7 @@ def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None =
                 AccountSkillDeletionModel.deleted_at < now - DELETIONS_KEPT,
             )
         )
+    discard([gone.storage_key])
 
 
 def _box_key(row_id: str, digest: str) -> str:
@@ -659,14 +683,11 @@ def skill_archives(
             Each folder with its archive.
         """
         for key in sorted(live - skip):
-            with Session(engine) as session:
-                archive = session.scalar(
-                    select(AccountSkillModel.archive).where(
-                        AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
-                    )
-                )
-            if archive is not None:
-                yield key, archive
+            stored = read_skill_archive(
+                engine, AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
+            )
+            if stored is not None:
+                yield key, stored[1]
 
     return live, read()
 

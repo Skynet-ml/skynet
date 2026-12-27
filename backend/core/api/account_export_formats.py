@@ -13,13 +13,14 @@ CSV, Parquet and Feather ship as a ZIP with one file per table; Excel ships as
 one workbook with one sheet per table. Everything is built with the standard
 library and pyarrow, so no extra dependency is needed.
 
-An account can hold 10 GB of skill files, so each format is made and sent in
-parts, with the files of one skill in memory at a time (SKY-1753). An error
-between two parts leaves the file without its end, so it never looks complete.
+An account can hold 10 GB of skill files, so each format is made in parts, with
+the files of one skill in memory at a time (SKY-1753). An error between two
+parts ends the write, so no incomplete file is saved.
 """
 
 from __future__ import annotations
 
+import base64
 import csv
 import functools
 import io
@@ -48,7 +49,7 @@ _XLSX_CELL_LIMIT = 32767
 _XLSX_TRUNCATED = "…[truncated, see the JSON export]"
 _XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 
-# The event loop compresses each part of the response, so a part must be small.
+# The writer of the object store holds a part at a time, and a build can stop between two parts.
 _PART_BYTES = 64 * 1024
 
 Cell = str | int | float | bool | None
@@ -56,7 +57,7 @@ Cell = str | int | float | bool | None
 
 @dataclass(frozen=True)
 class StreamedSkills:
-    """The skills of the bundle, whose files stay in the database until their turn.
+    """The skills of the bundle, whose files stay in the store until their turn.
 
     Attributes:
         rows: Each skill in its export form, with an empty ``files``.
@@ -91,7 +92,7 @@ class StreamedSkills:
 
 @dataclass(frozen=True)
 class RenderedExport:
-    """A rendered export file ready to send.
+    """A rendered export file ready to save.
 
     Attributes:
         content: The file bytes, in small parts.
@@ -431,6 +432,43 @@ def _xlsx_cell(ref: str, value: Cell) -> str:
     return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{escape(text)}</t></is></c>'
 
 
+def _xlsx_files(table: ExportTable) -> ExportTable:
+    """Cut the files of a skill table into cells that Excel accepts, so that no file loses a byte.
+
+    ``part`` counts the rows of one file. Joined in this order, their cells give the whole text or base64.
+
+    Args:
+        table: The streamed files table.
+
+    Returns:
+        The table with one row for each part of a file.
+    """
+
+    def parts() -> Iterator[list[dict[str, Cell]]]:
+        """Cut the files of one skill at a time.
+
+        Yields:
+            The rows.
+        """
+        for rows in table.parts():
+            cut: list[dict[str, Cell]] = []
+            for row in rows:
+                text, data = row["text"], row["base64"]
+                # XML has no such characters, and it reads a carriage return as a line feed.
+                if text is not None and (_XML_ILLEGAL.search(str(text)) or "\r" in str(text)):
+                    text, data = None, base64.b64encode(str(text).encode()).decode()
+                column, value = ("base64", str(data)) if text is None else ("text", str(text))
+                # Excel counts a character outside the basic plane as two.
+                size = _XLSX_CELL_LIMIT if text is None else _XLSX_CELL_LIMIT // 2
+                cut.extend(
+                    {**row, "text": None, "base64": None, "part": part, column: value[start : start + size]}
+                    for part, start in enumerate(range(0, max(len(value), 1), size))
+                )
+            yield cut
+
+    return ExportTable(table.name, ["parent_id", "path", "part", "text", "base64"], [], parts)
+
+
 def _xlsx_sheet(table: ExportTable) -> Iterator[bytes]:
     """Render one table as a worksheet, header row first.
 
@@ -486,6 +524,7 @@ def _xlsx_parts(tables: list[ExportTable]) -> Iterator[bytes]:
     Returns:
         The ``.xlsx`` bytes.
     """
+    tables = [table if table.streamed is None else _xlsx_files(table) for table in tables]
     names = _sheet_names(tables)
     sheet_overrides = "".join(
         f'<Override PartName="/xl/worksheets/sheet{i}.xml" '

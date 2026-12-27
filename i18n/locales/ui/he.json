@@ -2085,6 +2085,8 @@
   "settings.privacy.delete.error": "מחיקת החשבון נכשלה",
   "settings.privacy.delete.label": "מחיקת החשבון",
   "settings.privacy.export.action": "ייצוא",
+  "settings.privacy.export.building": "הקובץ שלכם בהכנה. אפשר לסגור את הדף.",
+  "settings.privacy.export.ready": "הקובץ שלכם זמין עד {p1}.",
   "settings.privacy.export.description": "הורדת כל הנתונים שבחשבון שלכם כ-JSON, ‏CSV, ‏Excel, ‏Pickle, ‏Parquet או Feather.",
   "settings.privacy.export.error": "ייצוא הנתונים נכשל",
   "settings.privacy.export.label": "ייצוא הנתונים שלי",

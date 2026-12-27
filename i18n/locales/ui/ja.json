@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "アカウントを削除できませんでした",
   "settings.privacy.delete.label": "アカウントを削除",
   "settings.privacy.export.action": "エクスポート",
+  "settings.privacy.export.building": "ファイルを準備しています。このページを閉じてもかまいません。",
+  "settings.privacy.export.ready": "ファイルは {p1} までダウンロードできます。",
   "settings.privacy.export.description": "アカウントの全データを JSON、CSV、Excel、Pickle、Parquet、Feather のいずれかでダウンロードします。",
   "settings.privacy.export.error": "データをエクスポートできませんでした",
   "settings.privacy.export.label": "データをエクスポート",

@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider} не может запустить эту модель. Выберите другую модель или другой CLI.",
     "workflow.validation_failed": "Проверка настройки не пройдена: {error}",
     "accounts.email_taken": "Этот адрес электронной почты уже зарегистрирован.",
+    "accounts.export_not_ready": "Готового экспорта нет. Запустите экспорт ещё раз.",
     "accounts.invalid_credentials": "Неверный адрес электронной почты или пароль.",
     "accounts.invalid_email": "Недопустимый адрес электронной почты.",
     "accounts.weak_password": "Пароль должен содержать не менее 8 символов.",

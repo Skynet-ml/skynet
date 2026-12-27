@@ -2737,6 +2737,8 @@
   "settings.privacy.export.label": "Export my data",
   "settings.privacy.export.description": "Download everything in your account as JSON, CSV, Excel, Pickle, Parquet or Feather.",
   "settings.privacy.export.action": "Export",
+  "settings.privacy.export.building": "Preparing your file. You can close this page.",
+  "settings.privacy.export.ready": "Your file is ready until {p1}.",
   "settings.privacy.export.success": "Your data is downloading",
   "settings.privacy.export.error": "Could not export your data",
   "settings.privacy.delete.label": "Delete account",

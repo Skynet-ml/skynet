@@ -19,6 +19,7 @@ class I18nKey(StrEnum):
     ACCOUNTS_EMAIL_NOT_VERIFIED = 'accounts.email_not_verified'
     ACCOUNTS_EMAIL_SEND_FAILED = 'accounts.email_send_failed'
     ACCOUNTS_EMAIL_TAKEN = 'accounts.email_taken'
+    ACCOUNTS_EXPORT_NOT_READY = 'accounts.export_not_ready'
     ACCOUNTS_IDENTITY_IN_USE = 'accounts.identity_in_use'
     ACCOUNTS_IDENTITY_NOT_FOUND = 'accounts.identity_not_found'
     ACCOUNTS_INVALID_CREDENTIALS = 'accounts.invalid_credentials'

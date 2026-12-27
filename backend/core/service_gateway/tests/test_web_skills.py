@@ -553,12 +553,12 @@ def test_a_skill_that_cannot_be_copied_keeps_the_sandbox_working(
     row_id = _store(chat.engine, "greet", "Run it.", **{"hi.sh": b"echo hi\n"})
     with Session(chat.engine) as session:
         row = session.get_one(AccountSkillModel, row_id)
-        good, row.archive = row.archive, b"damaged"
+        row.archive = b"damaged"
         session.commit()
     folder = _load(chat, "greet")
     assert "alive" in chat.run("echo alive")
     with Session(chat.engine) as session:
-        session.get_one(AccountSkillModel, row_id).archive = good
+        session.get_one(AccountSkillModel, row_id).archive = None
         session.commit()
     _load(chat, "greet")
     assert "hi" in chat.run(f"sh {folder}/hi.sh")

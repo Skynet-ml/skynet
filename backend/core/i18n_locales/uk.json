@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider} не може запустити цю модель. Виберіть іншу модель або інший CLI.",
     "workflow.validation_failed": "Перевірку налаштування не пройдено: {error}",
     "accounts.email_taken": "Ця адреса електронної пошти вже зареєстрована.",
+    "accounts.export_not_ready": "Готового експорту немає. Запустіть експорт ще раз.",
     "accounts.invalid_credentials": "Неправильна електронна пошта або пароль.",
     "accounts.invalid_email": "Недійсна адреса електронної пошти.",
     "accounts.weak_password": "Пароль має містити щонайменше 8 символів.",

@@ -28,6 +28,7 @@ from ...service_gateway.agents.web_skills import (
     too_large,
 )
 from ...service_gateway.agents.web_skills import delete_skill as delete_account_skill
+from ...storage.account_files import read_skill_archive
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, UserModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -97,7 +98,7 @@ class SkillFiles(BaseModel):
     files: list[dict[str, str]]
 
 
-# The archive and the text stay in the database when a list is read.
+# A list reads neither the text nor the files.
 _VIEW_COLUMNS = [getattr(AccountSkillModel, name) for name in AccountSkillView.model_fields]
 
 
@@ -413,15 +414,13 @@ def create_skills_router(*, job_store) -> APIRouter:
             DomainError: 404 for an id that is not the caller's.
         """
         response.headers["Cache-Control"] = "no-store"
-        with Session(job_store.engine) as session:
-            row = session.execute(
-                select(AccountSkillModel.digest, AccountSkillModel.archive).where(
-                    AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
-                )
-            ).one_or_none()
-        if row is None:
+        stored = read_skill_archive(
+            job_store.engine, AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
+        )
+        if stored is None:
             raise DomainError("agent.skill.not_found", status=404)
-        return {"digest": row.digest, "files": exported_files(row.archive)}
+        digest, archive = stored
+        return {"digest": digest, "files": exported_files(archive)}
 
     @router.put("/agent/skills/{skill_id}", response_model=AccountSkillView, summary="Replace the files of a skill")
     async def replace_files(

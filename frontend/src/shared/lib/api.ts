@@ -1922,35 +1922,30 @@ export function updateSetupBilling(settings: SetupBillingSettings) {
 
 export type AccountExportFormat = "json" | "csv" | "xlsx" | "parquet" | "feather" | "pkl";
 
-/**
- * Download every record the caller owns in `format` and hand the file to the
- * browser. JSON and Pickle are one file, Excel is one workbook with a sheet per
- * table, and CSV, Parquet and Feather are a ZIP with one file per table. The
- * name is built here because a cross-origin response hides `Content-Disposition`.
- */
-export async function exportAccountData(format: AccountExportFormat): Promise<void> {
-  const res = await fetchWithAuthRetry(
-    `${apiBase()}/account/export?format=${encodeURIComponent(format)}`,
-    { method: "GET" },
+export interface AccountExportStatus {
+  state: "none" | "building" | "ready" | "failed";
+  format: AccountExportFormat | null;
+  /** When a ready file is deleted. */
+  expires_at: string | null;
+}
+
+/** Build a file with every record the caller owns, on the server. A running build is not started twice. */
+export function startAccountExport(format: AccountExportFormat) {
+  return request<AccountExportStatus>(
+    `/account/export/start?format=${encodeURIComponent(format)}`,
+    { method: "POST" },
   );
-  if (!res.ok) {
-    const parsed = parseError(await res.text().catch(() => ""));
-    throw new ApiError(
-      parsed.message ?? formatMsg("auto.shared.lib.api.template.1", { p1: res.status }),
-      { status: res.status, code: parsed.code, params: parsed.params },
-    );
-  }
-  const blob = await res.blob();
-  const stamp = new Date().toISOString().slice(0, 10);
-  const zipped = format === "csv" || format === "parquet" || format === "feather";
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `skynet-account-export_${stamp}${zipped ? `_${format}.zip` : `.${format}`}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** Read whether the caller's export is being built, is ready or failed. */
+export function getAccountExport() {
+  return request<AccountExportStatus>("/account/export/status");
+}
+
+/** Make a link that downloads the caller's ready export for a short time without a sign-in. */
+export async function createAccountExportLink(): Promise<string> {
+  const { url } = await request<{ url: string }>("/account/export/link", { method: "POST" });
+  return url.startsWith("/") ? `${apiBase()}${url}` : url;
 }
 
 /** Irreversibly delete the caller's account and all its data. */

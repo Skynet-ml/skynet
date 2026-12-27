@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "आपका खाता हटाया नहीं जा सका",
   "settings.privacy.delete.label": "खाता हटाएं",
   "settings.privacy.export.action": "एक्सपोर्ट करें",
+  "settings.privacy.export.building": "आपकी फ़ाइल तैयार की जा रही है। आप यह पेज बंद कर सकते हैं।",
+  "settings.privacy.export.ready": "आपकी फ़ाइल {p1} तक उपलब्ध है।",
   "settings.privacy.export.description": "अपने खाते की सभी चीज़ें JSON, CSV, Excel, Pickle, Parquet या Feather के रूप में डाउनलोड करें।",
   "settings.privacy.export.error": "आपका डेटा एक्सपोर्ट नहीं किया जा सका",
   "settings.privacy.export.label": "मेरा डेटा एक्सपोर्ट करें",

@@ -72,6 +72,7 @@
     "accounts.email_not_verified": "יש לאמת את כתובת האימייל לפני ההתחברות.",
     "accounts.email_send_failed": "לא ניתן לשלוח את אימייל האימות. נסו שוב.",
     "accounts.email_taken": "כתובת האימייל כבר רשומה.",
+    "accounts.export_not_ready": "אין קובץ ייצוא מוכן. יש להתחיל את הייצוא שוב.",
     "accounts.identity_in_use": "החשבון הזה כבר מחובר לחשבון {term.appName} אחר.",
     "accounts.identity_not_found": "החשבון הזה לא מקושר.",
     "accounts.last_sign_in_method": "זו הדרך היחידה שלך להתחבר. הוסף קודם סיסמה או מפתח גישה.",

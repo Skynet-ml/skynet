@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "حذف حساب کاربری ناموفق بود",
   "settings.privacy.delete.label": "حذف حساب کاربری",
   "settings.privacy.export.action": "برون‌بری",
+  "settings.privacy.export.building": "فایل شما در حال آماده‌سازی است. می‌توانید این صفحه را ببندید.",
+  "settings.privacy.export.ready": "فایل شما تا {p1} آماده است.",
   "settings.privacy.export.description": "بارگیری تمام اطلاعات حساب کاربری در قالب JSON، CSV، Excel، Pickle، Parquet یا Feather.",
   "settings.privacy.export.error": "برون‌بری داده‌های شما انجام نشد",
   "settings.privacy.export.label": "برون‌بری داده‌های من",

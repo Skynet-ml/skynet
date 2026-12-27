@@ -24,12 +24,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 from ...service_gateway.agents.web_skills import read_upload, store_skill
-from ...storage.models import AccountSkillModel, Base
+from ...storage.account_files import EXPORT_PREFIX, account_store
+from ...storage.models import AccountSkillModel, Base, UserModel
 from .. import account_data_service
 from ..account_data_service import export_account
 from ..account_export_formats import EXPORT_FORMATS, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers.account_data import create_account_data_router
+from .export_rig import download_export, wait_for_builds
 
 _OWNER = "owner@example.com"
 _TEXT = 'Say שלום.\n"quoted", back\\slash\u2028<&>\x01'
@@ -50,6 +52,8 @@ def engine(tmp_path: Path) -> Iterator[Engine]:
         f"sqlite:///{tmp_path / 'store.db'}", poolclass=QueuePool, connect_args={"check_same_thread": False}
     )
     Base.metadata.create_all(engine)
+    with Session(engine) as session, session.begin():
+        session.add(UserModel(email=_OWNER, name="Owner", password_hash="x"))
     yield engine
     engine.dispose()
 
@@ -140,7 +144,7 @@ def _table(content: bytes, name: str, export_format: str) -> list[dict[str, Any]
 def test_the_whole_document_formats_keep_their_form(engine: Engine, names: tuple[str, ...]) -> None:
     """JSON has the bytes of one ``json.dumps``, and Pickle has the same document."""
     _add(engine, *names)
-    response = _client(engine).get("/account/export")
+    response = download_export(_client(engine))
     body = json.loads(response.content)
     assert response.content == json.dumps(body, ensure_ascii=False, indent=2).encode()
     assert [{k: v for k, v in row.items() if k in {"name", "enabled", "files"}} for row in body["skills"]] == _skills(
@@ -149,7 +153,7 @@ def test_the_whole_document_formats_keep_their_form(engine: Engine, names: tuple
     assert list(body)[-2:] == ["skills", "skill_deletions"]
     if names:
         assert list(body["skills"][0]) == ["name", "description", "enabled", "files", "created_at", "updated_at"]
-    pickled = pickle.loads(_client(engine).get("/account/export", params={"format": "pkl"}).content)
+    pickled = pickle.loads(download_export(_client(engine), "pkl").content)
     assert list(pickled) == list(body)
     assert {**pickled, "exported_at": None} == {**body, "exported_at": None}
 
@@ -261,21 +265,25 @@ def test_an_error_in_the_middle_breaks_the_download(
             zipfile.ZipFile(io.BytesIO(got))
 
     calls.clear()
-    with pytest.raises(OSError, match="gone"):
-        _client(engine).get("/account/export", params={"format": export_format})
+    client = _client(engine)
+    assert client.post("/account/export/start", params={"format": export_format}).status_code == 202
+    wait_for_builds()
+    assert client.get("/account/export/status").json()["state"] == "failed"
+    assert account_store().list(EXPORT_PREFIX) == []
 
 
-def test_an_error_before_the_first_part_keeps_its_status(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The database is read before the response starts, so a failure there is no broken file."""
+def test_an_error_before_the_first_part_fails_the_export(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner sees the failure, and gets no broken file."""
 
     def fail(_session: Session, _username: str) -> None:
         """Fail as a lost database does."""
         raise OSError("the database is gone")
 
-    monkeypatch.setattr("core.api.routers.account_data.export_account", fail)
+    monkeypatch.setattr("core.api.account_export_job.export_account", fail)
     client = _client(engine)
-    client = TestClient(client.app, raise_server_exceptions=False)
-    assert client.get("/account/export").status_code == 500
+    client.post("/account/export/start")
+    wait_for_builds()
+    assert client.get("/account/export/status").json() == {"state": "failed", "format": "json", "expires_at": None}
 
 
 @pytest.mark.parametrize("export_format", EXPORT_FORMATS)

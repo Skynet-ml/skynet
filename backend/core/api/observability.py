@@ -60,9 +60,11 @@ from ..service_gateway.agents.chat_environment_setup import drop_old_copies
 from ..service_gateway.agents.chat_storage_hold import settle_ended_storage
 from ..service_gateway.agents.chat_workspace import VercelSnapshots
 from ..service_gateway.agents.vendor_count_store import purge_old_counts
+from ..storage.account_files import move_skill_archives, sweep_orphans
 from ..storage.usage import purge_expired_staged_datasets
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import failed_properties
+from .account_export_job import sweep_exports
 from .alerts import install_alert_log_handler
 from .routers.agent_history import purge_stale_conversations
 
@@ -782,6 +784,11 @@ class StagedDatasetSweeper:
 
     On non-PostgreSQL dialects (tests / SQLite) the lock check is skipped and
     the sweep runs unconditionally.
+
+    Each later pass also moves skill archives out of the database and deletes
+    account files that no row needs (SKY-1756). The first pass does not: a
+    server of the older release can still run then, and it reads an archive
+    only from its row.
     """
 
     def __init__(self, engine: Any, interval_seconds: float | None = None) -> None:
@@ -842,6 +849,19 @@ class StagedDatasetSweeper:
             logger.warning("Staged dataset sweep failed", exc_info=True)
             return 0
 
+    def sweep_account_files(self) -> None:
+        """Move skill archives to the object store, and delete old exports and objects without a row.
+
+        Two servers can do this at the same time, because each step checks its row again.
+        """
+        if self._engine is None:
+            return
+        for step in (move_skill_archives, sweep_exports, sweep_orphans):
+            try:
+                step(self._engine)
+            except Exception:
+                logger.warning("Account file sweep failed", exc_info=True)
+
     def _run(self) -> None:
         """Run the sweep loop until stopped."""
         # Run once immediately so a fresh process drains rows abandoned while it
@@ -849,6 +869,7 @@ class StagedDatasetSweeper:
         self.sweep_once()
         while not self._stop_event.wait(self._interval_seconds):
             self.sweep_once()
+            self.sweep_account_files()
 
 
 def start_staged_dataset_sweeper(engine: Any) -> StagedDatasetSweeper:

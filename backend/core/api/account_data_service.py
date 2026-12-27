@@ -69,8 +69,10 @@ from ..sandbox.vcr_copy import delete_copies
 from ..service_gateway.agents.chat_environment import stored_config
 from ..service_gateway.agents.web_skills import exported_files
 from ..storage import tree_purge
+from ..storage.account_files import read_skill_archive
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
+    AccountExportModel,
     AccountSkillDeletionModel,
     AccountSkillModel,
     AgentCodeCallModel,
@@ -164,12 +166,15 @@ class AccountDeletionSummary:
             after the commit.
         trees: The tree purge, whose unused packs
             :func:`tree_purge.delete_unused_packs` deletes after the commit.
+        file_keys: The stored skills and the saved export, which the caller
+            deletes from the object store after the commit.
     """
 
     deleted_rows: int
     anonymized_rows: int
     conversation_ids: list[str]
     trees: tree_purge.TreePurgeSummary
+    file_keys: list[str | None]
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -187,8 +192,8 @@ def _iso(value: datetime | None) -> str | None:
 def _skill_files(bind: Engine | Connection, username: str, skill_ids: list[str], index: int) -> list[dict[str, str]]:
     """Read the files of one skill for the account export.
 
-    The connection goes back to the pool before the files are sent, so a slow
-    download holds none.
+    The connection goes back to the pool before the files are written, so a
+    slow upload holds none.
 
     Args:
         bind: The store's engine.
@@ -199,13 +204,8 @@ def _skill_files(bind: Engine | Connection, username: str, skill_ids: list[str],
     Returns:
         The files that the skill has now, or an empty list when the user deleted it during the export.
     """
-    with Session(bind) as session:
-        archive = session.scalar(
-            select(AccountSkillModel.archive).where(
-                AccountSkillModel.username == username, AccountSkillModel.id == skill_ids[index]
-            )
-        )
-    return [] if archive is None else exported_files(archive)
+    stored = read_skill_archive(bind, AccountSkillModel.username == username, AccountSkillModel.id == skill_ids[index])
+    return [] if stored is None else exported_files(stored[1])
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -1111,7 +1111,13 @@ def delete_account(
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
-    _run_delete(delete(AccountSkillModel).where(AccountSkillModel.username == username))
+    file_keys: list[str | None] = []
+    for model in (AccountSkillModel, AccountExportModel):
+        file_keys += session.scalars(
+            delete(model).where(model.username == username).returning(model.storage_key),
+            execution_options={"synchronize_session": False},
+        )
+    deleted += len(file_keys)
     _run_delete(delete(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == username))
     # The saved sandbox files go after the commit, with the snapshots of the chats.
     trees.snapshots.extend(
@@ -1192,5 +1198,9 @@ def delete_account(
     deleted += tree_purge.purge_user_shards(trees)
 
     return AccountDeletionSummary(
-        deleted_rows=deleted, anonymized_rows=anonymized, conversation_ids=deleted_chats, trees=trees
+        deleted_rows=deleted,
+        anonymized_rows=anonymized,
+        conversation_ids=deleted_chats,
+        trees=trees,
+        file_keys=file_keys,
     )

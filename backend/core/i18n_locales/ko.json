@@ -199,6 +199,7 @@
     "billing.subscription_unmapped_model": "{provider}은(는) 이 모델을 실행할 수 없습니다. 다른 모델이나 다른 CLI를 선택하세요.",
     "workflow.validation_failed": "설정 확인에 실패했습니다: {error}",
     "accounts.email_taken": "이미 등록된 이메일 주소입니다.",
+    "accounts.export_not_ready": "준비된 내보내기 파일이 없습니다. 내보내기를 다시 시작하세요.",
     "accounts.invalid_credentials": "이메일 또는 비밀번호가 올바르지 않습니다.",
     "accounts.invalid_email": "유효하지 않은 이메일 주소입니다.",
     "accounts.weak_password": "비밀번호는 최소 8자 이상이어야 합니다.",

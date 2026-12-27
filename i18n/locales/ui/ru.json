@@ -1540,6 +1540,8 @@
   "settings.privacy.delete.error": "Не удалось удалить аккаунт",
   "settings.privacy.delete.label": "Удалить аккаунт",
   "settings.privacy.export.action": "Экспортировать",
+  "settings.privacy.export.building": "Файл готовится. Эту страницу можно закрыть.",
+  "settings.privacy.export.ready": "Файл доступен до: {p1}.",
   "settings.privacy.export.description": "Скачать все данные вашего аккаунта в формате JSON, CSV, Excel, Pickle, Parquet или Feather.",
   "settings.privacy.export.error": "Не удалось экспортировать данные",
   "settings.privacy.export.label": "Экспортировать мои данные",
