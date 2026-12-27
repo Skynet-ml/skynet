@@ -942,7 +942,7 @@ async def test_a_discard_during_the_turn_is_not_called_a_run(phone: _Phone) -> N
     results = await _turn(phone, discard, {"task_background": "Later."})
     answer = results[-1]["setup_draft"]
     assert (answer["reason"], answer["fields"], answer["skipped"]) == ("deleted", [], ["task_background"])
-    assert "Do not say that a run started" in answer["note"]
+    assert "Do not say that a run started" in phone_turn._REASON_NOTES["deleted"]
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
