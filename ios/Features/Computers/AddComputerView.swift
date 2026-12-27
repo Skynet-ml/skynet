@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 import UIKit
 
@@ -78,11 +79,11 @@ struct AddComputerView: View {
             }
         case .paired(let computer):
             Section {
-                Text(computerText("mobile.computers.paired", computer.name))
+                Text(Localized.text("mobile.computers.paired", computer.name))
                 Button("mobile.computers.done") { dismiss() }
             }
         case .failed(let failure):
-            Section { Text(computerText(failure.textKey)) }
+            Section { Text(Localized.text(failure.textKey)) }
             startButtons
         }
     }
