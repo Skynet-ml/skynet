@@ -93,8 +93,9 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The document from :func:`local_cli_usage`, with a ``quota`` on each CLI, which is
-            its first account, ``account_name`` of that account, ``accounts`` with a quota for each added account, and
-            ``providers``: every other added provider with its token log key and its limits.
+            its first account, ``account_name`` of that account, ``order`` with every account id in the user's order,
+            ``accounts`` with a quota for each added account, and ``providers``: every other added
+            provider with its token log key and its limits.
         """
         report = await asyncio.to_thread(local_cli_usage, job_store.engine, user.username)
         quotas = await asyncio.to_thread(read_cli_quotas, settings)
