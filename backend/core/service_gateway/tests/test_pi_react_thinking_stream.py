@@ -186,9 +186,13 @@ async def test_held_thinking_reaches_pi_when_the_stream_ends_inside_the_block() 
     assert not "".join(delta.get("content") or "" for delta in relayed)
 
 
-async def test_inline_think_goes_back_to_the_model_in_front_of_the_reply() -> None:
+@pytest.mark.parametrize(
+    ("open_tag", "close_tag"),
+    [("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<mm:think>", "</mm:think>")],
+)
+async def test_inline_think_goes_back_to_the_model_in_front_of_the_reply(open_tag: str, close_tag: str) -> None:
     """Pi returns the moved block as ``reasoning_content``; the next call gets it inline, as the model wrote it."""
-    lm = _DeltaNativeLM([Delta(content="<think>I need a.</think>Looking")])
+    lm = _DeltaNativeLM([Delta(content=f"{open_tag}I need a.{close_tag}Looking")])
     lm._script.append("Done")
     handlers, _ = _handlers(lm)
     _ = [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
@@ -201,7 +205,7 @@ async def test_inline_think_goes_back_to_the_model_in_front_of_the_reply() -> No
     _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
 
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
-    assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+    assert replayed[-1]["content"] == f"{open_tag}I need a.{close_tag}\nLooking"
     assert "reasoning_content" not in replayed[-1]
 
 
@@ -397,9 +401,13 @@ class _NativeAndInlineLM(_ScriptedLM):
         return response
 
 
-async def test_unstreamed_reply_splits_its_thinking_like_a_streamed_one() -> None:
+@pytest.mark.parametrize(
+    ("open_tag", "close_tag"),
+    [("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<mm:think>", "</mm:think>")],
+)
+async def test_unstreamed_reply_splits_its_thinking_like_a_streamed_one(open_tag: str, close_tag: str) -> None:
     """A reply that did not stream (a cache hit) goes back like a streamed one: native and inline parts apart."""
-    lm = _NativeAndInlineLM([("<think>I need a.</think>Looking", [("_lookup", {"name": "a"})]), "Done"])
+    lm = _NativeAndInlineLM([(f"{open_tag}I need a.{close_tag}Looking", [("_lookup", {"name": "a"})]), "Done"])
     handlers, _ = _handlers(lm)
     relayed = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
     thought = "".join(chunk["choices"][0]["delta"].get("reasoning_content") or "" for chunk in relayed)
@@ -413,7 +421,7 @@ async def test_unstreamed_reply_splits_its_thinking_like_a_streamed_one() -> Non
 
     assert thought == "Native plan.\nI need a."
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
-    assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+    assert replayed[-1]["content"] == f"{open_tag}I need a.{close_tag}\nLooking"
     assert replayed[-1]["reasoning_content"] == "Native plan."
 
 
