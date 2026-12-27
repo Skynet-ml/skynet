@@ -38,6 +38,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/billing/wallet"),
         # Cloud chat.
         ("POST", "/optimizations/generalist-agent"),
+        ("GET", "/optimizations/generalist-agent/turns/{turn_id}/events"),
         ("POST", "/optimizations/generalist-agent/compact"),
         ("POST", "/optimizations/generalist-agent/confirm"),
         ("POST", "/optimizations/generalist-agent/input"),
@@ -99,6 +100,9 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/notifications/{notification_id}/read"),
         ("DELETE", "/notifications/{notification_id}"),
         ("DELETE", "/notifications"),
+        # The phone registers itself for push (SKY-1737).
+        ("PUT", "/notifications/push/devices"),
+        ("DELETE", "/notifications/push/devices"),
         ("GET", "/account/notification-preferences"),
         ("PATCH", "/account/notification-preferences"),
         # Account. The delete also needs a fresh email code and the second factor.
@@ -113,6 +117,10 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/connectors/github/branches"),
         # A phone gets a short view with no script, variable or image.
         ("GET", "/agent/environments"),
+        # Phone control (SKY-1736): the computers of the account and their removal, and the end of the phone's own pairing.
+        ("GET", "/remote-control/computers"),
+        ("DELETE", "/remote-control/phones/{phone_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
     }
 )
 

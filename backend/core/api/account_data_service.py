@@ -118,12 +118,15 @@ from ..storage.models import (
     McpCallApprovalModel,
     McpGrantModel,
     McpTokenModel,
+    MobileDeviceModel,
     ModelPrivacyPreferenceModel,
     NotificationModel,
     NotificationPreferenceModel,
     OptimizationShareGrantModel,
     OptimizationShareLinkModel,
     PushSubscriptionModel,
+    RemoteAuditModel,
+    RemoteComputerModel,
     RemoteControlChatModel,
     RemoteControlCommandModel,
     RemoteControlFolderModel,
@@ -131,6 +134,7 @@ from ..storage.models import (
     RemoteControlLimitsModel,
     RemoteControlPhoneModel,
     RemoteControlQueueModel,
+    RemotePhoneModel,
     ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
@@ -188,6 +192,70 @@ def _iso(value: datetime | None) -> str | None:
         The ISO-8601 rendering, or ``None`` when the input was ``None``.
     """
     return value.isoformat() if value is not None else None
+
+
+def _export_remote_control(session: Session, username: str) -> dict[str, Any]:
+    """Collect the computers, paired phones and audit rows of phone control (SKY-1736).
+
+    Args:
+        session: An open session on the store's engine.
+        username: The caller's lowercased-email identity.
+
+    Returns:
+        The rows, JSON-safe. A key of a device is public, so it is data and no secret.
+    """
+    computers = session.scalars(
+        select(RemoteComputerModel)
+        .where(RemoteComputerModel.username == username)
+        .order_by(RemoteComputerModel.created_at)
+    )
+    phones = session.scalars(
+        select(RemotePhoneModel).where(RemotePhoneModel.username == username).order_by(RemotePhoneModel.created_at)
+    )
+    audit = session.scalars(
+        select(RemoteAuditModel).where(RemoteAuditModel.username == username).order_by(RemoteAuditModel.created_at)
+    )
+    return {
+        "computers": [
+            {
+                "id": row.id,
+                "link_id": row.link_id,
+                "public_key": row.public_key,
+                "name": row.name,
+                "platform": row.platform,
+                "enabled": row.enabled,
+                "created_at": _iso(row.created_at),
+                "last_seen_at": _iso(row.last_seen_at),
+                "removed_at": _iso(row.removed_at),
+            }
+            for row in computers
+        ],
+        "phones": [
+            {
+                "id": row.id,
+                "computer_id": row.computer_id,
+                "phone_id": row.phone_id,
+                "link_id": row.link_id,
+                "name": row.name,
+                "device_public_key": row.device_public_key,
+                "command_public_key": row.command_public_key,
+                "created_at": _iso(row.created_at),
+                "removed_at": _iso(row.removed_at),
+                "removal_confirmed_at": _iso(row.removal_confirmed_at),
+            }
+            for row in phones
+        ],
+        "audit": [
+            {
+                "actor": row.actor,
+                "computer_id": row.computer_id,
+                "command_type": row.command_type,
+                "result": row.result,
+                "created_at": _iso(row.created_at),
+            }
+            for row in audit
+        ],
+    }
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -530,6 +598,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         }
         for link in desktop_link_rows
     ]
+    remote_control = _export_remote_control(session, username)
 
     provider_keys = session.scalars(
         select(BillingProviderKeyModel).where(BillingProviderKeyModel.username == username)
@@ -605,6 +674,23 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "last_used_at": _iso(sub.last_used_at),
         }
         for sub in push_rows
+    ]
+
+    # The token addresses the phone at Apple, so the export leaves it out.
+    mobile_devices = [
+        {
+            "environment": device.environment,
+            "locale": device.locale,
+            "app_version": device.app_version,
+            "link_id": device.link_id,
+            "created_at": _iso(device.created_at),
+            "last_used_at": _iso(device.last_used_at),
+        }
+        for device in session.scalars(
+            select(MobileDeviceModel)
+            .where(MobileDeviceModel.username == username)
+            .order_by(MobileDeviceModel.created_at)
+        )
     ]
 
     slack_row = session.get(SlackConnectionModel, username)
@@ -752,6 +838,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "billing": billing,
         "api_token": api_token,
         "desktop_links": desktop_links,
+        "remote_control": remote_control,
         "provider_keys": provider_keys_out,
         "passkeys": passkeys_out,
         "sign_in_methods": sign_in_methods,
@@ -759,6 +846,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "phone_control": phone_control,
         "notifications": notifications_out,
         "push_subscriptions": push_subscriptions,
+        "mobile_devices": mobile_devices,
         "slack": slack,
         "notification_preferences": notification_preferences,
         "model_privacy": {"data_policy": privacy_row.data_policy if privacy_row is not None else "deny"},
@@ -1124,6 +1212,11 @@ def delete_account(
     deleted += len(desktop_link_ids)
     if desktop_link_ids:
         _run_delete(delete(DesktopTokenModel).where(DesktopTokenModel.link_id.in_(desktop_link_ids)))
+    # Computers before phones: a removal that the computer confirms locks the computer, then the phone.
+    # The audit goes last, because a change that already holds one of these rows still writes one.
+    _run_delete(delete(RemoteComputerModel).where(RemoteComputerModel.username == username))
+    _run_delete(delete(RemotePhoneModel).where(RemotePhoneModel.username == username))
+    _run_delete(delete(RemoteAuditModel).where(RemoteAuditModel.username == username))
     # Same order as the desktop rows: an MCP refresh locks the grant, then the token.
     _run_delete(delete(McpAuthCodeModel).where(McpAuthCodeModel.username == username))
     mcp_grant_ids = list(
@@ -1147,6 +1240,8 @@ def delete_account(
     _run_delete(delete(NotificationPreferenceModel).where(NotificationPreferenceModel.username == username))
     _run_delete(delete(NotificationModel).where(NotificationModel.username == username))
     _run_delete(delete(PushSubscriptionModel).where(PushSubscriptionModel.username == username))
+    # After the links: a registration holds the link lock, so no device comes after this delete.
+    _run_delete(delete(MobileDeviceModel).where(MobileDeviceModel.username == username))
     _run_delete(delete(SlackConnectionModel).where(SlackConnectionModel.username == username))
     _run_delete(delete(UserConnectorModel).where(UserConnectorModel.username == username))
     _run_delete(delete(ModelPrivacyPreferenceModel).where(ModelPrivacyPreferenceModel.username == username))

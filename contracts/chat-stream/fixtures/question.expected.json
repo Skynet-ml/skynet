@@ -1,0 +1,142 @@
+{
+  "user_message": "Plan the change",
+  "checkpoints": [
+    {
+      "after_events": 2,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-question",
+          "title": "Plan the change"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Plan the change"
+          },
+          {
+            "role": "assistant"
+          }
+        ],
+        "questions": [
+          {
+            "request_id": "q1",
+            "questions": [
+              {
+                "id": "db",
+                "question": "Which database?",
+                "header": "Database",
+                "options": [
+                  {
+                    "label": "Postgres",
+                    "description": "The one in use"
+                  },
+                  {
+                    "label": "SQLite"
+                  }
+                ]
+              },
+              {
+                "id": "notes",
+                "question": "Anything else?",
+                "header": "Notes",
+                "multi_select": true,
+                "optional": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 5,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-question",
+          "title": "Plan the change"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Plan the change"
+          },
+          {
+            "role": "assistant"
+          }
+        ],
+        "questions": [
+          {
+            "request_id": "q2",
+            "expired": true,
+            "questions": [
+              {
+                "id": "db",
+                "question": "Which database?",
+                "header": "Database",
+                "options": [
+                  {
+                    "label": "Postgres",
+                    "description": "The one in use"
+                  },
+                  {
+                    "label": "SQLite"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-question",
+      "title": "Plan the change"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Plan the change"
+      },
+      {
+        "role": "assistant",
+        "text": "I use Postgres.",
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ],
+    "questions": [
+      {
+        "request_id": "q2",
+        "expired": true,
+        "questions": [
+          {
+            "id": "db",
+            "question": "Which database?",
+            "header": "Database",
+            "options": [
+              {
+                "label": "Postgres",
+                "description": "The one in use"
+              },
+              {
+                "label": "SQLite"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

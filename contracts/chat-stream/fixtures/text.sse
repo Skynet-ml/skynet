@@ -1,0 +1,46 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-text", "title": "What is a mutex?", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101, "turn_id": "t-text"}
+
+id: 2
+event: tool_names
+data: {"names": ["exec_command", "write_todos"]}
+
+id: 3
+event: context_usage
+data: {"used_tokens": 5200, "context_window": 200000, "auto_compact_threshold": 160000, "buffer_tokens": 40000, "rows": [{"id": "system_prompt", "tokens": 4000}, {"id": "builtin_tools", "tokens": 1200, "items": [{"name": "exec_command", "tokens": 1200}]}], "count_method": "tokenizer", "input_tokens": 5200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": 0, "cost_usd": 0.004}
+
+: keep-alive
+
+id: 4
+event: message_patch
+data: {"chunk": "A mutex is a "}
+
+id: 5
+event: message_patch
+data: {"chunk": "lock.\n\n"}
+
+id: 6
+event: message_patch
+data: {"chunk": "שלום 👍🏽 done"}
+
+id: 7
+event: message_patch
+data: {"chunk": "one holder at a time.", "replace": 9}
+
+id: 8
+event: done
+data: {"assistant_message": "A mutex is a lock.\n\nשלום one holder at a time.", "model": "acme/large", "served_model": null, "stats": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": null, "own_key_usd": null, "cost_partial": false, "reply_output_tokens": 80, "cents": 0.4, "duration_ms": 4200, "ttft_ms": 600, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}, "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:05+00:00"}
+
+id: 9
+event: turn_stats
+data: {"stats": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": null, "own_key_usd": null, "cost_partial": false, "reply_output_tokens": 80, "cents": 0.7, "duration_ms": 4200, "ttft_ms": 600, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}}
+
+id: 10
+event: turn_billed
+data: {}
+
+id: 11
+event: conversation_title
+data: {"conversation_id": "c-text", "title": "Mutex basics", "cut_title": "What is a mutex?"}
+
