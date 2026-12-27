@@ -72,6 +72,8 @@ export type ConversationActivity = "idle" | "working" | "waiting";
 
 export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
+  /** The saved-key model that the last reply ran on, when the reader sent that turn; else null. */
+  keyPick: string | null;
 }
 
 interface RawSummary {
@@ -122,6 +124,7 @@ interface RawMessage {
 
 interface RawDetail extends RawSummary {
   owned?: unknown;
+  own_key_model?: string | null;
   messages: RawMessage[];
   tool_names?: string[];
 }
@@ -402,7 +405,11 @@ export async function loadConversation(
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     noteGuestChat(conversationId, raw.owned);
     return {
-      detail: { ...toSummary(raw, source), messages: readMessages(raw, source) },
+      detail: {
+        ...toSummary(raw, source),
+        messages: readMessages(raw, source),
+        keyPick: raw.own_key_model ?? null,
+      },
       missing: false,
     };
   } catch {
@@ -585,6 +592,7 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       conversation: {
         ...toSummary(raw.conversation),
         messages: hideKickoffs(readMessages(raw.conversation)),
+        keyPick: null,
       },
     };
   } catch {

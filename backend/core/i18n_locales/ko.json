@@ -206,6 +206,7 @@
     "admin.quota_save_failed": "할당량 재정의를 저장하지 못했습니다.",
     "admin.user_not_found": "'{email}' 계정을 찾을 수 없습니다.",
     "agent.approval.unknown_call_id": "지정된 call_id에 대해 대기 중인 승인이 없습니다.",
+    "agent.own_key.failed": "{provider} 키 호출에 실패했습니다. 모델에 크레딧은 사용되지 않았습니다. 설정에서 키를 확인하거나 다른 모델을 선택하세요. 세부 정보: {reason}",
     "agent.cli.rollback_unavailable": "이 공급자는 대화 기록 되돌리기를 지원하지 않습니다. 대신 새 채팅을 시작하세요.",
     "agent.cli.command_needs_code_mode": "이 채팅은 코드 모드로 시작되어 명령이 실행되지 않았습니다. 코드 모드를 켜고 “자동” 모드에서 나오거나, 먼저 일반 메시지를 보내세요.",
     "agent.cli.no_plan_mode": "이 모델에는 계획 모드가 없어 메시지를 보내지 않았습니다. 계획 모드 없이 보내려면 메시지를 편집하거나 다른 모델을 선택하세요.",

@@ -206,6 +206,7 @@
     "admin.quota_save_failed": "Das Speichern der Kontingentüberschreibung ist fehlgeschlagen.",
     "admin.user_not_found": "Kein Konto für '{email}' gefunden.",
     "agent.approval.unknown_call_id": "Keine ausstehende Genehmigung für die angegebene call_id.",
+    "agent.own_key.failed": "Dein {provider}-Schlüssel hat nicht funktioniert. Für das Modell wurde kein Guthaben verwendet. Prüfe den Schlüssel in den Einstellungen oder wähle ein anderes Modell. Details: {reason}",
     "agent.cli.rollback_unavailable": "Dieser Anbieter kann den Gesprächsverlauf nicht zurücksetzen. Starte stattdessen einen neuen Chat.",
     "agent.cli.command_needs_code_mode": "Dieser Chat wurde im Code-Modus gestartet, daher wurde der Befehl nicht ausgeführt. Aktiviere den Code-Modus und verlasse den Modus „Automatisch“, oder sende zuerst eine normale Nachricht.",
     "agent.cli.no_plan_mode": "Dieses Modell hat keinen Planmodus, daher wurde die Nachricht nicht gesendet. Bearbeite die Nachricht, um sie ohne Planmodus zu senden, oder wähle ein anderes Modell.",
