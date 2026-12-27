@@ -8,7 +8,7 @@ import type { CatalogModel } from "@/shared/types/api";
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (key) => key;",
   "@/shared/lib/api":
-    "export const getByokModels = async (source) => globalThis.__byokReplies?.[source ?? 'local']?.shift() ?? { providers: [], models: [] }; export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init); export const hostedRunsAvailable = () => true;",
+    "export const getByokModels = async (source, chat) => globalThis.__byokReplies?.[chat ? 'chat' : (source ?? 'local')]?.shift() ?? { providers: [], models: [] }; export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init); export const hostedRunsAvailable = () => true;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' });",
 };
 
@@ -27,10 +27,13 @@ registerHooks({
 
 const {
   getByokModelCatalog,
+  getChatKeyCatalog,
   getHostedByokModelCatalog,
   invalidateByokModelCatalog,
+  isSavedKeyPick,
   onByokModelCatalogChange,
   rankModels,
+  savedKeyRows,
 } = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
@@ -230,4 +233,34 @@ test("a key change drops the cached BYOK catalog and tells each listener until i
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "__byokReplies");
   }
+});
+
+test("each saved key's row names its key once, and never becomes the default model", () => {
+  const rows = savedKeyRows({
+    providers: [],
+    models: [
+      model("openai/gpt-4o", { byok_provider: "openai", is_default: true, featured: true }),
+      model("openrouter/openai/gpt-4o", { byok_provider: "openrouter" }),
+      model("home::openai/local", { byok_provider: "home" }),
+      model("openai/off", { byok_provider: "openai", available: false }),
+      model("openrouter/acme/credit"),
+    ],
+  });
+  assert.deepEqual(values(rows), [
+    "openai::openai/gpt-4o",
+    "openrouter::openrouter/openai/gpt-4o",
+    "home::openai/local",
+  ]);
+  assert.ok(rows.every((row) => !row.is_default && !row.featured && isSavedKeyPick(row.value)));
+  assert.equal(isSavedKeyPick("openrouter/acme/credit"), false);
+  assert.equal(isSavedKeyPick(null), false);
+});
+
+test("the chat asks for the custom endpoints' models, and a bad answer is an error", async () => {
+  const replies = globalThis as typeof globalThis & { __byokReplies?: Record<string, unknown[]> };
+  const listed = { providers: [], models: [model("home::openai/local", { byok_provider: "home" })] };
+  replies.__byokReplies = { chat: [listed, "no"], local: [] };
+  assert.deepEqual(await getChatKeyCatalog(), listed);
+  await assert.rejects(getChatKeyCatalog());
+  delete replies.__byokReplies;
 });

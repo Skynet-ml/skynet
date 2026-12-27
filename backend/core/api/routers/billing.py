@@ -24,7 +24,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
@@ -118,6 +118,8 @@ def _usage_zone(name: str | None) -> ZoneInfo | Any:
 # mutation. The signature guards against a stale hit after an out-of-band change.
 _BYOK_USER_CATALOG_TTL_SECONDS = 300
 _byok_user_catalog_cache: dict[str, tuple[tuple, float, ModelCatalogResponse]] = {}
+# The same for the list with the models of custom endpoints, which only a chat asks for.
+_byok_chat_catalog_cache: dict[str, tuple[tuple, float, ModelCatalogResponse]] = {}
 _byok_user_catalog_lock = Lock()
 
 
@@ -128,10 +130,11 @@ def _invalidate_byok_user_catalog(username: str | None = None) -> None:
         username: Account whose entry is dropped; ``None`` clears every entry.
     """
     with _byok_user_catalog_lock:
-        if username is None:
-            _byok_user_catalog_cache.clear()
-        else:
-            _byok_user_catalog_cache.pop(username, None)
+        for cache in (_byok_user_catalog_cache, _byok_chat_catalog_cache):
+            if username is None:
+                cache.clear()
+            else:
+                cache.pop(username, None)
 
 
 def _live_model_index(view: ProviderKeyView, resolved: ResolvedConnection | None) -> dict[str, dict] | None:
@@ -214,7 +217,9 @@ def _custom_endpoint_reasoning(models: list[CatalogModel]) -> list[CatalogModel]
     ]
 
 
-def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
+def byok_catalog_for_user(
+    vault: ProviderKeyVault, username: str, *, endpoint_models: bool = False
+) -> ModelCatalogResponse:
     """List only the models the account's verified BYOK keys can actually run.
 
     Each verified connection contributes exactly the models routable through
@@ -230,6 +235,8 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
     Args:
         vault: Encrypted provider-connection vault.
         username: Account whose verified connections are surfaced.
+        endpoint_models: Also list the models of custom endpoints on the hosted
+            server, as the Mac app does. A hosted chat runs them; a hosted run cannot.
 
     Returns:
         Account-scoped catalog; empty when the account has no verified key.
@@ -239,8 +246,10 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
     verified = vault.run_keys(username, verified_only=True)
     signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
     now = time.monotonic()
+    cache = _byok_chat_catalog_cache if endpoint_models else _byok_user_catalog_cache
+    endpoint_models = endpoint_models or settings.local_mode
     with _byok_user_catalog_lock:
-        hit = _byok_user_catalog_cache.get(username)
+        hit = cache.get(username)
         if hit is not None and hit[0] == signature and now - hit[1] < _BYOK_USER_CATALOG_TTL_SECONDS:
             return hit[2]
     if not verified:
@@ -272,14 +281,14 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
     for (view, _resolved), listing in zip(jobs, listings, strict=True):
         prefix = BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
         static = static_by_prefix.get(prefix, [])
-        if settings.local_mode and view.api_base and listing is None:
-            # The Mac app would offer the registry's models as the endpoint's own.
+        if endpoint_models and view.api_base and listing is None:
+            # The caller would offer the registry's models as the endpoint's own.
             listing_missing = True
             continue
         if view.api_base and listing is not None:
-            # Only the Mac app runs an endpoint's own models; elsewhere no run
-            # path can use them, so they stay out of the picker.
-            if not (settings.local_mode and serves_custom_endpoint(view)):
+            # Only a chat runs an endpoint's own models; no hosted run
+            # path can use them, so they stay out of the run picker.
+            if not (endpoint_models and serves_custom_endpoint(view)):
                 continue
             provider_models = _custom_endpoint_models(view, listing)
             custom_models.extend(provider_models)
@@ -308,8 +317,8 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
         models.extend(provider_models)
 
     response = ModelCatalogResponse(providers=providers, models=models)
-    if settings.local_mode and custom_models:
-        # The Mac app runs a custom endpoint's models on its saved key.
+    if endpoint_models and custom_models:
+        # A chat runs a custom endpoint's models on its saved key.
         # Each row's id names its key, so two keys that list one model give two
         # rows, and each row runs on its own key.
         own_rows = {(model.byok_provider, model.value) for model in custom_models}
@@ -330,7 +339,7 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
         )
     if not listing_missing:
         with _byok_user_catalog_lock:
-            _byok_user_catalog_cache[username] = (signature, now, response)
+            cache[username] = (signature, now, response)
     return response
 
 
@@ -1151,17 +1160,21 @@ def create_billing_router(*, job_store) -> APIRouter:
         response_model=ModelCatalogResponse,
         summary="List models available through the caller's verified BYOK connections",
     )
-    def list_byok_models(user: AuthenticatedUserDep) -> ModelCatalogResponse:
+    def list_byok_models(
+        user: AuthenticatedUserDep,
+        chat: bool = Query(default=False, description="Also list the custom endpoint models that only a chat can run."),
+    ) -> ModelCatalogResponse:
         """Return static BYOK models plus models fetched from custom endpoints.
 
         Args:
             user: Authenticated owner of the stored connections.
+            chat: Whether the chat's model menu asks.
 
         Returns:
             The account-scoped BYOK model catalog.
         """
         sync_keys(user.username, BYOK_PULL_INTERVAL_SECONDS)
-        return byok_catalog_for_user(vault, user.username)
+        return byok_catalog_for_user(vault, user.username, endpoint_models=chat)
 
     @router.put(
         "/billing/byok/keys",

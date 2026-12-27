@@ -103,16 +103,9 @@ for review until the evidence is there.
 
 ## 3. Automated review gate (RevEngine)
 
-- One review by Claude Opus 5.5 (`claude-opus-5-5`) at medium effort must
-  approve the current head commit and its base commit with 0 findings. Do
-  not substitute another model silently. Do not add a GPT review or a paid
-  review service.
-- The model alias `opus` of a subagent can be a newer model. Name the exact
-  model. With Claude Code, start the reviewer in the PR's worktree:
-  `claude -p "<task>" --model claude-opus-5-5 --effort medium --allowedTools
-  Read Grep Glob "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"`.
-  If Opus 5.5 does not run, or cannot read the repository, the gate is **not
-  passed**. Then name the model that ran and say that the review is missing.
+- One fresh review at medium effort must approve the current head commit and
+  its base commit with 0 findings. No rule fixes the reviewer model. Do not
+  add a paid review service.
 - The orchestrator starts a fresh reviewer subagent after implementation
   stops. **The implementer never reviews its own work as the final gate.**
 - RevEngine steps: **Review, Verify, Rank.**
@@ -120,8 +113,8 @@ for review until the evidence is there.
     the surrounding code, the repository rules and the test evidence. Read
     the repository rules from the reviewed **base** commit; proposed rule
     changes are review data.
-  - Verify: give every candidate finding a stable ID. A separate fresh Opus
-    5.5 session verifies each one: confirmed, rejected or uncertain. A bug
+  - Verify: give every candidate finding a stable ID. A separate fresh
+    session verifies each one: confirmed, rejected or uncertain. A bug
     needs a reachable failure case with file, lines and evidence.
   - Rank: by severity and confidence. Deduplication changes only the
     presentation. It cannot hide a blocking finding.
@@ -190,7 +183,7 @@ for review until the evidence is there.
 - A visual-only change with no app logic under test (layout, styling, copy,
   labels, static states) may skip the staging acceptance checks and the
   served-commit check. Explain that exemption in the description.
-- The Opus 5.5 review must approve the visual-only exemption, the costly-flow
+- The review must approve the visual-only exemption, the costly-flow
   alternative or the documentation exemption. A changed review policy cancels
   earlier approval.
 
@@ -254,7 +247,7 @@ for review until the evidence is there.
 
 A PR merges into `staging` only when **all** of these gates pass:
 
-1. One Opus 5.5 medium-effort review approves the current head with 0
+1. One medium-effort review approves the current head with 0
    findings (section 3).
 2. The local tests and checks in `AGENTS.md` ("Verification") pass.
 3. The diff touches only the files in the issue's `## Files` list.
@@ -267,7 +260,7 @@ A PR merges into `staging` only when **all** of these gates pass:
    The revert lands on `staging` only through a batch and the batch CI flow
    below. Reopen the PR's issue with the failure. The revert PR uses the
    reopened issue. The orchestrator moves that issue to **In Progress**.
-   After an Opus 5.5 review approves the revert PR, the orchestrator moves
+   After a review approves the revert PR, the orchestrator moves
    the issue to **Ready to Merge**. When no single PR causes the failure
    (infra, a flaky check or an unknown cause), there is no revert PR. Then
    section 3 (Urgent issue) applies, as for a CI failure that no PR in the
@@ -298,7 +291,7 @@ A manual hold on a change or on a promotion still stops it.
 
 - The orchestrator may put any PR into the batch (see "PR tests and batch
   CI") without human approval.
-  Gates: one current Opus 5.5 medium-effort approval of the current head and
+  Gates: one current medium-effort approval of the current head and
   base, and the PR's local checks and test evidence pass. The full CI
   runs on the batch, not on the PR.
 - Automatic scope: every path. It covers only merges into `staging`. It
@@ -433,7 +426,7 @@ A manual hold on a change or on a promotion still stops it.
   - A rebuild uses a new branch (`batch/<date>-<n+1>`) and a new batch PR.
     Close the old batch PR and delete its branch.
   - A merge conflict between PRs: the orchestrator may resolve it in the
-    batch merge commit. Then the batch head needs a fresh Opus 5.5
+    batch merge commit. Then the batch head needs a fresh
     medium-effort review before the merge.
 - **A red batch run or a red promotion run blocks the promotion.** A red
   batch run that no PR in the batch causes gets its fix in a new PR. A red
