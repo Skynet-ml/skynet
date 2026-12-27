@@ -45,14 +45,30 @@ These events stay inside the server and have no entry: `context_state`, `turn_me
 
 ### Frames, ids and a rejoin
 
-- A frame can have an `id:` line with a whole number that increases. A stream with no ids is valid.
-  The id of the turn's log and a colon can come before the number (`<log id>:<number>`). When the log
-  id changes, a client loads the stored chat and starts again from the first event of the turn.
-- After a lost connection, a client asks for the events after its last id.
-- A client ignores a frame whose number is not newer than its last one. A frame with no id goes with
-  the frame before it.
-- `done` and `error` end the turn. After them, only `turn_stats`, `conversation_title` and `turn_billed`
-  still count. A stream that closes with neither did not say how the turn ended.
+A turn that a client sends with `detach: true` goes on when the client leaves. It needs a `steer_key`, with
+which Stop finds it; without one the answer is 422. Its first event has a `turn_id`. The chat's list row
+and detail also have the `turn_id` while the turn runs.
+
+- An id is `<log id>:<number>`. The number starts at 1 and grows by 1. Only a detached turn has ids. A
+  stream with no ids, or with plain numbers, is valid too.
+- `turn_end` is the last event of a detached turn. The reply is saved and charged before it. After it, a
+  client joins no more. When neither `done` nor `error` came before it, somebody stopped the turn, or the
+  server did: load the stored chat.
+- A stream of a detached turn that closes without `turn_end` lost only its connection, also after `done`.
+  The client joins again: it sends the whole id of its last event as `Last-Event-ID` to the turn events
+  route. With no such header, the route sends the turn from its first event. Another form of the id gives 422.
+- 410 means that the server cannot give every event after that id. Load the stored chat.
+- 404 means that the turn is not one that this person sent in a chat of their own.
+- When the log id changes, a client loads the stored chat and starts again from the first event of the turn.
+- The server gives each number to one frame of a connection. A new connection can repeat older frames.
+  A client ignores a frame whose number is not newer than its last one. A frame with no id goes with
+  the frame before it. A client can read two frames in a row with the same number as one with no id,
+  because the event stream rules repeat the last id.
+- `done` and `error` end the reply. After them, only `turn_stats`, `conversation_title`, `turn_billed` and
+  `turn_end` still count. A stream that closes with neither did not say how the turn ended.
+
+The stream `detached` holds both connections of a client that left a turn and joined it again. A server test
+writes it with the real log, so change the file only together with that test.
 
 ### The expected file
 
@@ -94,5 +110,5 @@ A message has a `role`, a `text` and an `id` when the server gave one. A user me
 - `todos`: the newest list. `cut_short` marks a list whose turn did not end well.
 - `plan`, `start_steps`, `notices`, `model`, `served_model` and `stats`.
 
-These events do not change the transcript: `tool_names`, `media_notice`, `user_input_undelivered` and
-`turn_billed`. A client can still act on them.
+These events do not change the transcript: `tool_names`, `media_notice`, `user_input_undelivered`,
+`turn_billed` and `turn_end`. A client can still act on them.

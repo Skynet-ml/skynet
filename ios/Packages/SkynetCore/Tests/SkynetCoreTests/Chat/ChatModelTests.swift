@@ -233,7 +233,7 @@ struct ChatModelTests {
         server.streams.last?.send(fixture.log[7])
         await chatEventually("done") { !model.state.isWorking }
         #expect(texts(model).last == "two, three, four.")
-        server.streams.last?.close()
+        server.streams.last?.endTurn()
         await chatEventually("quiet") { clock.sleeping == [15] }
         #expect(ending(model) == nil)
     }
@@ -320,8 +320,9 @@ struct ChatModelTests {
         model.stop()
     }
 
-    /// A stop on the web sends no last event. The stream only ends.
-    @Test func aTurnThatWasStoppedOnTheWebEndsHereToo() async {
+    /// The server ends a stopped turn with `turn_end` alone. A connection that never gives it hides the end, and
+    /// then the stored chat tells.
+    @Test(arguments: [true, false]) func aTurnThatWasStoppedOnTheWebEndsHereToo(endArrives: Bool) async {
         let fixture = ChatFixture.named("stop")
         run(fixture)
         server.log = Array(fixture.log.prefix(8))
@@ -330,9 +331,9 @@ struct ChatModelTests {
         await chatEventually("live") { model.place == "8" }
         end(fixture)
         server.endsStreams = true
-        server.streams[0].close()
-        // First the connection counts as lost. Then the stored chat says that the turn is over.
+        if endArrives { server.streams[0].endTurn() } else { server.streams[0].close() }
         await chatEventually("ended") { isQuiet(model) && clock.sleeping == [15] }
+        #expect((server.streams.count == 1) == endArrives)
         #expect(ending(model) == .cut)
         #expect(texts(model).last == "I found one ")
     }
@@ -457,7 +458,7 @@ struct ChatModelTests {
         #expect(texts(model) == wholeTexts(fixture))
         end(fixture)
         server.rows += [FakeChatBackend.message(150, "user", "And this?")]
-        server.streams[0].close()
+        server.streams[0].endTurn()
         await chatEventually("both") { texts(model) == wholeTexts(fixture) + ["And this?"] }
         #expect(ending(model) == .unanswered)
         model.stop()

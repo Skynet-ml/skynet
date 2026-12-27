@@ -101,13 +101,16 @@ private actor ChatFakeStreams: EventStreamConnection {
 
     @Test func aStreamHasTheTokenAndTheLastPlace() async throws {
         let streams = ChatFakeStreams(
-            .success([ServerSentEvent(name: "done", data: #"{"assistant_message":"Hi"}"#, lastEventID: "8")]))
+            .success([
+                ServerSentEvent(name: "done", data: #"{"assistant_message":"Hi"}"#, lastEventID: "8"),
+                ServerSentEvent(name: "turn_end", data: "{}", lastEventID: "9"),
+            ]))
         let (_, connection) = try await signIn(streams)
         var count = 0
         for try await update in chat(connection).follow(turnID: "t-1", after: "7") {
             if case .frame = update { count += 1 }
         }
-        #expect(count == 1)
+        #expect(count == 2)
         let request = try #require(await streams.requests.first)
         #expect(
             request.url?.absoluteString

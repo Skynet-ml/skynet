@@ -346,7 +346,8 @@ public final class ChatModel {
                     apply(frame)
                 case let .reconnecting(attempt):
                     state.connection = .reconnecting
-                    // A stopped turn has no last event, so its stream looks like a broken one.
+                    // The turn can end while its events do not come through, for example behind a proxy that holds
+                    // them back. The client tries for minutes then, and the stored chat tells at once.
                     if attempt > 1 { checkTurn(id) }
                 case .restarted:
                     guard await reloadTurn(id, epoch) else { return }

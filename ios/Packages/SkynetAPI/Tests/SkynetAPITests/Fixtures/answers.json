@@ -158,7 +158,8 @@
     "last_seen_at": "2026-12-27T10:00:00.123456Z",
     "background_running": 3,
     "schedule": "active",
-    "start_mark": "start_mark שלום"
+    "start_mark": "start_mark שלום",
+    "turn_id": "turn_id שלום"
    }
   ],
   []
@@ -357,6 +358,7 @@
     "tool_names שלום"
    ],
    "owned": true,
+   "turn_id": "turn_id שלום",
    "own_key_model": "own_key_model שלום"
   },
   {
@@ -373,6 +375,7 @@
    "pane_tabs": null,
    "tool_names": [],
    "owned": false,
+   "turn_id": null,
    "own_key_model": null
   }
  ],
@@ -402,7 +405,8 @@
    "last_seen_at": "2026-12-27T10:00:00.123456Z",
    "background_running": 3,
    "schedule": "active",
-   "start_mark": "start_mark שלום"
+   "start_mark": "start_mark שלום",
+   "turn_id": "turn_id שלום"
   },
   {
    "id": "id שלום",
@@ -419,7 +423,8 @@
    "last_seen_at": null,
    "background_running": 0,
    "schedule": null,
-   "start_mark": null
+   "start_mark": null,
+   "turn_id": null
   }
  ],
  "GET /agent/environments": [
@@ -1822,6 +1827,7 @@
     "tool_names שלום"
    ],
    "owned": true,
+   "turn_id": "turn_id שלום",
    "own_key_model": "own_key_model שלום"
   },
   {
@@ -1838,6 +1844,7 @@
    "pane_tabs": null,
    "tool_names": [],
    "owned": false,
+   "turn_id": null,
    "own_key_model": null
   }
  ],

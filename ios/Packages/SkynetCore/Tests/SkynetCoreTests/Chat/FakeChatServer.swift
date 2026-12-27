@@ -26,9 +26,15 @@ actor FakeChatServer: EventStreamConnection, ChatRequestSender {
     private var opened = 0
     nonisolated let connections = OpenConnections()
 
-    init(_ log: [ServerSentEvent], cuts: [Int] = [], repeats: Int = 0, staysOpen: Set<Int> = []) {
-        self.log = log
+    /// Whether a cut connection fails. Else it only closes, as a server that stops does.
+    private let cutsFail: Bool
+
+    init(
+        _ log: [ServerSentEvent], cuts: [Int] = [], cutsFail: Bool = true, repeats: Int = 0, staysOpen: Set<Int> = []
+    ) {
+        self.log = log.withTurnEnd
         self.cuts = cuts
+        self.cutsFail = cutsFail
         self.repeats = repeats
         self.staysOpen = staysOpen
     }
@@ -37,7 +43,7 @@ actor FakeChatServer: EventStreamConnection, ChatRequestSender {
     /// What the next connections throw; nil opens the stream.
     func refuse(_ refusals: [EventStreamError?]) { self.refusals = refusals }
     /// Each connection after the first one meets the next log.
-    func replaceLogs(_ logs: [[ServerSentEvent]]) { nextLogs = logs }
+    func replaceLogs(_ logs: [[ServerSentEvent]]) { nextLogs = logs.map(\.withTurnEnd) }
 
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
         requests.append(request)
@@ -66,10 +72,28 @@ actor FakeChatServer: EventStreamConnection, ChatRequestSender {
             for start in stride(from: 0, to: bytes.count, by: 7) {
                 stream.yield(bytes[start..<min(start + 7, bytes.count)])
             }
-            if !isLive { stream.finish(throwing: cut == nil ? nil : Broken()) }
+            if !isLive { stream.finish(throwing: cut == nil || !cutsFail ? nil : Broken()) }
         }
         connections.open()
         return eventStream(from: chunks, onEnd: { [connections] in connections.close() })
+    }
+}
+
+extension [ServerSentEvent] {
+    /// The server's log ends each turn with `turn_end`. Most recorded streams are from a turn with no log.
+    var withTurnEnd: [ServerSentEvent] {
+        guard let last, last.number != nil, contains(where: { ["done", "error"].contains($0.name) }),
+            last.name != "turn_end"
+        else { return self }
+        return self + [.turnEnd(after: last)]
+    }
+}
+
+extension ServerSentEvent {
+    static func turnEnd(after last: ServerSentEvent) -> ServerSentEvent {
+        let number = last.number!
+        let id = last.lastEventID.dropLast(String(number).count) + String(number + 1)
+        return .init(name: "turn_end", data: "{}", lastEventID: String(id))
     }
 }
 

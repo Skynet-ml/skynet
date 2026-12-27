@@ -65,7 +65,8 @@ public enum ChatUpdate: Sendable, Equatable {
     /// The server has a new log of the turn. Load the stored chat and start the turn on it again: the
     /// turn's events now come from the first one.
     case restarted
-    /// The server has no events of the turn any more. Load the stored chat. This is the last update.
+    /// The server has no events of the turn any more, or the turn ended with no reply event because somebody
+    /// stopped it. Load the stored chat. This is the last update.
     case gone
     /// Nobody could say how the turn ended. Load the stored chat later. This is the last update.
     case lost
@@ -98,8 +99,8 @@ public struct ChatClient: Sendable {
     /// Start a turn and follow it to its end, over as many connections as that takes.
     ///
     /// The end of the caller's task ends only the connection. The turn goes on; only `stop` ends it.
-    /// A stopped turn has no last event, so the caller ends the loop itself after `stop`: it cancels its task, or
-    /// leaves the loop and keeps no reference to the stream. A stream that is still held stays connected.
+    /// After `stop`, the updates end by themselves when the server saved the part that it has. A caller that leaves
+    /// earlier cancels its task, or keeps no reference to the stream: a stream that is still held stays connected.
     public func send(_ turn: ChatTurnRequest) -> AsyncThrowingStream<ChatUpdate, any Error> {
         follow(start: turn, turnID: nil)
     }
@@ -122,7 +123,7 @@ public struct ChatClient: Sendable {
         return id
     }
 
-    /// Answer an approval. False means that nothing waited for the answer any more.
+    /// Answer an approval. When nothing waits for the answer any more, the server refuses it with 404.
     public func approve(
         _ id: String, approved: Bool, forChat: Bool = false, note: String? = nil
     ) async throws -> Bool {
@@ -211,7 +212,8 @@ public struct ChatClient: Sendable {
                 do {
                     switch try await readConnection() {
                     case .finished: return
-                    case .closed: if ended { return }
+                    // A turn that can be joined has a last event, so its stream closed too early.
+                    case .closed: if ended && turnID == nil { return }
                     case .newLog:
                         (log, lastID, ended) = (nil, nil, false)
                         failures += 1
@@ -291,8 +293,11 @@ public struct ChatClient: Sendable {
                 guard isNew else { continue }
                 if place != nil { lastID = event.lastEventID }
                 guard var frame = ChatFrame(id: place?.number, event: event.name, data: event.data) else { continue }
-                if place != nil { frame.place = event.lastEventID }
-                failures = 0
+                // An event with no number can come again with each join, so it is no progress.
+                if place != nil {
+                    frame.place = event.lastEventID
+                    failures = 0
+                }
                 received = true
                 switch frame.event {
                 case let .conversationMeta(_, _, id, _): turnID = id ?? turnID
@@ -300,6 +305,10 @@ public struct ChatClient: Sendable {
                 default: break
                 }
                 updates.yield(.frame(frame))
+                if frame.event == .turnEnd {
+                    if !ended { updates.yield(.gone) }
+                    return .finished
+                }
             }
             return .closed
         }

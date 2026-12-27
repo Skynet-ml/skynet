@@ -41,6 +41,8 @@ public enum ChatEvent: Sendable, Equatable {
     case turnStats(ChatStats)
     case turnBilled
     case failure(code: String?, message: String?, parameters: [String: ChatJSON])
+    /// The last event of a turn that goes on without its client. The reply is saved and charged.
+    case turnEnd
     /// An event of a newer server, or one without a field that it must have.
     case unknown(name: String, data: [String: ChatJSON])
 }
@@ -493,6 +495,8 @@ extension ChatEvent {
             return fields.json("stats")?.object.map { .turnStats(ChatStats($0)) }
         case "turn_billed":
             return .turnBilled
+        case "turn_end":
+            return .turnEnd
         case "error":
             return .failure(
                 code: fields.text("code"), message: fields.text("error"),
