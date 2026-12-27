@@ -53,7 +53,7 @@ from core.local.remote.network_addresses import Adapter, direct_addresses
 from core.local.remote.relay import RemovedPhones
 from core.local.remote.turns import live_turns
 from core.local.tests.fake_phone import FakePhone, base
-from core.local.tests.test_remote_bridge import CHAT, USER, World, desk_answers, on_thread, until, world  # noqa: F401
+from core.local.tests.test_remote_bridge import CHAT, USER, World, desk_answers, holding, on_thread, until, world  # noqa: F401
 from core.remote_control import pairing
 from core.remote_control.pairing import RemoteControlError
 from core.remote_control.protocol import Code, Result
@@ -1648,3 +1648,115 @@ async def test_phone_that_walked_away_does_not_follow(world: World) -> None:  # 
     direct.client.transport.abort()
     back = await DirectPhone(world.relay).dial(world.bridge)
     assert (await back.ask("chats.list"))["code"] == "ok"
+
+
+@with_port
+async def test_old_list_wins_over_the_log(world: World) -> None:  # noqa: F811
+    """With an old list a known command and a question for its state get no answer of the log on the direct route."""
+    relayed, phone = await paired_on_both(world)
+    body, command_id = {"client_turn_id": "t", "text": "one"}, b"k" * 16
+    first = await relayed.ask("chats.send", body, command_id=command_id, chat=CHAT)
+    await until(lambda: not live_turns.running(CHAT) and len(world.messages()) == 2)
+    question = {"command_id": pairing.to_base64(command_id)}
+    fresh, world.bridge._list_deadline = world.bridge._list_deadline, None
+    before = [vars(row) for row in world.rows(RemoteControlCommandModel)]
+    known = await phone.ask("chats.send", body, command_id=command_id, chat=CHAT)
+    status = await phone.ask("command.status", question)
+    for answer in (known, status):
+        assert (answer["code"], answer["repeated"], answer["body"]) == ("server_needed", False, {})
+    after = [vars(row) for row in world.rows(RemoteControlCommandModel)]
+    assert [row["result"] for row in after] == [row["result"] for row in before] == ["ok"]
+    # The server route knows the truth, and the direct one too after the next list.
+    world.bridge._list_deadline = fresh
+    for route in (relayed, phone):
+        again = await route.ask("chats.send", body, command_id=command_id, chat=CHAT)
+        assert (again["code"], again["repeated"], again["body"]) == ("ok", True, first["body"])
+        assert (await route.ask("command.status", question))["body"]["state"] == "done"
+    assert len(world.calls) == 1
+
+
+@with_port
+async def test_push_goes_to_a_direct_phone_that_gets_no_events(world: World) -> None:  # noqa: F811
+    """A phone on the direct route follows the chat only while events go out there."""
+    phone = FakePhone(world.relay)
+    world.pair(phone)
+    await world.change(route=True)
+    direct = await DirectPhone(world.relay).dial(world.bridge)
+    opened = (await direct.ask("chats.open", chat=CHAT))["body"]
+    await direct.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
+    await world.bridge.send_signal("done", CHAT, "follows")
+    assert world.relay.signals[-1]["skip_phone_ids"] == [phone.id]
+    world.bridge._list_deadline = None
+    await world.bridge.send_signal("done", CHAT, "old")
+    assert "skip_phone_ids" not in world.relay.signals[-1]
+
+
+@with_port
+async def test_hidden_chat_leaves_both_routes(world: World) -> None:  # noqa: F811
+    """A phone that follows a chat on two routes hears on each one that the chat is gone, and gets no later event."""
+    relayed, phone = await paired_on_both(world)
+    for route in (relayed, phone):
+        opened = (await route.ask("chats.open", chat=CHAT))["body"]
+        await route.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
+    status, _body = await desk_answers(world.app, f"/local/remote-control/chats/{CHAT}", {"on": False}, "PUT")
+    assert status == 200
+    for route in (relayed, phone):
+        assert (await route.event("chat.removed"))["chat_id"] == CHAT
+    await world.desk().task
+    for route in (relayed, phone):
+        assert (await route.ask("chats.open", chat=CHAT))["code"] in ("not_allowed", "not_found")
+        assert not [event for event in route.events if event["type"].startswith("chat.")]
+
+
+@with_port
+async def test_queue_of_one_route_is_on_the_other(world: World) -> None:  # noqa: F811
+    """A text that waits is in the queue of the chat, and not of the route that brought it."""
+    relayed, phone = await paired_on_both(world)
+    routes: list[FakePhone] = [relayed, phone]
+    for sender, watcher in (routes, routes[::-1]):
+        release = asyncio.Event()
+        world.script = holding(release)
+        window = world.desk()
+        await world.turn()
+        opened = (await watcher.ask("chats.open", chat=CHAT))["body"]
+        await watcher.ask("chats.follow", {"log_id": opened["log_id"], "after": opened["last_event_id"]}, chat=CHAT)
+        body = {"client_turn_id": f"q-{sender is phone}", "text": "waits"}
+        queued = (await sender.ask("chats.queue", body, chat=CHAT))["body"]["queued_message_id"]
+        shown = (await watcher.event("chat.queue"))["queue"]["messages"]
+        assert [message["queued_message_id"] for message in shown] == [queued]
+        taken = await watcher.ask("chats.take_back", {"queued_message_id": queued}, chat=CHAT)
+        assert taken["code"] == "ok"
+        release.set()
+        await window.task
+        await until(lambda: not live_turns.running(CHAT))
+        for route in routes:
+            await route.ask("limits.read")
+            route.events.clear()
+
+
+@with_port
+async def test_slow_direct_phone_gets_a_snapshot(world: World) -> None:  # noqa: F811
+    """A phone that is far behind on the direct route gets the state of now, and its connection stays."""
+    _relayed, phone = await paired_on_both(world)
+    opened = (await phone.ask("chats.open", chat=CHAT))["body"]
+    follow = {"log_id": opened["log_id"], "after": opened["last_event_id"]}
+    await phone.ask("chats.follow", follow, chat=CHAT)
+    session = world.bridge._phones[phone.id].sessions["direct"]
+    assert isinstance(session.link, bridge_module.DirectLink)
+    connection = session.link._connection
+    phone.client.transport.pause_reading()
+    output = {"terminal_id": "t", "shell_id": "s", "position": 0, "data": "x" * 1_000_000, "skipped": 0}
+    while connection.unsent_bytes() <= bridge_module.DIRECT_ROOM_BYTES:
+        session.push([{"type": "terminal.output", **output}])
+        await until(lambda: not session._pushed)
+        await asyncio.sleep(0.05)
+    feed = world.bridge._topics.chat_feed(CHAT)
+    for number in range(600):
+        feed.add({"type": "chat.event", "chat_id": CHAT, "data": json.dumps({"number": number})})
+    session.wake()
+    await asyncio.sleep(0.2)
+    phone.client.transport.resume_reading()
+    snapshot = (await phone.event("chat.snapshot"))["snapshot"]
+    assert snapshot["last_event_id"] == feed.event_id()
+    assert not [event for event in phone.events if event["type"] == "chat.event"]
+    assert session.is_open

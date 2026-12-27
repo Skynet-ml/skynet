@@ -723,7 +723,10 @@ class Bridge:
             {
                 session.phone.phone_id
                 for session in self._sessions()
-                if session.chat_id == chat_id and session.is_open and session.lost_at is None
+                if session.chat_id == chat_id
+                and session.is_open
+                and session.lost_at is None
+                and not self._is_held(session)
             }
         )
         await self._transport.signal(push_signal(signal_type, chat_id, event_id, following))
@@ -1594,8 +1597,8 @@ class Bridge:
         """Tell whether the last list of removed phones is younger than 24 hours."""
         return self._list_deadline is not None and not self._list_deadline.passed()
 
-    def _is_cut(self, session: PhoneSession) -> bool:
-        """Tell whether a session gets no events and no limits now, and remember that it missed something.
+    def _is_held(self, session: PhoneSession) -> bool:
+        """Tell whether a session gets no events and no limits now.
 
         Args:
             session: The session.
@@ -1603,10 +1606,21 @@ class Bridge:
         Returns:
             True on the direct route without a fresh list: a phone that a person removed on the web must not read on.
         """
-        if session.link.route != "direct" or self._has_fresh_list():
-            return False
-        self._cut.add(session)
-        return True
+        return session.link.route == "direct" and not self._has_fresh_list()
+
+    def _is_cut(self, session: PhoneSession) -> bool:
+        """Tell whether a session is held, and remember that it missed something.
+
+        Args:
+            session: The session.
+
+        Returns:
+            As :meth:`_is_held`.
+        """
+        if self._is_held(session):
+            self._cut.add(session)
+            return True
+        return False
 
     def paired_phones(self) -> list[PairedPhone]:
         """Return the phones that are paired now. It answers from memory, and is empty while phone control is off."""

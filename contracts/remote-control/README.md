@@ -239,7 +239,9 @@ change, connections on the other addresses stay.
 
 **List of removed phones.** The computer gets the full list from the server at each connection to it. If the last list
 is 24 hours old, or if none came since the app started, the computer runs no command on this route. Each one gets
-`server_needed`, and is not in the log, so the same command id works later or on the other route. The connection stays
+`server_needed`, and is not in the log, so the same command id works later or on the other route. This rule comes before
+the log: also a known command id and `command.status` get `server_needed` here. So this code does not say that the
+command never ran. The phone asks again on the server route with the same id. The connection stays
 open for these answers, but it sends no more events. A new session gets the lowest limits and no folder names in
 `remote.ready`. After the next list the computer ends a connection that missed something, and the phone connects again.
 On an open connection the computer reads the list again each hour, and each list starts the 24 hours again.
