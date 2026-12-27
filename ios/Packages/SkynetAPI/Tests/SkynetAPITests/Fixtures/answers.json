@@ -1626,6 +1626,217 @@
    "has_more": false
   }
  ],
+ "GET /optimizations/{optimization_id}/chat": [
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": true,
+   "archived_at": "2026-12-27T10:00:00.123456Z",
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "updated_at": "2026-12-27T10:00:00.123456Z",
+   "messages": [
+    {
+     "role": "role שלום",
+     "content": "content שלום",
+     "tool_calls": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model": "model שלום",
+     "served_model": "served_model שלום",
+     "stats": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "plan": "plan שלום",
+     "proposed_plan": true,
+     "commentary": "commentary שלום",
+     "scheduled": {
+      "key": "key שלום"
+     },
+     "steer": true,
+     "narration": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "todos": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "thinking": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "notices": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "compaction": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "side_cents": 0.25,
+     "media": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model_tags": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model_parts": [
+      [
+       3
+      ]
+     ],
+     "start_steps": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "id": 3,
+     "created_at": "2026-12-27T10:00:00.123456Z"
+    }
+   ],
+   "workspace": {
+    "repo_provider": "github",
+    "repository": "octo/app",
+    "repo_path": null,
+    "repo_branch": "repo_branch שלום"
+   },
+   "environment_id": "environment_id שלום",
+   "extra_repositories": [
+    {
+     "repository": "octo/app",
+     "repo_branch": "repo_branch שלום"
+    }
+   ],
+   "pane_tabs": {
+    "tabs": [
+     {
+      "id": "id שלום",
+      "kind": "kind שלום",
+      "ref": "ref שלום",
+      "pinned": true,
+      "preview": true
+     }
+    ],
+    "active": "active שלום"
+   },
+   "tool_names": [
+    "tool_names שלום"
+   ],
+   "owned": true
+  },
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": false,
+   "archived_at": null,
+   "created_at": "2026-12-27T10:00:00Z",
+   "updated_at": "2026-12-27T10:00:00Z",
+   "messages": [],
+   "workspace": null,
+   "environment_id": null,
+   "extra_repositories": null,
+   "pane_tabs": null,
+   "tool_names": [],
+   "owned": false
+  }
+ ],
  "GET /optimizations/{optimization_id}/logs": [
   [
    {
@@ -1662,6 +1873,44 @@
   {
    "optimization_id": "optimization_id שלום",
    "status": "status שלום"
+  }
+ ],
+ "GET /optimizations/{optimization_id}/repository/file": [
+  {
+   "path": "path שלום",
+   "content": "content שלום",
+   "binary": true,
+   "too_large": true,
+   "missing": true,
+   "size": 3
+  },
+  {
+   "path": "path שלום",
+   "content": null,
+   "binary": false,
+   "too_large": false,
+   "missing": false,
+   "size": null
+  }
+ ],
+ "GET /optimizations/{optimization_id}/repository/tree": [
+  {
+   "repository": "octo/app",
+   "commit": "commit שלום",
+   "entries": [
+    {
+     "path": "path שלום",
+     "type": "file",
+     "size": 3
+    }
+   ],
+   "truncated": true
+  },
+  {
+   "repository": "octo/app",
+   "commit": "commit שלום",
+   "entries": [],
+   "truncated": false
   }
  ],
  "POST /optimizations/{optimization_id}/restart": [
