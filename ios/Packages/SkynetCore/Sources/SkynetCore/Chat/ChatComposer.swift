@@ -898,8 +898,9 @@ public final class ChatComposer {
             let index = unsureSteers.firstIndex { Self.has($0.text, in: text, beside: known) }
             if let index { confirmSteer(index) }
         case let .failure(code, _, _):
-            // The balance pays for the sandbox, also in a turn on a key.
-            if code != "billing.insufficient_funds", let id = chat.state.turnID,
+            // These say nothing about the key. The balance pays for the sandbox, also in a turn on a key.
+            let otherCauses = ["billing.insufficient_funds", "capacity", "context_too_long"]
+            if !otherCauses.contains(code ?? ""), let id = chat.state.turnID,
                 let key = turnPayers[id] ?? payerOnItsWay
             {
                 state.notice = .keyTurnFailed(key)
