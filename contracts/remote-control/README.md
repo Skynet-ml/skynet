@@ -295,7 +295,7 @@ test compares the Swift list with it.
 
 | Column | Meaning |
 | --- | --- |
-| `group` | The limit on the computer that holds for the command. A group that is off gives `not_allowed`. A group that is not built gives `not_supported`. |
+| `group` | The limit on the computer that holds for the command. A group that is off gives `not_allowed`. A group that is not built gives `not_supported`. `command.status` has an empty group: no limit holds for it. |
 | `key` | `device` signs with no question. `command` needs Face ID or the passcode. The computer refuses the other key with `wrong_key`, in both directions. |
 | `work` | The command starts or continues work, so the mode limit holds for it. |
 | `consent` | The command sends new content to a model, so the server first checks the AI consent. |
@@ -309,9 +309,15 @@ event that it does not know, so that a newer computer can add one.
 | Message | From | Head |
 | --- | --- | --- |
 | a command type | phone | `type`, `command_id`, `counter`, `expires_at`, `chat_id`, `turn_id`, `call_id`, `signature`. An id that is not used is empty. |
-| `remote.ready` | computer | none. The body has the time of the computer, the app version and the limits. It is the first message. |
+| `remote.ready` | computer | none. The body has the time of the computer, the app version, the limits and the features. It is the first message. |
 | `remote.result` | computer | `command_id`, `type`, `code`, `reason`, `message`, `repeated` |
 | `remote.events` | computer | `sequence`, `signature` |
+
+**New fields inside one version.** The computer refuses each field that it does not know. So a new optional field of a
+command has a feature name, and `features` in `remote.ready` lists the names that the computer reads (`FEATURES` in
+`protocol.py`). The phone sends the field only when the name is there. In Swift, `RemoteCommand` takes the name and
+`RemoteChannel` throws `updateComputer` if the computer does not list it. A field that a command cannot work without
+needs a new version. The list is empty now.
 
 **Parts.** Each message from the computer goes in 1 to 64 parts. A part is its number (4 bytes, big-endian, from 1), the
 count (4 bytes), and the bytes. The parts of two messages never mix. A command has no parts.
@@ -367,15 +373,36 @@ sends the code `failed`, so that the phone never waits for nothing.
   seconds. So a wrong date on the phone does not matter. A server that delays a message only makes commands end earlier.
 * Each command has a counter that only goes up in a session. A lower one is `replayed`.
 * A command id is 16 random bytes. The computer stores it before the work starts. `CommandLog` is the interface of the
-  store, and `earlier_result` decides:
+  store, and `earlier_result` decides.
 
-| The id is | Answer |
+**Order of the checks:** session and counter of the text, signature, counter of the command, a time that is too far
+away, form, then the log, then the 60 seconds, then the limits. `ComputerChannel.read` returns a late command as `ExpiredCommand`. It has no body and
+no chat, so nobody can run it. `earlier_result` never returns `None` for it.
+
+| The id is | In time | Too late |
+| --- | --- | --- |
+| new | Do the work, then store the result | `expired`. No work, and no entry in the log. |
+| known, and the content is the same | The first result, with `repeated` true. The store keeps the code, the reason and the ids. It can drop the rest, so the body can miss fields. | The same |
+| known, and the content is not the same | `command_changed` | The same |
+| known, and the work still runs | `in_progress` | The same |
+| known, and the app stopped before the result | `result_unknown`. The work does not run again. | The same |
+
+**After a lost answer** the phone asks with `command.status` and the id of the command. The device key signs it, so it
+asks the person nothing. `earlier_result` answers it from the log, before the limits. The question is not in the log.
+A phone gets an answer only for its own commands.
+
+| `state` | Meaning |
 | --- | --- |
-| new | Do the work, then store the result |
-| known, and the content is the same | The first result, with `repeated` true. The store can keep only the code and ids, so the body can miss fields. |
-| known, and the content is not the same | `command_changed` |
-| known, and the work still runs | `in_progress` |
-| known, and the app stopped before the result | `result_unknown`. The work does not run again. |
+| `done` | It ended. With the code `ok`, `ids` has what it made. With `failed`, `reason` says what went wrong. A part of the work can have happened, for example a push that got no answer in time. After a stop of the app in the middle, `code` is `result_unknown`: the work can have happened. |
+| `refused` | The computer did not start it. `code` and `reason` say why. The reasons `turn_running`, `other_turn` and `already_started` are here too, although their code is `failed`. |
+| `running` | The work runs now |
+| `not_known` | The computer does not have this command now |
+
+A route can still bring a command to an older session. So `not_known` is final only 65 seconds after the phone made the
+command: 60 seconds of the command and 5 seconds between the clocks. Before that, the phone asks again, and it does not
+say "not sent".
+
+The phone never sends a text or another change again without the person. The answer has no text of a chat.
 
 To read a list again, the phone sends a new command id.
 
@@ -397,8 +424,14 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
 
 ### Events and snapshots
 
-* The number of a batch goes up by 1 in the session, over all chats. A changed batch is `bad_signature`. A repeated one
-  is `replayed`. After a gap or a wrong order, all is `events_missing`: the phone shows an error and opens a new session.
+* The number of a batch goes up by 1 in the session, over all chats. A changed batch is `bad_signature`.
+* A route can bring a text two times, or late. The receiver drops a repeated batch, and each session message with a
+  counter that is not higher than the last one, with no error and no answer: `receive` gives `nil`, and
+  `ComputerChannel.read` gives `None`. So a result can be lost with no error. The phone asks with `command.status` for
+  each command that has no answer.
+* After a gap or a wrong order, all is `events_missing`. The phone opens a new session and follows the chat and the list
+  again from the last event id that came before the gap. So no event is lost, and none is applied two times. An event
+  with no id has a complete state, so it can come again.
 * A chat and the chat list work in the same way: first the state with the id of its last event, then the events after it.
 
 | | State | Live events after an id | Events |
@@ -406,9 +439,19 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
 | Chat | `chats.open` | `chats.follow` with `log_id` and `after` | `chat.*` |
 | Chat list | `chats.list` | `chats.follow_list` with `after` | `list.changed` (also for a new chat), `list.removed` |
 
+* **Replay limit.** A follow gets the events after the id only up to 500 events and 512 KB (`can_replay`). Above that it
+  gets a snapshot and no replay. The computer joins text pieces that wait for a slow phone. Above the same limit it drops
+  the waiting events of that phone and sends a snapshot.
+* **Removed chats.** `chat.removed` goes to a phone that follows a chat which it may not see any more. `list.removed`
+  goes to each phone that follows the list. The phone deletes the stored text of that chat. `chats.list` is complete over
+  all its pages: a chat that is on no page is gone. A chat that is only not on this page (`next_cursor`) is not gone.
+
 * When the id is gone or the log is new, the result of the follow command has a new `snapshot`, and the events continue
   from it. If this happens later, the event `chat.snapshot` or `list.snapshot` has it. Event ids must not repeat after a
   restart of the app.
+* **After a restart of the app** nothing that was open is still open. The snapshot has `ended` with the turn, `lost` and
+  `app_restarted`, and no `turn`. No approval or question waits. In the history they have `"outcome": "expired"` and the
+  same reason. A task that ran has the state `lost`. No chat is `working` or `needs_you`. The queue is held.
 * A phone follows one chat at a time, and the list. A new `chats.follow` ends the one before it.
 * **Seam to the chat stream contract.** `data` in `chat.event`, in a message and in `turn` is the JSON text of the chat
   stream contract. This module carries it as text and never reads it. The app gives `data` of `chat.event` to the
@@ -430,16 +473,36 @@ The encrypted text is about one third larger.
 
 ### Meaning of some commands
 
-* **`chats.send` and `chats.steer`.** `send` during a running turn puts the text in the queue. The result has
-  `queued_message_id`, and `chats.take_back` can take it out. `steer` puts the text into the running turn.
+* **`chats.send`, `chats.queue` and `chats.steer`.** `send` starts a turn. During a turn it is refused with the reason
+  `turn_running`, and the phone keeps the text. `queue` puts the text at the end of the queue. With no turn and a queue
+  that is not held, it starts at once and gives a `turn_id`. `steer` puts the text into the running turn.
+* **`chats.stop`, `chats.steer` and `chats.send_queued` during a turn name their turn.** If another turn runs, they are
+  refused with the reason `other_turn`, so a late stop cannot end the next turn. `stop` gives `stopped` only when no process of the turn lives.
+  If the CLI does not end, it gives `stopping` until the CLI ended or failed.
+* **Queue.** The snapshot and the event `chat.queue` always have the full queue. `held` is true after a stop, an error or
+  a restart of the app. Then nothing starts until `chats.resume_queue` or `chats.send_queued`. A new `chats.send` runs and
+  leaves the queue held. A message keeps the settings of the moment when the person sent it. The computer checks the
+  limits again when it starts. If they refuse it, it stays in the held queue with a `problem`.
+  * `chats.edit_queued` replaces the text. With `media_ids` it also replaces the files. Without them the files stay.
+    The text is from the phone now, so `from_device` becomes the phone.
+  * **Mode limit.** For `chats.edit_queued` and `chats.send_queued` the computer checks the mode of that message against
+    the limit of now, also when the message is from the computer or from another phone. `chats.resume_queue` is refused
+    when any waiting message has a wider mode. The code is `not_allowed`, and the queue stays held.
+  * `chats.take_back` removes a message and gives back its text and files. When it began, the reason is
+    `already_started`. This is also true for the other commands with a `queued_message_id`.
+  * `chats.send_queued` starts one message now. During a turn it steers this turn, and the head must have its id.
 * **Device key.** It also signs what only ends something or reads again what the phone already had: `chats.stop`,
-  `chats.deny`, `tasks.stop`, `attachments.cancel`, `terminal.end`, `terminal.follow` and `controls.read`. So a person
+  `chats.deny`, `command.status`, `tasks.stop`, `attachments.cancel`, `terminal.end`, `terminal.follow` and `controls.read`. So a person
   can always stop, and a reconnect does not ask for Face ID.
 * **`new_chat.start`.** `client_turn_id` names the chat. A second start with the same id, also in another command,
-  returns the first chat. If the first start made no chat, the id is free, also with another text.
+  returns the first chat. If the first start made no chat, the id is free, also with another text. The answer comes
+  only when the chat exists. Before that, `new_chat.progress` says `clone` or `start` for this id.
+* **Capabilities.** `steer` of a CLI says what a text into the running turn does there: `into_turn`, `stops_tool` (it
+  ends the present tool first) or `none`. `models_state` is `loading` or `unknown` when the list of models is not
+  complete. `images` of a model is absent when the computer does not know it.
 * **`controls.read`** gives the present choices of a chat and the models that its CLI or agent can change to.
 * **Files to send.** `attachments.begin` gives a `transfer_id`. `attachments.end` gives a `media_id`. `chats.send`,
-  `chats.steer` and `new_chat.start` name at most 10 `media_ids`. `attachments.cancel` stops a transfer. The chat is
+  `chats.queue`, `chats.edit_queued`, `chats.steer` and `new_chat.start` name at most 10 `media_ids`. `attachments.cancel` stops a transfer. The chat is
   optional in this group, because a file for a new chat comes before the chat.
 * **Files to read.** `files.list` gives `next` when more entries exist. The phone sends it back as `after`.
   `files.read` starts at `offset` in raw bytes and gives `next` when more bytes exist. The phone sends the `version` of
@@ -450,24 +513,29 @@ The encrypted text is about one third larger.
   code points before `data` that are gone. If it is not 0, the screen shows "output skipped".
   `terminal.follow` continues after `position` with the device key, for a reconnect. It does not unlock input. After a
   gap, `modes` can have the control characters that set the terminal modes of now, such as the full screen. The view
-  gets them before `data`.
+  gets them before `data`. `shell_id` names the shell. `terminal.input` must have it. If another shell runs now, the
+  reason is `other_shell`, and positions of the old shell mean nothing.
 * **Git.** Each command that writes has the folder, branch, commit and `remote_key` from the status. `git.commit` also
   has the hash of each file. `git.make_branch` makes the branch and switches to it. `git.commit` gives the id of the new
   commit. `git.open_pull_request` gives the pull request. `git.diff` gives the change of one file with the hash from
-  the status. If something changed since the status, the refusal has the new `status` in its body.
+  the status. If something changed since the status, the
+  reason is `changed`, and the refusal has the new `status` in its body. Pull, commit, switch
+  and make a branch are refused with `agent_works` while an agent works in the folder. A refusal has a fixed reason and
+  our own text. It never has the output of Git or of a hook.
 
 ## Error codes
 
 `Code` in `protocol.py` and `RemoteControlError` in Swift have the same list. A test compares them. With no common
 version, the code names the older side: `update_phone` ("Update Skynet on your phone") or `update_computer` ("Update
 Skynet on your computer"). A handler puts its own short code, such as `branch_exists`, in `reason` with the code
-`failed`, and its plain text in `message`. The reasons of the `files` group are `private`, `not_found`, `unreadable`,
-`changed` (the file has another version now) and `invalid`. A limit of the computer is the code `not_allowed`.
+`failed`, and its plain text in `message`. A reason has only `a-z` and `_`. `REASONS` in `protocol.py`, also in
+`protocol.schema.json`, lists the reasons that a phone knows. In the `files` group, `changed` means that the file has
+another version now. A limit of the computer is the code `not_allowed`.
 
 ## What the caller must do
 
-* Give each command from `ComputerChannel.read` to `earlier_result` first, then to the limits, then to the handler.
-  Store a refusal of the limits as its result. Answer a `CommandRefusedError` with its code. A text that is no command
+* Give each value from `ComputerChannel.read` that is not `None` to `earlier_result` first, then to the limits, then to
+  the handler. Store a refusal of the limits as its result. Answer a `CommandRefusedError` with its code. A text that is no command
   gets no answer.
 * Send the texts of one channel in the order in which they were made.
 * Take the account from the own sign-in, never from a message. Remove the pairs of an account when it signs out.

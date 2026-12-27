@@ -1699,6 +1699,9 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
         "from_device",
         "answers",
         "turn_settings",
+        "open_requests",
+        "unread_steers",
+        "lost",
         TURN_RUNS_KEY,
         AUTHOR_KEY,
     )

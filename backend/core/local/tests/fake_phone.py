@@ -33,6 +33,8 @@ class FakeRelay:
         self.confirmed: list[str] = []
         self.kept: list[list[str]] = []
         self.signals: list[dict[str, Any]] = []
+        self.offers: dict[str, str] = {}
+        self.closed_offers: list[str] = []
         self.added: list[PairedPhone] = []
         self.added_links: list[str] = []
         self.times_off = 0
@@ -65,6 +67,14 @@ class FakeRelay:
         for text in texts:
             assert len(text) <= protocol.MAX_WIRE_BYTES
             self.posted[to].put_nowait(text)
+
+    async def open_offer(self, offer_id: str, offer: str) -> None:
+        """Keep an offer."""
+        self.offers[offer_id] = offer
+
+    async def close_offer(self, offer_id: str) -> None:
+        """Note the end of an offer."""
+        self.closed_offers.append(offer_id)
 
     async def add_phone(self, phone: PairedPhone, phone_link_id: str) -> None:
         """Keep a new phone, or refuse the sixth one."""

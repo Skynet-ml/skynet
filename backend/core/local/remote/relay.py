@@ -23,8 +23,9 @@ from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
 logger = logging.getLogger(__name__)
 
 RelayState = Literal["off", "connecting", "online", "offline"]
-# The server sends a heartbeat each 15 seconds on a silent stream. A computer that misses two of them has no connection.
-SILENCE_SECONDS = 35.0
+# The server sends a heartbeat after 20 silent seconds. A computer that misses two of them has no connection: a change
+# of the network can leave the stream open with no data and no error.
+SILENCE_SECONDS = 45.0
 MAX_BATCH_BYTES = MAX_WIRE_BYTES
 MAX_BATCH_TEXTS = 50
 # What waits for one phone. The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that
@@ -80,7 +81,7 @@ class SessionWanted:
 
 @dataclass(frozen=True)
 class PhonePresence:
-    """The stream of a phone at the relay opened or closed. The server of SKY-1700 has no event for it yet."""
+    """The stream of a phone at the relay is open or not. It comes for each paired phone after a new connection."""
 
     phone_id: str
     connected: bool
@@ -95,21 +96,15 @@ class PhoneText:
 
 
 @dataclass(frozen=True)
-class PairingWanted:
-    """A phone of the account wants to pair, and waits for the offer of this computer."""
-
-    phone_link_id: str
-
-
-@dataclass(frozen=True)
 class PairingText:
-    """A message of a phone that pairs. ``phone_link_id`` is its sign-in, as the server knows it."""
+    """A message of a phone for the offer that is open. ``phone_link_id`` is its sign-in, as the server knows it."""
 
+    offer_id: str
     phone_link_id: str
     text: str = field(repr=False)
 
 
-Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingWanted | PairingText
+Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingText
 
 
 # What a receiver id names: a paired phone by its id, or a phone that pairs by its sign-in.
@@ -137,6 +132,23 @@ class Transport(Protocol):
 
         Raises:
             RelayError: ``QUEUE_FULL`` when the phone must read first. A final error: the phone is gone.
+        """
+        ...
+
+    async def open_offer(self, offer_id: str, offer: str) -> None:
+        """Let the phones of the account read an offer. A new one ends the one before it.
+
+        Args:
+            offer_id: Names the offer.
+            offer: Message 1.
+        """
+        ...
+
+    async def close_offer(self, offer_id: str) -> None:
+        """End an offer.
+
+        Args:
+            offer_id: The offer.
         """
         ...
 
@@ -209,6 +221,9 @@ class RelayHost(Protocol):
         Args:
             phone_id: The phone.
         """
+
+    def relay_changed(self) -> None:
+        """Learn that the state of the connection is another one."""
 
 
 class RelayConnection:
@@ -292,6 +307,7 @@ class RelayConnection:
         elif self.state == "online":
             self.lost_at = time.monotonic()
         self.state = state
+        self._host.relay_changed()
 
     async def _read(self) -> None:
         """Read one connection to its end. Nothing passes before the full list of removed phones."""
@@ -365,6 +381,16 @@ class RelayConnection:
             phone_id: The phone.
         """
         while self._sizes.get(("phone", phone_id), 0) > _ROOM_BYTES:
+            await self._sent.wait()
+
+    async def sent(self, kind: Receiver, to: str) -> None:
+        """Wait until nothing waits for a receiver.
+
+        Args:
+            kind: What ``to`` names.
+            to: The receiver.
+        """
+        while (kind, to) in self._waiting or self._posting == (kind, to):
             await self._sent.wait()
 
     def _wake_waiters(self) -> None:

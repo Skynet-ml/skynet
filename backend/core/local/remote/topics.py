@@ -11,12 +11,10 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
-from uuid import uuid4
 
 from fastapi.routing import APIRoute
 from sqlalchemy import Engine, and_, or_, select
@@ -32,6 +30,7 @@ from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODE
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .feed import Feed
 from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders
+from .restart import lost_turn
 from .turns import DESK, SETTINGS_KEY, LiveTurn, LiveTurns, TurnSettings
 
 logger = logging.getLogger(__name__)
@@ -39,7 +38,6 @@ logger = logging.getLogger(__name__)
 # The mark for "read the chat again". It never goes to a phone.
 SNAPSHOT_MARK = "snapshot"
 LIST_PAGE = 200
-MAX_QUEUED = 20
 # What all feeds together hold, in bytes of memory. The turns have their own limit.
 MAX_FEED_BYTES = 16 * 1024 * 1024
 # How long a feed stays after the last phone left its chat.
@@ -52,6 +50,7 @@ _CUT_CONTENT_CHARS = 100_000
 _NAME_CHARS = 256
 # The fields with a real model value, in a stored message, in its tool calls and in an event of a turn.
 _MODEL_FIELDS = frozenset({"model", "served_model"})
+_GONE_EVENTS = ("list.removed", "chat.removed")
 _FILE_FIELDS = ("name", "kind", "problem")
 
 
@@ -62,19 +61,6 @@ class Follower(Protocol):
 
     def wake(self) -> None:
         """Look for new events."""
-
-
-@dataclass(frozen=True)
-class QueuedText:
-    """A text of a phone that waits for the end of the running turn."""
-
-    phone_id: str
-    # Starts the turn with the settings that the chat has then. It asks the limits again.
-    start: Callable[[TurnSettings], Awaitable[Any]] = field(repr=False)
-    text: str = field(repr=False)
-    # The name of the phone.
-    device: str
-    id: str = field(default_factory=lambda: str(uuid4()))
 
 
 class PushListener(Protocol):
@@ -119,12 +105,12 @@ class Topics:
         self._list_lock = asyncio.Lock()
         self._list_dirty = asyncio.Event()
         self.followers: set[Follower] = set()
-        self.queued: dict[str, list[QueuedText]] = {}
         # Without a listener, nobody sends a push.
         self.push: PushListener | None = None
         # Set by the bridge.
         self.settings_of: Callable[[str], TurnSettings] = self.stored_settings
         self.limits_now: Callable[[], Limits | None] = lambda: None
+        self.queue_of: Callable[[str], dict[str, Any]] = lambda _chat_id: {"held": False, "messages": []}
         self.snapshot_fields: Callable[[str, Sequence[Any], bool], Mapping[str, Any]] = lambda *_: {}
         self.after_turn: Callable[[LiveTurn], None] = lambda _turn: None
         self.shown_model: Callable[[str], tuple[str, str] | None] = lambda _value: None
@@ -172,11 +158,10 @@ class Topics:
             self._list.forget_chat(chat_id)
 
     def clear(self) -> None:
-        """Forget all feeds and queued texts, when phone control goes off."""
+        """Forget all feeds, when phone control goes off."""
         self._feeds.clear()
         self._list = Feed()
         self._known = {}
-        self.queued.clear()
 
     def add(self, chat_id: str, event: dict[str, Any], *texts: str) -> None:
         """Write an event of a chat, and wake its followers. A chat that no phone needs keeps nothing.
@@ -205,6 +190,15 @@ class Topics:
         """
         self.add(chat_id, {"type": SNAPSHOT_MARK})
         self.refresh_list()
+
+    def queue_changed(self, chat_id: str) -> None:
+        """Give the followers of a chat its full queue.
+
+        Args:
+            chat_id: The chat.
+        """
+        queue = self.queue_of(chat_id)
+        self.add(chat_id, {"type": "chat.queue", "queue": queue}, *(message["text"] for message in queue["messages"]))
 
     def refresh_list(self) -> None:
         """Let the followers of the list see what changed."""
@@ -516,9 +510,7 @@ class Topics:
             "last_event_id": feed.event_id(position),
             "approvals": [value for turn in turns for value in turn.approvals.values()][:50],
             "questions": [value for turn in turns for value in turn.questions.values()][:50],
-            "queued": [
-                {"queued_message_id": queued.id, "text": queued.text} for queued in self.queued.get(chat_id, ())
-            ],
+            "queue": self.queue_of(chat_id),
         }
         stored = await asyncio.to_thread(self._read_snapshot, chat_id, turns)
         return {**stored, **fields, **({"turn": live} if live else {})}, position
@@ -539,6 +531,7 @@ class Topics:
                 chat = self.describe(session.get_one(AgentConversationModel, chat_id), self.limits_now())
         except (DomainError, NoResultFound):
             raise ChatMissingError from None
+        ended = None if turns else lost_turn(self._engine, chat_id)
         settings = turns[-1].settings if turns else self.settings_of(chat_id)
         if settings.model and (known := self.shown_model(settings.model)) and _is(known[0], MODEL):
             chat["model"], chat["model_label"] = known[0], _plain(known[1])[:_NAME_CHARS]
@@ -559,6 +552,7 @@ class Topics:
             "plan_mode": settings.plan,
             "fast": settings.fast,
             **effort,
+            **({"ended": ended} if ended else {}),
             **self.snapshot_fields(chat_id, messages, bool(turns)),
         }
 
@@ -583,11 +577,11 @@ def chat_ids(value: Any) -> set[str]:
         value: Events of ``EVENTS``, or the body of a result.
 
     Returns:
-        The ids. A ``list.removed`` event has none: it only says that a chat is gone.
+        The ids. An event that only says that a chat is gone has none.
     """
     if isinstance(value, list):
         return set().union(*map(chat_ids, value))
-    if not isinstance(value, dict) or value.get("type") == "list.removed":
+    if not isinstance(value, dict) or value.get("type") in _GONE_EVENTS:
         return set()
     own = {value["chat_id"]} if isinstance(value.get("chat_id"), str) else set()
     return own.union(*map(chat_ids, value.values()))
@@ -605,7 +599,7 @@ def without_chats(value: Any, hidden: Collection[str]) -> Any:
     """
     if isinstance(value, list):
         return [item for item in (without_chats(item, hidden) for item in value) if item is not None]
-    if not isinstance(value, dict) or value.get("type") == "list.removed":
+    if not isinstance(value, dict) or value.get("type") in _GONE_EVENTS:
         return value
     if value.get("chat_id") in hidden:
         return None

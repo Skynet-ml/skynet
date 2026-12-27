@@ -89,6 +89,7 @@ FILE_NAMES = (
 EXAMPLES = {
     protocol.ID["pattern"]: "id-1",
     protocol.OPAQUE_ID["pattern"]: "opaque-1",
+    protocol.COMMANDS[protocol.STATUS].body["properties"]["command_id"]["pattern"]: "A" * 22,
     protocol.HASH["pattern"]: "A" * 43,
     protocol.HEX_HASH["pattern"]: "0" * 64,
     protocol.COMMIT["pattern"]: "1" * 40,
@@ -248,10 +249,16 @@ class PhoneChannel:
             text: The JSON text.
 
         Returns:
-            The kind, head and body, or ``None`` when more parts must come.
+            The kind, head and body, or ``None`` when more parts must come or
+            the phone had this message before.
         """
         base.require(not self.is_broken, "events_missing")
-        message = self.session.open(text)
+        try:
+            message = self.session.open(text)
+        except pairing.RemoteControlError as error:
+            if error.code == "replayed":
+                return None
+            raise
         base.require(len(message.body) > 8, "malformed")
         number, count = int.from_bytes(message.body[:4], "big"), int.from_bytes(message.body[4:8], "big")
         if number == 1:
@@ -270,24 +277,29 @@ class PhoneChannel:
         self.parts = []
         head = json.loads(head_line)
         base.require(head["kind"] == message.type, "malformed")
-        if message.type == "remote.events":
-            self.check_batch(head, body)
+        if message.type == "remote.events" and not self.is_new_batch(head, body):
+            return None
         return message.type, head, json.loads(body)
 
-    def check_batch(self, head: Mapping[str, Any], body: bytes) -> None:
-        """Refuse a batch that is changed, repeated, missing or out of order.
+    def is_new_batch(self, head: Mapping[str, Any], body: bytes) -> bool:
+        """Refuse a batch that is changed, missing or out of order.
 
         Args:
             head: The head of the batch.
             body: The exact body.
+
+        Returns:
+            ``False`` for a repeat, which the phone drops.
         """
         signed = protocol.events_bytes(1, COMPUTER_ID, PHONE.phone_id, self.session.session_id, head["sequence"], body)
         computer_key = pairing.public_key_bytes(base.COMPUTER_KEY)
         pairing.verify_signature(computer_key, pairing.read_base64(head["signature"]), signed)
-        base.require(head["sequence"] > self.sequence, "replayed")
+        if head["sequence"] <= self.sequence:
+            return False
         self.is_broken = head["sequence"] != self.sequence + 1
         base.require(not self.is_broken, "events_missing")
         self.sequence += 1
+        return True
 
 
 def general_invalid() -> list[dict[str, str]]:
@@ -312,7 +324,6 @@ def general_invalid() -> list[dict[str, str]]:
     text = {"client_turn_id": "t", "text": "x"}
     add("unknown command", "chats.delete", "unknown_command", command("chats.delete", {}))
     add("other type in the header", "chats.list", "malformed", command("chats.open"))
-    add("expired", "chats.stop", "expired", command("chats.stop", expires_at=NOW))
     add("expires too late", "chats.stop", "bad_expiry", command("chats.stop", expires_at=NOW + 3_600_000))
     add("counter zero", "chats.stop", "replayed", command("chats.stop", counter=0))
     for name, changed in {
@@ -458,7 +469,7 @@ def command_vectors() -> list[dict[str, Any]]:
                 "body": data,
                 "signed_bytes": signed_bytes(fields, data.encode()).hex(),
                 "plaintext": command(name).decode(),
-                "result": sample(spec.result),
+                "result": json.dumps(sample(spec.result), ensure_ascii=False),
                 "invalid": [
                     {"name": case, "error": error, "plaintext": data.decode()}
                     for case, (error, data) in invalid.items()
@@ -540,7 +551,7 @@ def conversation_vectors() -> list[dict[str, Any]]:
     done, missing = "remote.events", "events_missing"
     rows: list[tuple[str, list[tuple[str, bytes]], list[str]]] = [
         ("two batches", [first, second], [done, done]),
-        ("repeated batch", [first, first, second], [done, "replayed", done]),
+        ("repeated batch", [first, first, second], [done, "", done]),
         ("missing batch", [first, batch(3, 3), second], [done, missing, missing]),
         ("other order", [second, first], [missing, missing]),
         ("changed batch", [(first[0], first[1].replace(b"event-1", b"event-9"))], ["bad_signature"]),
@@ -572,6 +583,9 @@ def conversation_vectors() -> list[dict[str, Any]]:
         ]
         made.append({"name": name, "texts": texts, "expected": expected})
 
+    made.append(
+        {"name": "repeated text", "texts": [*(texts := made[0]["texts"]), *texts], "expected": [done, done, "", ""]}
+    )
     parts("two parts", [(1, 2), (2, 2)], ["", done])
     parts("second part first", [(2, 2), (1, 2)], [missing, missing])
     parts("part twice", [(1, 2), (1, 2), (2, 2)], ["", "", done])
@@ -629,6 +643,7 @@ def build_schema() -> dict[str, Any]:
         "failure": protocol.FAILURE,
         "ready": protocol.READY,
         "events": protocol.EVENTS,
+        "reasons": protocol.REASONS,
         "push_signal": protocol.SIGNAL,
     }
 

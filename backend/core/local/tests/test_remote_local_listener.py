@@ -1590,7 +1590,7 @@ async def test_slow_phone_skips_output_and_stays(world: World) -> None:  # noqa:
         while not is_done.is_set():
             await session.has_room()
             skipped, sent = made - sent, made
-            data = {"terminal_id": "t", "position": made, "data": "x" * 100_000, "skipped": skipped}
+            data = {"terminal_id": "t", "shell_id": "s", "position": made, "data": "x" * 100_000, "skipped": skipped}
             session.push([{"type": "terminal.output", **data}])
             await asyncio.sleep(0.001)
             most = max(most, connection.unsent_bytes())
