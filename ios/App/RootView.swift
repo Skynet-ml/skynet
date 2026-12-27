@@ -16,6 +16,9 @@ struct RootView: View {
             Button("Show the base parts") { showsBaseParts = true }
                 .sheet(isPresented: $showsBaseParts) { BasePartsView() }
             #endif
+            #if DEBUG
+            RemoteKeyCheckButton()
+            #endif
         }
     }
 }
