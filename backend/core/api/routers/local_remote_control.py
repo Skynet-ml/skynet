@@ -91,8 +91,10 @@ def _domain_errors() -> Generator[None]:
         raise DomainError("local.remote.folder_refused", status=422) from exc
     except policy.ChatMissingError as exc:
         raise DomainError("agent.conversation.not_found", status=404) from exc
+    except policy.PairingEndedError as exc:
+        raise DomainError("local.remote.pairing_ended", status=409) from exc
     except policy.PhoneKnownError as exc:
-        raise DomainError("local.remote.not_confirmed", status=409) from exc
+        raise DomainError("local.remote.phone_known", status=409) from exc
 
 
 def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
@@ -293,7 +295,7 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
     @router.get("/local/remote-control/log", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def read_log(
         user: AuthenticatedUserDep, limit: Annotated[int, Query(ge=1, le=1000)] = 200
-    ) -> dict[str, list[dict[str, str | None]]]:
+    ) -> dict[str, list[dict[str, Any]]]:
         """List the newest commands of the phones.
 
         Args:

@@ -1,51 +1,35 @@
 """Keep the local log of phone commands, which also makes each command run one time (SKY-1739).
 
-:func:`begin` writes the command id before the work starts, and :func:`finish`
-writes the result after it. The database allows one row for a phone and a
-command id, so of two calls at one time only one gets a new entry. A later call
-gets the first result. When the backend stopped in between, nobody knows the
-result, and the command does not run again.
+:class:`StoredCommandLog` writes the command id before the work starts, and the
+result after it. The database allows one row for an account, a phone and a
+command id, so of two calls at one time only one does the work. When the backend
+stopped in between, nobody knows the result, and the command does not run again.
 
 The log never holds the text of a message, an answer, terminal input or a file.
-So a repeat of a read command gets its result code, not the content again.
+So a repeat of a read command gets its code and ids, not the content again.
 """
 
 from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, TypeGuard
 from uuid import uuid4
 
 from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ...remote_control.pairing import RemoteControlError
+from ...remote_control.protocol import ID, WORD, Code, Command, CommandLog, LogEntry, Result
 from ...storage.models import RemoteControlCommandModel, RemoteControlPhoneModel
 
 KEEP = timedelta(days=90)
 DETAIL_MAX = 1024
-_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 _RUN_ID = uuid4().hex
 _STARTED = time.monotonic()
-
-State = Literal["new", "running", "done", "unknown"]
-
-
-@dataclass(frozen=True)
-class Entry:
-    """What the log knows of one command.
-
-    ``state`` is ``new`` for the one caller that must do the work, ``running`` while that caller works, ``done``
-    with the first result, and ``unknown`` when the backend stopped before the result.
-    """
-
-    state: State
-    command: str
-    result: str | None = None
-    ids: dict[str, str] = field(default_factory=dict)
 
 
 def _utc(value: datetime) -> datetime:
@@ -60,122 +44,136 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def _state(row: RemoteControlCommandModel) -> State:
+def _state(row: RemoteControlCommandModel) -> str:
     """Tell how far a stored command came.
 
     Args:
         row: The row.
 
     Returns:
-        ``done``, ``running`` or ``unknown``.
+        ``done``, ``running``, or ``unknown`` when the backend stopped before the result.
     """
     if row.finished_at is not None:
         return "done"
     return "running" if row.run_id == _RUN_ID else "unknown"
 
 
-def begin(
-    engine: Engine,
-    username: str,
-    *,
-    phone_id: str,
-    command_id: str,
-    command: str,
-    conversation_id: str | None,
-    expires_at: datetime,
-) -> Entry:
-    """Write a command before its work starts, also one that the policy then refuses.
+def _is_id(name: str, value: object) -> TypeGuard[str]:
+    """Tell whether a field of a result is an id, and so no text of a chat or a file.
 
     Args:
-        engine: The local database.
-        username: The local user.
-        phone_id: The phone whose signature the caller checked.
-        command_id: The id that the phone made for this command.
-        command: The name of the command.
-        conversation_id: The chat, or ``None``.
-        expires_at: The end of the time in which the computer accepts this command. The row stays at least so long.
+        name: The name of the field.
+        value: Its value.
 
     Returns:
-        The entry. Do the work only when its ``state`` is ``new``.
-
-    Raises:
-        ValueError: The command id has another form, or ``expires_at`` has no time zone.
-        LookupError: The phone is not paired.
+        True for a value with the form of an id under a name such as ``turn_id``.
     """
-    if not _ID.fullmatch(command_id) or expires_at.tzinfo is None:
-        raise ValueError("The command id or its expiry is not valid.")
-    clean_up(engine)
-    try:
-        with Session(engine) as session, session.begin():
-            phone = session.get(RemoteControlPhoneModel, (username, phone_id))
-            if phone is None:
-                raise LookupError("The phone is not paired.")
-            session.add(
-                RemoteControlCommandModel(
-                    phone_id=phone_id,
-                    command_id=command_id,
-                    username=username,
-                    phone_name=phone.name,
-                    command=command,
-                    conversation_id=conversation_id,
-                    run_id=_RUN_ID,
-                    received_at=datetime.now(UTC),
-                    expires_at=expires_at,
+    return name.endswith("_id") and isinstance(value, str) and re.fullmatch(ID["pattern"], value) is not None
+
+
+class StoredCommandLog(CommandLog):
+    """The :class:`~core.remote_control.protocol.CommandLog` of one account, in the local database.
+
+    Give it to :func:`~core.remote_control.protocol.earlier_result` before the limits. Then call :meth:`finish`
+    for each command that got ``None`` there, also when a limit refuses it or its work raises: without a result, a
+    repeat gets ``in_progress`` until the backend restarts.
+    """
+
+    def __init__(self, engine: Engine, username: str) -> None:
+        """Keep the account.
+
+        Args:
+            engine: The local database.
+            username: The local user. Another user never sees these entries.
+        """
+        self._engine = engine
+        self._username = username
+
+    def begin(self, phone_id: str, command: Command) -> bool:
+        """Store a command before its work starts. The unique key of the table makes this one step.
+
+        Args:
+            phone_id: The phone.
+            command: The command, whose signature and time are good.
+
+        Returns:
+            ``False`` when the phone used this id before.
+
+        Raises:
+            RemoteControlError: ``removed`` when the phone is not paired any more.
+        """
+        clean_up(self._engine)
+        try:
+            with Session(self._engine) as session, session.begin():
+                phone = session.get(RemoteControlPhoneModel, (self._username, phone_id))
+                if phone is None:
+                    raise RemoteControlError(Code.REMOVED)
+                session.add(
+                    RemoteControlCommandModel(
+                        username=self._username,
+                        phone_id=phone_id,
+                        command_id=command.command_id,
+                        content_hash=command.content_hash,
+                        phone_name=phone.name,
+                        command=command.type,
+                        conversation_id=command.chat_id or None,
+                        run_id=_RUN_ID,
+                        received_at=datetime.now(UTC),
+                        expires_at=datetime.fromtimestamp(command.expires_at / 1000, UTC),
+                    )
+                )
+        except IntegrityError:
+            return False
+        return True
+
+    def finish(self, phone_id: str, command_id: str, result: Result, detail: Mapping[str, str] | None = None) -> None:
+        """Store the code, the reason and the ids of a result. The first result stays.
+
+        The rest of the body and the message are not stored, because they can hold text of a chat or a file.
+
+        Args:
+            phone_id: The phone.
+            command_id: The id of the command.
+            result: The result.
+            detail: What only the person at this computer reads in the log, such as ``folder``, ``path``,
+                ``branch`` and ``commit``. Never text of a message, an answer, terminal input or a file.
+        """
+        with Session(self._engine) as session, session.begin():
+            session.execute(
+                update(RemoteControlCommandModel)
+                .where(
+                    RemoteControlCommandModel.username == self._username,
+                    RemoteControlCommandModel.phone_id == phone_id,
+                    RemoteControlCommandModel.command_id == command_id,
+                    RemoteControlCommandModel.finished_at.is_(None),
+                )
+                .values(
+                    finished_at=datetime.now(UTC),
+                    result=result.code,
+                    # A handler gives a short word here. Anything else could be text.
+                    reason=result.reason if re.fullmatch(WORD["pattern"], result.reason) else None,
+                    ids={name: value for name, value in result.body.items() if _is_id(name, value)},
+                    detail={name: value[:DETAIL_MAX] for name, value in detail.items()} if detail else None,
                 )
             )
-    except IntegrityError:
-        with Session(engine) as session:
-            row = session.get(RemoteControlCommandModel, (phone_id, command_id))
-            if row is None:
-                raise
-            return Entry(state=_state(row), command=row.command, result=row.result, ids=dict(row.ids))
-    return Entry(state="new", command=command)
+
+    def lookup(self, phone_id: str, command_id: str) -> LogEntry:
+        """Return the entry of an id that :meth:`begin` refused.
+
+        Args:
+            phone_id: The phone.
+            command_id: The id of the command.
+
+        Returns:
+            The entry. The body of its result has only ids.
+        """
+        with Session(self._engine) as session:
+            row = session.get_one(RemoteControlCommandModel, (self._username, phone_id, command_id))
+            result = Result(Code(row.result), dict(row.ids), row.reason or "") if row.result else None
+            return LogEntry(row.content_hash, _state(row), result)
 
 
-def finish(
-    engine: Engine,
-    *,
-    phone_id: str,
-    command_id: str,
-    result: str,
-    ids: dict[str, str] | None = None,
-    detail: str | None = None,
-) -> None:
-    """Write the result of a command. The first result stays.
-
-    Args:
-        engine: The local database.
-        phone_id: The phone.
-        command_id: The id of the command.
-        result: A short code, such as ``ok`` or ``not_allowed``.
-        ids: Ids that a repeat must get again, such as the id of the new chat. Never text.
-        detail: What the person reads in the log: a folder, a path, a branch or a commit. Never text of a message,
-            an answer, terminal input or a file.
-
-    Raises:
-        ValueError: The result or an id is not a short code, for example because it is text.
-    """
-    kept = ids or {}
-    if not all(_ID.fullmatch(value) for value in (result, *kept, *kept.values())):
-        raise ValueError("The log keeps only codes and ids.")
-    with Session(engine) as session, session.begin():
-        session.execute(
-            update(RemoteControlCommandModel)
-            .where(
-                RemoteControlCommandModel.phone_id == phone_id,
-                RemoteControlCommandModel.command_id == command_id,
-                RemoteControlCommandModel.finished_at.is_(None),
-            )
-            .values(
-                finished_at=datetime.now(UTC),
-                result=result,
-                ids=kept,
-                detail=detail[:DETAIL_MAX] if detail else None,
-            )
-        )
-
-
-def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, str | None]]:
+def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, Any]]:
     """List the newest commands for the person.
 
     Args:

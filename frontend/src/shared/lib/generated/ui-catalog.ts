@@ -2707,6 +2707,8 @@ export type MessageKey =
   | "downloads.title"
   | "downloads.web"
   | "downloads.web_description"
+  | "downloads.windows_app"
+  | "downloads.windows_description"
   | "errors.forbidden"
   | "errors.generic"
   | "errors.network"

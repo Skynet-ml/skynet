@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "télécharger application installation bureau macOS Mac",
+  "downloads.search_keywords": "télécharger application installation bureau macOS Mac Windows",
   "downloads.title": "Téléchargements",
   "downloads.back": "Retour à {term.appName}",
   "downloads.hero": "{term.appName}, partout où vous travaillez.",
@@ -12,6 +12,8 @@
   "downloads.web_description": "Optimisez dans votre navigateur. Rien à installer.",
   "downloads.browser": "Ouvrir l’application web",
   "downloads.mac_app": "Application Mac",
+  "downloads.windows_app": "Application Windows",
+  "downloads.windows_description": "Exécutez toute la pile localement. Les appels aux modèles utilisent votre abonnement à l’outil de programmation. Les exécutions nécessitent Docker Desktop ou Rancher Desktop.",
   "downloads.connect_agent": "Connectez votre agent",
   "downloads.docs": "Documentation",
   "optimization.reward.not_held_out": "Trop peu de cas pour en mettre de côté. Les scores finaux utilisent des cas vus par l’optimiseur : ce n’est donc pas un résultat sur des données réservées.",

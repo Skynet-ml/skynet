@@ -5,27 +5,35 @@ limit. It only asks: this module keeps the change with an id and a random
 challenge. The desktop main process reads the change, shows it in a native
 dialog, and proves the answer with an HMAC under ``REMOTE_CONSENT_SECRET``,
 which only the secrets file holds. A web page, a chat's command in the sandbox
-and a child process do not have that key.
+and a child process do not have that key. It is not a setting, so a value in the
+environment or in a ``.env`` file does nothing.
 
 The proof is HMAC-SHA256 over :func:`canonical`. The desktop process builds
 those bytes from the values that it showed, so a proof is worth nothing for
 other values. A change ends after its one use, after :data:`CHANGE_SECONDS`, and
 when the backend stops, because it is only in memory.
+
+The change for a phone also has two functions of the pairing. ``allow`` gives the
+phone with its keys, and only a correct proof leads to its call. ``refuse`` runs
+one time when the change ends and no phone is stored, so that the phone hears it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import os
+import logging
 import re
 import secrets
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from ...config import settings
+from ...config import read_secrets_file
+from ...remote_control.pairing import PairedPhone
+
+logger = logging.getLogger(__name__)
 
 SECRET_KEY = "REMOTE_CONSENT_SECRET"
 LABEL = b"skynet-remote-consent-v1"
@@ -71,6 +79,8 @@ class WaitingChange:
     expires_at: int
     # The wall clock can go back, and the monotonic clock can stop in sleep. The first one that ends counts.
     ends_monotonic: float = field(repr=False)
+    allow: Callable[[], PairedPhone] | None = field(default=None, repr=False)
+    refuse: Callable[[], None] | None = field(default=None, repr=False)
 
     def ended(self) -> bool:
         """Tell whether the time for the answer is over.
@@ -79,6 +89,15 @@ class WaitingChange:
             True when one of the two clocks says so.
         """
         return time.time() >= self.expires_at or time.monotonic() >= self.ends_monotonic
+
+    def tell_refused(self) -> None:
+        """Tell the phone that it is not paired. An error there, such as a closed connection, changes nothing here."""
+        if self.refuse is None:
+            return
+        try:
+            self.refuse()
+        except Exception as exc:
+            logger.warning("A phone did not get the refusal of its pairing (%s)", type(exc).__name__)
 
 
 _waiting: dict[str, WaitingChange] = {}
@@ -92,12 +111,14 @@ def _secret() -> bytes:
         The 32 bytes.
 
     Raises:
-        NoDialogError: There is no key, it has another form, or it is in the environment.
+        NoDialogError: The secrets file is missing or damaged, or its key is missing or has another form.
     """
-    value = settings.remote_consent_secret
-    text = value.get_secret_value() if value is not None else ""
-    # Child processes get the environment, so a key there proves nothing.
-    if not _SECRET_FORM.fullmatch(text) or any(name.upper() == SECRET_KEY for name in os.environ):
+    try:
+        text = read_secrets_file().get(SECRET_KEY, "")
+    except (OSError, ValueError):
+        # Without the cause: the error of a damaged file can quote a part of a secret.
+        raise NoDialogError from None
+    if not _SECRET_FORM.fullmatch(text):
         raise NoDialogError
     return bytes.fromhex(text)
 
@@ -129,12 +150,21 @@ def canonical(waiting: WaitingChange) -> bytes:
     return LABEL + _framed(head) + len(waiting.change.fields).to_bytes(4, "big") + _framed(pairs)
 
 
-def ask(username: str, change: Change) -> WaitingChange:
+def ask(
+    username: str,
+    change: Change,
+    *,
+    allow: Callable[[], PairedPhone] | None = None,
+    refuse: Callable[[], None] | None = None,
+) -> WaitingChange:
     """Keep a change until the person answers.
 
     Args:
         username: The local user.
         change: The change.
+        allow: For a phone: gives the phone after "Allow".
+        refuse: For a phone: tells it that the change ended. It must not wait and must not use the database, because
+            the caller can hold a lock there.
 
     Returns:
         The change with its id and its challenge.
@@ -150,13 +180,22 @@ def ask(username: str, change: Change) -> WaitingChange:
         challenge=secrets.token_bytes(32),
         expires_at=int(time.time()) + CHANGE_SECONDS,
         ends_monotonic=time.monotonic() + CHANGE_SECONDS,
+        allow=allow,
+        refuse=refuse,
     )
     with _lock:
-        for old in [key for key, value in _waiting.items() if value.ended()]:
-            del _waiting[old]
-        while len(_waiting) >= _WAITING_MAX:
-            del _waiting[next(iter(_waiting))]
+        ended = [key for key, value in _waiting.items() if value.ended()]
+        extra = len(_waiting) - len(ended) - _WAITING_MAX + 1
+        ended += [key for key in _waiting if key not in ended][: max(extra, 0)]
+        gone = [_waiting.pop(key) for key in ended]
         _waiting[waiting.id] = waiting
+    for old in gone:
+        old.tell_refused()
+    if refuse is not None:
+        # Nobody may ask for the change again, and the phone still waits for its answer.
+        timer = threading.Timer(CHANGE_SECONDS, drop, (username, waiting.id))
+        timer.daemon = True
+        timer.start()
     return waiting
 
 
@@ -196,7 +235,7 @@ def read(username: str, change_id: str) -> WaitingChange:
         return _find(username, change_id)
 
 
-def take(username: str, change_id: str, proof: str) -> Change:
+def take(username: str, change_id: str, proof: str) -> WaitingChange:
     """Check the proof of the person's answer, and use the change up.
 
     Args:
@@ -205,7 +244,8 @@ def take(username: str, change_id: str, proof: str) -> Change:
         proof: The HMAC as 64 lower-case hex digits.
 
     Returns:
-        The change that the person allowed.
+        The change that the person allowed. When the caller does not store it, it calls
+        :meth:`WaitingChange.tell_refused`.
 
     Raises:
         NoDialogError: The backend has no key.
@@ -219,28 +259,31 @@ def take(username: str, change_id: str, proof: str) -> Change:
         # As bytes, because compare_digest refuses text that is not ASCII with an error.
         if not hmac.compare_digest(expected.encode(), proof.encode("utf-8", "replace")):
             raise WrongProofError
-        del _waiting[change_id]
-        return waiting.change
+        return _waiting.pop(change_id)
 
 
 def drop(username: str, change_id: str) -> None:
-    """Forget a change that the person refused.
+    """End a change that the person refused, or whose time is over.
 
     Args:
         username: The local user.
         change_id: The id of the change.
     """
     with _lock:
-        if (found := _waiting.get(change_id)) is not None and found.username == username:
-            del _waiting[change_id]
+        found = _waiting.get(change_id)
+        if found is None or found.username != username:
+            return
+        del _waiting[change_id]
+    found.tell_refused()
 
 
 def drop_all(username: str) -> None:
-    """Forget each change of a user.
+    """End each change of a user.
 
     Args:
         username: The local user.
     """
     with _lock:
-        for change_id in [key for key, value in _waiting.items() if value.username == username]:
-            del _waiting[change_id]
+        gone = [_waiting.pop(key) for key in [key for key, value in _waiting.items() if value.username == username]]
+    for waiting in gone:
+        waiting.tell_refused()

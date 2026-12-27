@@ -70,21 +70,22 @@ def upgrade() -> None:
     )
     op.create_table(
         "remote_control_commands",
+        sa.Column("username", sa.String(length=255), primary_key=True),
         sa.Column("phone_id", sa.String(length=64), primary_key=True),
         sa.Column("command_id", sa.String(length=64), primary_key=True),
-        sa.Column("username", sa.String(length=255), nullable=False),
+        sa.Column("content_hash", sa.String(length=64), nullable=False),
         sa.Column("phone_name", sa.String(length=100), nullable=False),
         sa.Column("command", sa.String(length=64), nullable=False),
-        sa.Column("conversation_id", sa.String(length=36), nullable=True),
+        sa.Column("conversation_id", sa.String(length=200), nullable=True),
         sa.Column("run_id", sa.String(length=32), nullable=False),
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("result", sa.String(length=64), nullable=True),
+        sa.Column("reason", sa.String(length=64), nullable=True),
         sa.Column("ids", postgresql.JSONB(), nullable=False),
-        sa.Column("detail", sa.Text(), nullable=True),
+        sa.Column("detail", postgresql.JSONB(), nullable=True),
     )
-    op.create_index("ix_remote_control_commands_username", "remote_control_commands", ["username"])
     op.create_index("ix_remote_control_commands_received_at", "remote_control_commands", ["received_at"])
 
 

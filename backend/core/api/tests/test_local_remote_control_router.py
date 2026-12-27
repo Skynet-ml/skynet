@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-from datetime import UTC, datetime, timedelta
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -20,14 +20,15 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local.remote import command_log, dialog_proof, policy
-from ...storage.models import AgentConversationModel, Base
+from ...remote_control.pairing import PairedPhone, PhoneRequest, RemoteControlError, phone_id_for
+from ...remote_control.protocol import Command
+from ...storage.models import AgentConversationModel, Base, RemoteControlPhoneModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.local_remote_control import create_local_remote_control_router
@@ -97,18 +98,21 @@ def engine() -> Engine:
 
 
 @pytest.fixture
-def client(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client(engine: Engine, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Return a client for an app with only this router, in local mode.
 
     Args:
         engine: The database.
+        tmp_path_factory: Makes the folder of the secrets file.
         monkeypatch: Pytest monkeypatch.
 
     Returns:
         The client, signed in as the local user.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "remote_consent_secret", SecretStr(_TEST_SECRET))
+    file = tmp_path_factory.mktemp("secrets") / "stack-secrets.json"
+    file.write_text(json.dumps({dialog_proof.SECRET_KEY: _TEST_SECRET}), encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
     dialog_proof.drop_all(_USER)
     app = FastAPI()
 
@@ -277,26 +281,89 @@ def test_phones_and_the_log(client: TestClient, engine: Engine) -> None:
         .public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         for _ in range(2)
     ]
-    waiting = policy.ask_phone(
-        _USER, phone_id="p1", name="Phone", device_public_key=keys[0], command_public_key=keys[1], digits="012345"
-    )
+    phone_id = phone_id_for(*keys)
+    phone = PairedPhone(phone_id, "Phone", "account", keys[0], keys[1])
+    request = PhoneRequest(phone_id, "Phone", "012345", "reveal")
+    with pytest.raises(policy.LimitError):
+        policy.ask_phone(engine, _USER, request, allow=lambda: phone)
+    on = client.put(f"{_BASE}/switches/enabled", json={"on": True}).json()["change"]
+    _confirm(client, on, _desktop_proof(on))
+    waiting = policy.ask_phone(engine, _USER, request, allow=lambda: phone)
     change = client.get(f"{_BASE}/changes/{waiting.id}").json()
-    assert change["fields"][-1] == {"name": "digits", "value": "012345"}
-    (phone,) = _confirm(client, change, _desktop_proof(change)).json()["limits"]["phones"]
-    assert phone.keys() == {"phone_id", "name", "paired_at"}
-
-    command_log.begin(
-        engine,
-        _USER,
-        phone_id="p1",
-        command_id="command-1",
-        command="chats.list",
-        conversation_id=None,
-        expires_at=datetime.now(UTC) + timedelta(seconds=60),
+    assert (change["action"], change["fields"]) == (
+        "allow_phone",
+        [
+            {"name": "phone_id", "value": phone_id},
+            {"name": "name", "value": "Phone"},
+            {"name": "digits", "value": "012345"},
+        ],
     )
-    assert client.delete(f"{_BASE}/phones/p1").json()["limits"]["phones"] == []
+    (shown,) = _confirm(client, change, _desktop_proof(change)).json()["limits"]["phones"]
+    assert shown.keys() == {"phone_id", "name", "paired_at"}
+
+    command = Command("chats.list", "command-1", "", "", "", 1_800_000_000_000, {}, "hash")
+    assert command_log.StoredCommandLog(engine, _USER).begin(phone_id, command)
+
+    with Session(engine) as session, session.begin():
+        session.get_one(RemoteControlPhoneModel, (_USER, phone_id)).command_public_key = keys[0]
+    clash = client.get(f"{_BASE}/changes/{policy.ask_phone(engine, _USER, request, allow=lambda: phone).id}").json()
+    known = _confirm(client, clash, _desktop_proof(clash))
+    assert (known.status_code, known.json()) == (409, {"code": "local.remote.phone_known"})
+
+    assert client.delete(f"{_BASE}/phones/{phone_id}").json()["limits"]["phones"] == []
     (entry,) = client.get(f"{_BASE}/log").json()["commands"]
     assert (entry["phone_name"], entry["command"], entry["state"]) == ("Phone", "chats.list", "running")
+
+
+def test_a_pairing_that_ended_has_its_own_code(client: TestClient, engine: Engine) -> None:
+    """The person must start the pairing again. "Cancel" tells the phone.
+
+    Args:
+        client: The client.
+        engine: The database.
+    """
+    on = client.put(f"{_BASE}/switches/enabled", json={"on": True}).json()["change"]
+    _confirm(client, on, _desktop_proof(on))
+    refused: list[str] = []
+
+    def allow() -> PairedPhone:
+        """Act as a pairing whose time is over.
+
+        Raises:
+            RemoteControlError: Always.
+        """
+        raise RemoteControlError("expired")
+
+    changes = [
+        policy.ask_phone(
+            engine,
+            _USER,
+            PhoneRequest(name, "Phone", "012345", "reveal"),
+            allow=allow,
+            refuse=lambda name=name: refused.append(name),
+        )
+        for name in ("p1", "p2")
+    ]
+    change = client.get(f"{_BASE}/changes/{changes[0].id}").json()
+    ended = _confirm(client, change, _desktop_proof(change))
+    assert (ended.status_code, ended.json()) == (409, {"code": "local.remote.pairing_ended"})
+    assert _confirm(client, change, _desktop_proof(change)).json() == {"code": "local.remote.change_ended"}
+    assert client.delete(f"{_BASE}/changes/{changes[1].id}").status_code == 204
+    assert refused == ["p1", "p2"]
+    assert client.get(_BASE).json()["phones"] == []
+
+
+def test_a_lower_mode_needs_no_dialog_while_full_access_is_on(client: TestClient) -> None:
+    """The settings page gets the new limits at once.
+
+    Args:
+        client: The client.
+    """
+    change = client.put(f"{_BASE}/switches/full_access", json={"on": True}).json()["change"]
+    assert _confirm(client, change, _desktop_proof(change)).json()["limits"]["full_access"] is True
+    answer = client.put(f"{_BASE}/max-mode", json={"mode": "auto_accept_edits"}).json()
+    assert answer["change"] is None
+    assert (answer["limits"]["full_access"], answer["limits"]["max_mode"]) == (False, "auto_accept_edits")
 
 
 def test_with_no_secret_only_a_lower_limit_works(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,7 +373,7 @@ def test_with_no_secret_only_a_lower_limit_works(client: TestClient, monkeypatch
         client: The client.
         monkeypatch: Pytest monkeypatch.
     """
-    monkeypatch.setattr(settings, "remote_consent_secret", None)
+    monkeypatch.delenv("APP_SECRETS_FILE")
     refused = client.put(f"{_BASE}/switches/enabled", json={"on": True})
     assert (refused.status_code, refused.json()) == (503, {"code": "local.remote.no_dialog"})
     assert client.put(f"{_BASE}/switches/enabled", json={"on": False}).status_code == 200
