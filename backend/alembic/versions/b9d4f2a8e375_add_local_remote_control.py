@@ -83,6 +83,7 @@ def upgrade() -> None:
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("result", sa.String(length=64), nullable=True),
         sa.Column("reason", sa.String(length=64), nullable=True),
+        sa.Column("message", sa.String(length=300), nullable=True),
         sa.Column("ids", postgresql.JSONB(), nullable=False),
         sa.Column("detail", postgresql.JSONB(), nullable=True),
     )

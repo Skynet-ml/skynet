@@ -46,6 +46,9 @@ SwitchedGroup = Literal["terminal", "files", "git", "route"]
 SWITCHED_GROUPS: tuple[SwitchedGroup, ...] = ("terminal", "files", "git", "route")
 Switch = Literal["enabled", "all_chats", "full_access", "terminal", "files", "git", "route", "session_approval"]
 
+# These need only phone control. The empty group is the question for the state of a command, which starts no work.
+# Any other group is closed, also one that this module does not know yet.
+_OPEN_GROUPS = frozenset({"", "chats", "new_chat", "controls", "changes", "tasks", "attachments"})
 # From narrow to wide.
 _MODES = (ChatMode.SUPERVISED, ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO, ChatMode.FULL_ACCESS)
 Reason = Literal["off", "phone", "group", "session_approval", "chat", "folder", "mode"]
@@ -352,7 +355,7 @@ def check(
         raise LimitError("off")
     if all(phone.phone_id != phone_id for phone in limits.phones):
         raise LimitError("phone")
-    if spec.group in SWITCHED_GROUPS and spec.group not in limits.groups:
+    if spec.group not in _OPEN_GROUPS and spec.group not in limits.groups:
         raise LimitError("group")
     if command.type == "controls.approve_session" and not limits.session_approval:
         raise LimitError("session_approval")

@@ -5,6 +5,9 @@ result after it. The database allows one row for an account, a phone and a
 command id, so of two calls at one time only one does the work. When the backend
 stopped in between, nobody knows the result, and the command does not run again.
 
+A command that a limit refuses is in the log too. So the same id gives the same
+refusal later, also when the person raised the limit in between.
+
 The log never holds the text of a message, an answer, terminal input or a file.
 So a repeat of a read command gets its code and ids, not the content again. The
 hash that finds a changed repeat is keyed: someone who reads the database could
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import itertools
 import re
 import time
 from collections.abc import Mapping
@@ -22,20 +26,28 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
 from uuid import uuid4
 
-from sqlalchemy import Engine, delete, select, update
+from sqlalchemy import ColumnElement, Engine, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
 from ...config import settings
 from ...remote_control.pairing import RemoteControlError
-from ...remote_control.protocol import ID, WORD, Code, Command, CommandLog, LogEntry, Result
+from ...remote_control.protocol import ID, RESULT_IDS, WORD, Code, Command, CommandLog, LogEntry, Result
 from ...storage.models import RemoteControlCommandModel, RemoteControlPhoneModel
 
 KEEP = timedelta(days=90)
+# For each paired phone, and for all phones that are gone together. The relay takes 600 messages a minute of a
+# phone at most, so a phone that sends without a stop still finds the last two hours here.
+ROWS_MAX = 100_000
 DETAIL_MAX = 1024
+MESSAGE_MAX = 300
+# A look at the number of rows costs more than one command, so only some commands do it.
+_TRIM_EVERY = 1000
 _RUN_ID = uuid4().hex
 _STARTED = time.monotonic()
+# From 0, so the first command after each start looks too.
+_begun = itertools.count()
 
 
 def _utc(value: datetime) -> datetime:
@@ -50,11 +62,12 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def _keyed_hash(command: Command) -> str:
+def _keyed_hash(command_id: str, content_hash: str) -> str:
     """Make what the database keeps of the content of a command.
 
     Args:
-        command: The command.
+        command_id: The id of the command.
+        content_hash: The hash of its content.
 
     Returns:
         An HMAC with the vault key, which is not in the database. It covers the command id too, so two commands with
@@ -66,7 +79,7 @@ def _keyed_hash(command: Command) -> str:
     if settings.byok_vault_key is None:
         raise DomainError("connectors.vault_not_configured", status=503)
     key = settings.byok_vault_key.get_secret_value().encode()
-    text = f"skynet-remote/command-log\0{command.command_id}\0{command.content_hash}"
+    text = f"skynet-remote/command-log\0{command_id}\0{content_hash}"
     return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
 
 
@@ -92,9 +105,9 @@ def _is_id(name: str, value: object) -> TypeGuard[str]:
         value: Its value.
 
     Returns:
-        True for a value with the form of an id under a name such as ``turn_id``.
+        True for a value with the form of an id under a name of :data:`~core.remote_control.protocol.RESULT_IDS`.
     """
-    return name.endswith("_id") and isinstance(value, str) and re.fullmatch(ID["pattern"], value) is not None
+    return name in RESULT_IDS and isinstance(value, str) and re.fullmatch(ID["pattern"], value) is not None
 
 
 class StoredCommandLog(CommandLog):
@@ -130,6 +143,8 @@ class StoredCommandLog(CommandLog):
             DomainError: 503 when there is no vault key.
         """
         clean_up(self._engine)
+        if next(_begun) % _TRIM_EVERY == 0:
+            _trim(self._engine)
         try:
             with Session(self._engine) as session, session.begin():
                 phone = session.get(RemoteControlPhoneModel, (self._username, phone_id))
@@ -140,7 +155,7 @@ class StoredCommandLog(CommandLog):
                         username=self._username,
                         phone_id=phone_id,
                         command_id=command.command_id,
-                        content_hash=_keyed_hash(command),
+                        content_hash=_keyed_hash(command.command_id, command.content_hash),
                         phone_name=phone.name,
                         command=command.type,
                         conversation_id=command.chat_id or None,
@@ -153,10 +168,18 @@ class StoredCommandLog(CommandLog):
             return False
         return True
 
-    def finish(self, phone_id: str, command_id: str, result: Result, detail: Mapping[str, str] | None = None) -> None:
-        """Store the code, the reason and the ids of a result. The first result stays.
+    def finish(
+        self,
+        phone_id: str,
+        command_id: str,
+        result: Result,
+        detail: Mapping[str, str] | None = None,
+        *,
+        message_is_fixed: bool = False,
+    ) -> None:
+        """Store the code, the reason and the ids of a result, also of a refusal. The first result stays.
 
-        The rest of the body and the message are not stored, because they can hold text of a chat or a file.
+        The rest of the body is not stored, because it can hold text of a chat or a file.
 
         Args:
             phone_id: The phone.
@@ -164,6 +187,8 @@ class StoredCommandLog(CommandLog):
             result: The result.
             detail: What only the person at this computer reads in the log, such as ``folder``, ``path``,
                 ``branch`` and ``commit``. Never text of a message, an answer, terminal input or a file.
+            message_is_fixed: The message of the result is a sentence of the app with no value in it, so the log can
+                keep it. Without this, a repeat gets the code and the reason only.
         """
         with Session(self._engine) as session, session.begin():
             session.execute(
@@ -179,28 +204,36 @@ class StoredCommandLog(CommandLog):
                     result=result.code,
                     # A handler gives a short word here. Anything else could be text.
                     reason=result.reason if re.fullmatch(WORD["pattern"], result.reason) else None,
+                    message=result.message[:MESSAGE_MAX] or None if message_is_fixed else None,
                     ids={name: value for name, value in result.body.items() if _is_id(name, value)},
                     detail={name: value[:DETAIL_MAX] for name, value in detail.items()} if detail else None,
                 )
             )
 
-    def lookup(self, phone_id: str, command: Command) -> LogEntry:
-        """Return the entry of an id that :meth:`begin` refused.
+    def lookup(self, phone_id: str, command_id: str, content_hash: str = "") -> LogEntry | None:
+        """Return what the log knows about an id. It writes nothing.
 
         Args:
-            phone_id: The phone.
-            command: The command that has the id now.
+            phone_id: The phone that asks. It never gets the entry of another phone.
+            command_id: The id of the command.
+            content_hash: The hash of the command that has the id now. It is empty when the phone only asks for the
+                state.
 
         Returns:
-            The entry. The body of its result has only ids.
+            The entry, or ``None`` when this phone never used the id. The body of its result has only ids.
 
         Raises:
-            DomainError: 503 when there is no vault key.
+            DomainError: 503 when there is a hash to compare and no vault key.
         """
         with Session(self._engine) as session:
-            row = session.get_one(RemoteControlCommandModel, (self._username, phone_id, command.command_id))
-            result = Result(Code(row.result), dict(row.ids), row.reason or "") if row.result else None
-            return LogEntry(hmac.compare_digest(row.content_hash, _keyed_hash(command)), _state(row), result)
+            row = session.get(RemoteControlCommandModel, (self._username, phone_id, command_id))
+            if row is None:
+                return None
+            result = (
+                Result(Code(row.result), dict(row.ids), row.reason or "", row.message or "") if row.result else None
+            )
+            same = bool(content_hash) and hmac.compare_digest(row.content_hash, _keyed_hash(command_id, content_hash))
+            return LogEntry(same, _state(row), result)
 
 
 def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, Any]]:
@@ -215,6 +248,7 @@ def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, A
         The command id, type, phone, chat, time, state, result and detail of each command, newest first.
     """
     clean_up(engine)
+    _trim(engine)
     query = (
         select(RemoteControlCommandModel)
         .where(RemoteControlCommandModel.username == username)
@@ -256,3 +290,37 @@ def clean_up(engine: Engine) -> None:
         old = old.where(RemoteControlCommandModel.run_id != _RUN_ID)
     with Session(engine) as session, session.begin():
         session.execute(old)
+
+
+def _trim(engine: Engine) -> None:
+    """Delete the oldest commands above :data:`ROWS_MAX`, so that no phone can fill the disk.
+
+    A command that is still valid or still runs stays, or its id would work a second time.
+
+    Args:
+        engine: The local database.
+    """
+    log, phones = RemoteControlCommandModel, RemoteControlPhoneModel
+    paired = select(phones.phone_id).where(phones.username == log.username, phones.phone_id == log.phone_id).exists()
+    with Session(engine) as session, session.begin():
+        each = select(log.username, log.phone_id).where(paired).group_by(log.username, log.phone_id)
+        gone = select(log.username).where(~paired).group_by(log.username)
+        parts: list[tuple[ColumnElement[bool], ...]] = [
+            (log.username == username, log.phone_id == phone_id)
+            for username, phone_id in session.execute(each.having(func.count() > ROWS_MAX))
+        ]
+        parts += [
+            (log.username == username, ~paired) for username in session.scalars(gone.having(func.count() > ROWS_MAX))
+        ]
+        for part in parts:
+            times = select(log.received_at).where(*part).order_by(log.received_at.desc())
+            newest_old = session.scalar(times.offset(ROWS_MAX).limit(1))
+            session.execute(
+                delete(log).where(
+                    *part,
+                    log.received_at <= newest_old,
+                    log.expires_at < datetime.now(UTC),
+                    or_(log.finished_at.is_not(None), log.run_id != _RUN_ID),
+                ),
+                execution_options={"synchronize_session": False},
+            )
