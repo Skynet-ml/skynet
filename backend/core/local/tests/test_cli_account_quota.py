@@ -167,7 +167,7 @@ def test_a_message_reads_the_kept_account_and_starts_no_cli(calls: Path) -> None
     assert _reads(calls) == []
     _shown("codex")
     reads = len(_reads(calls))
-    assert cli_quota.cached_account("codex-cli", account) == {"email": "user@example.com", "plan": "pro"}
+    assert cli_quota.cached_account("codex-cli", account) == {"email": "user@example.com", "plan": "Pro"}
     assert cli_quota.cached_account("codex-cli", "another") is None
     assert len(_reads(calls)) == reads
 
@@ -205,7 +205,7 @@ def test_a_damaged_account_list_shows_no_added_accounts(calls: Path, tmp_path: P
     _add("codex-cli", "Work", 40)
     [saved] = (tmp_path / "state").rglob("*.json")
     saved.write_text("{")
-    none = {"account_name": "", "accounts": []}
+    none = {"account_name": "", "accounts": [], "order": []}
     assert cli_quota.read_account_quotas(wait_seconds=30) == {"claude": none, "codex": none}
     assert saved.read_text() == "{"
 

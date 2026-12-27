@@ -517,7 +517,7 @@ def test_codex_names_the_signed_in_account(monkeypatch: pytest.MonkeyPatch) -> N
     account = {"account": {"type": "chatgpt", "email": "user@example.com", "planType": "pro"}}
     _fake_codex(monkeypatch, {"rateLimits": CODEX_LIMITS}, account)
     quota = cli_quota.read_codex_quota(Settings())
-    assert quota["account"] == {"email": "user@example.com", "plan": "pro"}
+    assert quota["account"] == {"email": "user@example.com", "plan": "Pro"}
     assert quota["status"] == "ok"
     _fake_codex(monkeypatch, {"rateLimits": CODEX_LIMITS})
     assert cli_quota.read_codex_quota(Settings())["account"] is None

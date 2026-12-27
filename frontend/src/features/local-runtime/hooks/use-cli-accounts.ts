@@ -23,30 +23,47 @@ import { hostCliProvider } from "../lib/local-models";
 
 const BASE = "/local/host-cli/accounts";
 
-/** What to show for an account: its email. Without one, `rows` (all accounts of its CLI) number the new accounts. */
+/**
+ * "Account 2": the place of an account in `rows`, which must hold all accounts of its CLI in the user's
+ * order. Account 1 is used first.
+ */
+export function cliAccountNumber(
+  account: { id: string },
+  rows: ReadonlyArray<{ id: string }>,
+): string {
+  return msg("cli_accounts.number", { n: rows.findIndex((row) => row.id === account.id) + 1 });
+}
+
+/** What to show for an account outside its settings row: its number, and its email when that is known. */
 export function cliAccountName(
   account: { id: string; name: string },
-  rows: ReadonlyArray<{ id: string; name: string }>,
+  rows: ReadonlyArray<{ id: string }>,
 ): string {
-  if (account.name) return account.name;
-  if (account.id === FIRST_ACCOUNT) return msg("cli_accounts.unknown_name");
-  const at = rows.filter((row) => !row.name && row.id !== FIRST_ACCOUNT).findIndex((row) => row.id === account.id);
-  return at > 0 ? `${msg("cli_accounts.new")} ${at + 1}` : msg("cli_accounts.new");
+  const number = cliAccountNumber(account, rows);
+  return account.name ? `${number} (${account.name})` : number;
 }
 
 /**
- * What to show for the account of a turn: its current email, else the one that an older version stored.
+ * What to show for the account of a turn: its number and its current email, else the one that an older
+ * version stored. A CLI's only account needs no number next to its email.
  * Null while the accounts are not loaded, or when the turn names no account.
  */
 export function turnAccountName(
   data: CliAccounts | null,
-  account: { provider?: string | null; id?: string | null; name?: string | null; email?: string | null },
+  account: {
+    provider?: string | null;
+    id?: string | null;
+    name?: string | null;
+    email?: string | null;
+  },
 ): string | null {
   const rows = account.provider ? data?.accounts[account.provider] : undefined;
   const row = rows?.find(({ id }) => id === account.id);
   const known = row?.name || account.email || account.name;
+  if (row && rows && (rows.length > 1 || !known))
+    return cliAccountName({ id: row.id, name: known || "" }, rows);
   if (known || !rows || !account.id) return known || null;
-  return row ? cliAccountName(row, rows) : msg("cli_accounts.error.removed");
+  return msg("cli_accounts.error.removed");
 }
 
 // The last name that the backend gave for each sign-in, in a list or in a sign-in check.
@@ -80,7 +97,12 @@ export const accountLogin = (provider: string, id: string) => `${provider}@${id}
  * Run a change, then tell every open list to load again, also after a change that failed halfway.
  * `signsOut` is the sign-in that the change ends; after a failure its state is not known.
  */
-async function change<T>(provider: string, path: string, init: RequestInit, signsOut?: string): Promise<T> {
+async function change<T>(
+  provider: string,
+  path: string,
+  init: RequestInit,
+  signsOut?: string,
+): Promise<T> {
   let usable: false | undefined;
   try {
     const body = await call<T>(path, init);
@@ -103,23 +125,22 @@ export async function addCliAccount(provider: string): Promise<CliAccount> {
   return body.account;
 }
 
-/** Pause or resume an account, or make it the default for new chats. */
-export async function updateCliAccount(
-  provider: string,
-  id: string,
-  patch: { default?: true; paused?: boolean },
-): Promise<void> {
-  await change(provider, accountPath(provider, id), { method: "PATCH", body: JSON.stringify(patch) });
+/** Set the order in which a CLI's accounts are used; `ids` holds every account, the first one used first. */
+export async function orderCliAccounts(provider: string, ids: string[]): Promise<void> {
+  await change(provider, `${BASE}/${encodeURIComponent(provider)}/order`, {
+    method: "PUT",
+    body: JSON.stringify({ accounts: ids }),
+  });
 }
 
 /** Sign an account out through its CLI. */
 export async function signOutCliAccount(provider: string, id: string): Promise<void> {
-  await change(provider, `${accountPath(provider, id)}/logout`, { method: "POST" }, accountLogin(provider, id));
-}
-
-/** Sign an account out and move its folder to the Trash. */
-export async function removeCliAccount(provider: string, id: string): Promise<void> {
-  await change(provider, accountPath(provider, id), { method: "DELETE" }, accountLogin(provider, id));
+  await change(
+    provider,
+    `${accountPath(provider, id)}/logout`,
+    { method: "POST" },
+    accountLogin(provider, id),
+  );
 }
 
 /** The state of an account's sign-in (null when its CLI does not say), and its email. */
@@ -129,7 +150,9 @@ export async function cliAccountStatus(
 ): Promise<{ signed_in: boolean | null; name: string }> {
   const login = accountLogin(provider, id);
   try {
-    const status = await call<{ signed_in: boolean | null; name: string }>(`${accountPath(provider, id)}/status`);
+    const status = await call<{ signed_in: boolean | null; name: string }>(
+      `${accountPath(provider, id)}/status`,
+    );
     // The limit card also offers an account whose CLI does not say.
     noteSignIn(login, status.signed_in !== false);
     // The check can find a new email. The open lists then load again, once.
@@ -159,7 +182,9 @@ async function callLists(path: string): Promise<CliAccounts> {
 }
 
 /** The accounts, and the ones `chat` uses. A chat that the server lost has a list but no known account. */
-export async function loadAccounts(chat: string | null): Promise<{ data: CliAccounts; lost: boolean }> {
+export async function loadAccounts(
+  chat: string | null,
+): Promise<{ data: CliAccounts; lost: boolean }> {
   if (!chat) return { data: await callLists(BASE), lost: false };
   try {
     return { data: await callLists(`${BASE}?chat=${encodeURIComponent(chat)}`), lost: false };
@@ -167,7 +192,9 @@ export async function loadAccounts(chat: string | null): Promise<{ data: CliAcco
     if (!(error instanceof CliAccountError) || error.status !== 404) throw error;
     const data = await callLists(BASE);
     // With one account there is nothing to mistake.
-    const chat_unreadable = Object.keys(data.accounts).filter((cli) => data.accounts[cli]!.length > 1);
+    const chat_unreadable = Object.keys(data.accounts).filter(
+      (cli) => data.accounts[cli]!.length > 1,
+    );
     return { data: { ...data, chat_unreadable }, lost: true };
   }
 }
@@ -181,7 +208,9 @@ export function useCliAccounts(
   turn?: unknown,
 ): { data: CliAccounts | null; error: boolean; reload: () => void } {
   const local = isLocalMode();
-  const [loaded, setLoaded] = React.useState<{ chat: string | null; data: CliAccounts } | null>(null);
+  const [loaded, setLoaded] = React.useState<{ chat: string | null; data: CliAccounts } | null>(
+    null,
+  );
   const [failed, setFailed] = React.useState<{ chat: string | null } | null>(null);
   const [tries, setTries] = React.useState(0);
   const reload = React.useCallback(() => setTries((n) => n + 1), []);
@@ -211,7 +240,11 @@ export function useCliAccounts(
     };
   }, [local, chat, turn, tries]);
   // Another chat's answer says nothing about this chat's account.
-  return { data: loaded && loaded.chat === chat ? loaded.data : null, error: failed?.chat === chat, reload };
+  return {
+    data: loaded && loaded.chat === chat ? loaded.data : null,
+    error: failed?.chat === chat,
+    reload,
+  };
 }
 
 /** The accounts of a chat that hold for each of its CLIs, whichever model runs. */
@@ -273,5 +306,9 @@ export function useChatCliAccount({
   const provider = hostCliProvider(model);
   const pick = provider ? picks[provider] : undefined;
   const account = React.useMemo(() => chatAccount(data, provider, pick), [data, provider, pick]);
-  return { provider, account, failed: error && !data && ACCOUNT_CLIS.some((cli) => cli === provider) };
+  return {
+    provider,
+    account,
+    failed: error && !data && ACCOUNT_CLIS.some((cli) => cli === provider),
+  };
 }

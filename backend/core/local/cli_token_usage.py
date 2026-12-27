@@ -49,7 +49,9 @@ from typing import Any, TypedDict, TypeGuard
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import cli_token_pricing as pricing
-from .cli_accounts import added_folders
+from .cli_accounts import FIRST, AccountError, added_folders
+from .cli_accounts import accounts as cli_accounts
+from .cli_accounts import folder as account_folder
 from .cli_probe import cli_folder_env
 
 logger = logging.getLogger(__name__)
@@ -105,6 +107,8 @@ class UsageRecord:
     cache_creation_1h: int = 0
     model_calls: int | None = None
     dedupe_key: str | None = None
+    # The vendor's id of the account that was signed in, when the transcript names it (Claude Code).
+    owner: str = ""
 
     @property
     def total(self) -> int:
@@ -254,16 +258,19 @@ def _claude_usage(usage: dict[str, Any]) -> _Channels:
     }
 
 
-def _parse_claude(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRecord]:
+def _parse_claude(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageRecord]:
     """Read the usage of one Claude Code transcript line.
 
     Args:
         entry: The parsed line.
-        _state: Unused; Claude lines are independent.
+        state: Holds the account id that the last ``session-owner`` or ``bridge-session`` line names.
 
     Returns:
         The line's records, plus one per advisor iteration.
     """
+    # Two line types name the signed-in account; a session can have either one.
+    if entry.get("type") in ("session-owner", "bridge-session"):
+        state["owner"] = _text(entry.get("accountUuid") or entry.get("ownerAccountUuid")) or state.get("owner", "")
     if entry.get("type") != "assistant":
         return []
     message = _obj(entry.get("message"))
@@ -280,6 +287,7 @@ def _parse_claude(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRe
     )
     speed = "fast" if usage.get("speed") == "fast" else "standard"
     session = _text(entry.get("sessionId"))
+    owner = state.get("owner", "")
     records = [
         UsageRecord(
             provider="claude",
@@ -291,6 +299,7 @@ def _parse_claude(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRe
             speed=speed,
             cache_creation_1h=_tokens(_obj(usage.get("cache_creation")).get("ephemeral_1h_input_tokens")),
             dedupe_key=key,
+            owner=owner,
         )
     ]
     iterations = usage.get("iterations")
@@ -308,6 +317,7 @@ def _parse_claude(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRe
                 **_claude_usage(iteration),
                 speed=speed,
                 dedupe_key=None if key is None else f"{key}:advisor:{index}",
+                owner=owner,
             )
         )
     return records
@@ -1589,7 +1599,11 @@ def _transcript_roots(provider: str, env: Mapping[str, str], home: Path) -> list
 _ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli"}
 
 _JSONL_FORMATS: dict[str, tuple[Callable[[str], bool], tuple[bytes, ...], Callable[..., list[UsageRecord]]]] = {
-    "claude": (lambda name: name.endswith(".jsonl"), (b'"usage"',), _parse_claude),
+    "claude": (
+        lambda name: name.endswith(".jsonl"),
+        (b'"usage"', b'"session-owner"', b'"ownerAccountUuid"'),
+        _parse_claude,
+    ),
     "codex": (
         lambda name: name.endswith(".jsonl"),
         (b'"token_count"', b'"token_usage_record"', b'"turn_context"', b'"thread_settings_applied"', b'"session_meta"'),
@@ -1670,7 +1684,116 @@ def _jsonl_scan(
     return scan
 
 
-def _scan_jsonl_provider(provider: str, env: Mapping[str, str], home: Path, since_ms: int) -> _SourceScan:
+def _account_roots(provider: str, env: Mapping[str, str], home: Path, account: str | None) -> list[Path]:
+    """Return the transcript folders of every account of a CLI, or of one account.
+
+    Args:
+        provider: The provider id.
+        env: The environment variables.
+        home: The user's home folder.
+        account: The account id, or ``None`` for every account.
+
+    Returns:
+        The folders. An added account that is gone has none.
+    """
+    roots = _transcript_roots(provider, env, home) if account in (None, FIRST) else []
+    provider_id = _ACCOUNT_PROVIDERS.get(provider, "")
+    if account is None:
+        added = added_folders(provider_id)
+    elif account == FIRST:
+        added = []
+    else:
+        try:
+            added = [account_folder(provider_id, account)]
+        except AccountError:
+            added = []
+    for path in added:
+        roots += _transcript_roots(provider, {"CLAUDE_CONFIG_DIR": str(path), "CODEX_HOME": str(path)}, home)
+    return roots
+
+
+def _claude_owner(config: Path) -> str:
+    """Read which account a Claude Code config file is signed in to.
+
+    Args:
+        config: The ``.claude.json``.
+
+    Returns:
+        Claude's id of the account, or an empty string.
+    """
+    try:
+        return _text(_obj(_obj(json.loads(config.read_text("utf-8"))).get("oauthAccount")).get("accountUuid"))
+    except (OSError, ValueError):
+        return ""
+
+
+def _scan_claude_account(env: Mapping[str, str], home: Path, since_ms: int, account: str) -> _SourceScan:
+    """Scan the Claude Code use of one account, in whichever folder it happened.
+
+    A person signs one folder in to several accounts over time, so the folder does not tell whose use it
+    holds. The owner line of the transcript does. Subagent transcripts have none and take the owner
+    of their session. Use with no known owner counts for the account of its folder.
+
+    Args:
+        env: The environment variables.
+        home: The user's home folder.
+        since_ms: The earliest file modification time to read.
+        account: The account id.
+
+    Returns:
+        The account's scan.
+    """
+    own = env.get("CLAUDE_CONFIG_DIR")
+    signed_in = {FIRST: _claude_owner((_expand(own, home) if own else home) / ".claude.json")}
+    try:
+        for row in cli_accounts("claude-code"):
+            if row.id != FIRST:
+                signed_in[row.id] = _claude_owner(account_folder("claude-code", row.id) / ".claude.json")
+    except AccountError:
+        # The accounts that were read still count.
+        logger.warning("CLI accounts could not be read for the usage panel")
+    by_owner: dict[str, str] = {}
+    for account_id, owner in signed_in.items():
+        if owner:
+            by_owner.setdefault(owner, account_id)
+    scans = {account_id: _scan_jsonl_provider("claude", env, home, since_ms, account_id) for account_id in signed_in}
+    sessions = {
+        record.session_id: record.owner
+        for scan in scans.values()
+        for record in scan.records
+        if record.owner and record.session_id
+    }
+    result = _SourceScan("claude")
+    placed: list[tuple[str, UsageRecord]] = []
+    # A copied transcript can be in two folders, and the total counts each call once: one account gets
+    # every copy of a call, and a copy with an owner line decides before a copy without one.
+    named: dict[str, str] = {}
+    unnamed: dict[str, str] = {}
+    for account_id, scan in scans.items():
+        result.found = result.found or scan.found
+        result.files += scan.files
+        result.malformed += scan.malformed
+        result.stamps += scan.stamps
+        for record in scan.records:
+            owner = record.owner or sessions.get(record.session_id, "")
+            if not owner or owner == signed_in[account_id]:
+                used_by = account_id
+            else:
+                # An unlisted owner counts for its folder only while that folder's own account is unknown.
+                used_by = by_owner.get(owner) or ("" if signed_in[account_id] else account_id)
+            placed.append((used_by, record))
+            if record.dedupe_key is not None:
+                (named if owner else unnamed).setdefault(record.dedupe_key, used_by)
+    claims = {**unnamed, **named}
+    result.records = [record for used_by, record in placed if claims.get(record.dedupe_key or "", used_by) == account]
+    # The same files give each account another report, so the report key must name the account.
+    result.stamps.append((f"account:{account}", tuple(sorted(signed_in.items()))))
+    return result
+
+
+def _scan_jsonl_provider(
+    provider: str, env: Mapping[str, str], home: Path, since_ms: int, account: str | None = None
+) -> _SourceScan:
     """Scan one JSONL provider's transcripts.
 
     Args:
@@ -1678,17 +1801,14 @@ def _scan_jsonl_provider(provider: str, env: Mapping[str, str], home: Path, sinc
         env: The environment variables.
         home: The user's home folder.
         since_ms: The earliest file modification time to read.
+        account: The one account to read, or ``None`` for every account of the CLI on this Mac.
 
     Returns:
         The provider's scan.
     """
     accept, markers, parse = _JSONL_FORMATS[provider]
     source = _SourceScan(provider)
-    roots = _transcript_roots(provider, env, home)
-    # A token count covers this Mac, so it adds up every account of the CLI.
-    for folder in added_folders(_ACCOUNT_PROVIDERS.get(provider, "")):
-        roots += _transcript_roots(provider, {"CLAUDE_CONFIG_DIR": str(folder), "CODEX_HOME": str(folder)}, home)
-    for root in roots:
+    for root in _account_roots(provider, env, home, account):
         if not _is_dir(root):
             continue
         source.found = True
@@ -1893,6 +2013,7 @@ def _merge(provider: str, first: UsageRecord, other: UsageRecord) -> UsageRecord
         pick(first.cache_creation_1h, other.cache_creation_1h),
         optional(first.model_calls, other.model_calls),
         first.dedupe_key,
+        first.owner,
     )
 
 
@@ -2280,6 +2401,7 @@ def read_token_usage(
     *,
     state_dir: str,
     span: tuple[date, date] | None = None,
+    account: tuple[str, str] | None = None,
     now_ms: int | None = None,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
@@ -2291,6 +2413,7 @@ def read_token_usage(
         time_zone: The viewer's IANA zone, for day boundaries.
         state_dir: The local state folder that holds the price cache.
         span: The first and last day of a picked range, in daily buckets.
+        account: One provider and its account id, to report only that account.
         now_ms: The current time; tests pin it.
         env: The environment variables; defaults to ``os.environ``.
         home: The home folder; defaults to ``Path.home()``.
@@ -2328,8 +2451,10 @@ def read_token_usage(
             if provider == "opencode"
             else _scan_antigravity(user_home, since_ms)
             if provider == "antigravity"
-            else _scan_jsonl_provider(provider, environ, user_home, since_ms)
-            for provider in PROVIDERS
+            else _scan_claude_account(environ, user_home, since_ms, account[1])
+            if account is not None and provider == "claude"
+            else _scan_jsonl_provider(provider, environ, user_home, since_ms, account[1] if account else None)
+            for provider in (PROVIDERS if account is None else (account[0],))
         ]
         _schedule_save(disk, now)
     table = pricing.rate_table(state_dir)

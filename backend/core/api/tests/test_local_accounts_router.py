@@ -90,10 +90,10 @@ def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_pat
     response = client.get(_URL, params={"chat": "mine"})
     assert response.json() == {
         "accounts": {
-            "claude-code": [{"id": "first", "name": "", "default": True, "paused": False}],
+            "claude-code": [{"id": "first", "name": "", "default": True, "paused": False, "limited": False}],
             "codex-cli": [
-                {"id": "first", "name": "", "default": True, "paused": False},
-                {"id": work, "name": "work@example.com", "default": False, "paused": False},
+                {"id": "first", "name": "", "default": True, "paused": False, "limited": False},
+                {"id": work, "name": "work@example.com", "default": False, "paused": False, "limited": False},
             ],
         },
         "chat": {"codex-cli": work},
@@ -113,7 +113,7 @@ def test_change_status_sign_out_and_remove(client: TestClient, tmp_path: Path) -
     work = _add(client)
     url = f"{_URL}/codex-cli/{work}"
     rows = client.patch(url, json={"paused": True}).json()["accounts"]
-    assert rows[1] == {"id": work, "name": "", "default": False, "paused": True}
+    assert rows[1] == {"id": work, "name": "", "default": False, "paused": True, "limited": False}
     (cli_accounts.folder("codex-cli", work) / "in").touch()
     assert client.get(f"{url}/status").json() == {"signed_in": True, "name": ""}
     assert client.post(f"{url}/logout").json() == {"signed_in": False}
@@ -129,6 +129,8 @@ def test_change_status_sign_out_and_remove(client: TestClient, tmp_path: Path) -
         ("PATCH", "/codex-cli/nope", {"paused": True}, 404, "removed"),
         ("PATCH", "/codex-cli/first", {"paused": True}, 409, "is_default"),
         ("PATCH", "/muse/first", {"paused": True}, 404, "unknown_provider"),
+        ("PUT", "/codex-cli/order", {"accounts": ["nope"]}, 404, "removed"),
+        ("PUT", "/muse/order", {"accounts": ["first"]}, 404, "unknown_provider"),
         ("GET", "/muse/first/status", None, 404, "unknown_provider"),
         ("GET", "/codex-cli/nope/status", None, 404, "removed"),
         ("POST", "/codex-cli/first/logout", None, 409, "first_account"),
@@ -143,6 +145,18 @@ def test_a_refused_change_gives_its_reason(
     """The app words each reason code itself."""
     response = client.request(method, _URL + path, json=body)
     assert (response.status_code, response.json()) == (status, {"detail": reason})
+
+
+def test_the_order_route_saves_the_order_and_the_list_shows_the_limit(client: TestClient) -> None:
+    """The next read has the new order, with the account that new chats use."""
+    work = _add(client)
+    cli_accounts.mark_limited("codex-cli", "first", None)
+    answer = client.put(f"{_URL}/codex-cli/order", json={"accounts": [work, "first"]}).json()["accounts"]
+    assert [(row["id"], row["default"], row["limited"]) for row in answer] == [
+        (work, True, False),
+        ("first", False, True),
+    ]
+    assert client.get(_URL).json()["accounts"]["codex-cli"] == answer
 
 
 def test_a_damaged_list_is_an_error_and_stays(client: TestClient, tmp_path: Path) -> None:

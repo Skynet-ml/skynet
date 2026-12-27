@@ -44,10 +44,12 @@ export {
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
 export { AddProviderDialog, ProviderSetupList, ProviderSignIn } from "./components/ProviderSetup";
+export { CliAccountPicker } from "./components/CliAccountPicker";
 export { CliPicker } from "./components/CliPicker";
 export { CliSettingsTab } from "./components/CliSettingsTab";
 export {
   cliAccountName,
+  cliAccountNumber,
   cliAccountSignedIn,
   turnAccountName,
   useChatCliAccount,

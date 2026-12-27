@@ -2251,6 +2251,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A turn that another tab or the time before a reload started still runs on the server.
   const chatWorks =
     activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
+  // The chat that worked while it was on the screen. Opening an older chat never sends a message.
+  const [workedChat, setWorkedChat] = React.useState<string | null>(null);
+  const worked = activeBusy || workedChat === shownChatId ? shownChatId : null;
+  if (workedChat !== worked) setWorkedChat(worked);
+  const live = worked !== null;
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage, last: boolean) =>
       message.startSteps || hasCliTurnParts(message) ? (
@@ -2266,6 +2271,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               message={message}
               streaming={last && !rewound && activeBusy}
               accounts={cliAccountRows}
+              live={last && live}
               onContinueWith={
                 // With another CLI's model chosen, the account would not take the message.
                 last && !rewound && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
@@ -2279,7 +2285,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )}
         </>
       ) : null,
-    [rewound, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [rewound, activeBusy, chatWorks, live, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const renderBeforeUser = React.useCallback(
     (index: number) => {

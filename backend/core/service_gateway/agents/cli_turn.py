@@ -2415,26 +2415,29 @@ def _keep_account(
         cli_accounts.remember(provider_id, account.id, chat)
 
 
-def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None) -> dict | None:
-    """Offer the user's other accounts of a CLI when the turn's account is at its limit.
+def _limit_offer(
+    factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None, *, subagent: bool
+) -> dict | None:
+    """Mark the turn's account as limited, and name the accounts that can take over, in the user's order.
 
-    Skynet never changes the account by itself: the user reads the offer and clicks. The chat stores
-    the offer, so it names each account only by its id, and the UI adds the emails.
+    An open chat continues with the first of them by itself. The chat stores the offer, so it names
+    each account only by its id, and the UI adds the emails.
 
     Args:
         factory: The CLI's provider factory.
         account: The account at its limit.
         resets_at: When the limit resets, in epoch seconds, or ``None``.
+        subagent: Whether a subagent runs the turn; the parent then decides what comes next.
 
     Returns:
-        The ``provider_notice`` event, or ``None`` when the user has no other account to use.
+        The ``provider_notice`` event, or ``None`` when no other account can take over.
     """
     try:
-        listed = cli_accounts.accounts(factory.provider_id)
-    except AccountError:
+        listed = cli_accounts.mark_limited(factory.provider_id, account.id, resets_at)
+    except (AccountError, OSError):
         return None
-    others = [{"id": other.id} for other in listed if other.id != account.id and not other.paused]
-    if not others:
+    others = [{"id": other.id} for other in listed if other.id != account.id and not other.paused and not other.limited]
+    if subagent or not others:
         return None
     limit = {
         "provider": factory.provider_id,
@@ -3237,7 +3240,7 @@ async def _run_host_cli_turn(
                 if state_file
                 else None,
                 on_title=turn.on_title,
-                limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
+                limit_offer=partial(_limit_offer, factory, account, subagent=bool(turn.subagent)),
                 trace=trace,
                 lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
                 shown=shown if config.resume_id is None else "",

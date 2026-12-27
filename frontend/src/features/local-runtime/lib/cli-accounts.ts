@@ -10,6 +10,8 @@ export interface CliAccount {
   default: boolean;
   /** New chats and subagents cannot use it; a chat already on it continues. */
   paused: boolean;
+  /** Its usage limit is reached, so the next account in the order is used until the limit resets. */
+  limited?: boolean;
 }
 
 /** The accounts of each CLI that can have several, and the account each CLI uses in one chat. */

@@ -30,6 +30,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping
@@ -59,6 +60,10 @@ _LOST = ""
 # account, whose change ends the CLI's session.
 _PICK = "subagent:"
 MAX_ACCOUNTS = 20
+# Codex reports a limit without its reset time, so its account is tried again after this time.
+_UNKNOWN_RESET_SECONDS = 3600.0
+# A reset time in the past would offer the same account again at once.
+_SHORTEST_LIMIT_SECONDS = 60.0
 _STATUS_SECONDS = 20.0
 _LOGOUT_SECONDS = 30.0
 # macOS 15 and later; an older macOS gets a move into ~/.Trash.
@@ -109,9 +114,10 @@ class CliAccount:
         id: :data:`FIRST`, or the random id that also names the account's folder.
         provider_id: The CLI's chat provider.
         name: A name that an older Skynet asked the user for; empty for a newer account.
-        default: Whether new chats use it.
+        default: Whether new chats use it: the highest account in the user's order that can work.
         paused: Whether new chats and subagents must not use it.
         email: The last known email of its sign-in; empty when it is signed out or the CLI gives none.
+        limited_until: When its usage limit resets, in epoch seconds; 0 without a limit.
     """
 
     id: str
@@ -120,6 +126,16 @@ class CliAccount:
     default: bool = False
     paused: bool = False
     email: str = ""
+    limited_until: float = 0.0
+
+    @property
+    def limited(self) -> bool:
+        """Tell whether the account is at its usage limit now.
+
+        Returns:
+            Whether its limit did not reset yet.
+        """
+        return self.limited_until > time.time()
 
     @property
     def label(self) -> str:
@@ -219,6 +235,7 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
         if not all(isinstance(row.get(flag), bool) for flag in ("default", "paused")):
             raise AccountError("unreadable")
         email = row.get("email")
+        limited_until = row.get("limited_until")
         found.append(
             CliAccount(
                 row["id"],
@@ -227,8 +244,12 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
                 default=row["default"],
                 paused=row["paused"],
                 email=email if isinstance(email, str) else "",
+                limited_until=float(limited_until) if isinstance(limited_until, int | float) else 0.0,
             )
         )
+    # A list from before the order was the priority: the account that new chats used goes to the top.
+    if any("limited_until" not in row for row in rows):
+        found.sort(key=lambda account: not account.default)
     return found
 
 
@@ -281,18 +302,21 @@ def _private_dir(path: Path) -> None:
 
 
 def _complete(provider_id: str, rows: list[CliAccount]) -> list[CliAccount]:
-    """Put the first account in front, and make exactly one account the default.
+    """Add the first account when it is missing, and make the highest usable account the default.
 
     Args:
         provider_id: The provider.
-        rows: The saved accounts.
+        rows: The saved accounts, in the user's order.
 
     Returns:
-        Every account of the provider, the first account first.
+        Every account of the provider, in the user's order.
     """
-    first = next((row for row in rows if row.id == FIRST), CliAccount(FIRST, provider_id, ""))
-    ordered = [first, *(row for row in rows if row.id != FIRST)]
-    default = next((row.id for row in ordered if row.default), FIRST)
+    ordered = rows if any(row.id == FIRST for row in rows) else [CliAccount(FIRST, provider_id, ""), *rows]
+    active = [row for row in ordered if not row.paused] or ordered
+    usable = [row for row in active if not row.limited]
+    # An account below the top one takes over without the user, so one with a known sign-in goes first.
+    signed_in_first = sorted(usable, key=lambda row: row is not active[0] and not row.email)
+    default = (signed_in_first or active)[0].id
     return [replace(row, default=row.id == default, paused=row.paused and row.id != default) for row in ordered]
 
 
@@ -303,7 +327,7 @@ def accounts(provider_id: str) -> list[CliAccount]:
         provider_id: The provider.
 
     Returns:
-        The accounts, the first account first; a provider with one account only gives that one.
+        The accounts in the user's order; a provider with one account only gives that one.
 
     Raises:
         AccountError: ``unreadable``.
@@ -424,12 +448,12 @@ def keep_email(provider_id: str, account_id: str, email: str, generation: int | 
 
 
 def update(provider_id: str, account_id: str, *, default: bool = False, paused: bool | None = None) -> list[CliAccount]:
-    """Make an account the default, or pause or resume it.
+    """Put an account on top of the order, or pause or resume it.
 
     Args:
         provider_id: The provider.
         account_id: The account.
-        default: Whether to make it the default. A paused account then resumes.
+        default: Whether to put it on top. A paused or limited account then resumes.
         paused: Whether to pause it, or ``None`` to keep the state.
 
     Returns:
@@ -451,25 +475,82 @@ def update(provider_id: str, account_id: str, *, default: bool = False, paused: 
         """
         if all(row.id != account_id for row in rows):
             raise AccountError("removed")
-        changed = []
-        for row in rows:
-            if row.id != account_id:
-                changed.append(replace(row, default=row.default and not default))
-                continue
-            if default and (provider_id, account_id) in _removing:
-                raise AccountError("removed", row.label)
-            if paused and (row.default or default):
-                raise AccountError("is_default", row.label)
-            changed.append(
-                replace(
-                    row,
-                    default=row.default or default,
-                    paused=False if default else row.paused if paused is None else paused,
-                )
-            )
-        return changed
+        row = next(row for row in rows if row.id == account_id)
+        if default and (provider_id, account_id) in _removing:
+            raise AccountError("removed", row.label)
+        if paused and (row.default or default):
+            raise AccountError("is_default", row.label)
+        if default:
+            return [_resumed(row), *(other for other in rows if other.id != account_id)]
+        return [replace(other, paused=paused) if other is row and paused is not None else other for other in rows]
 
     return _change(provider_id, edit)
+
+
+def _resumed(account: CliAccount) -> CliAccount:
+    """Let an account work again, as the user put it on top by hand.
+
+    Args:
+        account: The account.
+
+    Returns:
+        The account without its pause and its limit.
+    """
+    return replace(account, paused=False, limited_until=0.0)
+
+
+def reorder(provider_id: str, account_ids: list[str]) -> list[CliAccount]:
+    """Save the user's order: new chats use the highest account that can work.
+
+    Args:
+        provider_id: The provider.
+        account_ids: Every account of the provider, the most important one first.
+
+    Returns:
+        The provider's accounts after the change.
+
+    Raises:
+        AccountError: ``removed`` when the ids are not the present accounts, or ``unreadable``.
+    """
+
+    def edit(rows: list[CliAccount]) -> list[CliAccount]:
+        """Put the accounts in the new order.
+
+        Args:
+            rows: The present accounts.
+
+        Returns:
+            The new accounts.
+        """
+        by_id = {row.id: row for row in rows}
+        if len(account_ids) != len(rows) or set(account_ids) != set(by_id):
+            raise AccountError("removed")
+        top, *rest = (by_id[account_id] for account_id in account_ids)
+        return [top if top.id == rows[0].id else _resumed(top), *rest]
+
+    return _change(provider_id, edit)
+
+
+def mark_limited(provider_id: str, account_id: str, resets_at: float | None) -> list[CliAccount]:
+    """Remember that an account is at its usage limit, so the next one takes over.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account at its limit.
+        resets_at: When the limit resets, in epoch seconds, or ``None``.
+
+    Returns:
+        The provider's accounts after the change.
+
+    Raises:
+        AccountError: ``unknown_provider`` for a CLI with one account only, or ``unreadable``.
+    """
+    now = time.time()
+    until = max(now + _SHORTEST_LIMIT_SECONDS, resets_at or now + _UNKNOWN_RESET_SECONDS)
+    return _change(
+        provider_id,
+        lambda rows: [replace(row, limited_until=until) if row.id == account_id else row for row in rows],
+    )
 
 
 def _folder_path(provider_id: str, account_id: str) -> Path:
@@ -1138,16 +1219,14 @@ async def remove(provider_id: str, account_id: str) -> list[CliAccount]:
         The provider's accounts after the change.
 
     Raises:
-        AccountError: ``first_account``, ``is_default``, ``in_use``, ``removed``, ``not_installed``,
-            ``logout_failed`` or ``trash_failed``. The account stays on the list.
+        AccountError: ``first_account``, ``in_use``, ``removed``, ``not_installed``, ``logout_failed`` or
+            ``trash_failed``. The account stays on the list.
     """
     account = find(provider_id, account_id)
     if account_id == FIRST:
         raise AccountError("first_account", account.label)
     key = (provider_id, account_id)
     with _lock:
-        if find(provider_id, account_id).default:
-            raise AccountError("is_default", account.label)
         if _in_use[key] or key in _removing:
             raise AccountError("in_use", account.label)
         _removing.add(key)

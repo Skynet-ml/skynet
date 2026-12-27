@@ -89,8 +89,8 @@ function Line({
     <div
       className={cn(
         "flex items-start gap-2",
-        tone === "ok" && "text-[var(--success)]",
-        tone === "err" && "text-destructive",
+        tone === "ok" && "text-[var(--status-success)]",
+        tone === "err" && "text-[var(--status-failed)]",
         (tone === "dim" || tone === "run") && "text-muted-foreground",
       )}
       role={tone === "err" ? "alert" : undefined}

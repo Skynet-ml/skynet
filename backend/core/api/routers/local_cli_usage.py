@@ -101,7 +101,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         accounts = await asyncio.to_thread(read_account_quotas)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
-            entry.update(accounts.get(entry["cli"], {"account_name": "", "accounts": []}))
+            entry.update(accounts.get(entry["cli"], {"account_name": "", "order": [], "accounts": []}))
         providers = await provider_usage.providers()
         limits = await asyncio.to_thread(provider_usage.read_quotas, [entry["id"] for entry in providers])
         for entry in providers:
@@ -198,6 +198,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         tz: Annotated[str, Query(max_length=64)] = "UTC",
         since: Annotated[date | None, Query()] = None,
         until: Annotated[date | None, Query()] = None,
+        cli: Annotated[Literal["claude", "codex"] | None, Query()] = None,
+        account: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dict[str, Any]:
         """Report each local CLI's tokens and cost from its own transcripts.
 
@@ -207,6 +209,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             tz: The viewer's IANA time zone, for day boundaries.
             since: The first day of a picked range; it needs ``until`` and overrides ``days``.
             until: The last day of a picked range.
+            cli: The CLI of ``account``.
+            account: Report only this account of ``cli``. Without both, the report has every CLI and account.
 
         Returns:
             The document from :func:`read_token_usage`.
@@ -216,13 +220,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
                 half given, reversed or too long.
         """
         del user
+        only = (cli, account) if cli and account else None
         if since is None and until is None:
             if days not in ALLOWED_DAYS:
                 raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
-            return read_token_usage(days, tz, state_dir=settings.local_state_dir)
+            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only)
         if since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
             raise HTTPException(status_code=422, detail=f"since and until must span 1 to {MAX_SPAN_DAYS} days")
-        return read_token_usage(days, tz, state_dir=settings.local_state_dir, span=(since, until))
+        return read_token_usage(days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only)
 
     @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

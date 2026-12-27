@@ -282,7 +282,7 @@ def test_a_change_of_an_account_that_just_went_away_is_refused(calls: Path, monk
 
 
 def test_default_and_pause(calls: Path) -> None:
-    """One account is the default; the default cannot pause, and a paused one resumes as the default."""
+    """The default cannot pause, and a paused account resumes on top of the order as the default."""
     work = cli_accounts.add("codex-cli").id
     with pytest.raises(AccountError) as error:
         cli_accounts.update("codex-cli", FIRST, paused=True)
@@ -293,7 +293,7 @@ def test_default_and_pause(calls: Path) -> None:
         (work, False, True),
     ]
     rows = cli_accounts.update("codex-cli", work, default=True)
-    assert [(row.id, row.default, row.paused) for row in rows] == [(FIRST, False, False), (work, True, False)]
+    assert [(row.id, row.default, row.paused) for row in rows] == [(work, True, False), (FIRST, False, False)]
 
 
 def test_a_chat_keeps_its_account_when_the_default_changes(calls: Path, tmp_path: Path) -> None:
@@ -402,8 +402,8 @@ async def test_remove_keeps_the_folder_when_the_sign_out_fails(calls: Path, tmp_
     assert cli_accounts.find("claude-code", work).id == work
 
 
-async def test_remove_refuses_the_first_the_default_and_a_used_account(calls: Path) -> None:
-    """None of these removals runs a command."""
+async def test_remove_refuses_the_first_and_a_used_account(calls: Path) -> None:
+    """Neither of these removals runs a command."""
     work = cli_accounts.add("codex-cli").id
     with pytest.raises(AccountError) as error:
         await cli_accounts.remove("codex-cli", FIRST)
@@ -411,11 +411,122 @@ async def test_remove_refuses_the_first_the_default_and_a_used_account(calls: Pa
     with cli_accounts.using("codex-cli", work), pytest.raises(AccountError) as error:
         await cli_accounts.remove("codex-cli", work)
     assert _reason(error) == "in_use"
-    cli_accounts.update("codex-cli", work, default=True)
-    with pytest.raises(AccountError) as error:
-        await cli_accounts.remove("codex-cli", work)
-    assert _reason(error) == "is_default"
     assert _calls(calls) == []
+
+
+async def test_a_removed_top_account_leaves_the_next_one_as_the_default(calls: Path) -> None:
+    """The account below takes the new chats."""
+    work = cli_accounts.add("codex-cli").id
+    cli_accounts.reorder("codex-cli", [work, FIRST])
+    assert [(row.id, row.default) for row in await cli_accounts.remove("codex-cli", work)] == [(FIRST, True)]
+
+
+def _default(provider: str = "codex-cli") -> str:
+    """Read which account new chats use.
+
+    Args:
+        provider: The provider.
+
+    Returns:
+        The account id.
+    """
+    [row] = [row for row in cli_accounts.accounts(provider) if row.default]
+    return row.id
+
+
+def test_the_users_order_is_saved_and_its_top_is_the_default(calls: Path) -> None:
+    """The order stays after a new account, which goes last."""
+    work, home = (cli_accounts.add("codex-cli").id for _ in range(2))
+    rows = cli_accounts.reorder("codex-cli", [home, FIRST, work])
+    assert [row.id for row in rows] == [home, FIRST, work]
+    assert _default() == home
+    new = cli_accounts.add("codex-cli").id
+    assert [row.id for row in cli_accounts.accounts("codex-cli")] == [home, FIRST, work, new]
+    assert [row.id for row in cli_accounts.accounts("claude-code")] == [FIRST]
+
+
+def test_an_order_of_other_accounts_changes_nothing(calls: Path) -> None:
+    """A stale window can send an order that misses, repeats or invents an account."""
+    work = cli_accounts.add("codex-cli").id
+    for ids in ([work], [work, work], [work, FIRST, "0" * 32], []):
+        with pytest.raises(AccountError) as error:
+            cli_accounts.reorder("codex-cli", ids)
+        assert _reason(error) == "removed"
+    assert [row.id for row in cli_accounts.accounts("codex-cli")] == [FIRST, work]
+
+
+def test_the_next_account_takes_over_until_the_limit_resets(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The order stays; the default moves down at each limit and back up at the reset."""
+    now = 1_000_000.0
+    monkeypatch.setattr(cli_accounts.time, "time", lambda: now)
+    work, home = (cli_accounts.add("codex-cli").id for _ in range(2))
+    cli_accounts.mark_limited("codex-cli", FIRST, now + 500)
+    assert _default() == work
+    cli_accounts.mark_limited("codex-cli", work, now + 900)
+    assert _default() == home
+    # With every account at its limit, the top one stays the default.
+    cli_accounts.mark_limited("codex-cli", home, now + 900)
+    assert _default() == FIRST
+    assert [row.limited for row in cli_accounts.accounts("codex-cli")] == [True, True, True]
+    now += 600
+    assert [(row.id, row.limited) for row in cli_accounts.accounts("codex-cli")] == [
+        (FIRST, False),
+        (work, True),
+        (home, True),
+    ]
+    assert _default() == FIRST
+
+
+def test_an_account_with_a_known_sign_in_takes_over_first(calls: Path) -> None:
+    """An account that never signed in is not picked for the user while another one can work."""
+    _, home = (cli_accounts.add("codex-cli").id for _ in range(2))
+    cli_accounts.keep_email("codex-cli", home, "home@example.com")
+    assert _default() == FIRST
+    cli_accounts.mark_limited("codex-cli", FIRST, None)
+    assert _default() == home
+
+
+@pytest.mark.parametrize(("resets_in", "lasts"), [(None, 3600), (-50, 60), (7200, 7200)])
+def test_a_limit_without_a_usable_reset_time_still_ends(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, resets_in: float | None, lasts: float
+) -> None:
+    """Codex gives no reset time, and a past time would offer the account again at once.
+
+    Args:
+        calls: The file with the calls of the fake CLI.
+        monkeypatch: The patcher.
+        resets_in: The seconds until the reported reset, or ``None``.
+        lasts: The seconds that the account stays limited.
+    """
+    now = 1_000_000.0
+    monkeypatch.setattr(cli_accounts.time, "time", lambda: now)
+    cli_accounts.add("codex-cli")
+    cli_accounts.mark_limited("codex-cli", FIRST, None if resets_in is None else now + resets_in)
+    now += lasts - 1
+    assert cli_accounts.find("codex-cli", FIRST).limited
+    now += 1
+    assert not cli_accounts.find("codex-cli", FIRST).limited
+
+
+def test_only_a_new_top_account_works_again_at_once(calls: Path) -> None:
+    """A drag to the top is the user's choice; a drag of the others does not end their limit or pause."""
+    work, home = (cli_accounts.add("codex-cli").id for _ in range(2))
+    cli_accounts.mark_limited("codex-cli", FIRST, None)
+    cli_accounts.mark_limited("codex-cli", work, None)
+    cli_accounts.update("codex-cli", work, paused=True)
+    kept = cli_accounts.reorder("codex-cli", [FIRST, home, work])
+    assert [(row.id, row.limited, row.paused) for row in kept] == [
+        (FIRST, True, False),
+        (home, False, False),
+        (work, True, True),
+    ]
+    moved = cli_accounts.reorder("codex-cli", [work, FIRST, home])
+    assert [(row.id, row.limited, row.paused) for row in moved] == [
+        (work, False, False),
+        (FIRST, True, False),
+        (home, False, False),
+    ]
+    assert _default() == work
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["to_a_folder", "to_nothing"])
@@ -600,7 +711,7 @@ def test_a_sign_in_made_in_skynet_during_the_check_forgets_the_macs_email(
 
 
 def test_the_list_of_an_older_app_loads_whole_and_survives_a_change(calls: Path, tmp_path: Path) -> None:
-    """Accounts with user-given names and no email keep their ids, names and states, also after a new save."""
+    """Accounts with user-given names and no email keep their ids, names and states, and the old default is on top."""
     ids = [letter * 32 for letter in "abc"]
     listed = tmp_path / "state" / "cli-accounts" / "accounts.json"
     listed.parent.mkdir(parents=True)
@@ -625,12 +736,13 @@ def test_the_list_of_an_older_app_loads_whole_and_survives_a_change(calls: Path,
         """
         return [(row.id, row.label, row.default, row.paused) for row in cli_accounts.accounts(provider)]
 
-    codex = [(FIRST, "", False, False), (ids[0], "Work", True, False), (ids[1], "עבודה", False, True)]
+    codex = [(ids[0], "Work", True, False), (FIRST, "", False, False), (ids[1], "עבודה", False, True)]
     claude = [(FIRST, "", True, False), (ids[2], "Home", False, False)]
     assert (shown("codex-cli"), shown("claude-code")) == (codex, claude)
     cli_accounts.keep_email("codex-cli", ids[0], "work@example.com")
     cli_accounts.update("codex-cli", ids[1], paused=False)
-    codex[1:] = [(ids[0], "work@example.com", True, False), (ids[1], "עבודה", False, False)]
+    codex[0] = (ids[0], "work@example.com", True, False)
+    codex[2] = (ids[1], "עבודה", False, False)
     assert (shown("codex-cli"), shown("claude-code")) == (codex, claude)
 
 

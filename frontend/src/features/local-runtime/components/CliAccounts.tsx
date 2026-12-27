@@ -7,47 +7,37 @@
  */
 
 import * as React from "react";
+import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
-import { loadLoginFolders } from "@/features/local-usage";
+import { loadLoginFolders, useCliSignOut } from "@/features/local-usage";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
-import { cn } from "@/shared/lib/utils";
-import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import {
-  DotsThree,
-  Pause,
-  Play,
-  Plus,
-  SignIn,
-  SignOut,
-  Star,
-  Trash,
-  UserCircle,
-} from "@/shared/ui/icons";
+import { DotsSixVertical, Plus, SignIn, SignOut, UserCircle } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/primitives/dropdown-menu";
-import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
+  SETTINGS_DESCRIPTION_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsHeading,
+} from "@/shared/ui/settings-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { StatusPill } from "@/shared/ui/status-badge";
+import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { MovableRow, RowPresence } from "@/shared/ui/list-motion";
 import {
   accountLogin,
   addCliAccount,
-  cliAccountName,
-  cliAccountSignedIn,
+  cliAccountNumber,
   cliAccountStatus,
-  removeCliAccount,
+  orderCliAccounts,
   signOutCliAccount,
-  updateCliAccount,
   useCliAccounts,
 } from "../hooks/use-cli-accounts";
 import { useHostCliProviders } from "../hooks/use-host-cli-providers";
 import type { HostCliProvider } from "../lib/add-provider";
 import {
   ACCOUNTS_CHANGED_EVENT,
+  ACCOUNT_CLIS,
   FIRST_ACCOUNT,
   accountErrorKey,
   type CliAccount,
@@ -60,13 +50,29 @@ function showError(error: unknown) {
   toast.error(msg(accountErrorKey(error instanceof Error ? error.message : "")));
 }
 
+/** Whether an account is signed in; `null` when its CLI gives no answer. */
+function SignInState({ signedIn }: { signedIn: boolean | null }) {
+  return (
+    <StatusPill tone={signedIn === null ? "cancelled" : signedIn ? "success" : "paused"}>
+      {msg(
+        signedIn === null
+          ? "cli_accounts.status_unknown"
+          : signedIn
+            ? "localUsage.setup.status.signed_in"
+            : "settings.account.signed_out",
+      )}
+    </StatusPill>
+  );
+}
+
 /** One account: its state, its sign-in and the changes it takes. */
 function AccountRow({
   provider,
   account,
   accounts,
   startSignIn,
-  onRemoved,
+  onMove,
+  onDrop,
 }: {
   provider: HostCliProvider;
   account: CliAccount;
@@ -74,31 +80,24 @@ function AccountRow({
   accounts: CliAccount[];
   /** Opens the sign-in at once, for an account that was just added. */
   startSignIn: boolean;
-  onRemoved: () => void;
+  /** Move the account up (-1) or down (1) in the order. */
+  onMove: (by: -1 | 1) => void;
+  onDrop: () => void;
 }) {
   const first = account.id === FIRST_ACCOUNT;
-  const name = cliAccountName(account, accounts);
+  const number = cliAccountNumber(account, accounts);
   // Undefined while the CLI is asked; null when it gives no answer.
   const [signedIn, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
   const [checks, setChecks] = React.useState(0);
   const [mode, setMode] = React.useState<"view" | "sign-in">(startSignIn ? "sign-in" : "view");
-  const [removing, setRemoving] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const running = React.useRef(false);
-  const rowRef = React.useRef<HTMLLIElement>(null);
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  // The menu can go away while it has the focus. Its cleanup runs before the DOM removal, so the row
-  // takes the focus. When the whole row goes away, `rowRef` is already empty.
-  const menuRef = React.useCallback(
-    (menu: HTMLDivElement) => () => {
-      if (menu.contains(document.activeElement)) rowRef.current?.focus();
-    },
-    [],
-  );
+  const rowRef = React.useRef<HTMLDivElement>(null);
+  const controls = useDragControls();
+  // The first account is the CLI's own sign-in, which has its own sign-out.
+  const ownSignOut = useCliSignOut(first ? (TERMINAL_CLIS[provider.id] ?? null) : null);
   // A sign-in that just ended in this row, whose email is not known yet.
   const justSignedIn = React.useRef(false);
-  // An account that signed in once in this view stays when a later sign-in is cancelled.
-  const signedOnce = React.useRef(false);
   const accountsRef = React.useRef(accounts);
   React.useEffect(() => {
     accountsRef.current = accounts;
@@ -108,10 +107,10 @@ function AccountRow({
     setSignedIn(undefined);
     setChecks((n) => n + 1);
   };
-  /** Close the sign-in; the focus in it goes to the row's menu, not to the page. */
+  /** Close the sign-in; the focus in it goes to the row, not to the page. */
   const backToView = () => {
     const at = document.activeElement;
-    if (!at || at === document.body || rowRef.current?.contains(at)) triggerRef.current?.focus();
+    if (!at || at === document.body || rowRef.current?.contains(at)) rowRef.current?.focus();
     setMode("view");
   };
 
@@ -122,7 +121,6 @@ function AccountRow({
       .then((state) => {
         if (!active) return;
         setSignedIn(state && state.signed_in);
-        if (state?.signed_in) signedOnce.current = true;
         if (!justSignedIn.current || !state?.signed_in) return;
         justSignedIn.current = false;
         const { name: email } = state;
@@ -152,7 +150,6 @@ function AccountRow({
       await action();
     } catch (error) {
       showError(error);
-      // A change can fail halfway, for example a removal after the sign-out.
       askAgain();
     } finally {
       running.current = false;
@@ -160,225 +157,188 @@ function AccountRow({
     }
   };
 
-  /** Leave the sign-in. An account that was just added and never signed in goes away again. */
-  const cancelSignIn = () => {
-    if (!startSignIn || account.default || signedOnce.current) return backToView();
+  const signOut = () => {
+    if (first) return void ownSignOut.signOut();
     void run(async () => {
-      // The browser can end the sign-in just before the click, and a signed-in account must stay.
-      if ((await cliAccountSignedIn(provider.id, account.id)) !== false) {
-        askAgain();
-        backToView();
-        return;
-      }
-      await removeCliAccount(provider.id, account.id);
-      onRemoved();
+      await signOutCliAccount(provider.id, account.id);
+      setSignedIn(false);
     });
   };
 
-  const status =
-    signedIn === undefined
-      ? null
-      : msg(
-          signedIn === null
-            ? "cli_accounts.status_unknown"
-            : signedIn
-              ? "localUsage.setup.status.signed_in"
-              : "settings.account.signed_out",
-        );
-  const hasActions = !first || !account.default || signedIn !== true;
-  const facts = [
-    account.default && msg("billing.payment_methods.default"),
-    account.paused && msg("cli_accounts.paused"),
-    status,
-  ].filter(Boolean);
-
   return (
-    <RemovableRow
-      ref={rowRef}
-      tabIndex={-1}
-      className="flex flex-col gap-2 py-2"
+    <MovableRow
+      opens
+      value={account.id}
+      dragListener={false}
+      dragControls={controls}
+      layout="position"
+      onDragEnd={onDrop}
       data-account={account.id}
+      aria-current={accounts.length > 1 && account.default ? "true" : undefined}
     >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm rtl:text-right" dir="auto" title={name}>
-            {name}
-          </p>
-          {/* The line keeps its height while the CLI is asked, so the list does not jump. */}
-          <p className="min-h-4 text-xs text-muted-foreground" role="status">
-            {facts.join(" · ")}
-          </p>
-          {account.paused && <p className={SETTINGS_DESCRIPTION_CLASS}>{msg("cli_accounts.paused_hint")}</p>}
-        </div>
-        {mode === "view" && signedIn === false && (
-          <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={msg("local_providers.wizard.step.sign_in")}
-              onClick={() => setMode("sign-in")}
-            >
-              <SignIn className="size-4" aria-hidden />
-            </Button>
-          </TooltipButton>
-        )}
-        {/* The CLI's own account can have no action left: signed in, and the default. */}
-        {hasActions && (
-          <div ref={menuRef} className="shrink-0">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
-                <Button
-                  ref={triggerRef}
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-muted-foreground hover:text-foreground"
-                  aria-label={msg("cli_accounts.actions", { name })}
-                >
-                  <DotsThree aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                onCloseAutoFocus={(event) => {
-                  // The sign-in takes the focus; the menu must not take it back.
-                  if (mode !== "view") return event.preventDefault();
-                  // The open menu went away together with its button.
-                  if (triggerRef.current) return;
+      <div ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {accounts.length > 1 && (
+            <TooltipButton tooltip={msg("cli_accounts.order_hint")} side="top">
+              <button
+                type="button"
+                aria-label={`${number}: ${msg("agent.pending.drag")}`}
+                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                onPointerDown={(event) => controls.start(event)}
+                onKeyDown={(event) => {
+                  if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown"))
+                    return;
                   event.preventDefault();
-                  rowRef.current?.focus();
+                  onMove(event.key === "ArrowUp" ? -1 : 1);
                 }}
+                className="group/btn flex h-7 w-4 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 active:cursor-grabbing motion-reduce:transition-none [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
               >
-                {!account.default && !account.paused && (
-                  <DropdownMenuItem
-                    onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { default: true }))}
-                  >
-                    <Star aria-hidden />
-                    {msg("cli_accounts.make_default")}
-                  </DropdownMenuItem>
-                )}
-                {!account.default && (
-                  <DropdownMenuItem
-                    onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { paused: !account.paused }))}
-                  >
-                    {account.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
-                    {msg(account.paused ? "optimization.resume" : "optimization.pause")}
-                  </DropdownMenuItem>
-                )}
-                {signedIn !== true && (
-                  <DropdownMenuItem onSelect={() => setMode("sign-in")}>
-                    <SignIn aria-hidden />
-                    {msg("local_providers.wizard.step.sign_in")}
-                  </DropdownMenuItem>
-                )}
-                {/* The CLI providers tab signs the CLI's own account out. */}
-                {!first && signedIn !== false && (
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      void run(async () => {
-                        await signOutCliAccount(provider.id, account.id);
-                        setSignedIn(false);
-                      })
-                    }
-                  >
-                    <SignOut aria-hidden />
-                    {msg("localUsage.signOut")}
-                  </DropdownMenuItem>
-                )}
-                {!first && !account.default && (
-                  <DropdownMenuItem
-                    className="text-destructive data-[highlighted]:bg-destructive/10"
-                    onSelect={() => setRemoving(true)}
-                  >
-                    <Trash aria-hidden />
-                    {msg("local_providers.remove")}
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                <DotsSixVertical className="size-3.5" aria-hidden />
+              </button>
+            </TooltipButton>
+          )}
+          <div className="min-w-0 flex-1">
+            <p className={SETTINGS_TITLE_CLASS}>{number}</p>
+            {account.name && (
+              <p
+                className="truncate text-xs text-muted-foreground rtl:text-right"
+                dir="auto"
+                title={account.name}
+              >
+                {account.name}
+              </p>
+            )}
+            {/* The line keeps its height while the CLI is asked, so the list does not jump. */}
+            <div
+              className="flex min-h-4 items-center gap-1.5 text-xs text-muted-foreground"
+              role="status"
+            >
+              {signedIn !== undefined && <SignInState signedIn={signedIn} />}
+              {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
+              {account.limited && <span>· {msg("chat_schedule.outcome.usage_limit")}</span>}
+            </div>
+          </div>
+          {mode === "view" && (signedIn === false || signedIn === null) && (
+            <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-foreground"
+                aria-label={msg("local_providers.wizard.step.sign_in")}
+                onClick={() => setMode("sign-in")}
+              >
+                <SignIn className="size-4" aria-hidden />
+              </Button>
+            </TooltipButton>
+          )}
+          {mode === "view" && signedIn !== undefined && signedIn !== false && (
+            <TooltipButton tooltip={msg("localUsage.signOut")} side="top">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-foreground"
+                aria-label={msg("localUsage.signOut")}
+                disabled={busy || ownSignOut.pending}
+                onClick={signOut}
+              >
+                <SignOut className="size-4" aria-hidden />
+              </Button>
+            </TooltipButton>
+          )}
+        </div>
+        <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
+          {ownSignOut.failure}
+        </p>
+        {mode === "sign-in" && (
+          <div className="flex flex-col gap-2">
+            <SignInStep
+              provider={{
+                ...provider,
+                // The sign-in needs the account's id: the plain CLI id has no sign-in command.
+                id: accountLogin(provider.id, account.id),
+                label: first ? provider.label : number,
+                // The plain command would sign the first account in, so the terminal offers no copy of it.
+                login_command: first ? provider.login_command : null,
+              }}
+              onReady={() => {
+                justSignedIn.current = true;
+                askAgain();
+                backToView();
+                // The chat behind Settings offers accounts and Codex models by their sign-in state.
+                tellAccountsChanged(accountLogin(provider.id, account.id), true);
+                // The first account is the CLI's own sign-in, which the CLI providers tab shows too.
+                const cli = first ? TERMINAL_CLIS[provider.id] : undefined;
+                if (cli) void loadLoginFolders(true, [cli]);
+              }}
+            />
           </div>
         )}
       </div>
-      {mode === "sign-in" && (
-        <div className="flex flex-col gap-2">
-          {startSignIn && (
-            <p className={SETTINGS_DESCRIPTION_CLASS}>{msg("cli_accounts.add_note")}</p>
-          )}
-          <SignInStep
-            provider={{
-              ...provider,
-              // The sign-in needs the account's id: the plain CLI id has no sign-in command.
-              id: accountLogin(provider.id, account.id),
-              label: first ? provider.label : name,
-              // The plain command would sign the first account in, so the terminal offers no copy of it.
-              login_command: first ? provider.login_command : null,
-            }}
-            onReady={() => {
-              justSignedIn.current = true;
-              signedOnce.current = true;
-              askAgain();
-              backToView();
-              // The chat behind Settings offers accounts and Codex models by their sign-in state.
-              tellAccountsChanged(accountLogin(provider.id, account.id), true);
-              // The first account is the CLI's own sign-in, which the CLI providers tab shows too.
-              const cli = first ? TERMINAL_CLIS[provider.id] : undefined;
-              if (cli) void loadLoginFolders(true, [cli]);
-            }}
-          />
-          <Button variant="ghost" size="xs" className="w-fit" onClick={cancelSignIn}>
-            {msg("local_providers.wizard.cancel")}
-          </Button>
-        </div>
-      )}
-      <ConfirmDialog
-        open={removing}
-        onOpenChange={setRemoving}
-        title={msg("cli_accounts.remove_title", { name })}
-        description={msg("cli_accounts.remove_body", { cli: provider.name })}
-        confirmLabel={msg("local_providers.remove")}
-        cancelLabel={msg("local_providers.wizard.cancel")}
-        variant="danger"
-        pending={busy}
-        onConfirm={() =>
-          void run(async () => {
-            await removeCliAccount(provider.id, account.id);
-            onRemoved();
-            setRemoving(false);
-          })
-        }
-      />
-    </RemovableRow>
+    </MovableRow>
   );
 }
 
 /** The accounts of one CLI, under its heading, and the way to add one. */
 function CliAccountGroup({
   provider,
-  accounts,
+  accounts: saved,
   heading,
 }: {
   provider: HostCliProvider;
   accounts: CliAccount[];
   heading: React.ReactNode;
 }) {
+  // The order on the screen while a drag runs, until the saved order comes back.
+  const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
+  const [moved, setMoved] = React.useState("");
+  const savedIds = saved.map((account) => account.id);
+  const sameAccounts =
+    dragOrder?.length === savedIds.length && dragOrder.every((id) => savedIds.includes(id));
+  const ids = dragOrder && sameAccounts ? dragOrder : savedIds;
+  const accounts = ids.flatMap((id) => saved.find((account) => account.id === id) ?? []);
+  const latest = React.useRef(ids);
+  React.useEffect(() => {
+    latest.current = ids;
+  });
+  const savedKey = savedIds.join(" ");
+  // The last order sent, until the list shows a new one: a move back must also be saved.
+  const sent = React.useRef<string | null>(null);
+  const saving = React.useRef(Promise.resolve());
+  React.useEffect(() => {
+    sent.current = null;
+    setDragOrder(null);
+  }, [savedKey]);
+  const commit = (next: string[]) => {
+    const key = next.join(" ");
+    if (key === (sent.current ?? savedKey)) return;
+    sent.current = key;
+    saving.current = saving.current
+      .then(() => orderCliAccounts(provider.id, next))
+      .catch((error) => {
+        showError(error);
+        sent.current = null;
+        setDragOrder(null);
+      });
+  };
+  const move = (id: string, by: -1 | 1) => {
+    const from = ids.indexOf(id);
+    const to = from + by;
+    if (to < 0 || to >= ids.length) return;
+    const next = ids.filter((other) => other !== id);
+    next.splice(to, 0, id);
+    setDragOrder(next);
+    setMoved(msg("sidebar.chats.moved_position", { position: to + 1, count: next.length }));
+    commit(next);
+  };
   // The accounts added in this view.
   const [added, setAdded] = React.useState<string[]>([]);
   const adding = React.useRef(false);
-  const addRef = React.useRef<HTMLButtonElement>(null);
-  // A removed account's id: its row leaves the focus to the Add button.
-  const closing = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    if (closing.current === null || accounts.some((row) => row.id === closing.current)) return;
-    closing.current = null;
-    addRef.current?.focus();
-  }, [accounts]);
   const add = async () => {
     if (adding.current) return;
     adding.current = true;
     try {
       const account = await addCliAccount(provider.id);
-      setAdded((ids) => [...ids, account.id]);
+      setAdded((before) => [...before, account.id]);
     } catch (error) {
       showError(error);
     } finally {
@@ -387,12 +347,11 @@ function CliAccountGroup({
   };
   return (
     <div role="group" aria-label={provider.name} className="flex flex-col">
-      <div className="flex items-start gap-2.5">
+      <div className="flex items-center gap-2.5">
         {heading}
         {provider.installed && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
-              ref={addRef}
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
@@ -404,20 +363,83 @@ function CliAccountGroup({
           </TooltipButton>
         )}
       </div>
-      <RowList className="flex flex-col divide-y divide-border/60 ps-7">
-        {accounts.map((account) => (
-          <AccountRow
-            key={account.id}
-            provider={provider}
-            account={account}
-            accounts={accounts}
-            startSignIn={added.includes(account.id)}
-            onRemoved={() => {
-              closing.current = account.id;
-            }}
-          />
+      <Reorder.Group
+        axis="y"
+        values={ids}
+        onReorder={setDragOrder}
+        className="flex flex-col divide-y divide-border/60 ps-7"
+      >
+        <RowPresence>
+          {accounts.map((account) => (
+            <AccountRow
+              key={account.id}
+              provider={provider}
+              account={account}
+              accounts={accounts}
+              startSignIn={added.includes(account.id)}
+              onMove={(by) => move(account.id, by)}
+              onDrop={() => commit(latest.current)}
+            />
+          ))}
+        </RowPresence>
+      </Reorder.Group>
+      <span role="status" aria-live="polite" className="sr-only">
+        {moved}
+      </span>
+    </div>
+  );
+}
+
+/** What the skeleton of an account row needs, kept on this device without the email. */
+interface AccountShape {
+  named: boolean;
+}
+
+const accountsKey = (id: string) => `cli-accounts:${id}`;
+// Every CLI with accounts has at least its own one.
+const ONE_ACCOUNT: AccountShape[] = [{ named: true }];
+
+/** The bones of a CLI's accounts, as many as it last had; nothing for a CLI that shows none. */
+export function CliAccountsSkeleton({ id }: { id: string }) {
+  const known = useLayoutHint<AccountShape[]>(accountsKey(id));
+  const accounts = known ?? (ACCOUNT_CLIS.some((cli) => cli === id) ? ONE_ACCOUNT : []);
+  if (!accounts.length) return null;
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center gap-2.5">
+        <div className="min-w-0 flex-1">
+          <SettingsHeading icon={IconBone}>
+            <TextBone>{msg("cli_accounts.title")}</TextBone>
+          </SettingsHeading>
+        </div>
+        <IconButtonBone />
+      </div>
+      <div className="flex flex-col divide-y divide-border/60 ps-7">
+        {accounts.map((account, index) => (
+          <div key={index} className="flex min-w-0 items-center gap-2.5 py-2">
+            {accounts.length > 1 && (
+              <span className="flex h-7 w-4 shrink-0 items-center justify-center">
+                <IconBone className="size-3.5" />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className={SETTINGS_TITLE_CLASS}>
+                <TextBone>{msg("cli_accounts.number", { n: index + 1 })}</TextBone>
+              </p>
+              {account.named && (
+                <p className="truncate text-xs">
+                  <TextBone>{"account@example.com"}</TextBone>
+                </p>
+              )}
+              <div className="flex min-h-4 items-center gap-1.5 text-xs">
+                <Bone className="size-1.5 rounded-full" />
+                <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
+              </div>
+            </div>
+            <IconButtonBone />
+          </div>
         ))}
-      </RowList>
+      </div>
     </div>
   );
 }
@@ -432,14 +454,29 @@ export function CliAccountsSection({ providerId }: { providerId: string }) {
     const accounts = data?.accounts[provider.id];
     return accounts && (provider.installed || accounts.length > 1) ? [{ provider, accounts }] : [];
   });
+  const loaded = Boolean(data && providers);
+  const shown = groups[0]?.accounts;
+  React.useEffect(() => {
+    if (!loaded) return;
+    const shapes = (shown ?? []).map(
+      (account): AccountShape => ({
+        named: Boolean(account.name),
+      }),
+    );
+    rememberLayout(accountsKey(providerId), shapes);
+  }, [loaded, shown, providerId]);
+  if (!loaded && !error)
+    return (
+      <SkeletonStatus>
+        <CliAccountsSkeleton id={providerId} />
+      </SkeletonStatus>
+    );
   if (!groups.length && !error) return null;
   const heading = (
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <div className="min-w-0 flex-1">
       <SettingsHeading id="cli-accounts-title" icon={UserCircle}>
         {msg("cli_accounts.title")}
       </SettingsHeading>
-      {/* Under the title, not under its icon, as in a settings row. */}
-      <p className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}>{msg("cli_accounts.description")}</p>
     </div>
   );
   return (
@@ -461,7 +498,12 @@ export function CliAccountsSection({ providerId }: { providerId: string }) {
         </div>
       )}
       {groups.map(({ provider, accounts }) => (
-        <CliAccountGroup key={provider.id} provider={provider} accounts={accounts} heading={heading} />
+        <CliAccountGroup
+          key={provider.id}
+          provider={provider}
+          accounts={accounts}
+          heading={heading}
+        />
       ))}
     </section>
   );

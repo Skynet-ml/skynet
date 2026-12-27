@@ -127,14 +127,19 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
       sent.push({ method, path, body });
       if (refuse) return json({ detail: refuse }, 409);
-      const id = path.split("/").at(-1);
+      if (path.endsWith("/logout")) {
+        signedIn[path.split("/").at(-2)!] = false;
+        return json({ status: "signed_out" });
+      }
+      if (method === "PUT") {
+        const order = body!.accounts as string[];
+        accounts = order.map((id) => accounts.find((row) => row.id === id)!);
+      }
       if (method === "POST") {
         const account = { id: "new", name: "", default: false, paused: false };
         accounts = [...accounts, account];
         return json({ account });
       }
-      if (method === "DELETE") accounts = accounts.filter((row) => row.id !== id);
-      if (method === "PATCH") accounts = accounts.map((row) => (row.id === id ? { ...row, ...body } : row));
     }
     return json({
       accounts: { "claude-code": accounts, "codex-cli": [first] },
@@ -163,18 +168,27 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     sent,
     checks,
     logins,
+    flush,
     row: (id: string) => host.querySelector<HTMLElement>(`[data-account="${id}"]`),
     button: (name: string) => find("button", name),
     click: (name: string) => click(find("button", name)),
-    openMenu: async (name: string) => {
-      const trigger = find("button", `Actions for ${name}`);
-      assert.ok(trigger, `no menu for ${name}`);
+    order: () => [...host.querySelectorAll<HTMLElement>("[data-account]")].map((el) => el.dataset.account),
+    /** Every button of a row, without its drag handle. */
+    actions: (id: string) =>
+      [...host.querySelectorAll(`[data-account="${id}"] button`)]
+        .map((el) => el.getAttribute("aria-label") ?? el.textContent ?? "")
+        .filter((name) => !name.includes(": ")),
+    /** Move an account with the keys of its drag handle. */
+    move: async (name: string, key: "ArrowUp" | "ArrowDown") => {
+      const handle = [...host.querySelectorAll("button")].find((el) =>
+        el.getAttribute("aria-label")?.startsWith(`${name}: `),
+      );
+      assert.ok(handle, `no drag handle for ${name}`);
       await act(async () => {
-        trigger.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        handle.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, altKey: true, bubbles: true }));
       });
-      return [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
+      await flush();
     },
-    pick: (name: string) => click(find('[role="menuitem"]', name)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -186,27 +200,100 @@ const first: CliAccount = { id: "first", name: "", default: true, paused: false 
 const work: CliAccount = { id: "work", name: "Work", default: false, paused: false };
 
 void test("each account shows its own state, and a CLI that is not installed is left out", async () => {
-  const m = await mount([first, { ...work, paused: true }], { first: true, work: false });
+  const more = [
+    { ...work, paused: true },
+    { ...work, id: "full", limited: true },
+  ];
+  const m = await mount([first, ...more], { first: true, work: false, full: null });
   try {
-    assert.match(m.row("first")?.textContent ?? "", /Unknown.*Default · Signed in/);
-    assert.match(m.row("work")?.textContent ?? "", /Work.*Paused · Not signed in/);
+    assert.match(m.row("first")?.textContent ?? "", /Account 1Signed in$/);
+    assert.match(m.row("work")?.textContent ?? "", /Account 2WorkNot signed in· Paused$/);
+    assert.match(m.row("full")?.textContent ?? "", /Account 3Work.*· Usage limit/);
     assert.equal(m.host.querySelectorAll('[role="group"]').length, 1);
   } finally {
     await m.unmount();
   }
 });
 
-void test("the CLI's own account has no menu while it is signed in and the default", async () => {
-  const m = await mount([first, work], { first: true, work: true });
+void test("a row offers only its sign-in or its sign-out", async () => {
+  const other = { ...work, id: "other" };
+  const m = await mount([first, work, other], { first: true, work: false, other: null });
   try {
-    assert.ok(!m.button("Actions for Unknown"));
-    assert.ok(m.button("Actions for Work"));
+    assert.deepEqual(m.actions("first"), ["Sign out"]);
+    assert.deepEqual(m.actions("work"), ["Sign in"]);
+    assert.deepEqual(m.actions("other"), ["Sign in", "Sign out"]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("a new account asks for no name, says that it starts empty and opens its own sign-in", async () => {
+void test("a move saves the whole order, and the numbers follow it", async () => {
+  const m = await mount([first, work, { ...work, id: "third", name: "Third" }]);
+  try {
+    await m.move("Account 3", "ArrowUp");
+    assert.deepEqual(m.sent, [
+      {
+        method: "PUT",
+        path: "/local/host-cli/accounts/claude-code/order",
+        body: { accounts: ["first", "third", "work"] },
+      },
+    ]);
+    assert.deepEqual(m.order(), ["first", "third", "work"]);
+    assert.match(m.row("third")?.textContent ?? "", /^Account 2Third/);
+    // The ends of the list have no place to move to.
+    await m.move("Account 1", "ArrowUp");
+    await m.move("Account 3", "ArrowDown");
+    assert.equal(m.sent.length, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a move back before the first save returns is saved too", async () => {
+  const m = await mount([first, work]);
+  const answer = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = async (...call) => {
+    await held;
+    return answer(...call);
+  };
+  try {
+    await m.move("Account 2", "ArrowUp");
+    await m.move("Account 1", "ArrowDown");
+    release();
+    await m.flush();
+    assert.deepEqual(
+      m.sent.map(({ body }) => body),
+      [{ accounts: ["work", "first"] }, { accounts: ["first", "work"] }],
+    );
+    assert.deepEqual(m.order(), ["first", "work"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an order that the backend refuses goes back", async () => {
+  const m = await mount([first, work], {}, "unknown_account");
+  try {
+    await m.move("Account 2", "ArrowUp");
+    assert.equal(m.sent.length, 1);
+    assert.deepEqual(m.order(), ["first", "work"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("one account alone has nothing to drag", async () => {
+  const m = await mount([first], { first: true });
+  try {
+    assert.equal(m.host.querySelectorAll("[data-account] button").length, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a new account asks for no name and opens its own sign-in", async () => {
   const m = await mount([first], { first: true, new: false });
   try {
     await m.click("Add account");
@@ -215,8 +302,8 @@ void test("a new account asks for no name, says that it starts empty and opens i
     ]);
     const row = m.row("new");
     assert.ok(row);
-    assert.match(row.textContent ?? "", /New account.*none of your MCP servers, skills or settings/);
-    assert.ok([...row.querySelectorAll("button")].some((b) => b.textContent === "Cancel"), "the sign-in is open");
+    assert.match(row.textContent ?? "", /Account 2/);
+    assert.ok([...row.querySelectorAll("button")].some((b) => /Press Enter/.test(b.textContent ?? "")), "the sign-in is open");
     // The plain command would sign the CLI's own account in.
     assert.doesNotMatch(row.textContent ?? "", /claude-code login/);
     assert.ok(!m.host.querySelector("input"));
@@ -225,67 +312,13 @@ void test("a new account asks for no name, says that it starts empty and opens i
   }
 });
 
-void test("a cancelled sign-in takes a new account away only when it is surely signed out", async () => {
-  for (const [state, stays] of [[false, false], [true, true], [null, true]] as const) {
-    const signedIn: Record<string, boolean | null> = { first: true, new: false };
-    const m = await mount([first], signedIn);
-    try {
-      await m.click("Add account");
-      signedIn.new = state;
-      await m.click("Cancel");
-      assert.equal(m.row("new") !== null, stays, `signed in: ${state}`);
-      assert.equal(m.sent.some((change) => change.method === "DELETE"), !stays);
-    } finally {
-      await m.unmount();
-    }
-  }
-});
-
-void test("accounts show their email, and those without one are told apart", async () => {
+void test("accounts are numbered in their order, and show their email when it is known", async () => {
   const added = (id: string, name = ""): CliAccount => ({ id, name, default: false, paused: false });
   const m = await mount([first, added("a"), added("b", "me@example.com"), added("c")]);
   try {
     const shown = ["first", "a", "b", "c"].map((id) => m.row(id)?.querySelector("p")?.textContent);
-    assert.deepEqual(shown, ["Unknown", "New account", "me@example.com", "New account 2"]);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a pause and a new default go to the backend and show in the list", async () => {
-  const m = await mount([first, work], { first: true, work: true });
-  try {
-    await m.openMenu("Work");
-    await m.pick("Pause");
-    assert.deepEqual(m.sent.at(-1), {
-      method: "PATCH",
-      path: "/local/host-cli/accounts/claude-code/work",
-      body: { paused: true },
-    });
-    assert.match(m.row("work")?.textContent ?? "", /New chats cannot use this account/);
-    // A paused account cannot become the default.
-    assert.ok(!(await m.openMenu("Work")).includes("Make default"));
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a removal says what it deletes and waits for the confirmation", async () => {
-  const m = await mount([first, work], { first: true, work: true });
-  try {
-    await m.openMenu("Work");
-    await m.pick("Remove");
-    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]');
-    assert.match(dialog?.textContent ?? "", /Remove Work\?.*moves its folder to the Trash.*chat history/);
-    assert.deepEqual(m.sent, []);
-    await act(async () => [...dialog!.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
-    await act(async () => {
-      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
-    });
-    assert.deepEqual(m.sent, [
-      { method: "DELETE", path: "/local/host-cli/accounts/claude-code/work", body: null },
-    ]);
-    assert.ok(!m.row("work"));
+    assert.deepEqual(shown, ["Account 1", "Account 2", "Account 3", "Account 4"]);
+    assert.match(m.row("b")?.textContent ?? "", /me@example\.com/);
   } finally {
     await m.unmount();
   }
@@ -309,53 +342,7 @@ void test("each account signs in under its own id, the first one too", async () 
   }
 });
 
-void test("the keyboard focus stays in the list through a pause, an add and a removal", async () => {
-  const m = await mount([first, work], { first: true, work: true, new: false });
-  const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-  const focused = () => {
-    const el = document.activeElement;
-    return el?.getAttribute("aria-label") ?? el?.textContent;
-  };
-  try {
-    await m.openMenu("Work");
-    await m.pick("Pause");
-    await settle();
-    assert.equal(focused(), "Actions for Work");
-    await m.click("Add account");
-    await m.click("Cancel");
-    assert.equal(focused(), "Add account");
-    await m.openMenu("Work");
-    await m.pick("Remove");
-    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')!;
-    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
-    await settle();
-    assert.ok(!m.row("work"));
-    assert.equal(focused(), "Add account");
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a removal that fails after the sign-out shows the account as signed out", async () => {
-  const signedIn: Record<string, boolean> = { first: true, work: true };
-  const m = await mount([first, work], signedIn, "trash_failed");
-  try {
-    await m.openMenu("Work");
-    await m.pick("Remove");
-    signedIn.work = false;
-    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')!;
-    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
-    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    assert.match(m.row("work")?.textContent ?? "", /Not signed in/);
-  } finally {
-    await m.unmount();
-  }
-});
-
-for (const [id, name] of [
-  ["work", "Work"],
-  ["first", "Unknown"],
-] as const)
+for (const id of ["work", "first"])
   void test(`a finished sign-in of ${id} offers no second one and keeps the focus`, async () => {
     const signedIn: Record<string, boolean> = { first: true, work: true, [id]: false };
     const m = await mount([first, work], signedIn);
@@ -372,15 +359,13 @@ for (const [id, name] of [
       await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
       assert.ok(!inRow(/Press Enter|Cancel/), "the sign-in closed");
       assert.ok(!inRow(/^Sign in$/), "no second sign-in");
-      assert.equal(document.activeElement?.getAttribute("aria-label"), `Actions for ${name}`);
+      const focused = () => document.activeElement === m.row(id)!.querySelector('[tabindex="-1"]');
+      assert.ok(focused(), "the row takes the focus");
       signedIn[id] = true;
       release();
       await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
       assert.match(m.row(id)?.textContent ?? "", /Signed in/);
-      // The first account has no action left, so its menu goes away and the row takes the focus.
-      const kept = id === "first" ? m.row(id) : m.button(`Actions for ${name}`);
-      assert.ok(kept);
-      assert.ok(document.activeElement === kept, "the focus stays");
+      assert.ok(focused(), "the focus stays");
     } finally {
       release();
       gate = undefined;
@@ -388,27 +373,6 @@ for (const [id, name] of [
       await m.unmount();
     }
   });
-
-void test("the row takes the focus when its open menu goes away", async () => {
-  let release = () => {};
-  gate = new Promise((resolve) => {
-    release = resolve;
-  });
-  const m = await mount([first], { first: true });
-  try {
-    assert.deepEqual(await m.openMenu("Unknown"), ["Sign in"]);
-    release();
-    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    assert.ok(!m.button("Actions for Unknown"), "the menu went away");
-    // The menu gives the focus back in a timer after it goes away.
-    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    assert.ok(document.activeElement === m.row("first"), "the row has the focus");
-  } finally {
-    release();
-    gate = undefined;
-    await m.unmount();
-  }
-});
 
 void test("a new email shows after one check of each account", async () => {
   emails = { work: "new@example.com" };
@@ -515,23 +479,24 @@ void test("a first load tells the rest of the app nothing", async () => {
   });
 });
 
-void test("a sign-out and a removal each tell the rest of the app once, also on the next load", async () => {
-  for (const [item, refuse] of [["Sign out"], ["Remove"], ["Remove", "trash_failed"]] as const) {
+void test("a sign-out tells the rest of the app once, also on the next load", async () => {
+  for (const refuse of [undefined, "sign_out_failed"]) {
     window.sessionStorage.clear();
     await countChanges(async (changes) => {
       const signedIn: Record<string, boolean> = { first: true, work: true };
       const view = await mount([first, work], signedIn, refuse);
-      await view.openMenu("Work");
+      const button = view.row("work")!.querySelector<HTMLElement>('button[aria-label="Sign out"]');
       signedIn.work = false;
-      await view.pick(item);
-      const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]');
-      const confirm = [...(dialog?.querySelectorAll("button") ?? [])].find((b) => b.textContent === item);
-      await act(async () => confirm?.click());
+      await act(async () => button!.click());
       await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-      assert.equal(view.sent.length, 1, item);
+      assert.deepEqual(
+        view.sent.map(({ method, path }) => `${method} ${path}`),
+        ["POST /local/host-cli/accounts/claude-code/work/logout"],
+      );
+      assert.match(view.row("work")?.textContent ?? "", /Not signed in/);
       await view.unmount();
       await (await mount([first, work], signedIn)).unmount();
-      assert.equal(changes(), 1, `${item} ${refuse ?? ""}`);
+      assert.equal(changes(), 1, refuse);
     });
   }
 });

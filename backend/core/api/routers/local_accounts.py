@@ -37,6 +37,11 @@ class AccountChange(BaseModel):
     paused: bool | None = None
 
 
+# Every account of a CLI, the most important one first.
+class AccountOrder(BaseModel):
+    accounts: list[str]
+
+
 def _rows(accounts: list[cli_accounts.CliAccount]) -> list[dict[str, Any]]:
     """Shape accounts for the app.
 
@@ -44,11 +49,17 @@ def _rows(accounts: list[cli_accounts.CliAccount]) -> list[dict[str, Any]]:
         accounts: The accounts.
 
     Returns:
-        ``{id, name, default, paused}`` rows; the first account has the id ``first``, and ``name``
-        is the account's email.
+        ``{id, name, default, paused, limited}`` rows in the user's order; the CLI's own account has
+        the id ``first``, and ``name`` is the account's email.
     """
     return [
-        {"id": row.id, "name": cli_quota.account_name(row), "default": row.default, "paused": row.paused}
+        {
+            "id": row.id,
+            "name": cli_quota.account_name(row),
+            "default": row.default,
+            "paused": row.paused,
+            "limited": row.limited,
+        }
         for row in accounts
     ]
 
@@ -149,7 +160,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
     def change_account(
         provider_id: str, account_id: str, body: AccountChange, user: AuthenticatedUserDep
     ) -> dict[str, Any]:
-        """Make an account the default, or pause or resume it.
+        """Put an account on top of the order, or pause or resume it.
 
         Args:
             provider_id: The CLI's provider.
@@ -165,6 +176,27 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
         """
         try:
             changed = cli_accounts.update(provider_id, account_id, default=body.default, paused=body.paused)
+        except cli_accounts.AccountError as error:
+            raise _refused(error) from error
+        return {"accounts": _rows(changed)}
+
+    @router.put("/local/host-cli/accounts/{provider_id}/order", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def order_accounts(provider_id: str, body: AccountOrder, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Save the user's order of the accounts of a CLI.
+
+        Args:
+            provider_id: The CLI's provider.
+            body: Every account id, the most important one first.
+            user: The signed-in local user.
+
+        Returns:
+            ``{accounts: [...]}`` of that CLI.
+
+        Raises:
+            HTTPException: 404 when the ids are not the present accounts, 409 for a list that cannot be read.
+        """
+        try:
+            changed = cli_accounts.reorder(provider_id, body.accounts)
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
         return {"accounts": _rows(changed)}

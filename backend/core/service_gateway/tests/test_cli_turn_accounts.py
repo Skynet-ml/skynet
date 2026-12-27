@@ -483,7 +483,7 @@ async def test_a_spare_starts_on_the_drafts_account(
 async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Two limit events give one offer, without the paused account; the chat stays on its account."""
+    """Two limit events give one offer, without the paused and limited accounts; the turn stays on its account."""
     limited = _events(
         UsageLimitReached(4102444800.0),
         UsageLimitReached(None),
@@ -493,6 +493,7 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     work = cli_accounts.add("claude-code").id
     cli_accounts.keep_email("claude-code", work, "work@example.com")
     cli_accounts.update("claude-code", cli_accounts.add("claude-code").id, paused=True)
+    cli_accounts.mark_limited("claude-code", cli_accounts.add("claude-code").id, None)
     events: list[dict[str, Any]] = []
     await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
     [offer] = [event["data"] for event in events if event["event"] == "provider_notice"]
@@ -505,19 +506,22 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     }
     assert len(factory.sessions) == 1
     assert cli_accounts.recorded("claude-code", tmp_path / "chat") == FIRST
+    # The next new chat goes to the account that can work.
+    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == work
 
 
 @pytest.mark.parametrize("subagent", [False, True], ids=["one_account", "subagent"])
 async def test_a_limit_with_nothing_to_choose_makes_no_offer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, subagent: bool
 ) -> None:
-    """One account has nothing to offer, and a subagent cannot ask the user."""
+    """One account has nothing to offer, and a subagent only marks its account as limited."""
     _install(monkeypatch, "codex-cli", _events(UsageLimitReached(), TurnCompleted("s-1", "end_turn")))
     if subagent:
         cli_accounts.add("codex-cli")
     events: list[dict[str, Any]] = []
     await _send("codex-cli", None if subagent else tmp_path / "chat", tmp_path, events=events, subagent=subagent)
     assert not [event for event in events if event["event"] == "provider_notice"]
+    assert cli_accounts.find("codex-cli", FIRST).limited
 
 
 async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
