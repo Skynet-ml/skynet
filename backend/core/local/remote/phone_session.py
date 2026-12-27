@@ -18,6 +18,7 @@ from typing import Any, Literal, Protocol
 from ...remote_control.pairing import PairedPhone, RemoteControlError
 from ...remote_control.protocol import Code, ComputerChannel, Result
 from ...remote_control.session import Session
+from .feed import Feed, batch_of
 from .policy import ChatMissingError, Limits
 from .topics import SNAPSHOT_MARK, Topics
 
@@ -215,6 +216,22 @@ class PhoneSession:
         self.chat_id, self._chat_position = chat_id, position
         self.wake()
 
+    def lose_chat(self) -> None:
+        """End the view of a chat that the phone may not see any more, and let the phone delete its text."""
+        if self.chat_id is not None:
+            gone = self.chat_id
+            self.follow_chat(None)
+            self.push([{"type": "chat.removed", "chat_id": gone}])
+
+    def can_continue(self, feed: Feed, position: int) -> bool:
+        """Tell whether the phone gets the events after a place, or needs the state of now.
+
+        Args:
+            feed: The feed of a chat or of the list.
+            position: The number of the last event that the phone has.
+        """
+        return feed.read(position, self._events_from) is not None
+
     def follow_list(self, position: int | None) -> None:
         """Follow the chat list from a place in its feed.
 
@@ -270,9 +287,13 @@ class PhoneSession:
         Returns:
             The events. When some are gone, the phone gets the whole list.
         """
-        found = self._topics.list_feed.read(position, self._events_from)
-        if found is not None:
-            events, self._list_position = found
+        feed = self._topics.list_feed
+        waiting = feed.read(position, self._events_from)
+        if waiting is not None:
+            if not waiting:
+                self._list_position = feed.position
+                return []
+            events, self._list_position = batch_of(waiting)
             return events
         snapshot = await self._topics.chat_list(self._limits_now())
         self._list_position = self._topics.list_feed.find(snapshot["last_event_id"])
@@ -287,9 +308,13 @@ class PhoneSession:
         Returns:
             The events, or a snapshot when the chat has new messages or when some events are gone.
         """
-        found = self._topics.chat_feed(chat_id).read(self._chat_position, self._events_from)
-        if found is not None and all(event["type"] != SNAPSHOT_MARK for event in found[0]):
-            events, self._chat_position = found
+        feed = self._topics.chat_feed(chat_id)
+        waiting = feed.read(self._chat_position, self._events_from)
+        if waiting is not None and all(event["type"] != SNAPSHOT_MARK for event in waiting):
+            if not waiting:
+                self._chat_position = feed.position
+                return []
+            events, self._chat_position = batch_of(waiting)
             # The contract gives an answer no id.
             return [
                 {name: value for name, value in event.items() if name != "event_id"}
@@ -306,6 +331,6 @@ class PhoneSession:
             return []
         if snapshot is None:
             self.follow_chat(None)
-            return []
+            return [{"type": "chat.removed", "chat_id": chat_id}]
         self._chat_position = position
         return [{"type": "chat.snapshot", "snapshot": snapshot}]

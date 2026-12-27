@@ -1149,7 +1149,7 @@ class UserInputRegistry:
         return fut
 
     def resolve(
-        self, call_id: str, owner: str, answers: dict[str, list[str]]
+        self, call_id: str, owner: str, answers: dict[str, list[str]], check: Callable[[], None] | None = None
     ) -> Literal["resolved", "unknown", "forbidden"]:
         """Give a waiting question its answers; safe from any thread.
 
@@ -1157,6 +1157,8 @@ class UserInputRegistry:
             call_id: The id from the ``user_input_request`` event.
             owner: Username of the caller that answers.
             answers: Question id to the picked labels or the typed text.
+            check: Runs under the lock when the question still waits, and raises to refuse the answers. The question
+                then still waits. With a check, a repeat of the same answers is ``unknown``.
 
         Returns:
             ``resolved``, also for a repeat of the same answers, ``unknown`` when
@@ -1166,9 +1168,12 @@ class UserInputRegistry:
         with self._lock:
             entry = self._pending.get(call_id)
             if entry is None:
-                return "resolved" if self._answered.get(call_id) == (owner, answers) else "unknown"
+                is_repeat = check is None and self._answered.get(call_id) == (owner, answers)
+                return "resolved" if is_repeat else "unknown"
             if entry[0] != owner:
                 return "forbidden"
+            if check is not None:
+                check()
             del self._pending[call_id]
             self._answered[call_id] = (owner, answers)
             if len(self._answered) > _ANSWERED_INPUTS_KEPT:
