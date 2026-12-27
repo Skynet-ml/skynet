@@ -194,7 +194,7 @@ struct GitHubConnectionTests {
                 "items": ids.dropFirst(offset).prefix(50).map {
                     [
                         "optimization_id": $0, "name": "Run \($0)",
-                        "stop_reason": $0.hasPrefix("budget") ? "budget_reached" : NSNull(),
+                        "stop_reason": NSNull(), "resumable": $0.hasPrefix("budget"),
                     ]
                 },
             ])

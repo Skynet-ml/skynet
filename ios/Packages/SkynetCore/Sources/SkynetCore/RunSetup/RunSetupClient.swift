@@ -64,8 +64,8 @@ actor RunSetupClient {
                 guard let items = page["items"].array else { throw RunSetupFailure.unreadable }
                 for item in items {
                     guard let id = item["optimization_id"].text, item["role"].string == nil,
-                        // Of the stopped runs, only one at its budget limit can continue.
-                        status != "stopped" || item["stop_reason"].string == "budget_reached"
+                        // The list has no stop reason. Of the stopped runs, only one at its budget limit is resumable.
+                        status != "stopped" || item["resumable"].bool == true
                     else { continue }
                     if seen.insert(id).inserted { runs.append(RunSetupOpenRun(id: id, name: item["name"].text)) }
                 }
