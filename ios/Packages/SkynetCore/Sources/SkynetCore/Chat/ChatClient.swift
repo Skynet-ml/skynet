@@ -176,7 +176,11 @@ public struct ChatClient: Sendable {
         let object = (try? JSONDecoder().decode(ChatJSON.self, from: answer.body))?.object
         guard let conversationID = object?["conversation_id"]?.string, let turnID = object?["turn_id"]?.string,
             let state = object?["state"]?.string
-        else { throw ChatFailure.unreadable }
+        else {
+            // The turn can become ready between the two requests. This one then gets its events, and the next one
+            // reads them.
+            throw ChatFailure.unreachable
+        }
         return ChatSentTurn(conversationID: conversationID, turnID: turnID, isFinished: state == "finished")
     }
 
