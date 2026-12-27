@@ -10,14 +10,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 import core.notifications.channels as channels_module
+from core.notifications.catalog import CHAT_EVENTS, DEFAULT_GRID
 from core.notifications.channels import (
     Delivery,
     EmailChannel,
     NotificationChannel,
     SlackChannel,
 )
-from core.notifications.dispatch import notify, release_held
-from core.notifications.inbox import remove, remove_all
+from core.notifications.dispatch import chat_link, notify, notify_chat, release_held
+from core.notifications.inbox import mark_chat_read, remove, remove_all
 from core.notifications.preferences import configure_notification_preferences
 
 from ...storage.models import Base, NotificationModel, NotificationPreferenceModel
@@ -246,6 +247,39 @@ def test_dedupe_key_makes_a_repeat_a_no_op(engine, channels) -> None:
     assert first is not None
     assert second is None
     assert len(channels["email"].sent) == 1
+
+
+def test_chat_events_reach_the_inbox_chrome_and_the_iphone_by_default(engine, channels) -> None:
+    """Also for a user who saved a full grid before these types existed."""
+    saved = {event: dict.fromkeys(row, False) for event, row in DEFAULT_GRID.items() if event not in CHAT_EVENTS}
+    _prefs(engine, channel_grid=saved)
+    for event in sorted(CHAT_EVENTS):
+        notification_id = notify_chat(_USER, event, "chat1", "call1")
+        assert notification_id is not None
+        row = _row(engine, notification_id)
+        assert (row.in_inbox, _states(row), row.link) == (
+            True,
+            {"chrome": "sent", "ios": "sent"},
+            "/chat?chat=chat1",
+        )
+        assert notify_chat(_USER, event, "chat1", "call1") is None
+    assert len(channels["chrome"].sent) == len(channels["ios"].sent) == len(CHAT_EVENTS)
+    assert channels["email"].sent == channels["slack"].sent == []
+
+
+def test_an_approval_skips_the_hold_and_an_answered_question_is_dropped(engine, channels) -> None:
+    """An approval ends after 15 minutes, so a held one would come too late."""
+    _prefs(engine, channel_grid={}, hold_minutes=30, held_channels=["chrome", "ios"])
+    approval = notify_chat(_USER, "approval_needed", "chat1", "call1")
+    question = notify_chat(_USER, "question", "chat1", "call2")
+    assert approval is not None
+    assert question is not None
+    assert _states(_row(engine, approval)) == {"chrome": "sent", "ios": "sent"}
+    assert _states(_row(engine, question)) == {"chrome": "held", "ios": "held"}
+    with Session(engine) as session:
+        assert mark_chat_read(session, _USER, chat_link("chat1")) == 2
+    release_held(engine, now=datetime.now(UTC) + timedelta(minutes=31))
+    assert _states(_row(engine, question)) == {"chrome": "dropped", "ios": "dropped"}
 
 
 def test_switching_a_channel_off_during_the_hold_drops_it(engine, channels) -> None:
