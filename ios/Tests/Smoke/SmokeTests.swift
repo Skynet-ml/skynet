@@ -66,7 +66,7 @@ final class SmokeTests: XCTestCase {
     /// sequence differ, so the test sees each new answer.
     private static let moneyErrors: [(error: String, fact: String)] = {
         let balanceTooLow = "Your balance is too low for this."
-        let limitReached = "This reached its spending limit and stopped."
+        let limitReached = "Not enough is left of the spending limit for this."
         let limitTooLow = "The spending limit is too low for this."
         let notCovered = "Your balance or the spending limit doesn't cover this."
         return [

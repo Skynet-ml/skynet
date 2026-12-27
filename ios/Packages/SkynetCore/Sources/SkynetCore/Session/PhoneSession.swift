@@ -15,9 +15,9 @@ public struct SessionAccount: Codable, Hashable, Sendable {
 
 public enum SessionState: Equatable, Sendable {
     public enum SignOutReason: Equatable, Sendable {
-        /// The link was removed, for example in the web settings.
+        /// The link ended: someone removed it, or it reached its longest lifetime. The server gives no reason.
         case revoked
-        /// The phone did not use the link for too long.
+        /// The server does not accept the refresh token, for example after a long time without use.
         case expired
         case accountDeleted
     }
