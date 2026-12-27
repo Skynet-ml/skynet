@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
@@ -61,6 +61,8 @@ class PhoneSession:
         on_end: Callable[[PhoneSession], None],
         limits_shown: Callable[[Limits], dict[str, Any]],
         limits_now: Callable[[], Limits],
+        events_from: float,
+        visible: Callable[[Any], Awaitable[Any]],
         is_cut: Callable[[PhoneSession], bool],
     ) -> None:
         """Start a session after a correct handshake.
@@ -74,6 +76,8 @@ class PhoneSession:
             on_end: Called one time when the session ends.
             limits_shown: Writes the limits for the phone.
             limits_now: Returns the limits now.
+            events_from: When the phone was paired, on the monotonic clock. It gets no older event.
+            visible: Leaves out what the phone may not see at this moment. After it, the send must not wait.
             is_cut: Tells immediately before each batch of events that this session must not get it.
         """
         self.phone = phone
@@ -81,6 +85,8 @@ class PhoneSession:
         self.since = datetime.now(UTC)
         self.shown_limits = limits_shown
         self._limits_now = limits_now
+        self._events_from = events_from
+        self._visible = visible
         self._is_cut = is_cut
         self.chat_id: str | None = None
         # The moment when the relay said that the phone left, on the monotonic clock.
@@ -253,9 +259,11 @@ class PhoneSession:
             batch += await self._chat_events(self.chat_id)
         if not batch:
             return False
+        # The one place where events go out, also those of a handler. An event can be older than a limit.
+        shown = await self._visible(batch)
         # After the last wait, so that no event goes out late.
-        if not self._is_cut(self):
-            self._send(lambda: self._channel.events(batch))
+        if shown and not self._is_cut(self):
+            self._send(lambda: self._channel.events(shown))
         return True
 
     async def _list_events(self, position: int) -> list[dict[str, Any]]:
@@ -267,7 +275,7 @@ class PhoneSession:
         Returns:
             The events. When some are gone, the phone gets the whole list.
         """
-        found = self._topics.list_feed.read(position)
+        found = self._topics.list_feed.read(position, self._events_from)
         if found is not None:
             events, self._list_position = found
             return events
@@ -284,7 +292,7 @@ class PhoneSession:
         Returns:
             The events, or a snapshot when the chat has new messages or when some events are gone.
         """
-        found = self._topics.chat_feed(chat_id).read(self._chat_position)
+        found = self._topics.chat_feed(chat_id).read(self._chat_position, self._events_from)
         if found is not None and all(event["type"] != SNAPSHOT_MARK for event in found[0]):
             events, self._chat_position = found
             # The contract gives an answer no id.

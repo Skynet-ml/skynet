@@ -19,7 +19,7 @@ from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
 from ...remote_control.pairing import PairedPhone
-from ...remote_control.protocol import MAX_WIRE_BYTES
+from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +28,11 @@ RelayState = Literal["off", "connecting", "online", "offline"]
 SILENCE_SECONDS = 45.0
 MAX_BATCH_BYTES = MAX_WIRE_BYTES
 MAX_BATCH_TEXTS = 50
-# What waits for one phone. A phone that reads slower than this loses its session.
-MAX_UNSENT_BYTES = 8 * 1024 * 1024
+# What waits for one phone. The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that
+# reads slower than this loses its session.
+MAX_UNSENT_BYTES = (MAX_PARTS + 16) * MAX_WIRE_BYTES
+# What waits for all phones together, for example while the relay is away. The phone with the most loses its session.
+MAX_ALL_UNSENT_BYTES = 3 * MAX_UNSENT_BYTES
 _ROOM_BYTES = 1024 * 1024
 _MAX_RECEIVERS = 20
 _FIRST_DELAY = 1.0
@@ -317,13 +320,24 @@ class RelayConnection:
         if self._sizes.get(key, 0) + size > MAX_UNSENT_BYTES or (
             key not in self._waiting and len(self._waiting) >= _MAX_RECEIVERS
         ):
-            self.forget(kind, to)
-            if kind == "phone":
-                self._host.relay_overflow(to)
+            self._give_up(kind, to)
             return
         self._waiting.setdefault(key, deque()).extend(texts)
         self._sizes[key] = self._sizes.get(key, 0) + size
+        while sum(self._sizes.values()) > MAX_ALL_UNSENT_BYTES:
+            self._give_up(*max(self._sizes, key=lambda other: self._sizes[other]))
         self._news.set()
+
+    def _give_up(self, kind: Receiver, to: str) -> None:
+        """Drop what waits for a receiver, and end the session of a phone: it sees a gap as an attack.
+
+        Args:
+            kind: What ``to`` names.
+            to: The phone or the pairing.
+        """
+        self.forget(kind, to)
+        if kind == "phone":
+            self._host.relay_overflow(to)
 
     def forget(self, kind: Receiver, to: str) -> None:
         """Drop what waits for a receiver.
@@ -401,10 +415,7 @@ class RelayConnection:
             self._posting = None
             self._wake_waiters()
             if not arrived:
-                self.forget(kind, to)
-                if kind == "phone":
-                    # A phone sees a gap as an attack, so its session cannot go on.
-                    self._host.relay_overflow(to)
+                self._give_up(kind, to)
 
     async def _post(self, batch_id: str, kind: Receiver, to: str, texts: list[str]) -> bool:
         """Post one batch, and try again after an error that can pass.

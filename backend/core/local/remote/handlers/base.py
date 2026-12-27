@@ -18,6 +18,7 @@ from typing import Any, ClassVar, Literal, Protocol
 from sqlalchemy import Engine
 
 from ....api.auth import AuthenticatedUser
+from ....billing.credential_safety import REDACTED_CREDENTIAL, safe_failure_text
 from ....remote_control.protocol import Code, Command, Result
 from ...chat_providers.base import ChatMode
 from ..policy import LimitError, Limits
@@ -26,10 +27,13 @@ from ..turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings
 # Why a phone is gone: it did not come back in time, a person removed it, phone control is off, or the app quits.
 PhoneEnd = Literal["ended", "removed", "off", "quit"]
 
-_NAME = r"[A-Za-z0-9][A-Za-z0-9._+:-]*"
+# Without "::": that names a saved key, whose server can be the person's own one.
+_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._+-]|:(?!:))*"
 # One name, with the prefix of Skynet or a CLI. Only the catalog of OpenRouter has one more part, its organization.
 # Every other value with more parts can be a path without its first sign.
-_PLAIN_MODEL = re.compile(rf"(?:{_NAME}/)?{_NAME}|(?:openrouter::)?openrouter/{_NAME}/{_NAME}")
+_PLAIN_MODEL = re.compile(rf"(?:{_NAME}/)?{_NAME}|openrouter/{_NAME}/{_NAME}")
+# A long run with no hyphen or point, or a UUID, can be a key of a form that nobody knows.
+_KEY_FORM = re.compile(r"[A-Za-z0-9]{20,}|(?=[A-Za-z_]*\d)[A-Za-z0-9_]{20,}|[0-9a-f]{8}-[0-9a-f]{4}-", re.IGNORECASE)
 
 
 class PhoneStream(Protocol):
@@ -274,9 +278,31 @@ class GroupHandler:
 
         Returns:
             The id of the ``MODEL`` form and the label, or ``None`` to leave the model out. Here only a value that is
-            one plain name passes, because the name of an own server can be a path or private.
+            one plain name and has not the form of a key passes, because the name of an own server can be a path or
+            private.
         """
-        return (value, value.rpartition("/")[2]) if _PLAIN_MODEL.fullmatch(value) else None
+        if (
+            _PLAIN_MODEL.fullmatch(value) is None
+            or _KEY_FORM.search(value)
+            or REDACTED_CREDENTIAL in safe_failure_text(value)
+        ):
+            return None
+        return value, value.rpartition("/")[2]
+
+    def is_own_file(self, phone_id: str, media_id: str) -> bool:
+        """Tell whether a phone sent a file itself since it was paired. Only the one of ``attachments`` is used.
+
+        The bridge asks it for each id in ``media_ids`` of each command, in a worker thread. The handler must forget
+        the files of a phone at :meth:`phone_ended` with "removed".
+
+        Args:
+            phone_id: The phone.
+            media_id: The id that the phone names.
+
+        Returns:
+            False here, so that no phone can name a file of the computer.
+        """
+        return False
 
     def name_card(self, turn: LiveTurn, event: dict[str, Any]) -> dict[str, Any]:
         """Add ``subagent`` with ``id`` and ``name`` to a request of a subagent. It runs in a worker thread.
