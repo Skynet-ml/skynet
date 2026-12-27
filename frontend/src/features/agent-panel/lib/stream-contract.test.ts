@@ -375,10 +375,6 @@ test("the contract has recorded streams", () => {
   assert.ok(names.length > 0);
 });
 
-// Where the web app differs from the contract today: a turn that ends with no `done` stays on the screen as
-// running, because stream.ts does not call gone() after turn_end (SKY-1714). Remove the line with that fix.
-const WEB_STATE: Record<string, string> = { detached_stop: "streaming" };
-
 for (const name of names) {
   test(`the web app shows the expected transcript of the recorded stream "${name}"`, async () => {
     const stream = readFileSync(new URL(`${name}.sse`, fixtures), "utf8");
@@ -387,7 +383,6 @@ for (const name of names) {
     (expected.checkpoints ?? []).forEach((checkpoint, i) =>
       assert.deepEqual(shown.checkpoints[i], checkpoint.transcript, `after ${checkpoint.after_events} events`),
     );
-    const state = WEB_STATE[name] ?? expected.transcript.state;
-    assert.deepEqual(shown.transcript, { ...expected.transcript, state });
+    assert.deepEqual(shown.transcript, expected.transcript);
   });
 }
