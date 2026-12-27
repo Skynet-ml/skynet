@@ -170,19 +170,12 @@ public struct ChatClient: Sendable {
         return (try? JSONDecoder().decode(ChatJSON.self, from: answer.body))?.object ?? [:]
     }
 
-    /// Read which turn a repeated send found. An event stream gives no body, so this sends the same request once more.
-    private func sentTurn(_ request: URLRequest) async throws -> ChatSentTurn {
-        let answer = try await sender.send(request)
-        guard answer.status < 500 else { throw ChatFailure.unreachable }
-        guard answer.status == 200 else { throw ChatFailure(status: answer.status, body: answer.body) }
-        let object = (try? JSONDecoder().decode(ChatJSON.self, from: answer.body))?.object
+    /// Which turn a repeated send found.
+    private static func sentTurn(_ body: Data) throws -> ChatSentTurn {
+        let object = (try? JSONDecoder().decode(ChatJSON.self, from: body))?.object
         guard let conversationID = object?["conversation_id"]?.string, let turnID = object?["turn_id"]?.string,
             let state = object?["state"]?.string
-        else {
-            // The turn can become ready between the two requests. This one then gets its events, and the next one
-            // reads them.
-            throw ChatFailure.unreachable
-        }
+        else { throw ChatFailure.unreadable }
         return ChatSentTurn(conversationID: conversationID, turnID: turnID, isFinished: state == "finished")
     }
 
@@ -308,9 +301,9 @@ public struct ChatClient: Sendable {
                 return .finished
             } catch let EventStreamError.status(status) where status < 500 {
                 throw ChatFailure.refused(status: status, code: nil)
-            } catch let EventStreamError.contentType(type) {
-                guard !isJoin, type?.lowercased() == "application/json" else { throw ChatFailure.unreadable }
-                updates.yield(.alreadySent(try await client.sentTurn(try request())))
+            } catch let EventStreamError.contentType(_, body) {
+                guard !isJoin else { throw ChatFailure.unreadable }
+                updates.yield(.alreadySent(try ChatClient.sentTurn(body)))
                 return .finished
             }
             var previous: (id: String, isNew: Bool)?
