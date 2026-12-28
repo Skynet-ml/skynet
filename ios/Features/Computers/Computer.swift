@@ -7,14 +7,15 @@ struct Computer: Identifiable, Equatable, Sendable {
 
     let id: String
     let name: String
-    let platform: Platform
+    /// The server tells it only for a paired computer.
+    let platform: Platform?
     let isPhoneControlOn: Bool
     let isOnline: Bool
     let lastSeen: Date?
 }
 
 /// What the phone keeps of a pairing.
-struct PairedComputer: Codable, Equatable, Sendable {
+struct SavedComputer: Codable, Equatable, Sendable {
     let id: String
     let name: String
     /// The public keys of the computer. Only the pairing module reads them.
@@ -22,18 +23,21 @@ struct PairedComputer: Codable, Equatable, Sendable {
 }
 
 /// One chat in the list of a computer.
-struct ComputerChat: Identifiable, Equatable, Sendable {
+struct ComputerChat: Identifiable, Hashable, Sendable {
     enum Mark: CaseIterable, Sendable { case working, needsYou, done, failed }
 
     let id: String
     let title: String
-    let mark: Mark
+    /// Nil for a chat with no turn yet.
+    let mark: Mark?
 }
 
 /// What the person compares with the computer.
 struct PairingOffer: Equatable, Sendable {
     let computerName: String
     let digits: String
+    /// The person must say that both screens show the same digits. A scanned code proves it already.
+    var needsConfirmation = false
 }
 
 enum PairingFailure: Error, Equatable, Sendable {
@@ -42,11 +46,24 @@ enum PairingFailure: Error, Equatable, Sendable {
     case expired
     case usedCode
     case wrongCode
+    /// The person said that the computer shows other digits.
+    case digitsDiffer
+    case noPasscode
     /// The pairing worked, but the phone could not keep it.
     case notSaved
     case relay(RelayFailure)
 
     init(_ error: any Error) {
-        self = error as? PairingFailure ?? .relay(error as? RelayFailure ?? .unreachable)
+        self =
+            switch error {
+            case let failure as PairingFailure: failure
+            case RemoteControlError.badCode, RemoteControlError.badMAC: .wrongCode
+            case RemoteControlError.used: .usedCode
+            case RemoteControlError.expired: .expired
+            case RemoteControlError.refused: .refused
+            case RemoteControlError.digitsNotConfirmed: .digitsDiffer
+            case RemoteControlError.tooManyTries: .relay(.limit)
+            default: .relay(RelayFailure(error))
+            }
     }
 }

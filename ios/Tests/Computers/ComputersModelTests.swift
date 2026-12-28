@@ -17,7 +17,7 @@ struct ComputersModelTests {
     }
 
     @Test func showsTheStateOfPairedComputers() async {
-        world.store.saved = [World.studio, PairedComputer(id: "c2", name: "Laptop", keys: Data())]
+        world.store.saved = [World.studio, SavedComputer(id: "c2", name: "Laptop", keys: Data())]
         world.add("c1", "Studio")
         world.add("c2", "Laptop", isOnline: false)
         world.add("c3", "No phone control", isOn: false)
@@ -231,5 +231,26 @@ struct ComputersModelTests {
         await eventually("closed") { world.connections[0].stops == 1 }
         #expect(world.store.saved == [World.studio])
         #expect(model.select("c1")?.access == .locked)
+    }
+
+    @Test func theEndOfTheLinkLocksButKeepsThePairings() async throws {
+        world.store.saved = [World.studio]
+        let model = ComputersModel(services: world.services)
+        await model.select("c1")?.open()
+        #expect(world.key.isOpen)
+        model.disconnect()
+        #expect(!world.key.isOpen)
+        #expect(model.current == nil)
+        #expect(world.store.saved == [World.studio])
+        await eventually("closed") { world.connections[0].stops == 1 }
+    }
+
+    @Test func aReturnToTheFrontOpensANewStreamWithNoQuestion() async throws {
+        world.store.saved = [World.studio]
+        let model = ComputersModel(services: world.services)
+        await model.select("c1")?.open()
+        await model.returnedToFront()
+        #expect(world.connections.map(\.returns) == [1])
+        #expect(world.key.questions == 1)
     }
 }

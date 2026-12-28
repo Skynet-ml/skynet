@@ -19,9 +19,21 @@ public struct URLSessionEventStreamConnection: EventStreamConnection {
         let task = bytes.task
         do {
             try checkEventStreamResponse(response)
-        } catch {
-            task.cancel()
-            throw error
+        } catch let refusal as EventStreamError {
+            defer { task.cancel() }
+            // The server gives its errors as `application/problem+json`.
+            guard ["application/json", "application/problem+json"].contains(response.mimeType?.lowercased()) else {
+                throw refusal
+            }
+            var body = Data()
+            do {
+                for try await byte in bytes.prefix(65_536) { body.append(byte) }
+            } catch {
+                // A refusal stays a refusal when its body breaks off. A short answer does not.
+                if case .status = refusal { throw refusal }
+                throw error
+            }
+            throw refusal.with(body: body)
         }
         return eventStream(from: bytes.map { CollectionOfOne($0) }, onEnd: { task.cancel() })
     }

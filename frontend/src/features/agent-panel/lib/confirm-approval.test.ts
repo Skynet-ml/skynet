@@ -46,6 +46,18 @@ void test("the confirm sends the chat scope and the note only when they are set"
   ]);
 });
 
+void test("an approval that a phone answered first is not a failed one", async () => {
+  const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
+  g.confirmTestResponse = { resolved: false };
+  assert.equal(await confirmGeneralistApproval("a", false), "answered");
+  g.confirmTestStatus = 404;
+  assert.equal(await confirmGeneralistApproval("a", false), false);
+  g.confirmTestStatus = undefined;
+  g.confirmTestResponse = {};
+  assert.equal(await confirmGeneralistApproval("a", false), false, "an odd answer proves nothing");
+  delete g.confirmTestResponse;
+});
+
 void test("a subagent stop is cancelled only when confirmed, and fails only when nothing confirmed it", async () => {
   const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
   const stop = async (status: number, outcome?: string) => {
@@ -86,6 +98,8 @@ void test("an answer to a question the CLI no longer waits for is not reported a
   assert.equal(await answer(200), "sent");
   // The question timed out or another window answered it, so the chat must send the answer as a message.
   assert.equal(await answer(404), "gone");
+  // A phone answered it, so the desk's answer goes nowhere.
+  assert.equal(await answer(409), "answered");
   assert.equal(await answer(500), "failed");
   (globalThis as { confirmTestStatus?: number }).confirmTestStatus = undefined;
 });

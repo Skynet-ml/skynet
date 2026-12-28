@@ -7,6 +7,7 @@ import SwiftUI
 /// answer with this id.
 struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
     let model: ComputerChatModel<Transcript>
+    let askConsent: () -> Void
     @ViewBuilder let transcript: (Transcript, @escaping (String) -> Void) -> Blocks
 
     @State private var cardsHeight: CGFloat = 0
@@ -27,7 +28,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(cardsHeight, screen.size.height * 0.6))
-                ComputerComposerView(model: model)
+                ComputerComposerView(model: model, askConsent: askConsent)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -67,6 +68,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
                 ForEach(model.panels.visible) { model.panels.entry($0)?.card }
                 ForEach(status.approvals) { ComputerApprovalCard(model: model, approval: $0) }
                 ForEach(status.questions) { ComputerQuestionCard(model: model, question: $0) }
+                if status.isQueueHeld, !status.queue.isEmpty { ComputerHeldQueueRow(model: model) }
                 ForEach(status.queue) { ComputerQueuedMessageRow(model: model, message: $0) }
             }
         }

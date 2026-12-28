@@ -11,8 +11,8 @@ protocol ComputerDirectory: Sendable {
 /// The pairings and the device keys of this phone.
 @MainActor
 protocol ComputerPairingStore {
-    func pairings() throws -> [PairedComputer]
-    func save(_ computer: PairedComputer) throws
+    func pairings() throws -> [SavedComputer]
+    func save(_ computer: SavedComputer) throws
     /// Deletes the pairing and the keys that this phone made for it.
     func delete(_ computerID: String) throws
     func deleteAll() throws
@@ -22,8 +22,10 @@ protocol ComputerPairingStore {
 protocol ComputerPairing: AnyObject, Sendable {
     /// Reads the code, makes the device keys and sends the request.
     func start(code: String) async throws -> PairingOffer
+    /// Tells if both screens show the same digits. Only an offer with `needsConfirmation` needs it.
+    func confirm(_ isSame: Bool)
     /// Returns after "Allow" on the computer. It ends with an error when its task is cancelled.
-    func waitForAllow() async throws -> PairedComputer
+    func waitForAllow() async throws -> SavedComputer
     /// Ends the request and deletes the new device keys, also when `start` still runs.
     func cancel()
 }
@@ -54,8 +56,12 @@ protocol ComputerConnection {
     func states() async -> AsyncStream<RelayState>
     /// Gives the complete list at the start and after each change.
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error>
+    /// One chat over this connection. Nothing when the connection cannot read a chat.
+    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)?
     /// Connects, or tries again at once.
     func start() async
+    /// The app is in front again, so the open stream can be dead.
+    func returnToFront() async
     func stop() async
 }
 
@@ -67,5 +73,5 @@ struct ComputerServices {
     let camera: any CameraPermission
     let unlock: ComputerUnlock
     let makePairing: () -> any ComputerPairing
-    let connect: (PairedComputer) -> any ComputerConnection
+    let connect: (SavedComputer) -> any ComputerConnection
 }
