@@ -12,7 +12,7 @@ final class AddComputerModel {
         case typeCode(cameraRefused: Bool)
         case connecting
         case compare(PairingOffer)
-        case paired(PairedComputer)
+        case paired(SavedComputer)
         case failed(PairingFailure)
     }
 
@@ -79,6 +79,14 @@ final class AddComputerModel {
         }
     }
 
+    /// The answer to "Do both screens show the same digits?".
+    func confirm(_ isSame: Bool) {
+        guard case .compare(var offer) = step, offer.needsConfirmation else { return }
+        offer.needsConfirmation = false
+        step = .compare(offer)
+        pairing?.confirm(isSame)
+    }
+
     /// Ends the present try. The computer cannot allow it any more.
     func cancel() {
         pairing?.cancel()
@@ -92,8 +100,8 @@ final class AddComputerModel {
     }
 
     /// The code is valid for 5 minutes, so a longer wait has no use.
-    private func allow(_ pairing: any ComputerPairing) async throws -> PairedComputer {
-        try await withThrowingTaskGroup(of: PairedComputer.self) { group in
+    private func allow(_ pairing: any ComputerPairing) async throws -> SavedComputer {
+        try await withThrowingTaskGroup(of: SavedComputer.self) { group in
             group.addTask { try await pairing.waitForAllow() }
             group.addTask { [sleep] in
                 try await sleep(.seconds(5 * 60))
@@ -104,7 +112,7 @@ final class AddComputerModel {
         }
     }
 
-    private func save(_ computer: PairedComputer) throws {
+    private func save(_ computer: SavedComputer) throws {
         willSave(computer.id)
         do {
             try services.store.save(computer)

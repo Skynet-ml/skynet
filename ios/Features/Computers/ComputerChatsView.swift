@@ -4,12 +4,11 @@ import SkynetUI
 import SwiftUI
 
 /// The chats of one computer. The title is always the name of the computer.
-struct ComputerChatsView<Destination: View>: View {
+struct ComputerChatsView: View {
     let model: ComputerChatsModel
     /// The terminals of this computer. Nothing while nobody gives this list the limits of the computer.
     var terminals: ComputerTerminals?
     let pairAgain: () -> Void
-    @ViewBuilder let destination: (ComputerChat) -> Destination
 
     var body: some View {
         Group {
@@ -40,11 +39,8 @@ struct ComputerChatsView<Destination: View>: View {
             if let terminals { ComputerTerminalRow(terminals: terminals) }
             if let chats = model.chats {
                 ForEach(chats) { chat in
-                    NavigationLink {
-                        destination(chat)
-                    } label: {
-                        ComputerChatRow(chat: chat)
-                    }
+                    NavigationLink(value: chat) { ComputerChatRow(chat: chat) }
+                        .accessibilityIdentifier("computer-chat")
                 }
                 if chats.isEmpty { Text("mobile.computers.chats.empty") }
             }
@@ -58,15 +54,17 @@ struct ComputerChatRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: chat.title)
-            Label(Localized.text(chat.mark.textKey), systemImage: symbol)
-                .font(.subheadline)
-                .foregroundStyle(chat.mark == .needsYou ? Color.orange : Color.secondary)
+            if let mark = chat.mark {
+                Label(Localized.text(mark.textKey), systemImage: symbol(mark))
+                    .font(.subheadline)
+                    .foregroundStyle(mark == .needsYou ? Color.orange : Color.secondary)
+            }
         }
         .accessibilityElement(children: .combine)
     }
 
-    private var symbol: String {
-        switch chat.mark {
+    private func symbol(_ mark: ComputerChat.Mark) -> String {
+        switch mark {
         case .working: "circle.dotted"
         case .needsYou: "hand.raised"
         case .done: "checkmark.circle"

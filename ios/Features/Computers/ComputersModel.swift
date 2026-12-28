@@ -112,6 +112,17 @@ final class ComputersModel {
         }
     }
 
+    /// The command keys end with the move to the background, so the next use asks again.
+    func enteredBackground() { services.unlock.lock() }
+
+    func returnedToFront() async { await current?.returnToFront() }
+
+    /// The link of the account ended, but the same person can come back. The pairings stay.
+    func disconnect() {
+        closeCurrent()
+        services.unlock.lock()
+    }
+
     /// Deletes the device keys and all pairings. It needs no connection.
     func signOut() throws {
         signOuts += 1

@@ -14,7 +14,7 @@ private struct TextReducer: ComputerChatReducing {
         transcript = text.split(separator: ",").map(String.init)
     }
 
-    mutating func apply(id: String, _ event: Data) throws {
+    mutating func apply(id: String?, _ event: Data) throws {
         let text = String(decoding: event, as: UTF8.self)
         if text.hasPrefix("gap") { throw RelayFailure.badEvent }
         transcript.append(text)
@@ -24,13 +24,13 @@ private struct TextReducer: ComputerChatReducing {
 private struct TextEncoder: ComputerChatEncoding {
     let topic = "chat 1"
 
-    func follow(after lastEventID: String?) -> RelayCommand {
-        RelayCommand(type: "follow", body: Data("\(topic)@\(lastEventID ?? "")".utf8))
+    func follow(after lastEventID: String?) throws -> RemoteCommand {
+        try RemoteCommand(.chatsFollow, chatID: topic, body: lastEventID.map { ["after": $0] } ?? [:])
     }
 
-    func command(for action: ComputerChatAction) throws -> RelayCommand {
-        guard case .send(let text) = action else { return RelayCommand(type: "other", body: Data()) }
-        return RelayCommand(type: "send_text", body: Data(text.text.utf8))
+    func command(for action: ComputerChatAction) throws -> RemoteCommand {
+        guard case .send(let text) = action else { return try RemoteCommand(.chatsCompact, chatID: topic) }
+        return try RemoteCommand(.chatsSend, chatID: topic, body: ["text": text.text])
     }
 }
 
@@ -74,11 +74,12 @@ struct ComputerChatSessionTests {
         client = RelayClient(
             route: relay, clock: RelayManualClock(), random: { 0 },
             makeSession: { [relay] in relay.makeSession() })
-        session = ComputerChatSession(relay: client, encoder: TextEncoder(), reducer: TextReducer())
+        session = ComputerChatSession(relay: client, encoder: TextEncoder(), reducer: TextReducer(),
+            statusDelays: [.zero, .milliseconds(200), .milliseconds(200)])
     }
 
     private var follows: [String] {
-        relay.commands.filter { $0.type == "follow" }.map { String(decoding: $0.body, as: UTF8.self) }
+        relay.commands.filter { $0.type == .chatsFollow }.map { String(decoding: $0.body, as: UTF8.self) }
     }
 
     private func reaches(_ state: RelayState) async {
@@ -112,7 +113,20 @@ struct ComputerChatSessionTests {
         }
         await eventually("all events") { reader.texts == expected }
         #expect(reader.load == 1)
-        #expect(follows.first == "chat 1@")
+        #expect(follows.first == "{}")
+    }
+
+    @Test func aSecondReaderEndsTheFirstOne() async {
+        relay.write("a", topic: topic)
+        let first = await open()
+        await eventually("snapshot") { first.texts == ["a"] }
+        let second = Reader(await session.contents())
+        await eventually("the first one ends") { first.hasEnded }
+        await eventually("the second one reads") { second.texts == ["a"] }
+        relay.write("b", topic: topic)
+        await eventually("event") { second.texts == ["a", "b"] }
+        #expect(first.texts == ["a"])
+        #expect(!second.hasEnded)
     }
 
     @Test func expiredContentGivesANewSnapshotWithNoGap() async {
@@ -143,7 +157,7 @@ struct ComputerChatSessionTests {
         await eventually("new snapshot") { reader.texts == ["a", "gap"] && reader.load == 2 }
         relay.write("b", topic: topic)
         await eventually("event") { reader.texts == ["a", "gap", "b"] }
-        #expect(follows == ["chat 1@", "chat 1@"])
+        #expect(follows == ["{}", "{}"])
     }
 
     @Test func gapsWithNoGoodEventEnd() async {
@@ -201,9 +215,9 @@ struct ComputerChatSessionTests {
     }
 
     @Test func aRefusedChatEndsWithTheReason() async {
-        relay.refuse = { $0.type == "follow" ? .refused(code: "not_allowed") : nil }
+        relay.refuse = { $0.type == .chatsFollow ? .refused(code: "not_allowed", reason: "") : nil }
         let reader = await open()
-        await eventually("end") { reader.failure == .refused(code: "not_allowed") }
+        await eventually("end") { reader.failure == .refused(code: "not_allowed", reason: "") }
     }
 
     @Test func aTextIsSentOneTimeAlsoWhenTheAnswerIsLost() async {
@@ -211,7 +225,7 @@ struct ComputerChatSessionTests {
         await eventually("snapshot") { reader.texts == [] }
         relay.losesAnswers = true
         let sending = Task { try await session.send(.send(ComputerChatText("hello"))) }
-        await eventually("sent") { relay.commands.contains { $0.type == "send_text" } }
+        await eventually("sent") { relay.commands.contains { $0.type == .chatsSend } }
         relay.losesAnswers = false
         relay.restartComputer()
         await #expect(throws: RelayFailure.answerLost) { try await sending.value }
@@ -219,7 +233,39 @@ struct ComputerChatSessionTests {
             await client.start()
             return await client.states().first { _ in true } == .connected
         }
-        #expect(relay.commands.filter { $0.type == "send_text" }.count == 1)
+        #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
+    }
+
+    /// The answer of the send is lost, and the computer says `status` when the phone asks.
+    private func sendWithLostAnswer(status: String) async throws {
+        let reader = await open()
+        await eventually("snapshot") { reader.texts == [] }
+        relay.losesAnswers = true
+        relay.status = status
+        let sending = Task { try await session.send(.send(ComputerChatText("hello"))) }
+        await eventually("sent") { relay.commands.contains { $0.type == .chatsSend } }
+        relay.restartComputer()
+        try await sending.value
+    }
+
+    @Test(arguments: [#"{"state":"done","code":"ok"}"#, #"{"state":"running"}"#])
+    func aLostAnswerIsFoundWithTheStatusOfTheCommand(_ status: String) async throws {
+        try await sendWithLostAnswer(status: status)
+        #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
+        let sent = try #require(relay.commands.first { $0.type == .chatsSend })
+        let asked = try #require(relay.commands.last { $0.type == .commandStatus })
+        #expect(String(decoding: asked.body, as: UTF8.self).contains(sent.id))
+    }
+
+    @Test(arguments: [
+        (#"{"state":"refused","code":"failed","reason":"turn_running"}"#,
+            RelayFailure.refused(code: "failed", reason: "turn_running")),
+        (#"{"state":"done","code":"result_unknown"}"#, .answerLost),
+        (#"{"state":"not_known"}"#, .answerLost),
+    ])
+    func theStatusSaysWhyACommandDidNotWork(_ status: String, _ failure: RelayFailure) async {
+        await #expect(throws: failure) { try await sendWithLostAnswer(status: status) }
+        #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
     }
 
     @Test func aStoppedReaderEndsTheFollow() async {
