@@ -101,7 +101,9 @@ import Testing
             #expect(export.failure == nil)
             #expect(export.file == Data(#"{"account": 1}"#.utf8))
             #expect(
-                await exportCalls() == [Self.exportStart, Self.exportStatus, "/account/export/link", Self.exportFile])
+                await exportCalls() == [
+                    Self.exportStart, Self.exportStatus, "/account/export/link", Self.exportStatus, Self.exportFile,
+                ])
         }
     }
 
@@ -142,9 +144,42 @@ import Testing
             await launch.server.waitForHeld(Self.exportStart, 1)
             await launch.server.answer(Self.exportStart, call: 0, (202, #"{"state": "building", "format": "csv"}"#))
             await launch.server.waitForHeld(Self.exportStart, 2)
+            await launch.server.set(Self.exportStatus, 200, #"{"state": "ready", "format": "json"}"#)
             await launch.server.answer(Self.exportStart, call: 1, (202, #"{"state": "ready", "format": "json"}"#))
             await load.value
             #expect(export.file == Data(#"{"account": 1}"#.utf8))
+        }
+    }
+
+    @Test func aRetryAfterTheFileExpiredStartsANewBuild() async throws {
+        let ready = #"{"state": "ready", "format": "json"}"#
+        try await signedIn { session in
+            await exportServer(start: ready, status: ready)
+            await launch.server.drop(Self.exportFile)
+            let export = AccountExportModel(client: session.client, pollInterval: .milliseconds(1))
+            await export.load()
+            #expect(export.failure == .offline)
+            await launch.server.set(Self.exportFile, 200, "file")
+            await launch.server.set(Self.exportStatus, 200, #"{"state": "none"}"#)
+            await launch.server.hold(Self.exportStart)
+            let retry = Task { await export.load() }
+            await launch.server.waitForHeld(Self.exportStart, 1)
+            await launch.server.set(Self.exportStatus, 200, ready)
+            await launch.server.answer(Self.exportStart, call: 0, (202, ready))
+            await retry.value
+            #expect(export.file == Data("file".utf8))
+        }
+    }
+
+    @Test func aLinkToAnotherFormatIsNotTheFileOfThePhone() async throws {
+        try await signedIn { session in
+            await exportServer(
+                start: #"{"state": "ready", "format": "json"}"#, status: #"{"state": "ready", "format": "csv"}"#)
+            let export = AccountExportModel(client: session.client)
+            await export.load()
+            #expect(export.failure == .server)
+            #expect(export.file == nil)
+            #expect(await !exportCalls().contains(Self.exportFile))
         }
     }
 
