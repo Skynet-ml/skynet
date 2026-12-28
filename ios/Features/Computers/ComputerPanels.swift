@@ -29,7 +29,8 @@ enum ComputerPanel: String, CaseIterable, Identifiable {
 final class ComputerPanelContext {
     let computer: SavedComputer
     let chatID: String
-    let relay: any ComputerRelay
+    /// Another one after the chat moved to a new connection, so read it for each command.
+    fileprivate(set) var relay: any ComputerRelay
     let unlock: ComputerUnlock
 
     /// The title of the list, or the newer one of the computer.
@@ -151,6 +152,15 @@ final class ComputerPanels {
         guard connection != context.connection else { return }
         context.connection = connection
         changed()
+    }
+
+    /// The chat goes on over a new connection. The files of the draft stay. The other panels show
+    /// content of the ended connection, so the new limits make them again.
+    func move(to relay: any ComputerRelay) {
+        context.relay = relay
+        entries = entries.filter { $0.key == .attachments }
+        current = nil
+        context.policy = nil
     }
 
     func update(hasConsent: Bool) {

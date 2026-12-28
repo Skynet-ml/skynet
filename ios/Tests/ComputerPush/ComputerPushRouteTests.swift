@@ -266,19 +266,194 @@ struct ComputerPushRouteTests {
         await tap.value
         withExtendedLifetime(model) {}
     }
+
+    // MARK: Text that is not safe yet
+
+    private static let queued = ComputerChatQueuedMessage(id: "m1", text: "later")
+
+    /// The computer answers: the chat has the limits, and `queue` waits.
+    private func answer(
+        _ link: SilentChatLink, _ model: ComputerChatModel<ChatTranscript>, queue: [ComputerChatQueuedMessage] = [],
+        opens: Int = 1
+    ) async {
+        await eventually("open") { link.opens == opens }
+        link.state?.yield(.connected)
+        link.policy?.yield(
+            ComputerPolicy(
+                highestMode: .supervised, supportedGroups: [.chats, .attachments],
+                allowedGroups: [.chats, .attachments]))
+        link.write(ComputerChatStatus(mode: .supervised, queue: queue))
+        await eventually("content") { model.canStop && model.status?.queue == queue }
+    }
+
+    private func link(_ chat: String, _ connection: Int) throws -> SilentChatLink {
+        try #require(world.connections[connection].links[chat] as? SilentChatLink)
+    }
+
+    /// Opens the chat again on its computer, as a tap in the lists does.
+    private func comeBack(to chat: String, of computer: String = "c1") async throws -> ComputerChatModel<ChatTranscript> {
+        let chats = try #require(computers.select(computer))
+        await chats.open()
+        let connection = try #require(world.connections.last)
+        if connection.links[chat] == nil { connection.links[chat] = SilentChatLink() }
+        let model = try #require(chats.makeChat(row(chat), hasConsent: true))
+        model.open()
+        return model
+    }
+
+    @Test(arguments: [nil, RelayFailure.answerLost], ["c1", "c2"])
+    func aTapDuringATakeBackKeepsItsText(_ failure: RelayFailure?, _ other: String) async throws {
+        var model: ComputerChatModel<ChatTranscript>? = try await write("", in: "a")
+        let link = try link("a", 0)
+        await answer(link, try #require(model), queue: [Self.queued])
+        let gate = Gate()
+        link.sendGate = gate
+        link.error = failure
+        let taking = Task { [model] in await model?.takeBack(Self.queued) }
+        await gate.isReached()
+        _ = await tap(try target(other, "b"), over: [.computer, .computerChat(row("a"))])
+        model = nil
+        gate.open()
+        await taking.value
+        let again = try await comeBack(to: "a")
+        if failure != nil {
+            let isSame = other == "c1"
+            await answer(try self.link("a", isSame ? 0 : 2), again, opens: isSame ? 2 : 1)
+        }
+        #expect(again.draft == "later")
+    }
+
+    /// The question about a lost answer takes some seconds, so the person can be back before its end.
+    @Test func aTakeBackThatEndsAfterTheReturnKeepsItsText() async throws {
+        let model = try await write("", in: "a")
+        let old = try link("a", 0)
+        await answer(old, model, queue: [Self.queued])
+        let gate = Gate()
+        old.sendGate = gate
+        old.error = .answerLost
+        let taking = Task { await model.takeBack(Self.queued) }
+        await gate.isReached()
+        _ = await tap(try target("c2", "b"), over: [.computer, .computerChat(row("a"))])
+        let again = try await comeBack(to: "a")
+        let new = try link("a", 2)
+        await answer(new, again)
+        gate.open()
+        await taking.value
+        // The snapshot can be older than the command, so the phone loads a new one.
+        #expect(new.reloads == 1)
+        #expect(again.draft.isEmpty)
+        new.write(ComputerChatStatus(mode: .supervised))
+        await eventually("the text") { again.draft == "later" }
+    }
+
+    @Test(arguments: [nil, UnlockFailure.cancelled])
+    func aTapForAnotherComputerKeepsTheDraft(_ error: UnlockFailure?) async throws {
+        var model: ComputerChatModel<ChatTranscript>? = try await write("half a text", in: "a")
+        await answer(try link("a", 0), try #require(model))
+        let files = FakeFiles()
+        files.mediaIDs = ["m1"]
+        model?.panels.context.draftFiles = files
+        world.key.error = error
+        let pages = await tap(try target("c2", "a"), over: [.computer, .computerChat(row("a"))])
+        model = nil
+        if error == nil {
+            #expect(pages == [.computer, .computerChat(ComputerChat(id: "a", title: "", mark: nil))])
+            // The same chat id on another computer is another chat.
+            #expect(try await comeBack(to: "a", of: "c2").draft.isEmpty)
+        } else {
+            #expect(pages == [.computer])
+            world.key.error = nil
+        }
+        let again = try await comeBack(to: "a")
+        #expect(again.draft == "half a text")
+        // The draft goes to the computer over the new connection.
+        let new = try link("a", world.connections.count - 1)
+        await answer(new, again)
+        await again.sendDraft(.send)
+        #expect(new.sent == [.send(ComputerChatText("half a text", mediaIDs: ["m1"]))])
+        #expect(try link("a", 0).sent.isEmpty)
+        #expect(again.draft.isEmpty && files.mediaIDs.isEmpty)
+    }
+
+    @Test func aTapForAnUnknownComputerChangesNothing() async throws {
+        let model = try await write("half a text", in: "a")
+        let current = computers.current
+        let pages: [ChatTabPage] = [.computer, .computerChat(row("a"))]
+        #expect(await tap(try target("c9", "b"), over: pages) == pages)
+        #expect(route.screen == nil)
+        #expect(computers.current === current)
+        #expect(!model.isClosed && model.draft == "half a text")
+        #expect(world.connections.first?.stops == 0)
+    }
+
+    enum End: CaseIterable { case remove, pairAgain, signOut, disconnect, removedOnTheComputer }
+
+    @Test(arguments: End.allCases)
+    func theDraftsGoWithThePairingAndTheAccount(_ end: End) async throws {
+        let model = try await write("half a text", in: "a")
+        _ = await tap(try target("c2", "b"), over: [.computer, .computerChat(row("a"))])
+        #expect(!model.isClosed)
+        switch end {
+        case .remove: await computers.remove("c1")
+        case .pairAgain: computers.makeAddModel(replacing: "c1").willSave("c1")
+        case .signOut: try computers.signOut()
+        case .disconnect: computers.disconnect()
+        case .removedOnTheComputer:
+            await computers.select("c1")?.open()
+            try #require(world.connections.last).state.continuation.yield(.stopped(.removed))
+        }
+        await eventually("the draft is gone") { model.isClosed && model.draft.isEmpty }
+    }
 }
 
-/// A chat that says nothing.
+/// A chat that says only what the test writes.
 @MainActor
 private final class SilentChatLink: ComputerChatLink {
-    let relay: any ComputerRelay = NoRelay()
+    typealias Contents = AsyncThrowingStream<ComputerChatContent<ChatTranscript>, any Error>
 
-    func states() async -> AsyncStream<RelayState> { AsyncStream { _ in } }
-    func policies() async -> AsyncStream<ComputerPolicy> { AsyncStream { _ in } }
-    func contents() async -> AsyncThrowingStream<ComputerChatContent<ChatTranscript>, any Error> {
-        AsyncThrowingStream { _ in }
+    let relay: any ComputerRelay = NoRelay()
+    private(set) var state: AsyncStream<RelayState>.Continuation?
+    private(set) var policy: AsyncStream<ComputerPolicy>.Continuation?
+    private var content: Contents.Continuation?
+    private(set) var opens = 0
+    private var load = 0
+    private(set) var reloads = 0
+    private(set) var sent: [ComputerChatAction] = []
+    /// Holds the answer of the next command.
+    var sendGate: Gate?
+    var error: RelayFailure?
+
+    func states() async -> AsyncStream<RelayState> {
+        let (stream, continuation) = AsyncStream<RelayState>.makeStream()
+        state = continuation
+        return stream
     }
-    func reload() async -> Int { 1 }
-    func send(_ action: ComputerChatAction) async throws {}
+    func policies() async -> AsyncStream<ComputerPolicy> {
+        let (stream, continuation) = AsyncStream<ComputerPolicy>.makeStream()
+        policy = continuation
+        return stream
+    }
+    /// The model opens it last.
+    func contents() async -> Contents {
+        opens += 1
+        load += 1
+        let (stream, continuation) = Contents.makeStream()
+        content = continuation
+        return stream
+    }
+    func reload() async -> Int {
+        reloads += 1
+        load += 1
+        return load
+    }
+    func send(_ action: ComputerChatAction) async throws {
+        sent.append(action)
+        _ = try await sendGate?.wait()
+        if let error { throw error }
+    }
     func start() async {}
+
+    func write(_ status: ComputerChatStatus) {
+        content?.yield(ComputerChatContent(load: load, transcript: ChatTranscript(), status: status))
+    }
 }

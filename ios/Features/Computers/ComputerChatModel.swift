@@ -50,7 +50,10 @@ final class ComputerChatModel<Transcript: Sendable> {
         set { panels.context.answeredHere = newValue }
     }
 
-    @ObservationIgnored private let link: any ComputerChatLink<Transcript>
+    /// Nothing while the chat is kept and its computer has no connection.
+    @ObservationIgnored private var link: (any ComputerChatLink<Transcript>)?
+    /// Counts the connections, because each one has its own load numbers.
+    @ObservationIgnored private var connections = 0
     @ObservationIgnored private let unlock: ComputerUnlock
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     /// The model has no use any more, for example after a sign-out.
@@ -66,6 +69,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     private var load = 0
     /// A message with a lost answer to "take back".
     @ObservationIgnored private var maybeTakenBack: ComputerChatQueuedMessage?
+    /// The computer can take the message out of its queue before the text is in the draft.
+    @ObservationIgnored private var isTakingBack = false
 
     init(
         computer: SavedComputer, chatID: String, title: String, link: any ComputerChatLink<Transcript>,
@@ -128,9 +133,10 @@ final class ComputerChatModel<Transcript: Sendable> {
         obstacle == nil && !isWorking && !waitsForFiles && !text.isEmpty
     }
 
-    /// The person wrote, picked or attached something that is not on the computer.
+    /// The person wrote, picked or attached something that is not on the computer, or a text is on
+    /// its way back from it.
     var hasUnsent: Bool {
-        !text.isEmpty || !questionAnswers.isEmpty || waitsForFiles
+        !text.isEmpty || !questionAnswers.isEmpty || waitsForFiles || isTakingBack || maybeTakenBack != nil
             || panels.context.draftFiles?.mediaIDs.isEmpty == false
     }
 
@@ -150,10 +156,10 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     /// Follows the chat. A second call does nothing.
     func open() {
-        guard tasks.isEmpty, !isClosed else { return }
+        guard tasks.isEmpty, !isClosed, let link else { return }
         contentFailure = nil
         tasks = [
-            Task { [weak self, link] in
+            Task { [weak self] in
                 for await state in await link.states() {
                     guard !Task.isCancelled else { return }
                     self?.update(state)
@@ -162,13 +168,13 @@ final class ComputerChatModel<Transcript: Sendable> {
                 guard !Task.isCancelled else { return }
                 self?.close()
             },
-            Task { [weak self, link] in
+            Task { [weak self] in
                 for await policy in await link.policies() {
                     guard !Task.isCancelled else { return }
                     self?.update(policy)
                 }
             },
-            Task { [weak self, link] in
+            Task { [weak self] in
                 do {
                     for try await content in await link.contents() {
                         guard !Task.isCancelled else { return }
@@ -195,6 +201,25 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Stops the updates and keeps the content. `open` starts them again.
     func pause() { stopTasks() }
 
+    /// The connection of the computer ends, but the chat is kept. Nothing goes out before `move`.
+    func disconnect() {
+        pause()
+        link = nil
+        contentFailure = nil
+        update(.connecting)
+        // The numbers start again with the next connection.
+        load = 0
+        awaitedLoad = 1
+    }
+
+    /// Goes on over a new connection, after `disconnect`.
+    func move(to link: any ComputerChatLink<Transcript>) {
+        guard !isClosed, self.link == nil else { return }
+        self.link = link
+        connections += 1
+        panels.move(to: link.relay)
+    }
+
     private func stopTasks() {
         for task in tasks { task.cancel() }
         tasks = []
@@ -207,7 +232,7 @@ final class ComputerChatModel<Transcript: Sendable> {
             stopTasks()
             open()
         }
-        await link.start()
+        await link?.start()
     }
 
     private func update(_ state: RelayState) {
@@ -334,7 +359,9 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     /// Puts a queued message back into the draft.
     func takeBack(_ message: ComputerChatQueuedMessage) async {
-        guard canTakeBack(message) else { return }
+        guard canTakeBack(message), !isTakingBack else { return }
+        isTakingBack = true
+        defer { isTakingBack = false }
         switch await work(.takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }) {
         case nil where !isClosed: returnToDraft(message.text)
         case .refused(let code, _) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
@@ -463,6 +490,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     }
 
     private func send(_ action: ComputerChatAction, ifLost: () -> Void = {}) async -> RelayFailure? {
+        guard let link else { return .unreachable }
         do {
             try await link.send(action)
             return nil
@@ -486,9 +514,15 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Loads a new snapshot. No work starts until it is here.
     private func reload() async {
         reloads += 1
-        let number = await link.reload()
+        while let link {
+            let connection = connections
+            let number = await link.reload()
+            // The chat can move to a new connection before the number is here.
+            guard self.link != nil, connection == connections else { continue }
+            awaitedLoad = max(awaitedLoad, number)
+            break
+        }
         reloads -= 1
-        awaitedLoad = max(awaitedLoad, number)
         checkTakenBack()
     }
 }

@@ -66,7 +66,8 @@ final class ComputerPushRoute {
             return [.computer]
         case .notPaired:
             close()
-            return []
+            // The push of an unknown computer changes nothing, but a removed one has no pages.
+            return computers.current == nil && pages.contains(.computer) ? [] : pages
         }
     }
 

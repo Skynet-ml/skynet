@@ -64,17 +64,21 @@ final class ComputersModel {
         }
     }
 
-    /// Selects a paired computer. A computer that is open keeps its connection.
+    /// Selects a paired computer. A computer that is open keeps its connection. An unknown computer
+    /// changes nothing, and another one keeps the unsent draft of the chat on the screen.
     @discardableResult
     func select(_ computerID: String) -> ComputerChatsModel? {
         if let current, current.computer.id == computerID, !current.isStopped {
             current.lockIfExpired()
             return current
         }
-        closeCurrent()
         guard let computer = try? services.store.pairings().first(where: { $0.id == computerID }) else {
+            // The computer took this pairing out, so its screen has no use.
+            if current?.computer.id == computerID { closeCurrent() }
             return nil
         }
+        current?.keepUnsent()
+        closeCurrent()
         current = ComputerChatsModel(computer: computer, services: services)
         return current
     }
@@ -83,7 +87,9 @@ final class ComputersModel {
         let model = AddComputerModel(services: services, replacing: computerID)
         // The old connection must not act on the new pairing.
         model.willSave = { [weak self] id in
-            if let self, current?.computer.id == id { closeCurrent() }
+            guard let self else { return }
+            if current?.computer.id == id { closeCurrent() }
+            services.drafts.forget(id)
         }
         adding = model
         return model
@@ -104,6 +110,7 @@ final class ComputersModel {
                 closeCurrent()
                 services.unlock.lock()
             }
+            services.drafts.forget(computerID)
             try services.store.delete(computerID)
             await load()
         } catch {
@@ -120,6 +127,7 @@ final class ComputersModel {
     /// The link of the account ended, but the same person can come back. The pairings stay.
     func disconnect() {
         closeCurrent()
+        services.drafts.forgetAll()
         services.unlock.lock()
     }
 
@@ -129,6 +137,7 @@ final class ComputersModel {
         shownLoad = startedLoad
         adding?.cancel()
         closeCurrent()
+        services.drafts.forgetAll()
         services.unlock.lock()
         rows = nil
         loadFailure = nil

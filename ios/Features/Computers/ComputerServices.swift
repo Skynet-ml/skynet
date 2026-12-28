@@ -74,4 +74,6 @@ struct ComputerServices {
     let unlock: ComputerUnlock
     let makePairing: () -> any ComputerPairing
     let connect: (SavedComputer) -> any ComputerConnection
+    /// The computers of one account share it, and it stays when the open computer changes.
+    let drafts = ComputerDrafts()
 }
