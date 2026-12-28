@@ -17,6 +17,7 @@ struct RunSetupEntry: Identifiable {
 struct RunSetupCover: View {
     @State private var model: RunSetupScreenModel
     @State private var sheet: GitHubSheet
+    @State private var consent: AIConsentPrompt
     private let session: AppSession
     private let onClose: () -> Void
 
@@ -30,10 +31,12 @@ struct RunSetupCover: View {
         self.onClose = onClose
         let sheet = GitHubSheet()
         _sheet = State(initialValue: sheet)
+        let consent = AIConsentPrompt(model: session.consent)
+        _consent = State(initialValue: consent)
         _model = State(initialValue: RunSetupScreenModel(
             connection: session.setupConnection, callback: callback, sheet: sheet,
             chat: RunSetupChatStore(pages: ChatPages.of(session)), starts: starts,
-            conversationID: entry.conversationID, opensChat: entry.opensChat))
+            conversationID: entry.conversationID, opensChat: entry.opensChat, consent: consent))
     }
 
     var body: some View {
@@ -44,6 +47,7 @@ struct RunSetupCover: View {
                 session.openRun(id)
             }
         )
+        .aiConsentSheet(consent)
         .closesForNewScreen(sheet.isOpen)
         // The chat's list of repositories can connect GitHub too.
         .environment(\.setupConnection, session.setupConnection)

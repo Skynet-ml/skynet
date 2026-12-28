@@ -43,6 +43,8 @@ public final class RunRepeatModel {
         didSet { onChange?(state) }
     }
     public var onChange: ((State) -> Void)?
+    /// A restart and a copy start AI work. `nil` asks nothing, and the server then decides.
+    public var requireConsent: RunConsent?
 
     public let runID: String
     private let client: RunSetupClient
@@ -91,14 +93,16 @@ public final class RunRepeatModel {
     }
 
     private func restart() async {
+        // Busy also during the question, so that a second tap asks and sends nothing.
         state.isBusy = true
+        defer { state.isBusy = false }
+        if let requireConsent, await !requireConsent(false) { return }
         do {
-            try await client.restart(runID)
-            state.outcome = .restarted
+            let isSent: Void? = try await repeatAfterConsent(requireConsent) { try await client.restart(runID) }
+            if isSent != nil { state.outcome = .restarted }
         } catch {
             state.problem = Self.restartProblem(RunSetupFailure(error))
         }
-        state.isBusy = false
     }
 
     private static func restartProblem(_ failure: RunSetupFailure) -> Problem {
@@ -113,6 +117,8 @@ public final class RunRepeatModel {
 
     private func copy(replace: Bool) async {
         state.isBusy = true
+        defer { state.isBusy = false }
+        if let requireConsent, await !requireConsent(false) { return }
         state.problem = nil
         state.outcome = nil
         do {
@@ -123,7 +129,6 @@ public final class RunRepeatModel {
                 do {
                     id = try await client.chatID(ofRun: runID)
                 } catch where RunSetupFailure(error).isNotFound {
-                    state.isBusy = false
                     state.problem = .needsChat
                     return
                 }
@@ -131,9 +136,12 @@ public final class RunRepeatModel {
             }
             let code: String?
             do {
-                code = try await client.copy(runID, into: id, replace: replace)
+                let answer: String?? = try await repeatAfterConsent(requireConsent) {
+                    try await client.copy(runID, into: id, replace: replace)
+                }
+                guard let answer else { return }
+                code = answer
             } catch RunSetupFailure.refused(status: 403, code: "auth.phone_route_not_allowed") {
-                state.isBusy = false
                 state.problem = .needsComputer
                 return
             }
@@ -148,6 +156,5 @@ public final class RunRepeatModel {
         } catch {
             state.problem = .other(RunSetupProblem(RunSetupFailure(error)))
         }
-        state.isBusy = false
     }
 }

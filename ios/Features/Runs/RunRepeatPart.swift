@@ -10,10 +10,13 @@ final class RunRepeatStore {
     private(set) var state: RunRepeatModel.State
     @ObservationIgnored let model: RunRepeatModel
 
-    init(_ model: RunRepeatModel) {
+    init(_ model: RunRepeatModel, consent: AIConsentPrompt? = nil) {
         self.model = model
         state = model.state
         model.onChange = { [weak self] in self?.state = $0 }
+        if let consent {
+            model.requireConsent = { await consent.requireConsent(wasRefused: $0) }
+        }
     }
 }
 

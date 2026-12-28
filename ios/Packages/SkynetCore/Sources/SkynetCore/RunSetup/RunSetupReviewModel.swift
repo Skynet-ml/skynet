@@ -41,6 +41,8 @@ public final class RunSetupReviewModel {
         /// A newer review can exist.
         public internal(set) var isStale = true
         public internal(set) var busy: Work?
+        /// The person slid to start, and the question about the outside AI services has no answer yet.
+        public internal(set) var isAsking = false
         public internal(set) var notice: Notice?
         /// A start with an open result. While it is set, nothing can change and only the same start can go out.
         public internal(set) var pendingStart: RunSetupPendingStart?
@@ -78,13 +80,13 @@ public final class RunSetupReviewModel {
         }
 
         public var canChange: Bool {
-            phase == .ready && lease == .held && !isOffline && !isStale && busy == nil && pendingStart == nil
-                && startedRunID == nil
+            phase == .ready && lease == .held && !isOffline && !isStale && busy == nil && !isAsking
+                && pendingStart == nil && startedRunID == nil
         }
 
         /// Also true for a repeat of a start that got no answer.
         public var canStart: Bool {
-            guard startedRunID == nil, busy == nil else { return false }
+            guard startedRunID == nil, busy == nil, !isAsking else { return false }
             return pendingStart != nil || (canChange && blockers.isEmpty)
         }
     }
@@ -93,6 +95,8 @@ public final class RunSetupReviewModel {
         didSet { onChange?(state) }
     }
     public var onChange: ((State) -> Void)?
+    /// A run sends the setup to outside AI services. `nil` asks nothing, and the server then decides.
+    var requireConsent: RunConsent?
     var onNeedsGitHub: (() -> Void)?
     /// The start screen no longer shows what the server has.
     var onReviewAgain: (() -> Void)?
@@ -247,7 +251,7 @@ public final class RunSetupReviewModel {
     /// Starts the run, or sends a start with an open result again. A second slide while the first one
     /// is on its way does nothing.
     public func start() async {
-        guard state.canStart else { return }
+        guard state.canStart, await isStartAllowed() else { return }
         let isRepeat = state.pendingStart != nil
         let start: RunSetupPendingStart
         if let pending = state.pendingStart {
@@ -275,7 +279,12 @@ public final class RunSetupReviewModel {
         state.notice = nil
         state.pendingStart = start
         do {
-            let runID = try await client.submit(start)
+            // The key stays the same: the server refuses for the consent before it looks at the start.
+            let runID = try await repeatAfterConsent(requireConsent) { try await client.submit(start) }
+            guard let runID else {
+                // The person can have closed the screen, so the start must end as each other refused one.
+                throw RunSetupFailure.refused(status: 403, code: RunSetupContract.consent)
+            }
             state.pendingStart = nil
             state.busy = nil
             state.startedRunID = runID
@@ -297,6 +306,24 @@ public final class RunSetupReviewModel {
             onReviewAgain?()
             if leaseTask != nil { await load() }
         }
+    }
+
+    /// Asks before anything of the start changes. A start that the person did not see must not go out, so a setup
+    /// that changed during the question needs a new slide.
+    private func isStartAllowed() async -> Bool {
+        guard let requireConsent else { return true }
+        let (review, limit, payments) = (state.review, state.limitCents, state.payments)
+        state.isAsking = true
+        let isAllowed = await requireConsent(false)
+        state.isAsking = false
+        guard isAllowed else { return false }
+        // An open start goes out as it was, whatever the review shows.
+        if state.pendingStart != nil { return state.canStart }
+        guard (state.review, state.limitCents, state.payments) == (review, limit, payments) else {
+            state.notice = .setupChanged
+            return false
+        }
+        return state.canStart
     }
 
     /// Whether a run can exist after this answer.

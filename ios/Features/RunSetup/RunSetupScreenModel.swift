@@ -21,10 +21,11 @@ final class RunSetupScreenModel {
     ///   - conversationID: A chat that already has a setup: a copy of a run, a start with an open result, or a
     ///     setup that is not ready.
     ///   - opensChat: The setup is not ready, so its chat opens.
+    ///   - consent: Asks before the first message and before the start. Nil asks nothing.
     init(
         connection: any RunSetupConnection, callback: GitHubCallback, sheet: any GitHubSignInSheet,
         chat: RunSetupChatStore, starts: RunSetupStarts, conversationID: String? = nil,
-        opensChat: Bool = false
+        opensChat: Bool = false, consent: AIConsentPrompt? = nil
     ) {
         let store = starts.store
         self.starts = starts
@@ -38,6 +39,9 @@ final class RunSetupScreenModel {
             RunSetupReviewModel(
                 conversationID: id, connection: connection, writer: store.writer, store: store, pick: pick,
                 pendingStart: store.pendingStarts[id])
+        }
+        if let consent {
+            flow.requireConsent = { await consent.requireConsent(wasRefused: $0) }
         }
         // Weak: the page of the chat can stay longer than the setup.
         chat.setup = { [weak flow] state in

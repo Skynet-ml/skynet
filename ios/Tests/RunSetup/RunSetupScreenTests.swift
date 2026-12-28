@@ -44,14 +44,14 @@ private final class ClosedSheet: GitHubSignInSheet {
     private func model(
         _ store: RunSetupStore, on server: (any RunSetupConnection)? = nil,
         chat: any ChatRequestSender & EventStreamConnection = ChatFakeServer(), pages: ChatPages? = nil,
-        conversationID: String? = "chat-1"
+        conversationID: String? = "chat-1", consent: AIConsentPrompt? = nil
     ) throws -> RunSetupScreenModel {
         let host = try #require(URL(string: "https://api.example.com"))
         return RunSetupScreenModel(
             connection: server ?? connection, callback: try #require(GitHubCallback(urlScheme: "skynet-ios")),
             sheet: ClosedSheet(), chat: RunSetupChatStore(pages: pages ?? ChatPages(host: host, connection: chat)),
             starts: RunSetupStarts(store: store),
-            conversationID: conversationID)
+            conversationID: conversationID, consent: consent)
     }
 
     private func emptyStore() throws -> RunSetupStore {
@@ -74,6 +74,36 @@ private final class ClosedSheet: GitHubSignInSheet {
     private func waitUntil(_ check: () -> Bool) async throws {
         for _ in 0..<1000 where !check() { try await Task.sleep(for: .milliseconds(2)) }
         #expect(check())
+    }
+
+    @Test func theGoalAndTheStartAskForTheConsent() async throws {
+        let server = ConsentServer()
+        await server.set(ConsentServer.read, ConsentServer.state(false))
+        await server.set(ConsentServer.accept, ConsentServer.state(true))
+        let consent = AIConsentModel(client: try await server.signedInClient())
+        let host = try #require(URL(string: "https://api.example.com"))
+        let pages = ChatPages(host: host, connection: ChatFakeServer(), consent: consent)
+        let prompt = AIConsentPrompt(model: consent)
+        let model = try model(
+            emptyStore(), on: RunSetupFakeServer(), pages: pages, conversationID: nil, consent: prompt)
+
+        let refused = Task { try await sendGoal(model) }
+        try await waitUntil { prompt.isPresented }
+        prompt.notNow()
+        try await refused.value
+        #expect(!model.state.hasChat)
+        #expect(model.chat.page == nil)
+        #expect(model.state.goal == " A faster parser ")
+
+        let allowed = Task { await model.flow.sendGoal() }
+        try await waitUntil { prompt.isPresented }
+        await prompt.allow()
+        await allowed.value
+        #expect(model.state.conversationID == "chat")
+        // The chat page shares the answer, so the person reads one question.
+        #expect(try #require(model.chat.page).consent?.isPresented == false)
+        #expect(await server.calls.filter { $0 == ConsentServer.accept }.count == 1)
+        model.chat.leave()
     }
 
     @Test func theInstalledVariantCanSignIn() {

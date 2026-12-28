@@ -117,7 +117,7 @@ private struct RunPage: View {
         _store = State(initialValue: RunDetailStore(
             RunDetailModel(runID: runID, connection: connection, me: session.account.email), consent: consent))
         _repeatStore = State(initialValue: RunRepeatStore(
-            RunRepeatModel(runID: runID, connection: session.setupConnection)))
+            RunRepeatModel(runID: runID, connection: session.setupConnection), consent: consent))
         self.onCopied = onCopied
     }
 

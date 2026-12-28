@@ -202,9 +202,16 @@ struct ChatComposerSetupTests {
 
     @Test func aMessageDoesNotGoWithoutItsSetup() async {
         let composer = await composer()
+        // The consent has no part in this failure, so the person reads the question one time.
+        var asked: [Bool] = []
+        composer.requireConsent = {
+            asked.append($0)
+            return true
+        }
         setup.failure = .unreachable
         await write("Hello", composer)
         #expect(server.sends.isEmpty)
+        #expect(asked == [false])
         #expect(composer.state.notice == .notSent(.unreachable))
         #expect(composer.state.text == "Hello")
         #expect(composer.action == .send)

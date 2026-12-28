@@ -88,6 +88,9 @@ public enum RunSetupFailure: Error, Sendable, Equatable {
         return false
     }
 
+    /// The person did not allow the work of the AI, or took it back on another device. The server did nothing.
+    var isConsentMissing: Bool { self == .refused(status: 403, code: RunSetupContract.consent) }
+
     /// The server can have done the work of a `POST` with this result.
     var leavesResultOpen: Bool {
         switch self {

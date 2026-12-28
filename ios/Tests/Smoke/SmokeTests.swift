@@ -87,6 +87,9 @@ final class SmokeTests: XCTestCase {
             field.typeText(text)
         }
         tapWhenEnabled("setup-continue", in: app)
+        // The goal is the first text for the AI, so the consent comes before it.
+        XCTAssertTrue(app.buttons["not-now-ai"].waitForExistence(timeout: Self.wait))
+        app.scrollUntilHittable("allow-ai").tap()
         // The agent asks for an approval in the chat of the setup.
         XCTAssertTrue(app.element(saying: "echo hello").waitForExistence(timeout: Self.wait))
         tapWhenEnabled("Confirm", in: app)

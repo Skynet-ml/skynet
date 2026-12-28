@@ -34,6 +34,8 @@ public final class RunSetupFlow {
         public internal(set) var measure = ""
         /// The goal step shows the chat, also while its first message is on its way or got no answer.
         public internal(set) var hasChat = false
+        /// The person sent the goal, and the question about the outside AI services has no answer yet.
+        var isAsking = false
         /// The chat of this setup, once the server has it.
         public internal(set) var conversationID: String?
         /// `nil` until the chat loaded.
@@ -42,7 +44,7 @@ public final class RunSetupFlow {
         public internal(set) var startedRunID: String?
 
         public var canSendGoal: Bool {
-            !hasChat && [goal, measure].allSatisfy { $0.contains { !$0.isWhitespace } }
+            !hasChat && !isAsking && [goal, measure].allSatisfy { $0.contains { !$0.isWhitespace } }
         }
 
         /// More changes can come while a turn runs.
@@ -53,6 +55,8 @@ public final class RunSetupFlow {
         didSet { onChange?(state) }
     }
     public var onChange: ((State) -> Void)?
+    /// The first message and the start both send work to outside AI services. The chat asks for its other messages.
+    public var requireConsent: RunConsent?
 
     public let gitHub: GitHubConnectModel
     public let picker: RepositoryPickerModel
@@ -125,6 +129,14 @@ public final class RunSetupFlow {
 
     public func sendGoal() async {
         guard state.step == .goal, state.canSendGoal, let pick else { return }
+        // Before the chat opens: after a "Not now" the form still shows the text.
+        if let requireConsent {
+            state.isAsking = true
+            let isAllowed = await requireConsent(false)
+            state.isAsking = false
+            // The person can go back and pick another repository before the question shows.
+            guard isAllowed, state.step == .goal, state.canSendGoal, pick == self.pick else { return }
+        }
         chatNumber += 1
         let number = chatNumber
         state.hasChat = true
@@ -188,7 +200,8 @@ public final class RunSetupFlow {
         switch state.step {
         case .connect, .repository: false
         case .goal, .review: true
-        case .start: review?.state.pendingStart == nil && state.startedRunID == nil
+        case .start:
+            review?.state.pendingStart == nil && review?.state.isAsking != true && state.startedRunID == nil
         }
     }
 
@@ -235,6 +248,7 @@ public final class RunSetupFlow {
     private func prepareReview(_ id: String) {
         if review?.conversationID != id {
             let review = makeReview(id, pick)
+            review.requireConsent = requireConsent
             review.onNeedsGitHub = { [weak self] in self?.lostGitHub() }
             review.onReviewAgain = { [weak self] in
                 if self?.state.place == .start { self?.state.place = .review }

@@ -1,7 +1,8 @@
 import Foundation
 
 /// The names of the review and the submit of a setup (SKY-1718). The server's side is
-/// `backend/core/api/setup_draft_request.py`. The consent code (SKY-1740) is assumed.
+/// `backend/core/api/setup_draft_request.py`. The consent code comes from
+/// `backend/core/api/phone_auth.py` (SKY-1740).
 ///
 /// An unknown name makes a start impossible, never wrong.
 enum RunSetupContract {
