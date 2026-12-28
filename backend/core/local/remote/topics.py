@@ -25,6 +25,7 @@ from ...api.auth import AuthenticatedUser
 from ...api.errors import DomainError
 from ...api.routers.agent_history import create_agent_history_router, row_activity
 from ...api.routers.chat_turns import chat_turns
+from ...constants import WAKE_MARK
 from ...remote_control.pairing import RemoteControlError
 from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check
 from ...storage.models import AgentConversationModel, AgentMessageModel
@@ -459,19 +460,29 @@ class Topics:
             chat_id: The chat.
 
         Returns:
-            The settings. A chat from before phone control keeps the model of its last reply, in the narrowest mode.
+            The settings. A message from while phone control was off keeps none, and older settings can be wider than
+            the ones it had. So its chat keeps the model of its last reply, in the narrowest mode.
         """
         with Session(self._engine) as session:
             rows = session.execute(
-                select(AgentMessageModel.role, AgentMessageModel.model, AgentMessageModel.router_metadata)
+                select(
+                    AgentMessageModel.role,
+                    AgentMessageModel.content,
+                    AgentMessageModel.model,
+                    AgentMessageModel.router_metadata,
+                )
                 .where(AgentMessageModel.conversation_id == chat_id)
                 .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
                 .limit(200)
             ).all()
-        for role, _model, meta in rows:
-            if role == "user" and (settings := TurnSettings.read((meta or {}).get(SETTINGS_KEY))) is not None:
+        for role, content, _model, meta in rows:
+            # These rows start no turn of a person, so they say nothing about its settings.
+            if role != "user" or (meta or {}).keys() & {"steer", "scheduled"} or content == WAKE_MARK:
+                continue
+            if (settings := TurnSettings.read((meta or {}).get(SETTINGS_KEY))) is not None:
                 return settings
-        return TurnSettings(model=next((model for role, model, _ in rows if role == "assistant" and model), None))
+            break
+        return TurnSettings(model=next((row.model for row in rows if row.role == "assistant" and row.model), None))
 
     def may_run_elsewhere(self, chat_id: str) -> bool:
         """Tell whether a turn runs that this module does not follow, so that nobody knows its mode.

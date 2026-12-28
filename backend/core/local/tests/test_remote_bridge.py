@@ -43,6 +43,7 @@ from ...api.routers.local_remote_control import create_local_remote_control_rout
 from ...api.tests import test_chat_stream_contract
 from ...config import settings
 from ...connectors.vault import ConnectorVault
+from ...constants import WAKE_MARK
 from ...remote_control.pairing import RemoteControlError, read_base64, to_base64
 from ...remote_control.protocol import (
     COMMAND_KEY,
@@ -2403,6 +2404,86 @@ def answer_ids(approval: dict[str, Any]) -> dict[str, Any]:
         The ids.
     """
     return {"chat": CHAT, "turn": approval["turn_id"], "call": approval["call_id"]}
+
+
+async def test_settings_from_before_a_pause_of_phone_control_do_not_come_back(world: World) -> None:
+    """The desk chose a narrower mode while phone control was off, so the phone does not get the old wide one."""
+    await world.change(max_mode="auto", full_access=True)
+    await world.desk(mode="full_access", reasoning_effort="high").task
+    await until(lambda: not live_turns.running(CHAT))
+    await world.change(enabled=False)
+    await world.desk(text="narrower").task
+    await world.change(enabled=True)
+    phone = await world.phone()
+    assert (await phone.ask("chats.send", {"client_turn_id": "t", "text": "from the phone"}, chat=CHAT))["code"] == "ok"
+    await until(lambda: len(world.calls) == 3)
+    assert world.calls[-1]["trust_mode"] == "supervised"
+
+
+@pytest.mark.parametrize(
+    ("content", "metadata"),
+    [("more", {"steer": True}), ("daily", {"scheduled": {"id": "s", "title": "Daily"}}), (WAKE_MARK, {})],
+)
+async def test_a_row_that_no_person_started_keeps_the_settings_of_the_chat(
+    world: World, content: str, metadata: dict[str, Any]
+) -> None:
+    """A steer, a schedule and a wake turn store no settings, and the last ones of the person stay."""
+    await world.phone()
+    await world.desk(mode="auto").task
+    with Session(world.engine) as session, session.begin():
+        session.add(AgentMessageModel(conversation_id=CHAT, role="user", content=content, router_metadata=metadata))
+    assert world.bridge._topics.stored_settings(CHAT).mode.value == "auto"
+
+
+@pytest.mark.parametrize("queued", [False, True])
+async def test_a_text_that_waits_for_the_chat_does_not_hold_the_other_commands_of_the_phone(
+    world: World, monkeypatch: pytest.MonkeyPatch, queued: bool
+) -> None:
+    """A desk turn can hold the chat before anyone sees it. The phone can still answer its request."""
+    phone = await world.phone()
+    other = await world.phone(other_phone(world.relay))
+    if queued:
+        release = asyncio.Event()
+        world.script = holding(release)
+        window = world.desk()
+        await world.turn()
+        assert (await phone.ask("chats.queue", {"client_turn_id": "t", "text": "one"}, chat=CHAT))["code"] == "ok"
+        [message] = queue_of(world).messages
+        assert (await phone.ask("chats.stop", chat=CHAT, turn=(await world.turn()).id))["code"] == "ok"
+        await window.task
+        await until(lambda: not live_turns.running(CHAT))
+    loop, began, go = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+
+    def left_account(_req: Any) -> None:
+        """Hold the lock of the chat until the test goes on."""
+        loop.call_soon_threadsafe(began.set)
+        go.wait(10)
+
+    monkeypatch.setattr(agent_mod, "_left_account_provider", left_account)
+    world.script = asks
+    world.desk()
+    await began.wait()
+    if queued:
+        waiting = phone.command("chats.send_queued", {"queued_message_id": message.id}, chat=CHAT)
+    else:
+        waiting = phone.command("chats.send", {"client_turn_id": "t", "text": "one"}, chat=CHAT)
+    handler: Any = world.bridge.handlers["chats"]
+    await until(lambda: handler._busy[CHAT])
+    go.set()
+    turn = await world.turn()
+    await until(lambda: turn.approvals)
+    [approval] = (await other.ask("chats.open", chat=CHAT))["body"]["approvals"]
+    behind = await phone.ask("chats.queue", {"client_turn_id": "u", "text": "two"}, chat=CHAT)
+    assert behind["code"] == "ok"
+    world.script = finish_turn
+    ids = answer_ids(approval)
+    answered = await phone.ask("chats.approve", {"request_hash": approval_hash(approval)}, **ids)
+    assert answered["code"] == "ok"
+    assert (await phone.result(waiting))["code"] == "ok"
+    # A queue that a stop holds stays held after one of its messages went.
+    texts = ["one"] if queued else ["one", "two"]
+    await until(lambda: [row.content for row in world.messages() if row.role == "user"][-len(texts):] == texts)
+    await until(lambda: [item.text for item in queue_of(world).messages] == (["two"] if queued else []))
 
 
 async def test_the_phone_approves_what_it_shows(world: World) -> None:
