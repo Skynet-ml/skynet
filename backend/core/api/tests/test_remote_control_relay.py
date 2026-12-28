@@ -707,6 +707,15 @@ async def test_a_mark_is_new_one_time_in_a_window(store: RelayStore) -> None:
     assert await store.mark(["b", "c"], 60) == [False, True]
 
 
+async def test_a_new_value_only_does_not_replace_an_older_one(store: RelayStore) -> None:
+    """A repeat of a push must not overwrite the list of the phones that got it."""
+    assert await store.remember("k", "first", 60, name="e", only_new=True)
+    assert not await store.remember("k", "second", 60, name="e", only_new=True)
+    assert await store.recall("k") == "first"
+    assert await store.remember("k", "third", 60, name="e")
+    assert await store.recall("k") == "third"
+
+
 # --- The message format ---
 
 
@@ -953,6 +962,35 @@ async def test_an_answer_removes_the_push_one_time(signals: Home, pushes: list[d
     assert "Studio" not in str(pushes[1])
 
 
+async def test_a_repeat_keeps_the_list_of_the_phones(signals: Home, pushes: list[dict[str, Any]]) -> None:
+    """The phone that got the push opened the chat before the repeat. It still gets the removal, and one push."""
+    second = _phone_link(signals.engine)
+    signals.pair(second)
+    first, other = (signals.phone_ids[link.id] for link in (signals.phone, second))
+    for follows in (other, first):
+        assert await signals.signal(signals.signed("needs_you", "e1", skip=[follows])) == 204
+    assert await signals.signal(signals.signed("answered", "e1")) == 204
+    assert [(push["links"], push.get("answered")) for push in pushes] == [
+        ([signals.phone.id], None),
+        ([signals.phone.id], "e1"),
+    ]
+
+
+async def test_an_answer_before_its_request_stops_the_push(signals: Home, pushes: list[dict[str, Any]]) -> None:
+    """The request can arrive late, for example from a try that the computer gave up."""
+    for kind in ("answered", "needs_you", "answered", "needs_you"):
+        assert await signals.signal(signals.signed(kind, "e1")) == 204
+    assert pushes == []
+
+
+async def test_a_repeat_in_a_full_hour_gives_no_summary(signals: Home, pushes: list[dict[str, Any]]) -> None:
+    """The phone has the push of this event already."""
+    for number in range(relay.PUSHES_PER_HOUR):
+        await signals.signal(signals.signed("done", f"e{number}"))
+    assert await signals.signal(signals.signed("done", "e1")) == 204
+    assert len(pushes) == relay.PUSHES_PER_HOUR
+
+
 async def test_30_pushes_in_an_hour_and_then_one_summary(signals: Home, pushes: list[dict[str, Any]]) -> None:
     """A broken chat cannot fill the phone. The summary has no chat signal."""
     for number in range(relay.PUSHES_PER_HOUR + 5):
@@ -985,17 +1023,17 @@ async def test_the_switches_of_the_chat_events_hold(
 async def test_a_push_that_failed_on_the_way_goes_out_with_the_repeat(
     signals: Home, pushes: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The store loses its connection at the mark, so the computer sends the signal again."""
-    real = MemoryStore.mark
+    """The store loses its connection before it knows the event, so the computer sends the signal again."""
+    real = MemoryStore.remember
     errors: list[Exception] = [DomainError("remote.unavailable", status=503)]
 
-    async def mark(self: MemoryStore, *arguments: Any) -> Any:
+    async def remember(self: MemoryStore, *arguments: Any, **more: Any) -> Any:
         """Fail one time."""
         if errors:
             raise errors.pop()
-        return await real(self, *arguments)
+        return await real(self, *arguments, **more)
 
-    monkeypatch.setattr(MemoryStore, "mark", mark)
+    monkeypatch.setattr(MemoryStore, "remember", remember)
     assert await signals.signal(signals.signed("done")) == "remote.unavailable"
     assert await signals.signal(signals.signed("done")) == 204
     assert len(pushes) == 1

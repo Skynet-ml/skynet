@@ -28,8 +28,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         guard let event = ComputerPushTarget.answeredEvent(userInfo: userInfo) else { return completionHandler(.noData) }
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [event])
-        completionHandler(.newData)
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [event])
+        // The removal runs later in another process, and iOS can stop the app after the handler. The list comes after it.
+        Task {
+            _ = await center.deliveredNotifications()
+            completionHandler(.newData)
+        }
     }
 }
 

@@ -16,12 +16,11 @@ import logging
 import os
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +106,7 @@ class PushSignals:
         Args:
             path: The file with the ids of the sent events, in the local state folder.
             send: Signs and sends one signal.
-            allowed: Tells whether a phone can see a chat now. False for each chat while phone control is off.
+            allowed: Tells whether a phone can see a chat now. It raises when nobody can tell, so the signal waits.
             at_desk: Tells whether the person uses the desktop window now, see :func:`window_in_use`.
             now: The wall clock. It also runs while the computer sleeps.
         """
@@ -122,6 +121,17 @@ class PushSignals:
         self._open: dict[str, tuple[str, str]] = {}
         self._seen: dict[str, None] = {}
         self._load()
+
+    def resume(self, waiting: Collection[tuple[str, str]]) -> None:
+        """Go on after a time without reports, because phone control was off.
+
+        Args:
+            waiting: The chat and the call of each request that still waits. The others got their answer in between.
+        """
+        asked = [(item.signal.chat_id, item.call_id) for item in self._queue if item.call_id]
+        for chat_id, call_id in {*asked, *self._open.values()} - set(waiting):
+            self._close(chat_id, call_id)
+        self._save()
 
     def waiting(self, chat_id: str, call_id: str, event_id: str) -> None:
         """Report an approval or a question that waits for the person.
@@ -159,7 +169,7 @@ class PushSignals:
                 self._note(item.signal.event_id)
         self._save()
 
-    def ended(self, chat_id: str, event_id: str, end: Literal["done", "failed"] | None) -> None:
+    def ended(self, chat_id: str, event_id: str, end: str | None) -> None:
         """Report the end of a turn. No request of the chat waits after it.
 
         Args:

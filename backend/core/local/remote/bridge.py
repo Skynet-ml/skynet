@@ -74,6 +74,7 @@ from .pairings import Pairings
 from .phone_session import PhoneLink, PhoneSession, Route
 from .policy import SWITCHED_GROUPS, ChatMissingError, LimitError, Limits, chat_folders
 from .relay import (
+    UNPROVED_CODES,
     Frame,
     PairingText,
     PhonePresence,
@@ -238,6 +239,8 @@ class Bridge:
         self._gate = threading.RLock()
         # The limits from the last read. ``None`` allows nothing.
         self._limits: Limits | None = None
+        # One for the life of the process: a new one ends each request of the file, as after a restart.
+        self._signals: PushSignals | None = None
         # When this process first saw each pairing, on the monotonic clock. No feed is older than the process.
         self._paired_at: dict[tuple[str, datetime], float] = {}
         self._key: Any = None
@@ -505,13 +508,18 @@ class Bridge:
                 self._turns.keep_open = partial(keep_open, self._engine)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 state_dir = Path(settings.local_state_dir or tempfile.gettempdir())
-                signals = PushSignals(
-                    state_dir / "push-signals.json",
-                    send=self._send_push,
-                    allowed=self._is_chat_shown,
-                    at_desk=lambda: window_in_use(state_dir, time.time()),
+                if self._signals is None:
+                    self._signals = PushSignals(
+                        state_dir / "push-signals.json",
+                        send=self._send_push,
+                        allowed=self._is_chat_shown,
+                        at_desk=lambda: window_in_use(state_dir, time.time()),
+                    )
+                signals = self.push = self._signals
+                # The turns went on while phone control was off, so a request can still wait.
+                signals.resume(
+                    [(turn.chat_id, ask["id"]) for turn in self._turns.all_running() for ask in turn.open_requests()]
                 )
-                self.push = signals
                 works = (self.relay.run(), self._keep_house(), watch, signals.run())
                 self._on = [asyncio.create_task(work) for work in works]
             elif not is_on and self._on:
@@ -751,11 +759,15 @@ class Bridge:
             chat_id: The chat.
 
         Returns:
-            False also while phone control is off.
+            True when at least one phone may see it.
+
+        Raises:
+            RelayError: Phone control is off now, or nobody can read the limits.
         """
         limits = self._limits
         if limits is None or not limits.enabled:
-            return False
+            # The signal must wait and not end: phone control can come back while the request still waits.
+            raise RelayError("remote.phone_control_off")
         return bool(await asyncio.to_thread(self._allowed_chats, limits, {chat_id}))
 
     async def _send_push(self, signal: Signal) -> None:
@@ -770,7 +782,8 @@ class Bridge:
         try:
             await self.send_signal(signal.type, signal.chat_id, signal.event_id)
         except RelayError as error:
-            if not error.final:
+            # The server refuses these until the registration of this computer ends.
+            if not error.final or error.code in UNPROVED_CODES:
                 raise
             logger.warning("The server refused a push signal (%s)", error.code)
 

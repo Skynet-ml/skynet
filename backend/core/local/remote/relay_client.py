@@ -40,6 +40,7 @@ from .. import hosted_link
 from . import computer_key
 from .relay import (
     SILENCE_SECONDS,
+    UNPROVED_CODES,
     Frame,
     PairingText,
     PhonePresence,
@@ -62,8 +63,6 @@ _MAX_NAME_CHARS = 128
 BEAT_SECONDS = 15.0
 # The direct route needs a list that is not old, and a connection can live for days.
 LIST_SECONDS = 60 * 60.0
-# The server does not know this computer on this link, or thinks that phone control is off. A new proof helps.
-_UNPROVED_CODES = frozenset({"remote.computer_not_found", "remote.phone_control_off"})
 _PLATFORMS = {"Darwin": "mac", "Windows": "windows"}
 # A frame with its place in the stream, or how the connection ended.
 _Item = tuple[Frame | None, str | None] | RelayError | None
@@ -192,7 +191,7 @@ class HostedRelay:
                 if answer.is_success:
                     return _json(content)
                 code = _code(content)
-                if code in _UNPROVED_CODES:
+                if code in UNPROVED_CODES:
                     self._is_proved = False
                 if is_last or answer.status_code != 401 or code not in _REFRESH_CODES:
                     raise _refusal(answer.status_code, code)
@@ -323,7 +322,7 @@ class HostedRelay:
                 if answer.status_code == 410:
                     # The place in the stream is gone. The next try has no id, and starts at the newest command.
                     self._last_event_id = None
-                if code in _UNPROVED_CODES:
+                if code in UNPROVED_CODES:
                     self._is_proved = False
                 raise _refusal(answer.status_code, code)
             async for name, data, event_id in read_events(answer.aiter_bytes()):

@@ -295,6 +295,37 @@ async def test_an_old_signal_does_not_go_out(computer: Computer) -> None:
     assert await computer.after(GIVE_UP_SECONDS) == []
 
 
+async def test_a_request_that_waits_over_a_break_keeps_its_push(computer: Computer) -> None:
+    """Phone control goes off and on. Only the requests that got their answer in between end."""
+    computer.signals.waiting("a", "1", "e1")
+    computer.signals.waiting("b", "1", "e2")
+    await computer.after()
+    computer.errors = [RuntimeError(), RuntimeError()]
+    computer.signals.waiting("c", "1", "e3")
+    computer.signals.waiting("d", "1", "e4")
+    await computer.after()
+    computer.signals.resume([("a", "1"), ("c", "1")])
+    assert sorted((await computer.after())[2:]) == [("answered", "b", "e2"), ("answered", "d", "e4")]
+    assert (await computer.after(RETRY_SECONDS))[4:] == [("needs_you", "c", "e3")]
+    computer.signals.answered("a", "1")
+    assert (await computer.after())[5:] == [("answered", "a", "e1")]
+
+
+async def test_a_signal_waits_while_nobody_can_tell_who_sees_the_chat(computer: Computer) -> None:
+    """Phone control can go off just before the send. The signal goes out when it is on again."""
+    allowed = computer.signals._allowed
+
+    async def off(_chat_id: str) -> bool:
+        """Refuse as the bridge does while phone control is off."""
+        raise RuntimeError
+
+    computer.signals._allowed = off
+    computer.signals.waiting("a", "1", "e1")
+    assert await computer.after() == []
+    computer.signals._allowed = allowed
+    assert await computer.after(RETRY_SECONDS) == [("needs_you", "a", "e1")]
+
+
 async def test_a_restart_ends_the_requests(computer: Computer) -> None:
     """The turns end with the backend: a sent push goes away, and a request that waited sends nothing."""
     computer.signals.waiting("a", "1", "e1")

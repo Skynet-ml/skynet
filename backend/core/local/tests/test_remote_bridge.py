@@ -40,9 +40,14 @@ from ...api.routers.agent_history import create_agent_history_router
 from ...api.routers.chat_turns import chat_turns
 from ...api.routers.local_remote_control import create_local_remote_control_router
 from ...api.tests import test_chat_stream_contract
+from ...api.tests import test_remote_control_registry as registry_tests
+from ...api.tests import test_remote_control_relay as relay_tests
 from ...config import settings
 from ...connectors.vault import ConnectorVault
-from ...remote_control.pairing import RemoteControlError, read_base64, to_base64
+from ...notifications import dispatch
+from ...notifications.preferences import configure_notification_preferences
+from ...remote_control import registry as server_registry
+from ...remote_control.pairing import RemoteControlError, computer_id_for, public_key_bytes, read_base64, to_base64
 from ...remote_control.protocol import (
     COMMAND_KEY,
     COMMANDS,
@@ -59,6 +64,7 @@ from ...remote_control.protocol import (
     _check,
     approval_hash,
 )
+from ...remote_control.relay import MemoryStore
 from ...service_gateway.agents import cli_turn, generalist
 from ...service_gateway.agents.chat_stop import TurnEnd, turn_runs
 from ...service_gateway.tests.test_cli_turn import _FakeFactory, _FakeProvider, _program
@@ -91,7 +97,7 @@ from ..chat_providers.base import (
     UserInputRequested,
 )
 from ..remote import bridge as bridge_module
-from ..remote import command_log, computer_key, dialog_proof, policy, requests, topics
+from ..remote import command_log, computer_key, dialog_proof, policy, relay_client, requests, topics
 from ..remote import feed as feed_module
 from ..remote import relay as relay_module
 from ..remote import restart as restart_module
@@ -99,8 +105,9 @@ from ..remote import turns as turns_module
 from ..remote.approve import approve
 from ..remote.bridge import Bridge
 from ..remote.feed import Feed
-from ..remote.handlers import chats, route
+from ..remote.handlers import chats, notify, route
 from ..remote.handlers.base import FixedText, GroupHandler
+from ..remote.handlers.notify import PushSignals
 from ..remote.relay import (
     MAX_ALL_UNSENT_BYTES,
     MAX_UNSENT_BYTES,
@@ -3827,6 +3834,107 @@ async def test_a_request_and_its_answer_reach_the_server(world: World) -> None:
     await until(lambda: not live_turns.running(CHAT))
     await world.change(enabled=False)
     assert world.bridge.push is None
+
+
+async def test_a_request_waits_while_phone_control_goes_off_and_on(world: World) -> None:
+    """The push of a request that still waits stays. The answer removes it, also when it comes while control is off."""
+    phone = await world.phone()
+    await waiting_approval(world, phone)
+    await until(lambda: world.relay.signals)
+    event = world.relay.signals[0]["event_id"]
+    for _ in range(2):
+        await world.change(enabled=False)
+        await world.change(enabled=True)
+        await until(lambda: world.bridge.connection == "online")
+    signals = world.bridge.push
+    assert isinstance(signals, PushSignals)
+    await signals.send_due()
+    assert [signal["type"] for signal in world.relay.signals] == ["needs_you"]
+    await world.change(enabled=False)
+    (await world.turn()).stop()
+    await until(lambda: not live_turns.running(CHAT))
+    await world.change(enabled=True)
+    await until(lambda: len(world.relay.signals) == 2)
+    assert world.relay.signals[1] == {"type": "answered", "chat_id": CHAT, "event_id": event}
+
+
+async def test_a_signal_before_the_registration_goes_out_after_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server refuses a computer that it does not know yet. This refusal is not the end of the signal."""
+    monkeypatch.setattr(notify, "RETRY_SECONDS", 0.05)
+    await until(lambda: world.bridge.connection == "online")
+    world.pair(FakePhone(world.relay))
+    for refusal in ("remote.computer_not_found", "remote.phone_control_off"):
+        world.relay.refusal, world.relay.signals = refusal, []
+        assert world.bridge.push is not None
+        world.bridge.push.waiting(CHAT, refusal, refusal)
+        await asyncio.sleep(0.2)
+        assert world.relay.signals == []
+        world.relay.refusal = None
+        await until(lambda: world.relay.signals)
+
+
+async def test_the_bridge_the_client_and_the_real_route_give_one_push_and_its_removal(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phone control goes off and on in the middle, so the real server also refuses and registers again."""
+    database = relay_tests.sqlite_engine(tmp_path / "server.db")
+    Base.metadata.create_all(database)
+    registry_tests._add_users(database)
+    mac, phone_link = registry_tests.Link(database), registry_tests._phone_link(database)
+    pushes: list[tuple[str, Any]] = []
+
+    def record(_username: str, event_type: str, _path: str, _thread_id: str, **more: Any) -> str:
+        """Keep one push at the door of the Apple sender."""
+        assert set(more["link_ids"]) == {phone_link.id}
+        pushes.append((event_type, more.get("answered") or more["collapse_id"]))
+        return "queued"
+
+    monkeypatch.setattr(dispatch, "send_push", record)
+    monkeypatch.setattr(relay_client.hosted_link, "access_token", lambda *_: mac.token)
+    monkeypatch.setattr(relay_client, "_mac_name", lambda: "Studio Mac")
+    monkeypatch.setattr(relay_client.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(notify, "RETRY_SECONDS", 0.2)
+    configure_notification_preferences(database)
+    copy = relay_tests.Copy(relay_tests.relay_app(database, MemoryStore()))
+    monkeypatch.setattr(settings, "hosted_api_url", copy.url)
+    phone = FakePhone(world.relay)
+    world.pair(phone)
+    await world.bridge.stop()
+    world.relay = cast(Any, relay_client.HostedRelay(world.engine, USER))
+    await world.restart()
+    try:
+        await until(lambda: world.bridge.connection == "online")
+        with Session(database) as session:
+            server_registry.add_phone(
+                session,
+                registry_tests.ALICE,
+                computer_id_for(public_key_bytes(base.COMPUTER_KEY)),
+                mac.id,
+                phone_link_id=phone_link.id,
+                name=phone.name,
+                device_public_key=to_base64(phone.paired.device_key),
+                command_public_key=to_base64(phone.paired.command_key),
+                now=datetime.now(UTC),
+            )
+        world.script = asks
+        world.desk()
+        turn = await world.turn()
+        await until(lambda: pushes)
+        [(event_type, event_id)] = pushes
+        assert event_type == "computer_needs_you"
+        await world.change(enabled=False)
+        await world.change(enabled=True)
+        turn.stop()
+        await until(lambda: len(pushes) == 2)
+        assert pushes[1][1] == event_id
+        await until(lambda: not live_turns.running(CHAT))
+    finally:
+        await world.bridge.stop()
+        copy.stop()
+        configure_notification_preferences(None)
+        database.dispose()
 
 
 def test_a_card_hides_nothing() -> None:
