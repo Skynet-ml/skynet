@@ -123,6 +123,17 @@ void test("only page 1 without filters sets the bones of the next visit", async 
   assert.equal(remembered(), 5);
   await visit("corpus=mine&q=word", 2);
   assert.equal(remembered(), 5);
+  await visit("corpus=mine&sort=oldest", 2);
+  assert.equal(remembered(), 5);
   await visit("corpus=mine", 4);
   assert.equal(remembered(), 4);
+});
+
+void test("another corpus sets its own bones, not those of a plain visit", async () => {
+  const plain = () => layoutHint<{ rows: unknown[] }>(exploreLayoutKey("last"))?.rows.length;
+  await visit("corpus=mine", 5);
+  assert.equal(plain(), 5);
+  await visit("corpus=public", 2);
+  assert.equal(plain(), 5);
+  assert.equal(layoutHint<{ rows: unknown[] }>(exploreLayoutKey("public"))?.rows.length, 2);
 });

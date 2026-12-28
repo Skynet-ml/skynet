@@ -113,7 +113,9 @@ const { ConnectorImportDialog } = await import("./ConnectorImportDialog");
 const { HuggingFaceImportDialog } = await import("./HuggingFaceImportDialog");
 const { ImportFromMenu } = await import("./ImportFromMenu");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
-const { rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+const { layoutHint, rememberLayout, resetLayoutHintsForTests } = await import(
+  "@/shared/lib/layout-hint"
+);
 
 after(() => dom.window.close());
 
@@ -534,4 +536,31 @@ void test("Hugging Face: another split has its own time, and a dataset with no s
   await preview.answer(PREVIEW);
   assert.equal(expectedWait("hf:preview:split"), 1200);
   assert.equal(expectedWait("hf:preview"), 3000);
+});
+
+void test("Hugging Face: only the list without a search sets the bones of the next visit", async () => {
+  await mount(<HuggingFaceImportDialog open onOpenChange={() => {}} />);
+  await (
+    await request("/datasets?")
+  ).answer({ datasets: [hubDataset("acme/first"), hubDataset("acme/second")] });
+  assert.equal(layoutHint("hf-search"), 2);
+  await search("first");
+  await (await request("/datasets?")).answer({ datasets: [hubDataset("acme/first")] });
+  assert.equal(layoutHint("hf-search"), 2);
+});
+
+void test("a connector: only the root list without a search sets the bones of the next visit", async () => {
+  rememberLayout("connector-browse:gdrive", 5);
+  await mount(<ConnectorImportDialog provider="notion" open onOpenChange={() => {}} />);
+  await (
+    await request("/connectors")
+  ).answer({ connectors: [{ provider: "notion", connected: true }] });
+  await (
+    await request("/browse")
+  ).answer({ entries: [file("a.csv"), file("b.csv")], location_url: null });
+  assert.equal(layoutHint("connector-browse:notion"), 2);
+  await search("a");
+  await (await request("/browse")).answer({ entries: [file("a.csv")], location_url: null });
+  assert.equal(layoutHint("connector-browse:notion"), 2);
+  assert.equal(layoutHint("connector-browse:gdrive"), 5, "another connector keeps its own count");
 });

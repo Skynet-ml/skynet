@@ -8,7 +8,7 @@ import { CaretDown, Check, X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import type { FacetDimension, FacetOption } from "@/shared/lib/api";
 import { modelDisplayName } from "@/shared/lib/formatters";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -19,7 +19,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { AppDatePicker } from "@/shared/ui/app-date-picker";
 import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { useIsWideViewport } from "../hooks/use-wide-viewport";
-import { pickerRows } from "../lib/facet-options";
+import { facetLayoutKey, pickerRows } from "../lib/facet-options";
 import { DATE_PRESETS, lastDaysRange, matchingPreset } from "../lib/date-range";
 import { engineDisplayName } from "../lib/format";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -30,6 +30,8 @@ import { SearchInput } from "@/shared/ui/search-input";
 export type DrawerField = FacetDimension | "date";
 
 interface FiltersPanelProps {
+  /** The corpus whose values the fields list. */
+  corpus: string;
   /** The field expanded in place; `null` when all are collapsed. */
   openField: DrawerField | null;
   onOpenFieldChange: (next: DrawerField | null) => void;
@@ -124,6 +126,7 @@ function dateSummary(
  * whose footer button carries the live count out to the hidden results.
  */
 function FiltersPanel({
+  corpus,
   showFooter,
   onClose,
   openField,
@@ -190,6 +193,7 @@ function FiltersPanel({
           {SEARCHABLE.map(({ dimension, displayName, dir }) => (
             <FacetField
               key={dimension}
+              corpus={corpus}
               dimension={dimension}
               displayName={displayName}
               dir={dir}
@@ -469,6 +473,7 @@ function FieldRow({
  * the ranked list can still grow.
  */
 function FacetField({
+  corpus,
   dimension,
   displayName,
   dir,
@@ -486,6 +491,7 @@ function FacetField({
   onChange,
   othersActive,
 }: {
+  corpus: string;
   dimension: FacetDimension;
   displayName: (value: string) => string;
   dir: "ltr" | "auto";
@@ -512,10 +518,8 @@ function FacetField({
   const listId = React.useId();
   const optionId = (index: number) => `${listId}-${index}`;
   const searching = query.trim().length > 0;
-  const layoutKey = `explore:filters:${dimension}`;
-  useRememberedCount(layoutKey, open && !loading && !searching ? rows.length : null);
   // The list scrolls past eight rows. While it loads it keeps at least one bone.
-  const bones = Math.min(Math.max(useSkeletonRows(layoutKey, 36, 5), 1), 8);
+  const bones = Math.min(Math.max(useSkeletonRows(facetLayoutKey(corpus, dimension), 36, 5), 1), 8);
   const numberFormat = useNumberFormat();
   // On a phone, focusing the search box on expand would raise the keyboard
   // over the very list the user opened; the top values are usually enough.

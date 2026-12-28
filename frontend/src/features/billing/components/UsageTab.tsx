@@ -156,6 +156,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   const [data, setData] = React.useState<{
     response: BillingUsageResponse;
     window: UsagePeriodWindow;
+    period: UsagePeriod | "custom";
   } | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
@@ -186,7 +187,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
     getUsage(startIso, endIso, source, window.timeZone)
       .then((response) => {
         if (id !== reqId.current) return;
-        setData({ response, window });
+        setData({ response, window, period });
         setDataSource(source);
       })
       .catch(() => {
@@ -203,7 +204,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
             startIso,
             endIso,
           );
-          setData({ response, window });
+          setData({ response, window, period });
           setFellBack(true);
         }
         setDataSource(source);
@@ -225,7 +226,11 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   );
 
   const shown = view && !swapping && dataSource === source ? view : null;
-  useRememberedCount(MODELS_KEY, shown && !loading ? (shown.usage?.models.length ?? 0) : null);
+  // A new visit starts on the default period, so only that answer helps its skeleton.
+  useRememberedCount(
+    MODELS_KEY,
+    shown && !loading && data?.period === DEFAULT_PERIOD ? (shown.usage?.models.length ?? 0) : null,
+  );
   const models = useSkeletonRows(MODELS_KEY, 37, 3);
   const wait = useWait({
     key: `billing-usage:${period}`,

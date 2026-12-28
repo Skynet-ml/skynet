@@ -6,7 +6,7 @@ import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { rememberLayout, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { toast } from "react-toastify";
 import {
@@ -355,6 +355,10 @@ export function ConnectorImportDialog({
           if (cancelled) return;
           setEntries(res.entries);
           setLocationUrl(res.location_url ?? null);
+          // The dialog opens on the root with no search, so only that answer helps its skeleton.
+          if (!location && !serverQuery && res.entries.length > 0) {
+            rememberLayout(`connector-browse:${provider}`, res.entries.length);
+          }
         })
         .catch(() => {
           // A stale listing on screen beats an error for a background refresh.
@@ -394,8 +398,7 @@ export function ConnectorImportDialog({
     };
   }, [provider, selected]);
 
-  const boneRows = Math.min(useSkeletonRows("connector-browse", 48, 6), 8);
-  useRememberedCount("connector-browse", entries.length > 0 ? entries.length : null);
+  const boneRows = Math.min(useSkeletonRows(`connector-browse:${provider}`, 48, 6), 8);
   const listBones = (
     <RowsSkeleton
       rows={boneRows}

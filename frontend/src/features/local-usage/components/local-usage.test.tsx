@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
-import { resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
+import { layoutHint, rememberLayout, resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
 import { expectedWait } from "@/shared/lib/wait-estimate";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
 import { formatDuration, formatTimeLeft } from "@/shared/lib/formatters";
@@ -136,6 +136,7 @@ const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
   loading: false,
   failed: false,
   days: 7,
+  reportDays: 7,
   customFrom: null,
   customTo: null,
   onDays: () => {},
@@ -859,6 +860,45 @@ void describe("the progress of a token read", () => {
       </>
     );
   };
+
+  void it("keeps the bones of the stored period while a custom range shows", async () => {
+    const Ranges = () => {
+      const { setDays, setCustom, ...state } = useCliTokenUsage();
+      return (
+        <>
+          <LocalCliUsageView
+            report={report}
+            loading={false}
+            failed={false}
+            tokens={{ ...state, onDays: setDays, onCustom: setCustom }}
+          />
+          <button onClick={() => setCustom("2026-11-01", "2026-11-07")}>1-7</button>
+          <button onClick={() => setDays(30)}>30</button>
+        </>
+      );
+    };
+    await withTokenReads(({ reads }) =>
+      inDom(async ({ mount, click }) => {
+        window.__APP_ENV__ = LOCAL_ENV;
+        const key = "usage:models:claude";
+        const answerNext = async () => {
+          for (const each of reads.splice(0)) await each.answer();
+        };
+        await mount(<Ranges />);
+        await answerNext();
+        assert.equal(layoutHint(key), 1);
+        rememberLayout(key, 9);
+        await click("1-7");
+        await answerNext();
+        assert.equal(layoutHint(key), 9);
+        // The custom report is still on screen while the 30-day read runs.
+        await click("30");
+        assert.equal(layoutHint(key), 9);
+        await answerNext();
+        assert.equal(layoutHint(key), 1);
+      }),
+    );
+  });
 
   for (const [name, usage, account] of [
     ["all accounts", report, null],

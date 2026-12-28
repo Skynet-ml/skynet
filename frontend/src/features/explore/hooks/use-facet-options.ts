@@ -8,7 +8,8 @@ import {
   type FacetOption,
 } from "@/shared/lib/api";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
-import { FACET_LIMIT } from "../lib/facet-options";
+import { rememberLayout } from "@/shared/lib/layout-hint";
+import { FACET_LIMIT, facetLayoutKey } from "../lib/facet-options";
 import type { ExploreCorpus } from "./use-semantic-search";
 
 /** Keystrokes settle for this long before a value search hits the backend. */
@@ -115,6 +116,12 @@ export function useFacetOptions(
                 options: data[dimension],
                 total: data.totals[dimension],
               });
+              // A new visit starts with no filters, no search and the first rows, so only that answer
+              // helps its skeleton.
+              const filtered = models.length + optimizers.length > 0 || dateFrom || dateTo;
+              if (!trimmedQuery && !filtered && limit === FACET_LIMIT) {
+                rememberLayout(facetLayoutKey(corpus, dimension), data[dimension].length);
+              }
             }
           } catch {
             if (!cancelled) setState({ ...EMPTY, failed: true });

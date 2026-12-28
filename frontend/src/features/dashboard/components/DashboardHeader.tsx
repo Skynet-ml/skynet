@@ -9,6 +9,8 @@ import { ACCENT_DOT, ACCENT_TEXT, STAT_CELLS_KEY, type StatAccent } from "../con
 
 type DashboardHeaderProps = {
   stats: DashboardStats;
+  /** Whether these are the numbers of the tab that a new visit opens on. */
+  opens: boolean;
 };
 
 type StatCellProps = {
@@ -57,7 +59,7 @@ function StatCell({
   );
 }
 
-export function DashboardHeader({ stats: next }: DashboardHeaderProps) {
+export function DashboardHeader({ stats: next, opens }: DashboardHeaderProps) {
   // While a tab's stats load, keep the last strip on screen (dimmed) so the
   // page does not collapse and jump back when the numbers land.
   const [shown, setShown] = useState(next);
@@ -65,7 +67,7 @@ export function DashboardHeader({ stats: next }: DashboardHeaderProps) {
   const stats = next ?? shown;
   useRememberedCount(
     STAT_CELLS_KEY,
-    next ? 5 + (next.stopped > 0 ? 1 : 0) + (next.shared > 0 ? 1 : 0) : null,
+    next && opens ? 5 + (next.stopped > 0 ? 1 : 0) + (next.shared > 0 ? 1 : 0) : null,
   );
   if (!stats) return null;
 

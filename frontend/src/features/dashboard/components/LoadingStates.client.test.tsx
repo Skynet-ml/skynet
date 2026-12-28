@@ -73,6 +73,9 @@ const { msg } = await import("@/shared/lib/messages");
 const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
 const { JobsTabSkeleton } = await import("./DashboardSkeleton");
 const { JobsTab } = await import("./JobsTab");
+const { AdminDashboard } = await import("./AdminDashboard");
+const { DashboardHeader } = await import("./DashboardHeader");
+const { STAT_CELLS_KEY } = await import("../constants");
 const { WorkspaceStrip } = await import("./WorkspaceStrip");
 const { JOBS_LAYOUT_KEY } = await import("../lib/jobs-columns");
 
@@ -87,6 +90,21 @@ globalThis.fetch = async (input) => {
   if (String(input).includes("include_usage=false")) return Response.json({ datasets: [] });
   // The storage scan stays open.
   if (String(input).includes("/datasets/library")) return new Promise<Response>(() => {});
+  if (String(input).includes("/admin/dashboard")) {
+    const days = Number(new URL(String(input), "https://example.test").searchParams.get("days"));
+    return Response.json({
+      days,
+      totals: {},
+      daily: [],
+      // As many reasons as days, so each range has its own count.
+      failure_reasons: Array.from({ length: days }, (_, i) => ({
+        stage: `stage-${i}`,
+        error_class: null,
+        count: 1,
+      })),
+      top_events: [],
+    });
+  }
   if (String(input).includes("/account/experience")) return Response.json({ level });
   return Response.json({ detail: "none" }, { status: 404 });
 };
@@ -241,4 +259,38 @@ void test("only page 1 sets the bones of the next visit", async () => {
   const first = await mount(tab(false, 0));
   await first.unmount();
   assert.deepEqual(layoutHint(JOBS_LAYOUT_KEY), { groups: [], shared: false, pager: true });
+});
+
+void test("only the tab that the dashboard opens on sets the cells of the next strip", async () => {
+  const stats = {
+    total: 3,
+    success: 1,
+    running: 0,
+    failed: 1,
+    cancelled: 0,
+    stopped: 1,
+    shared: 1,
+  };
+  const own = await mount(<DashboardHeader stats={stats} opens />);
+  await own.unmount();
+  assert.equal(layoutHint(STAT_CELLS_KEY), 7);
+  const other = await mount(<DashboardHeader stats={{ ...stats, shared: 0 }} opens={false} />);
+  await other.unmount();
+  assert.equal(layoutHint(STAT_CELLS_KEY), 7);
+});
+
+void test("only the range that the admin page opens on sets the bones of the next visit", async () => {
+  const { container, unmount } = await mount(<AdminDashboard active />);
+  await settle();
+  assert.equal(layoutHint("admin-dashboard:failures"), 30);
+  const week = [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+    (choice) => choice.textContent === msg("dashboard.admin.range_days", { days: 7 }),
+  );
+  assert.ok(week, "a choice for 7 days");
+  await React.act(async () => week.click());
+  await settle();
+  assert.match(container.textContent ?? "", /stage-6/);
+  assert.doesNotMatch(container.textContent ?? "", /stage-7/);
+  assert.equal(layoutHint("admin-dashboard:failures"), 30);
+  await unmount();
 });

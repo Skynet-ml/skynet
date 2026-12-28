@@ -6,7 +6,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { rememberLayout, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
 import HuggingFace from "@lobehub/icons/es/HuggingFace";
@@ -160,7 +160,12 @@ export function HuggingFaceImportDialog({
     const handle = window.setTimeout(() => {
       searchHuggingFaceDatasets(trimmedQuery)
         .then((res) => {
-          if (!cancelled) setResults(res.datasets);
+          if (cancelled) return;
+          setResults(res.datasets);
+          // The dialog opens with an empty search, so only that answer helps its skeleton.
+          if (!trimmedQuery && res.datasets.length > 0) {
+            rememberLayout("hf-search", res.datasets.length);
+          }
         })
         .catch(() => {
           if (!cancelled) setSearchFailed(true);
@@ -211,7 +216,6 @@ export function HuggingFaceImportDialog({
     typicalMs: 10_000,
   });
   const boneRows = Math.min(useSkeletonRows("hf-search", 48, 8), 12);
-  useRememberedCount("hf-search", results.length > 0 ? results.length : null);
 
   React.useEffect(() => {
     if (!repoId) return;

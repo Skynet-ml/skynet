@@ -26,7 +26,7 @@ import { cn } from "@/shared/lib/utils";
 import { usePublicDashboard } from "../hooks/use-public-dashboard";
 import { useFacetOptions } from "../hooks/use-facet-options";
 import { FACET_LIMIT, FACET_LIMIT_MAX, FACET_LIMIT_STEP } from "../lib/facet-options";
-import { useSemanticSearch } from "../hooks/use-semantic-search";
+import { DEFAULT_SIZE, useSemanticSearch } from "../hooks/use-semantic-search";
 import { useRecentQueries } from "../hooks/use-recent-queries";
 import { usePopularQueries } from "../hooks/use-popular-queries";
 import { useResultKeyboardNav } from "../hooks/use-result-keyboard-nav";
@@ -159,8 +159,10 @@ export function ExploreView() {
   // to "Mine" without first creating a public job.
   const isTrulyEmpty = isPublicCorpus && !corpusLoading && !corpusError && corpusTotal === 0;
   React.useEffect(() => {
-    if (isTrulyEmpty) rememberResults(emptyExploreLayout("public", query.size));
-  }, [isTrulyEmpty, query.size]);
+    if (isTrulyEmpty && status !== "loading") {
+      rememberResults(emptyExploreLayout("public", query.size), sessionUser);
+    }
+  }, [isTrulyEmpty, status, query.size, sessionUser]);
 
   // The archive total only decides the empty state, so the results never wait for it.
   const bones = status === "loading";
@@ -203,6 +205,7 @@ export function ExploreView() {
   }
 
   const panelProps = {
+    corpus: query.corpus,
     open: drawerOpen,
     onOpenChange: onDrawerOpenChange,
     openField,
@@ -294,10 +297,12 @@ export function ExploreView() {
   );
 }
 
-/** Keep a page's layout for the next skeleton of its corpus and of the whole view. */
-function rememberResults(layout: ExploreResultsLayout & { corpus: string }) {
+/** Keep a page's layout for the next skeleton of its corpus, and of the view when it opens there. */
+function rememberResults(layout: ExploreResultsLayout & { corpus: string }, sessionUser: string) {
   rememberLayout(exploreLayoutKey(layout.corpus), layout);
-  rememberLayout(exploreLayoutKey("last"), layout);
+  if (layout.corpus === (sessionUser ? "mine" : "public")) {
+    rememberLayout(exploreLayoutKey("last"), layout);
+  }
 }
 
 function ListPane({
@@ -334,24 +339,37 @@ function ListPane({
   const noRuns =
     shown?.length === 0 && response.total === 0 && !response.isActive && sessionUser.length > 0;
   React.useEffect(() => {
-    if (noRuns) rememberResults(emptyExploreLayout(query.corpus, query.size));
-  }, [noRuns, query.corpus, query.size]);
+    if (noRuns) rememberResults(emptyExploreLayout(query.corpus, query.size), sessionUser);
+  }, [noRuns, query.corpus, query.size, sessionUser]);
   React.useEffect(() => {
     const list = listRef.current;
-    // A new visit starts on page 1 with no filters, so only that list helps its skeleton.
-    if (!shown || !list || query.page !== 1 || response.isActive) return;
+    // A new visit starts on page 1 with no filters and the default order and size.
+    const opens = query.page === 1 && query.sort === "recent" && query.size === DEFAULT_SIZE;
+    if (!shown || !list || !opens || response.isActive) return;
     const lines = (el: Element | null) =>
       el ? Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)) : 0;
-    rememberResults({
-      rows: [...list.querySelectorAll("#explore-results > li")].map((li) => [
-        lines(li.querySelector("h3")),
-        lines(li.querySelector("p")),
-      ]),
-      size: query.size,
-      total: response.total,
-      corpus: query.corpus,
-    });
-  }, [shown, query.corpus, query.page, query.size, response.total, response.isActive]);
+    rememberResults(
+      {
+        rows: [...list.querySelectorAll("#explore-results > li")].map((li) => [
+          lines(li.querySelector("h3")),
+          lines(li.querySelector("p")),
+        ]),
+        size: query.size,
+        total: response.total,
+        corpus: query.corpus,
+      },
+      sessionUser,
+    );
+  }, [
+    shown,
+    query.corpus,
+    query.page,
+    query.size,
+    query.sort,
+    response.total,
+    response.isActive,
+    sessionUser,
+  ]);
 
   if (response.error) {
     return (

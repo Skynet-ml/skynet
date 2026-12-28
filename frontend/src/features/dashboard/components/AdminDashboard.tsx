@@ -121,6 +121,7 @@ const KPI_WITH_DETAIL = new Set<string>([
   "dashboard.admin.kpi.revenue",
 ]);
 
+const DEFAULT_RANGE: AdminRange = 30;
 const FAILURES_LAYOUT_KEY = "admin-dashboard:failures";
 const EVENTS_LAYOUT_KEY = "admin-dashboard:events";
 
@@ -314,8 +315,10 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
     () => data.top_events.map((event) => ({ ...event, id: event.name })),
     [data.top_events],
   );
-  useRememberedCount(FAILURES_LAYOUT_KEY, failures.length);
-  useRememberedCount(EVENTS_LAYOUT_KEY, events.length);
+  // A new visit starts on the default range, so only that answer helps its skeleton.
+  const opens = data.days === DEFAULT_RANGE;
+  useRememberedCount(FAILURES_LAYOUT_KEY, opens ? failures.length : null);
+  useRememberedCount(EVENTS_LAYOUT_KEY, opens ? events.length : null);
 
   const kpis: Array<{
     label: string;
@@ -464,7 +467,7 @@ export function AdminDashboard({
   active: boolean;
   compact?: boolean;
 }) {
-  const [days, setDays] = useState<AdminRange>(30);
+  const [days, setDays] = useState<AdminRange>(DEFAULT_RANGE);
   const [dashboard, setDashboard] = useState<LoadState<AdminDashboardResponse>>({
     kind: "loading",
   });

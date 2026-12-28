@@ -11,7 +11,7 @@ registerHooks({
         "export const getCorpusFacets = () => new Promise((resolve, reject) => globalThis.facetTest.push({ resolve, reject }));";
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}` };
     }
-    if (/^@\/shared\/(hooks\/use-wait|lib\/wait-estimate)$/.test(specifier)) {
+    if (/^@\/shared\/(hooks\/use-wait|lib\/(wait-estimate|layout-hint))$/.test(specifier)) {
       const url = new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href;
       return { shortCircuit: true, url };
     }
@@ -21,9 +21,16 @@ registerHooks({
 });
 const { useFacetOptions } = await import("./use-facet-options.ts");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { layoutHint } = await import("@/shared/lib/layout-hint");
+const { facetLayoutKey } = await import("../lib/facet-options.ts");
 const { createRoot } = await import("react-dom/client");
 
-const FILTERS = { models: [], optimizers: [], dateFrom: null, dateTo: null };
+const FILTERS = {
+  models: [] as string[],
+  optimizers: [] as string[],
+  dateFrom: null as string | null,
+  dateTo: null as string | null,
+};
 
 test("slow filter values show their progress, and only a good read teaches a time", async (t) => {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test/explore" });
@@ -44,8 +51,14 @@ test("slow filter values show their progress, and only a good read teaches a tim
       t.mock.timers.tick(ms);
     });
   let current: ReturnType<typeof useFacetOptions>;
-  function Probe({ dimension }: { dimension: "models" | "optimizers" | null }) {
-    current = useFacetOptions("public", "", FILTERS, dimension);
+  type ProbeProps = {
+    dimension: "models" | "optimizers" | null;
+    query?: string;
+    limit?: number;
+    filters?: typeof FILTERS;
+  };
+  function Probe({ dimension, query, limit, filters = FILTERS }: ProbeProps) {
+    current = useFacetOptions("public", "", filters, dimension, query, limit);
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
@@ -76,6 +89,30 @@ test("slow filter values show their progress, and only a good read teaches a tim
     );
     assert.equal(current!.wait, null);
     assert.notEqual(expectedWait("explore-facets"), unknown);
+
+    // Only the list without a search or a filter is what a new visit opens.
+    const answer = async (props: ProbeProps, count: number) => {
+      const before = requests.length;
+      await React.act(async () => root.render(React.createElement(Probe, props)));
+      await pass(1000);
+      assert.equal(requests.length, before + 1);
+      const models = Array.from({ length: count }, (_, i) => ({ value: `m${i}`, count: 1 }));
+      await React.act(async () =>
+        requests
+          .at(-1)!
+          .resolve({ models, optimizers: [], totals: { models: count, optimizers: 0 } }),
+      );
+    };
+    const stored = () => layoutHint(facetLayoutKey("public", "models"));
+    await open(null);
+    await answer({ dimension: "models", filters: { ...FILTERS } }, 4);
+    assert.equal(stored(), 4);
+    await answer({ dimension: "models", query: "gpt" }, 1);
+    assert.equal(stored(), 4);
+    await answer({ dimension: "models", limit: 500 }, 9);
+    assert.equal(stored(), 4);
+    await answer({ dimension: "models", filters: { ...FILTERS, dateFrom: "2026-01-01" } }, 2);
+    assert.equal(stored(), 4);
   } finally {
     await React.act(async () => root.unmount());
     dom.window.close();

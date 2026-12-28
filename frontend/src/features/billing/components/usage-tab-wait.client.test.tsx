@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { after, beforeEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import { resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
+import { layoutHint, resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { expectedWait } from "@/shared/lib/wait-estimate";
 
@@ -85,7 +85,7 @@ const usage = {
   billed_cents: 0,
   runs: 0,
   by_day: [],
-  by_model: [],
+  by_model: [] as unknown[],
   entries: [],
 };
 globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -217,5 +217,38 @@ void test("a read that falls back to the wallet's own entries teaches nothing", 
     });
   } finally {
     setLocalMode(true);
+  }
+});
+
+void test("only the period that the tab opens on sets the bones of the next visit", async () => {
+  const models = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ model: `model-${i}`, runs: 1, billed_cents: 1 }));
+  const stored = () => layoutHint("usage:models:hosted");
+  try {
+    await withTab(async (container) => {
+      const choose = async (period: 7 | 30) => {
+        const radio = [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+          (button) => button.textContent === msg(`localUsage.period.${period}`),
+        );
+        assert.ok(radio);
+        await React.act(async () => radio.click());
+        await settle();
+      };
+      usage.by_model = models(2);
+      await reads.at(-1)!.answer();
+      assert.equal(stored(), 2);
+      await choose(30);
+      usage.by_model = models(6);
+      await reads.at(-1)!.answer();
+      assert.equal(stored(), 2);
+      // The 30-day answer is still on screen while the 7-day read runs.
+      await choose(7);
+      assert.equal(stored(), 2);
+      usage.by_model = models(1);
+      await reads.at(-1)!.answer();
+      assert.equal(stored(), 1);
+    });
+  } finally {
+    usage.by_model = [];
   }
 });

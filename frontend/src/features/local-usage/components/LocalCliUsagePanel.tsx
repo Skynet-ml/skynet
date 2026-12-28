@@ -485,6 +485,8 @@ export interface TokenUsageState {
   /** The progress of a read that takes long. */
   wait?: Wait | null;
   days: UsagePeriod | "custom";
+  /** The period of the report on screen, which can be older than `days`. */
+  reportDays: UsagePeriod | "custom" | null;
   customFrom: string | null;
   customTo: string | null;
   onDays: (days: UsagePeriod) => void;
@@ -510,7 +512,12 @@ function TokenParts({
     .reduce((sum, item) => sum + item.malformed_records, 0);
   const usage = report && providerUsage(report, provider);
   const layoutKey = `usage:models:${provider}`;
-  useRememberedCount(layoutKey, report && !tokens.loading ? (usage?.models.length ?? 0) : null);
+  // A new visit starts on the stored period, and a custom range is not stored.
+  const opens = tokens.reportDays === tokens.days && tokens.days !== "custom";
+  useRememberedCount(
+    layoutKey,
+    report && !tokens.loading && opens ? (usage?.models.length ?? 0) : null,
+  );
   const models = useSkeletonRows(layoutKey, 37, 3);
   // An empty box would still add the column gap. A half-set range keeps its picker, so the user can end it.
   if (!report && !tokens.loading && !tokens.failed && tokens.days !== "custom") return null;
@@ -803,6 +810,7 @@ export function LocalCliUsagePanel() {
         failed: tokenUsage.failed,
         wait: tokenUsage.wait,
         days: tokenUsage.days,
+        reportDays: tokenUsage.reportDays,
         customFrom: tokenUsage.customFrom,
         customTo: tokenUsage.customTo,
         onDays: tokenUsage.setDays,

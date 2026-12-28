@@ -161,6 +161,8 @@ export function useCliTokenUsage(): {
   /** The progress of a read that takes long. */
   wait: Wait | null;
   days: UsagePeriod | "custom";
+  /** The period of the report on screen, which can be older than `days`. */
+  reportDays: UsagePeriod | "custom" | null;
   customFrom: string | null;
   customTo: string | null;
   setDays: (days: UsagePeriod) => void;
@@ -170,7 +172,10 @@ export function useCliTokenUsage(): {
   const [days, setDaysState] = React.useState<UsagePeriod | "custom">(DEFAULT_PERIOD);
   const [customFrom, setCustomFrom] = React.useState<string | null>(null);
   const [customTo, setCustomTo] = React.useState<string | null>(null);
-  const [report, setReport] = React.useState<TokenReport | null>(null);
+  const [held, setHeld] = React.useState<{
+    report: TokenReport;
+    days: UsagePeriod | "custom";
+  } | null>(null);
   const [loading, setLoading] = React.useState(enabled);
   const [failed, setFailed] = React.useState(false);
   const [measured, setMeasured] = React.useState<MeasuredProgress | null>(null);
@@ -201,7 +206,7 @@ export function useCliTokenUsage(): {
       .then((next) => {
         if (!current) return;
         heldQuery.current = query;
-        setReport(next);
+        setHeld({ report: next, days });
         setFailed(false);
       })
       .catch(() => {
@@ -210,7 +215,7 @@ export function useCliTokenUsage(): {
         // A report of another period or range must not stand under the picked one.
         if (heldQuery.current !== query) {
           heldQuery.current = null;
-          setReport(null);
+          setHeld(null);
         }
       })
       .finally(() => {
@@ -220,7 +225,7 @@ export function useCliTokenUsage(): {
       current = false;
       read.stop();
     };
-  }, [enabled, ready, query]);
+  }, [enabled, ready, query, days]);
 
   const wait = useWait({
     key: `usage:tokens:${days}`,
@@ -248,5 +253,16 @@ export function useCliTokenUsage(): {
     setCustomTo(last);
   }, []);
 
-  return { report, loading, failed, wait, days, customFrom, customTo, setDays, setCustom };
+  return {
+    report: held?.report ?? null,
+    loading,
+    failed,
+    wait,
+    days,
+    reportDays: held?.days ?? null,
+    customFrom,
+    customTo,
+    setDays,
+    setCustom,
+  };
 }
