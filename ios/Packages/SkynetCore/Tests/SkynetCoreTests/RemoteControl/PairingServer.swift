@@ -13,6 +13,7 @@ actor PairingServer: ChatRequestSender, EventStreamConnection {
     private var failure: (any Error)?
     private var streams: [EventStream.Continuation] = []
     private var openFailure: (any Error)?
+    private var slowPost: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
 
     var routes: [String] { requests.map { "\($0.httpMethod ?? "") \($0.url?.path ?? "")" } }
     var opened: Int { streams.count }
@@ -29,8 +30,16 @@ actor PairingServer: ChatRequestSender, EventStreamConnection {
     func fail(with error: (any Error)?) { failure = error }
     func failToOpen(with error: (any Error)?) { openFailure = error }
 
+    /// The next requests get no answer before `endSlowPost`.
+    func startSlowPost() { slowPost = AsyncStream.makeStream(of: Void.self) }
+    func endSlowPost() { slowPost?.continuation.finish() }
+
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
         requests.append(request)
+        if let slowPost {
+            for await _ in slowPost.stream {}
+            try Task.checkCancellation()
+        }
         if let failure { throw failure }
         guard !answers.isEmpty else { return (202, Data()) }
         let answer = answers.removeFirst()

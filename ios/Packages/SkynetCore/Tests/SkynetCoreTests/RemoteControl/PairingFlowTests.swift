@@ -184,6 +184,45 @@ private let vectors = RemoteVectors.shared
         #expect(try await task.value == vectors.pairedComputer)
     }
 
+    /// The request can be at the computer, so the limit for the offer must not end the pairing.
+    @Test(arguments: [true, false], [true, false])
+    func anOfferJustBeforeTheLimitCountsWhileThePostRuns(_ isTyped: Bool, _ isRefused: Bool) async throws {
+        await backend.startSlowPost()
+        if isRefused { await backend.answer(403, #"{"code":"ai_consent.required"}"#) }
+        let (task, seen) = await start(
+            isTyped ? vectors.pairing.typing_code : vectors.pairing.qr_text, confirm: isTyped ? true : nil)
+        await eventually("The time limit runs") { clock.delays == [PairingFlow.offerTimeout] }
+        clock.advance(by: PairingFlow.offerTimeout - .milliseconds(1))
+        try await backend.emit(text: vectors.pairing.offer, from: computerID)
+        let request = await request()
+        clock.advance(by: .milliseconds(1))
+        await eventually("The limit for the digits runs") { clock.delays == [PairingFlow.offerTimeout] }
+        await backend.endSlowPost()
+        if isRefused {
+            await #expect(throws: RelayFailure.noConsent) { try await task.value }
+            return
+        }
+        try await backend.emit(text: computer.reveal(for: request), from: computerID)
+        try await backend.emit(text: computer.result(for: request), from: computerID)
+        #expect(try await task.value == vectors.pairedComputer)
+        #expect(await postCount() == 1)
+        #expect(await seen.offers.count == 1)
+    }
+
+    /// A post with no end must not keep the person waiting.
+    @Test func aPostWithNoAnswerEndsTheCode() async throws {
+        await backend.startSlowPost()
+        let (task, seen) = await start(vectors.pairing.typing_code)
+        try await backend.emit(text: vectors.pairing.offer, from: computerID)
+        _ = await request()
+        for _ in 1...2 {
+            await eventually("A time limit runs") { clock.delays == [PairingFlow.offerTimeout] }
+            clock.advance(by: PairingFlow.offerTimeout)
+        }
+        await #expect(throws: RemoteControlError.expired) { try await task.value }
+        #expect(await seen.offers.isEmpty)
+    }
+
     /// The computer can stop, or refuse the request and send nothing.
     @Test(arguments: [true, false])
     func aComputerThatShowsNoDigitsEndsTheCode(_ isTyped: Bool) async throws {
