@@ -257,9 +257,19 @@ COMPUTER_CALLS = [
     ("POST", "/remote-control/computers/x/phones"),
     ("PUT", "/remote-control/computers/x/phones"),
     ("POST", "/remote-control/computers/x/phones/y/removed"),
+    # The relay (SKY-1700). The devices use the same two paths in opposite directions.
+    ("GET", "/remote-control/computers/x/commands"),
+    ("POST", "/remote-control/computers/x/events"),
+    ("POST", "/remote-control/computers/x/offers"),
+    ("DELETE", "/remote-control/computers/x/offers/w"),
+]
+RELAY_PHONE_CALLS = [
+    ("GET", "/remote-control/pairing"),
+    ("GET", "/remote-control/computers/x/events"),
+    ("POST", "/remote-control/computers/x/commands"),
 ]
 REMOVALS = [("DELETE", "/remote-control/phones/y"), ("DELETE", "/remote-control/computers/z")]
-PHONE_CALLS = [("GET", "/remote-control/computers"), *REMOVALS]
+PHONE_CALLS = [("GET", "/remote-control/computers"), *RELAY_PHONE_CALLS, *REMOVALS]
 WEB_CALLS = [("GET", "/remote-control/devices"), *REMOVALS]
 
 
@@ -293,7 +303,13 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         for method in route.methods
     }
     named = {
-        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{phone_id}").replace("/z", "/{removal_id}"))
+        (
+            method,
+            path.replace("/x", "/{computer_id}")
+            .replace("/y", "/{pairing_id}")
+            .replace("/z", "/{removal_id}")
+            .replace("/w", "/{offer_id}"),
+        )
         for method, path in COMPUTER_CALLS + PHONE_CALLS + WEB_CALLS
     }
     assert served == named
@@ -304,15 +320,15 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
     session_only = (403, "desktop.session_required")
     refusals = {
         "none": dict.fromkeys(("computer", "phone", "web"), (401, "auth.missing_token")),
-        "api_token": {"computer": invalid, "phone": (403, "remote.phone_required"), "web": session_only},
-        "web": {"computer": invalid, "phone": (403, "remote.phone_required")},
+        "api_token": {"computer": invalid, "phone": (403, "auth.phone_session_required"), "web": session_only},
+        "web": {"computer": invalid, "phone": (403, "auth.phone_session_required")},
         "remote_mac": {"phone": not_for_mac, "web": not_for_mac},
         "plain_mac": {"computer": (403, "desktop.scope_missing"), "phone": not_for_mac, "web": not_for_mac},
-        "mac_chat": {"computer": invalid, "phone": (403, "remote.phone_required"), "web": session_only},
+        "mac_chat": {"computer": invalid, "phone": (403, "auth.phone_session_required"), "web": session_only},
         "phone": {"computer": off_list, "web": off_list},
         "phone_chat": {"computer": off_list, "web": off_list},
     }
-    calls = {"computer": COMPUTER_CALLS, "phone": PHONE_CALLS[:1], "web": WEB_CALLS[:1]}
+    calls = {"computer": COMPUTER_CALLS, "phone": PHONE_CALLS[:-2], "web": WEB_CALLS[:1]}
     for caller, refused in refusals.items():
         for group, expected in refused.items():
             for method, path in calls[group]:
@@ -946,6 +962,58 @@ def test_the_web_shows_a_signed_out_computer_as_such(harness: Any) -> None:
     assert web() == (False, True)
     assert client.delete(f"/remote-control/computers/{_removal_id(client, key)}", headers=_web()).status_code == 204
     assert _devices(client) == []
+
+
+# One row for each state: what the web, the paired phone and the computer see.
+# Web: computer (enabled, signed_out, removed) and its phone (removed, signed_out).
+# Phone: (paired, enabled) or None when the computer is not in its list, or a refusal.
+# Computer: whether it must delete the phone, or a refusal.
+_VIEWS: dict[str, tuple[Any, Any, Any]] = {
+    "on": (((True, False, False), (False, False)), (True, True), False),
+    "off": (((False, False, False), (False, False)), (True, False), False),
+    "computer signed out": (((False, True, False), (False, False)), (True, False), "desktop.link_revoked"),
+    "phone removed": (((True, False, False), (True, False)), (False, None), True),
+    "off, phone removed": (((False, False, False), (True, False)), None, True),
+    "phone signed out": (((True, False, False), (False, True)), "desktop.link_revoked", True),
+    "computer signed out, phone removed": (((False, True, False), (True, False)), None, "desktop.link_revoked"),
+    "computer removed": (((False, False, True), (True, False)), None, "desktop.scope_missing"),
+    "computer has a new key": (((False, False, True), (True, False)), None, "remote.computer_not_found"),
+}
+
+
+@pytest.mark.parametrize("state", _VIEWS)
+def test_the_three_views_agree_in_each_state(harness: Any, state: str) -> None:
+    """No view says that a computer or a phone works while another view says that it does not."""
+    client, engine = harness
+    link, key, phone, pairing_id = _paired(client, engine)
+    removal_id = _removal_id(client, key)
+    if state.startswith("off"):
+        client.post(f"/remote-control/computers/{key.id}/off", headers=link.headers)
+    if state.startswith("computer signed out"):
+        link.revoke()
+    if "phone removed" in state:
+        client.delete(f"/remote-control/phones/{pairing_id}", headers=_web())
+    if state == "phone signed out":
+        phone.revoke()
+    if state == "computer removed":
+        client.delete(f"/remote-control/computers/{removal_id}", headers=_web())
+    if state == "computer has a new key":
+        assert _register(client, link, Key()).status_code == 200
+
+    (row,) = [one for one in _devices(client) if one["id"] == key.id]
+    (paired,) = row["phones"]
+    web = (row["enabled"], row["signed_out"], row["removed"]), (paired["removed"], paired["signed_out"])
+
+    seen = client.get("/remote-control/computers", headers=phone.headers)
+    if seen.status_code == 200:
+        own = [(one["paired"], one["enabled"]) for one in seen.json() if one["removal_id"] == removal_id]
+        by_phone = own[0] if own else None
+    else:
+        by_phone = _code(seen)
+
+    listed = client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers)
+    by_computer = listed.json()[0]["removed"] if listed.status_code == 200 else _code(listed)
+    assert (web, by_phone, by_computer) == _VIEWS[state]
 
 
 def _shift_removals(engine: Engine, age: timedelta) -> None:

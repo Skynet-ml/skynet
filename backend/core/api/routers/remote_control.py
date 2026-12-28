@@ -1,4 +1,7 @@
-"""Computers and phones that are paired for phone control (SKY-1736). [INTERNAL]
+"""Computers and phones that are paired for phone control, and the relay between them. [INTERNAL]
+
+SKY-1736 stores the devices. SKY-1700 passes their encrypted messages:
+:mod:`core.remote_control.relay` does the work.
 
 Three callers, each with its own routes:
 
@@ -7,35 +10,44 @@ Three callers, each with its own routes:
   phone after "Allow" and confirms a removal. Each route after the proof also
   needs the link that proved the key.
 * **The phone:** a phone session. It lists the computers, removes one, and ends its own pairing.
+  In the relay it reads ``events`` and sends ``commands``. The computer does the reverse.
 * **The web:** a browser session. It can only list and remove.
 
 A personal API token opens none of them. The scope is a second barrier only:
-the pairing between the two devices is what stops a stolen account. No route
-passes a message, and no GET changes a pairing.
+the pairing between the two devices is what stops a stolen account. No GET
+changes a pairing. The relay routes never repeat a message in an error.
 """
 
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
-from pydantic import AfterValidator, BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
+from pydantic import AfterValidator, BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
+from starlette.responses import StreamingResponse
 
+from ...config import settings
 from ...notifications.catalog import PHONE_PAIRED
 from ...notifications.dispatch import notify
 from ...notifications.email_render import absolute_url
 from ...remote_control import registry
 from ...remote_control.pairing import MAX_PHONE_NAME_CHARACTERS, RemoteControlError, read_phone_name
+from ...remote_control.relay import MAX_BATCH_MESSAGES, Relay, RelayStore, RelayStream
 from ...storage.models import RemotePhoneModel
+from .. import phone_auth
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import REMOTE_SCOPE, DesktopPrincipal, as_utc, get_desktop_principal
 from ..errors import DomainError
 from .desktop_link import _SECURITY_SETTINGS_PATH, LinkNotice, _limit, _notice_html, _send_notice
 
 _CHALLENGES_PER_HOUR = 60
+_Batch = TypeVar("_Batch", bound=BaseModel)
+# JSON around the messages of a full batch: links, quotes and escapes.
+_BATCH_ENVELOPE_BYTES = 64 * 1024
 
 
 def _contract_phone_name(value: str) -> str:
@@ -87,6 +99,73 @@ PublicKey = Annotated[
 
 ComputerDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal(REMOTE_SCOPE))]
 UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+LastEventId = Annotated[
+    str | None,
+    Header(
+        alias="Last-Event-ID",
+        description="The last SSE id that the caller got. Without it, a new session starts and nothing waits.",
+    ),
+]
+
+_MESSAGE_SCHEMA = {
+    "type": "string",
+    "description": "One message of `contracts/remote-control`, as its JSON text. The server reads only its header.",
+}
+
+
+def _batch_docs(items: dict[str, Any], **limits: int) -> dict[str, Any]:
+    """Describe the body of a batch route, which reads its body itself to stop at the size limit.
+
+    Args:
+        items: Schema of one message in the batch.
+        **limits: More limits of the list.
+
+    Returns:
+        The additions to the OpenAPI operation.
+    """
+    batch = {"type": "array", "items": items, "maxItems": MAX_BATCH_MESSAGES, **limits}
+    schema = {"type": "object", "required": ["messages"], "properties": {"messages": batch}}
+    return {"requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}}
+
+
+_COMMAND_DOCS = _batch_docs(_MESSAGE_SCHEMA, minItems=1)
+_EVENT_DOCS = _batch_docs(_MESSAGE_SCHEMA)
+_EVENT_DOCS["requestBody"]["content"]["application/json"]["schema"]["properties"] |= {
+    "phone_id": {"type": "string", "description": "The paired phone, for messages of a session."},
+    "phone_link_id": {"type": "string", "description": "The phone of a pairing request, for pairing messages."},
+}
+_STREAM_DOCS: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": (
+            "SSE stream. `ready` comes first, then `message` for each message. `closed` gives the code of the end. "
+            "A comment comes after 20 seconds with nothing to send. `contracts/remote-control/relay.md` has all events."
+        ),
+        "content": {"text/event-stream": {"schema": {"type": "string"}}},
+    }
+}
+
+
+# The bodies of the two batch routes. These classes are not in the OpenAPI document.
+class _CommandBatch(BaseModel):
+    messages: list[str] = Field(min_length=1)
+
+
+class _EventBatch(BaseModel):
+    messages: list[str]
+    phone_id: str | None = None
+    phone_link_id: str | None = None
+
+
+class BatchSent(BaseModel):
+    sent: int = Field(description="Messages that are new. A repeat of an earlier batch adds nothing.")
+
+
+class PairingOffer(BaseModel):
+    offer_id: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{1,64}$",
+        description="A name of the computer for this offer. It comes back with each request of a phone.",
+    )
+    offer: str = Field(max_length=8192, description="The `pair.offer` message, as its JSON text.")
 
 
 class ComputerChallenge(BaseModel):
@@ -150,7 +229,9 @@ class PhoneComputer(BaseModel):
     id: str | None = None
     pairing_id: str | None = Field(default=None, description="Id of the pairing of this phone.")
     platform: str | None = Field(default=None, description="`mac` or `windows`.")
-    enabled: bool | None = Field(default=None, description="Whether phone control is on.")
+    enabled: bool | None = Field(
+        default=None, description="Whether phone control is on. False for a computer that signed out."
+    )
     last_seen_at: datetime | None = None
 
 
@@ -170,8 +251,8 @@ class ComputerWithPhones(BaseModel):
     enabled: bool = Field(description="Whether phone control is on. False for a computer that signed out.")
     signed_out: bool = Field(description="True when the sign-in of the computer ended.")
     removed: bool = Field(
-        description="True when the computer was removed, or has a new key. It comes only with phones that it did not "
-        "delete yet, for 24 hours at most, and nobody can remove it again."
+        description="True when the computer was removed, or has a new key. It comes only with phones whose "
+        "removal it did not confirm, for 24 hours at most, and nobody can remove it again."
     )
     last_seen_at: datetime
     phones: list[PairedPhone]
@@ -211,16 +292,71 @@ def _require_web(request: Request, user: AuthenticatedUser) -> None:
         raise DomainError("desktop.session_required", status=403)
 
 
-def create_remote_control_router(*, job_store) -> APIRouter:
+def _require_phone(user: AuthenticatedUser) -> str:
+    """Refuse each caller that is not a phone.
+
+    Args:
+        user: The caller.
+
+    Returns:
+        The link of the phone session.
+
+    Raises:
+        DomainError: 403 ``auth.phone_session_required``.
+    """
+    if not user.phone or user.link_id is None:
+        raise DomainError("auth.phone_session_required", status=403)
+    return user.link_id
+
+
+async def _read_batch(request: Request, model: type[_Batch], texts: Callable[[_Batch], list[str]]) -> _Batch:
+    """Read a batch and stop at the size limit.
+
+    Args:
+        request: Incoming request.
+        model: The form of the body.
+        texts: Gives the messages of a batch.
+
+    Returns:
+        The batch.
+
+    Raises:
+        DomainError: 413 ``remote.batch_too_large`` with the limit and its
+            unit, or 400 ``remote.invalid_message``. Neither repeats a part of
+            the body.
+    """
+    limit = settings.remote_control_max_batch_bytes
+    too_large = DomainError("remote.batch_too_large", status=413, limit=limit, unit="bytes")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit + _BATCH_ENVELOPE_BYTES:
+            raise too_large
+    try:
+        batch = model.model_validate_json(bytes(body))
+        messages = texts(batch)
+        size = sum(len(text.encode()) for text in messages)
+    except (ValidationError, ValueError):
+        raise DomainError("remote.invalid_message", status=400) from None
+    if size > limit:
+        raise too_large
+    if len(messages) > MAX_BATCH_MESSAGES:
+        raise DomainError("remote.batch_too_large", status=413, limit=MAX_BATCH_MESSAGES, unit="messages")
+    return batch
+
+
+def create_remote_control_router(*, job_store, relay_store: RelayStore | None = None) -> APIRouter:
     """Build the router for paired computers and phones.
 
     Args:
         job_store: Job-store instance whose ORM engine backs the routes.
+        relay_store: Where relay messages wait; the settings choose it when not given.
 
     Returns:
         A FastAPI ``APIRouter`` with the computer, phone and web routes.
     """
     router = APIRouter(prefix="/remote-control")
+    relay = Relay(job_store, relay_store)
 
     @router.post("/challenge", response_model=ComputerChallenge, summary="Get a challenge for the computer key")
     def challenge(computer: ComputerDep) -> ComputerChallenge:
@@ -344,21 +480,21 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             )
 
     @router.post(
-        "/computers/{computer_id}/phones/{phone_id}/removed",
+        "/computers/{computer_id}/phones/{pairing_id}/removed",
         status_code=204,
         summary="Confirm that this computer deleted a phone",
     )
-    def confirm_removal(computer_id: str, phone_id: str, computer: ComputerDep) -> None:
+    def confirm_removal(computer_id: str, pairing_id: str, computer: ComputerDep) -> None:
         """Store the removal as confirmed. A removal can also start here.
 
         Args:
             computer_id: The computer.
-            phone_id: The pairing.
+            pairing_id: The ``id`` of the pairing (``rp_...``), not the ``phone_id``.
             computer: Desktop principal with the ``remote`` scope.
         """
         with Session(job_store.engine) as session:
             registry.confirm_removal(
-                session, computer.username, computer_id, computer.link_id, phone_id, datetime.now(UTC)
+                session, computer.username, computer_id, computer.link_id, pairing_id, datetime.now(UTC)
             )
 
     @router.get("/computers", response_model=list[PhoneComputer], summary="List the computers that this phone can see")
@@ -372,12 +508,13 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             The full row of a paired computer, and only the name of each other one.
 
         Raises:
-            DomainError: 403 ``remote.phone_required`` for each other caller.
+            DomainError: 403 ``auth.phone_session_required`` for each other caller.
         """
-        if not user.phone or user.link_id is None:
-            raise DomainError("remote.phone_required", status=403)
+        link_id = _require_phone(user)
+        now = datetime.now(UTC)
         with Session(job_store.engine) as session:
-            rows = registry.phone_computers(session, user.username, user.link_id, datetime.now(UTC))
+            signed_out = registry.signed_out_computers(session, user.username, now)
+            rows = registry.phone_computers(session, user.username, link_id, now)
             return [
                 PhoneComputer(name=row.name, removal_id=row.removal_id, paired=False)
                 if pairing is None
@@ -388,7 +525,7 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                     id=row.id,
                     pairing_id=pairing,
                     platform=row.platform,
-                    enabled=row.enabled,
+                    enabled=row.enabled and row.id not in signed_out,
                     last_seen_at=as_utc(row.last_seen_at),
                 )
                 for row, pairing in rows
@@ -433,12 +570,12 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                 for computer, phones in registry.account_devices(session, user.username, now)
             ]
 
-    @router.delete("/phones/{phone_id}", status_code=204, summary="Remove a paired phone")
-    def remove_phone(phone_id: str, request: Request, user: UserDep) -> None:
+    @router.delete("/phones/{pairing_id}", status_code=204, summary="Remove a paired phone")
+    def remove_phone(pairing_id: str, request: Request, user: UserDep) -> None:
         """End a pairing: each one of the account from the web, only its own from a phone.
 
         Args:
-            phone_id: The pairing.
+            pairing_id: The ``id`` of the pairing (``rp_...``), not the ``phone_id``.
             request: Incoming request; it says how the caller signed in.
             user: The caller; a browser session or a phone.
         """
@@ -448,7 +585,7 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             registry.remove_phone(
                 session,
                 user.username,
-                phone_id,
+                pairing_id,
                 datetime.now(UTC),
                 # A phone always has a link; an empty one matches no pairing, so it can never act as the web.
                 phone_link_id=(user.link_id or "") if user.phone else None,
@@ -476,6 +613,161 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                 datetime.now(UTC),
                 actor=(user.link_id or "phone") if user.phone else registry.ACTOR_WEB,
             )
+
+    @router.get(
+        "/computers/{computer_id}/commands",
+        response_class=StreamingResponse,
+        responses=_STREAM_DOCS,
+        summary="Stream the messages of the phones to this computer",
+    )
+    async def computer_stream(
+        computer_id: str, computer: ComputerDep, last_event_id: LastEventId = None
+    ) -> RelayStream:
+        """Stream each message of a phone to its computer.
+
+        `ready` has the phones that the computer must delete, before the first
+        message; `removed_phones` has them again after each change.
+        `phone_connected` tells that a phone opened a new stream. The computer
+        must send a batch each 15 seconds, also an empty one. It is offline
+        after 45 seconds with no batch.
+
+        Args:
+            computer_id: The computer.
+            computer: Desktop principal with the ``remote`` scope.
+            last_event_id: Where to continue.
+
+        Returns:
+            The SSE stream.
+        """
+        return await relay.computer_stream(computer.username, computer.link_id, computer_id, last_event_id)
+
+    @router.post(
+        "/computers/{computer_id}/events",
+        response_model=BatchSent,
+        openapi_extra=_EVENT_DOCS,
+        summary="Send messages of this computer to one phone",
+    )
+    async def send_events(computer_id: str, request: Request, computer: ComputerDep) -> BatchSent:
+        """Pass a batch to one phone. It also shows that the computer still runs, so an empty batch is good.
+
+        A batch with messages names its phone: `phone_id` for a session, or
+        `phone_link_id` for a pairing. `remote.phone_offline` means that the
+        phone is away for more than 10 minutes: end its session.
+
+        Args:
+            computer_id: The computer.
+            request: Incoming request with the batch.
+            computer: Desktop principal with the ``remote`` scope.
+
+        Returns:
+            The number of new messages.
+        """
+        batch = await _read_batch(request, _EventBatch, lambda body: body.messages)
+        return BatchSent(
+            sent=await relay.send_events(
+                computer.username, computer.link_id, computer_id, batch.messages, batch.phone_id, batch.phone_link_id
+            )
+        )
+
+    @router.post(
+        "/computers/{computer_id}/offers", status_code=204, summary="Show the offer of a new pairing code to the phones"
+    )
+    async def open_offer(computer_id: str, body: PairingOffer, computer: ComputerDep) -> None:
+        """Let the phones of the account read an offer for 5 minutes. A new offer ends the one before it.
+
+        Args:
+            computer_id: The computer.
+            body: The offer and its name.
+            computer: Desktop principal with the ``remote`` scope.
+        """
+        await relay.open_offer(computer.username, computer.link_id, computer_id, body.offer_id, body.offer)
+
+    @router.delete(
+        "/computers/{computer_id}/offers/{offer_id}", status_code=204, summary="End the offer of a pairing code"
+    )
+    async def close_offer(computer_id: str, offer_id: str, computer: ComputerDep) -> None:
+        """End an offer. An offer that is not open any more is no error.
+
+        Args:
+            computer_id: The computer.
+            offer_id: The name of the offer.
+            computer: Desktop principal with the ``remote`` scope.
+        """
+        await relay.close_offer(computer.username, computer.link_id, computer_id, offer_id)
+
+    @router.get(
+        "/computers/{computer_id}/events",
+        response_class=StreamingResponse,
+        responses=_STREAM_DOCS,
+        summary="Stream the messages of a computer to this phone",
+    )
+    async def phone_stream(computer_id: str, user: UserDep, last_event_id: LastEventId = None) -> RelayStream:
+        """Stream each message of a computer to a paired phone.
+
+        `ready` tells if the computer is online. `computer_offline` and
+        `computer_online` tell each change.
+
+        Args:
+            computer_id: The computer.
+            user: The caller; must be a phone.
+            last_event_id: Where to continue.
+
+        Returns:
+            The SSE stream.
+        """
+        return await relay.phone_stream(user.username, _require_phone(user), computer_id, last_event_id)
+
+    @router.post(
+        "/computers/{computer_id}/commands",
+        response_model=BatchSent,
+        openapi_extra=_COMMAND_DOCS,
+        summary="Send messages of this phone to a computer",
+    )
+    async def send_commands(computer_id: str, request: Request, user: UserDep) -> BatchSent:
+        """Pass a batch to a connected computer: all messages, or none.
+
+        `remote.batch_too_large` has `limit` and `unit` (`bytes`, `messages`,
+        `commands`, `parts` or `pairing_requests`): split the batch. A 429 has
+        `retry_after` in seconds, and then the same batch can pass. For
+        `remote.queue_full` it can pass only when the computer reads on.
+
+        Args:
+            computer_id: The computer.
+            request: Incoming request with the batch.
+            user: The caller; must be a phone.
+
+        Returns:
+            The number of new messages.
+        """
+        link_id = _require_phone(user)
+        batch = await _read_batch(request, _CommandBatch, lambda body: body.messages)
+        return BatchSent(
+            sent=await relay.send_commands(
+                user.username,
+                link_id,
+                computer_id,
+                batch.messages,
+                lambda: phone_auth.require_ai_consent(request, user.username),
+            )
+        )
+
+    @router.get(
+        "/pairing",
+        response_class=StreamingResponse,
+        responses=_STREAM_DOCS,
+        summary="Stream the pairing messages of each computer to this phone",
+    )
+    async def pairing_stream(user: UserDep, last_event_id: LastEventId = None) -> RelayStream:
+        """Stream pairing messages to a phone. A typed code names no computer, so each own computer can offer.
+
+        Args:
+            user: The caller; must be a phone.
+            last_event_id: Where to continue.
+
+        Returns:
+            The SSE stream.
+        """
+        return await relay.pairing_stream(user.username, _require_phone(user), last_event_id)
 
     return router
 

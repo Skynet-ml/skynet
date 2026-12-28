@@ -82,11 +82,18 @@ actor FakeChatServer: EventStreamConnection, ChatRequestSender {
 extension [ServerSentEvent] {
     /// The server's log ends each turn with `turn_end`. Most recorded streams are from a turn with no log.
     var withTurnEnd: [ServerSentEvent] {
-        guard let last, let number = last.number, contains(where: { ["done", "error"].contains($0.name) }),
+        guard let last, last.number != nil, contains(where: { ["done", "error"].contains($0.name) }),
             last.name != "turn_end"
         else { return self }
+        return self + [.turnEnd(after: last)]
+    }
+}
+
+extension ServerSentEvent {
+    static func turnEnd(after last: ServerSentEvent) -> ServerSentEvent {
+        let number = last.number!
         let id = last.lastEventID.dropLast(String(number).count) + String(number + 1)
-        return self + [.init(name: "turn_end", data: "{}", lastEventID: String(id))]
+        return .init(name: "turn_end", data: "{}", lastEventID: String(id))
     }
 }
 
