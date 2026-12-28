@@ -658,6 +658,127 @@ struct ComputerNewChatStartTests {
         #expect(model.computers.unfinishedStarts.isEmpty)
     }
 
+    // MARK: Other choices after a start with no result
+
+    private var firstID: String { world.links[0].starts.inputs[0].clientTurnID }
+
+    /// A new sheet, in which the person selects another folder and a wider mode for the same text, and sends.
+    /// The phone asks for the first start before it sends anything.
+    private func sendOtherChoices() async -> Task<Void, Never> {
+        let first = await reopenDuringTheStart()
+        await link.results.finish(0, .success(.unknown))
+        await eventually("the phone says so") { model.problem == .startUnknown }
+        await world.links[0].starts.finish(0, .failure(RelayFailure.answerLost))
+        await first.value
+        model.choose(folder: "f2")
+        model.choose(mode: .auto)
+        let send = Task { await model.send() }
+        await eventually("the phone asks first") { link.results.inputs.count == 2 || !link.starts.inputs.isEmpty }
+        #expect(link.starts.inputs.isEmpty && link.results.inputs == [firstID, firstID])
+        return send
+    }
+
+    private func expectOtherChoicesStay() {
+        #expect(model.started == nil && model.text == " Fix it ")
+        #expect(model.target == .folder("f2") && model.settings?.mode == .auto)
+        #expect(world.memory.saved["c1/folder:f2"] == nil)
+    }
+
+    @Test func theEarlierChatIsNoSuccessOfOtherChoices() async {
+        let send = await sendOtherChoices()
+        await link.results.finish(1, .success(.started(chatID: "chat1")))
+        await send.value
+        #expect(link.starts.inputs.isEmpty)
+        #expect(model.problem == .startedEarlier(chatID: "chat1", text: "Fix it"))
+        expectOtherChoicesStay()
+        #expect(world.memory.saved["c1/folder:f1"]?.mode == .supervised)
+
+        // The next send is on purpose, so it starts a second chat.
+        await self.send(.success("chat2"))
+        #expect(link.starts.inputs.count == 1 && link.starts.inputs[0].clientTurnID != firstID)
+        #expect(link.starts.inputs[0].target == .folder("f2") && link.starts.inputs[0].mode == .auto)
+        #expect(model.started?.chatID == "chat2" && world.memory.saved["c1/folder:f2"]?.mode == .auto)
+    }
+
+    @Test(arguments: [true, false])
+    func theEarlierChatOpens(isSameText: Bool) async {
+        let send = await sendOtherChoices()
+        await link.results.finish(1, .success(.started(chatID: "chat1")))
+        await send.value
+        if !isSameText { model.text = "Newer text" }
+        model.openEarlierChat()
+        #expect(model.started == .init(computerID: "c1", chatID: "chat1"))
+        #expect(model.text == (isSameText ? "" : "Newer text"))
+        #expect(link.starts.inputs.isEmpty)
+    }
+
+    @Test(arguments: [ComputerNewChatResult.notStarted, .refused(code: "start_failed")])
+    func otherChoicesStartWhenThereIsNoEarlierChat(result: ComputerNewChatResult) async {
+        let send = await sendOtherChoices()
+        await link.results.finish(1, .success(result))
+        await link.starts.finish(0, .success("chat2"))
+        await send.value
+        #expect(link.starts.inputs[0].target == .folder("f2") && link.starts.inputs[0].mode == .auto)
+        // A refused id starts no chat any more.
+        #expect((link.starts.inputs[0].clientTurnID == firstID) == (result == .notStarted))
+        #expect(model.started?.chatID == "chat2" && model.problem == nil && model.text.isEmpty)
+        #expect(world.memory.saved["c1/folder:f2"]?.mode == .auto)
+    }
+
+    /// The same id cannot make a second chat, but its chat can have the choices of the first start.
+    @Test(arguments: [true, false])
+    func anUnknownEarlierStartIsNoSuccessOfOtherChoices(arrives: Bool) async {
+        let send = await sendOtherChoices()
+        await link.results.finish(1, .success(.unknown))
+        await link.starts.finish(0, arrives ? .success("chat1") : .failure(RelayFailure.answerLost))
+        if !arrives { await link.results.finish(2, .success(.started(chatID: "chat1"))) }
+        await send.value
+        #expect(link.starts.inputs.map(\.clientTurnID) == [firstID])
+        #expect(model.problem == .startedUnsure(chatID: "chat1", text: "Fix it"))
+        expectOtherChoicesStay()
+        #expect(world.memory.saved.isEmpty)
+        let second = Task { await model.send() }
+        await link.starts.finish(1, .success("chat2"))
+        await second.value
+        #expect(link.starts.inputs[1].clientTurnID != firstID && model.started?.chatID == "chat2")
+    }
+
+    @Test func withNoAnswerAboutTheEarlierStartOtherChoicesDoNotGo() async {
+        let send = await sendOtherChoices()
+        await link.results.finish(1, .failure(RelayFailure.offline))
+        await send.value
+        #expect(link.starts.inputs.isEmpty && model.problem == .startUnknown && model.sending == .no)
+        expectOtherChoicesStay()
+        #expect(model.computers.unfinishedStarts["c1"]?.request.clientTurnID == firstID)
+    }
+
+    @Test func aLowerLimitDuringTheQuestionAboutTheEarlierStart() async {
+        let send = await sendOtherChoices()
+        await world.update { $0.highestMode = .supervised }
+        await link.results.finish(1, .success(.notStarted))
+        await send.value
+        #expect(link.starts.inputs.isEmpty && model.problem == .changed && model.sending == .no)
+    }
+
+    /// The connection stopped, the person changed the choices, and the next connection finds the earlier chat.
+    @Test func aNewConnectionFindsTheChatOfTheEarlierChoices() async {
+        await world.ready()
+        let send = await loseAnswer()
+        link.emit(.stopped(.unreachable))
+        await link.results.finish(0, .success(.unknown))
+        await send.value
+        await eventually("the choices are open") { model.canChange }
+        model.choose(folder: "f2")
+        model.choose(mode: .auto)
+        await model.retry()
+        link.results.answer = { _ in .started(chatID: "chat1") }
+        link.emit(.connected)
+        await eventually("the phone says so") { model.problem != nil || model.started != nil }
+        #expect(model.problem == .startedEarlier(chatID: "chat1", text: "Fix it"))
+        expectOtherChoicesStay()
+        await link.reports.finish(0, .success(.full))
+    }
+
     @Test func aSignOutForgetsTheStart() async throws {
         await world.ready()
         let first = Task { await model.send() }

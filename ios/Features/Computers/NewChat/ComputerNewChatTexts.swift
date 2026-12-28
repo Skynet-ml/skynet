@@ -23,8 +23,20 @@ enum ComputerNewChatProblem: Equatable {
     case startUnknown
     /// The start with the lost answer has a chat, and the text on the screen is a newer one.
     case startedBefore
+    /// The start with the lost answer has a chat with the choices of that time. The new choices started nothing.
+    case startedEarlier(chatID: String, text: String)
+    /// The text has one chat, but nobody knows if it has the choices of an earlier start or the new ones.
+    case startedUnsure(chatID: String, text: String)
     case folderGone, modelGone, signedOut, accountPaused, keyNotWorking, modeAboveLimit, noCredit
     case failed(RelayFailure)
+
+    /// The chat that the person can open, and the text that started it.
+    var earlierChat: (id: String, text: String)? {
+        switch self {
+        case .startedEarlier(let chatID, let text), .startedUnsure(let chatID, let text): (chatID, text)
+        default: nil
+        }
+    }
 
     /// The reason of the computer for a refused start.
     init(code: String) {
@@ -72,6 +84,8 @@ extension ComputerNewChatProblem {
         case .notStarted: "mobile.computer_new_chat.problem.not_started"
         case .startUnknown: "mobile.computer_new_chat.problem.start_unknown"
         case .startedBefore: "mobile.computer_new_chat.problem.started_before"
+        case .startedEarlier: "mobile.computer_new_chat.problem.started_earlier"
+        case .startedUnsure: "mobile.computer_new_chat.problem.started_unsure"
         case .folderGone: "mobile.computer_new_chat.problem.folder_gone"
         case .modelGone: "mobile.computer_new_chat.problem.model_gone"
         case .signedOut: ComputerNewChatBlock.signedOut.textKey

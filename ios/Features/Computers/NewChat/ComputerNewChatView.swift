@@ -111,6 +111,9 @@ struct ComputerNewChatNotices: View {
             }
             if let problem = model.problem {
                 Text(Localized.text(problem.textKey)).foregroundStyle(.red)
+                if problem.earlierChat != nil {
+                    Button("mobile.computer_new_chat.open_earlier") { model.openEarlierChat() }
+                }
             }
             ForEach(ComputerNewChatPart.allCases.filter(model.gone.contains), id: \.self) { part in
                 Text(verbatim: Localized.text(model.goneKey(part), Localized.text(part.textKey)))

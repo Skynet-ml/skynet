@@ -113,8 +113,8 @@ struct ChatRoot: View {
     }
 
     private func open(_ started: ComputerNewChatModel.Started, from chat: NewChat) {
-        // The computer has the text now.
-        chat.page.composer.setText("")
+        // The computer has the text now. Only a newer text is still in the sheet.
+        chat.page.composer.setText(chat.model.text)
         let title = session.computers.current?.chats?.first { $0.id == started.chatID }?.title
         var path = NavigationPath([ComputerPage()])
         path.append(

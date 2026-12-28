@@ -449,10 +449,14 @@ final class ComputerNewChatModel {
 
     /// Asks the person, then starts the chat one time. A cloud chat has its own way.
     func send() async {
-        guard canSend, let start = makeStart() else { return }
+        guard canSend, var start = makeStart() else { return }
         let visit = visit
-        sending = .working
         problem = nil
+        if start.canHaveOtherChoices {
+            guard let next = await askBefore(start) else { return }
+            start = next
+        }
+        sending = .working
         do {
             let unlock = computers.services.unlock
             if start.request.mode == .supervised {
@@ -487,6 +491,40 @@ final class ComputerNewChatModel {
         }
     }
 
+    /// The person changed the choices after a start with no known result. The answer to a start does not say
+    /// if the chat is an earlier one, so the phone asks for that first.
+    ///
+    /// Gives the start to send now, or nothing when this one must not go.
+    private func askBefore(_ start: Start) async -> Start? {
+        guard let link, let earlier = lost[start.computerID] else { return nil }
+        let visit = visit
+        sending = .asking
+        let result = try? await link.result(of: earlier.request.clientTurnID)
+        guard visit == self.visit else { return nil }
+        switch result {
+        case .started(let chatID):
+            finish(earlier, chatID: chatID, hasOtherChoices: true)
+            return nil
+        case .notStarted, .refused:
+            lost[start.computerID] = nil
+            // No chat can start from a refused id any more.
+            turnIDs[start.computerID] = result == .notStarted ? earlier.request.clientTurnID : nil
+        case .unknown: break
+        case nil:
+            sending = .no
+            problem = .startUnknown
+            return nil
+        }
+        // The choices can change during the question.
+        guard obstacle == nil, trimmedText == start.request.text, !hasOtherChoices(than: start), let next = makeStart()
+        else {
+            sending = .no
+            problem = .changed
+            return nil
+        }
+        return next
+    }
+
     /// Asks the computer what became of a start with a lost answer. It sends no start.
     func askAgain() async {
         guard sending == .unknown || sending == .no, case .computer(let id) = place, let start = lost[id]
@@ -502,7 +540,7 @@ final class ComputerNewChatModel {
             // A new connection can open while the old question still waits.
         } while result == nil && before != connects && connection == .connected
         switch result {
-        case .started(let chatID): finish(start, chatID: chatID)
+        case .started(let chatID): finish(start, chatID: chatID, hasOtherChoices: hasOtherChoices(than: start))
         case .notStarted:
             lost[id] = nil
             turnIDs[id] = start.request.clientTurnID
@@ -556,7 +594,8 @@ final class ComputerNewChatModel {
         await load()
     }
 
-    private func finish(_ start: Start, chatID: String) {
+    /// Opens the chat of a start. A chat that can have other choices than the sheet does not open by itself.
+    private func finish(_ start: Start, chatID: String, hasOtherChoices: Bool = false) {
         lost[start.computerID] = nil
         turnIDs[start.computerID] = nil
         sending = .no
@@ -565,14 +604,36 @@ final class ComputerNewChatModel {
             problem = .startUnknown
             return
         }
-        computers.services.newChatMemory.save(start.settings, computerID: start.computerID, key: start.key)
+        if !start.canHaveOtherChoices {
+            computers.services.newChatMemory.save(
+                start.settings, computerID: start.computerID, key: start.target.memoryKey)
+        }
         guard trimmedText == start.request.text else {
             // The person wrote another text while nobody knew the result.
             problem = .startedBefore
             return
         }
-        text = ""
-        started = Started(computerID: start.computerID, chatID: chatID)
+        if start.canHaveOtherChoices {
+            problem = .startedUnsure(chatID: chatID, text: start.request.text)
+        } else if hasOtherChoices {
+            problem = .startedEarlier(chatID: chatID, text: start.request.text)
+        } else {
+            text = ""
+            started = Started(computerID: start.computerID, chatID: chatID)
+        }
+    }
+
+    /// Opens the chat that did not open by itself. A text that the person wrote after it stays in the draft.
+    func openEarlierChat() {
+        guard canChange, case .computer(let computerID) = place, let chat = problem?.earlierChat else { return }
+        if trimmedText == chat.text { text = "" }
+        started = Started(computerID: computerID, chatID: chat.id)
+    }
+
+    /// The person or the computer changed the choices after a start. A sheet with no folder yet has none.
+    private func hasOtherChoices(than start: Start) -> Bool {
+        guard let target, let settings else { return false }
+        return target != start.target || settings != start.settings || model.map { $0.payer != start.payer } ?? false
     }
 
     /// No answer can come on this connection. The person can go to another place, and the next
@@ -587,8 +648,9 @@ final class ComputerNewChatModel {
         let request: ComputerNewChatRequest
         let payer: ComputerNewChatReport.Payer
         let settings: ComputerNewChatSettings
-        /// The folder in the stored choices.
-        let key: String
+        let target: ComputerNewChatTarget
+        /// An earlier start with this id had other choices, and nobody knows if it made the chat.
+        let canHaveOtherChoices: Bool
     }
 
     private func makeStart() -> Start? {
@@ -601,9 +663,11 @@ final class ComputerNewChatModel {
         case .repository(_, nil): return nil
         }
         let turnID: String
-        if let earlier = lost[computerID]?.request, earlier.text == trimmedText {
-            // The computer makes one chat of an id. So the same text again opens the earlier chat, if there is one.
-            turnID = earlier.clientTurnID
+        var canHaveOtherChoices = false
+        if let earlier = lost[computerID], earlier.request.text == trimmedText {
+            // The computer makes one chat of an id. So the same text again gives the earlier chat, if there is one.
+            turnID = earlier.request.clientTurnID
+            canHaveOtherChoices = earlier.canHaveOtherChoices || hasOtherChoices(than: earlier)
         } else {
             turnID = turnIDs[computerID] ?? UUID().uuidString.lowercased()
             turnIDs[computerID] = turnID
@@ -614,6 +678,6 @@ final class ComputerNewChatModel {
                 clientTurnID: turnID, text: trimmedText, target: place, model: model.id,
                 accountID: settings.accountID, effort: settings.effort, isFast: settings.isFast,
                 isPlanning: settings.isPlanning, mode: mode, language: language, timeZone: timeZone),
-            payer: model.payer, settings: settings, key: target.memoryKey)
+            payer: model.payer, settings: settings, target: target, canHaveOtherChoices: canHaveOtherChoices)
     }
 }
