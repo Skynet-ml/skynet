@@ -8,7 +8,7 @@ import SwiftUI
 /// while that panel is off.
 struct ComputerChangesPanel<DiffBlock: View>: View {
     let changes: ComputerChanges
-    let openFile: (@MainActor (String) -> Void)?
+    let openFile: (@MainActor (ComputerFileDiff) -> Void)?
     @ViewBuilder let diffBlock: (String) -> DiffBlock
 
     var body: some View {
@@ -108,7 +108,7 @@ private struct ComputerChangedFileRow: View {
 
 private struct ComputerDiffView<DiffBlock: View>: View {
     let changes: ComputerChanges
-    let openFile: (@MainActor (String) -> Void)?
+    let openFile: (@MainActor (ComputerFileDiff) -> Void)?
     @ViewBuilder let diffBlock: (String) -> DiffBlock
 
     var body: some View {
@@ -121,7 +121,7 @@ private struct ComputerDiffView<DiffBlock: View>: View {
                     ComputerChangedFileRow(file: diff.file)
                     if let openFile, diff.file.change != .deleted {
                         Button("mobile.computer_changes.open_file", systemImage: "doc.text") {
-                            openFile(diff.file.path)
+                            openFile(diff)
                         }
                         .frame(minHeight: 44)
                     }

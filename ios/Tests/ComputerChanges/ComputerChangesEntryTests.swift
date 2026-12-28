@@ -202,8 +202,19 @@ private actor FakeRelay: ComputerRelay {
                 highestMode: .auto, supportedGroups: groups, allowedGroups: groups,
                 folders: [.init(id: "f1", name: "web")]))
         files.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
-        changes.openFile("Makefile")
+        let file = ComputerChangedFile(path: "Makefile", change: .edited, added: 1, removed: 0)
+        changes.openFile(ComputerFileDiff(file: file, text: "@@ -8,2 +9,3 @@\n a\n+b\n c", isCut: false))
+        changes.openFile(ComputerFileDiff(file: file, text: "", isCut: false))
         #expect(files.current == .files)
-        #expect((files.entry(.files) as? FakePanel)?.items == ["./Makefile"])
+        #expect((files.entry(.files) as? FakePanel)?.items == ["./Makefile:10", "./Makefile"])
+    }
+
+    @Test(arguments: [
+        ("@@ -0,0 +1 @@\n+a", 1), ("@@ -4,3 +4,2 @@\n a\n-b\n c", 5), ("@@ -1 +1 @@\r\n-a\r\n+b\r\n", 1),
+        ("@@ -1,2 +0,0 @@\n-a\n-b", nil), ("@@ -1 +1 @@\n a", nil), ("no hunk", nil),
+    ] as [(String, Int?)])
+    func aDiffNamesItsFirstChangedLine(_ text: String, _ line: Int?) {
+        let file = ComputerChangedFile(path: "a", change: .edited, added: 0, removed: 0)
+        #expect(ComputerFileDiff(file: file, text: text, isCut: false).firstChangedLine == line)
     }
 }

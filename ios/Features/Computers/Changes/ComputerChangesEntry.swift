@@ -33,7 +33,9 @@ final class ComputerChangesEntry: ComputerPanelEntry {
     #endif
 
     /// `./` says that the text is a path, also for a name such as `Makefile`.
-    func openFile(_ path: String) { context.open(.files, item: "./" + path) }
+    func openFile(_ diff: ComputerFileDiff) {
+        context.open(.files, item: "./" + diff.file.path + (diff.firstChangedLine.map { ":\($0)" } ?? ""))
+    }
 }
 
 /// Opens the command key for each read, because all reads of project content need it.

@@ -1,4 +1,5 @@
 import Foundation
+import SkynetUI
 
 struct ComputerChangedFile: Identifiable, Equatable, Sendable {
     enum Change: Equatable, Sendable { case added, edited, deleted, renamed }
@@ -36,6 +37,20 @@ struct ComputerFileDiff: Equatable, Sendable {
     var text: String
     /// The diff goes on after `text`.
     var isCut: Bool
+
+    /// The first line that the diff changes, in the new file. Nil when the diff has no such line.
+    var firstChangedLine: Int? {
+        var next = 0
+        for row in UnifiedDiff(text).files.first?.rows ?? [] {
+            switch row {
+            case .hunk(let hunk): next = hunk.newStart
+            case .line(let line) where line.kind == .context: next += 1
+            // At a deletion this is the line that took its place.
+            case .line: return next > 0 ? next : nil
+            }
+        }
+        return nil
+    }
 
     /// The lines to show. A file from Windows has a return at the end of each line, and that is not a change.
     static func lines(of text: String) -> [String] {
