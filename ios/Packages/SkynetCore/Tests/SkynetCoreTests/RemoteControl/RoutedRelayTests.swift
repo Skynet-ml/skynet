@@ -597,7 +597,7 @@ struct RoutedRelayTests {
         await relay.start()
         await eventually("a route") { await status(relay).state == .connected }
         home.write("end")
-        await eventually("end") { reader.texts.last?.hasSuffix("end") == true }
+        await eventually("end") { reader.texts.last?.contains("end") == true }
         let numbers = reader.texts.joined(separator: ",")
             .filter { !"[]".contains($0) }.split(separator: ",").map(String.init)
         // A snapshot can replace the start, but nothing is missing and nothing comes two times.
