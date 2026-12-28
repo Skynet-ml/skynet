@@ -19,6 +19,9 @@ final class ComputerPushRoute {
     private var chats: ComputerChatsModel?
     /// The tap was for the computer that was open before it.
     private var isSameComputer = false
+    /// The push that opened the chat on the screen, and its computer. The first content uses it up.
+    @ObservationIgnored private var opened: ComputerPushTarget?
+    @ObservationIgnored private weak var openedComputer: ComputerChatsModel?
 
     init(computers: ComputersModel) {
         self.computers = computers
@@ -61,6 +64,8 @@ final class ComputerPushRoute {
         switch screen {
         case .chat(let target):
             defer { close() }
+            opened = target
+            openedComputer = chats
             return [.computer, .computerChat(chat(target))]
         case .computer:
             return [.computer]
@@ -69,6 +74,25 @@ final class ComputerPushRoute {
             // The push of an unknown computer changes nothing, but a removed one has no pages.
             return computers.current == nil && pages.contains(.computer) ? [] : pages
         }
+    }
+
+    /// What the push says about the first content of the chat that it opened. A push says it only once.
+    func notice(
+        for status: ComputerChatStatus, in chatID: String, of computer: ComputerChatsModel
+    ) -> ComputerChatNotice? {
+        guard let target = opened, target.chatID == chatID, computer === openedComputer else { return nil }
+        opened = nil
+        return target.notice(for: status)
+    }
+
+    /// Call it when the pages of the Chat tab change. A push does not outlive the page of its chat, but
+    /// one that waits for the unlock stays until the person leaves the computer.
+    func pagesChanged(_ pages: [ChatTabPage]) {
+        if pages.isEmpty { close() }
+        let isShown = pages.contains {
+            if case .computerChat(let chat) = $0 { chat.id == opened?.chatID } else { false }
+        }
+        if !isShown { opened = nil }
     }
 
     /// Call it when the chat is on the screen, and when the person leaves before that.

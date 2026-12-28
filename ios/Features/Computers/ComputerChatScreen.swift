@@ -7,15 +7,15 @@ struct ComputerChatScreen: View {
     let computer: ComputerChatsModel
     let chat: ComputerChat
     let consent: AIConsentModel
-    /// The push that opened the chat.
-    let push: ComputerPushTarget?
+    /// It knows the push that opened the chat.
+    let push: ComputerPushRoute?
 
     @State private var prompt: AIConsentPrompt
     @State private var model: ComputerChatModel<ChatTranscript>?
     @State private var store = ChatStore(ChatModel(mirror: ChatTranscript()), isMirror: true)
     @Environment(\.dismiss) private var dismiss
 
-    init(computer: ComputerChatsModel, chat: ComputerChat, consent: AIConsentModel, push: ComputerPushTarget? = nil) {
+    init(computer: ComputerChatsModel, chat: ComputerChat, consent: AIConsentModel, push: ComputerPushRoute? = nil) {
         self.computer = computer
         self.chat = chat
         self.consent = consent
@@ -44,15 +44,12 @@ struct ComputerChatScreen: View {
             }
         }
         .aiConsentSheet(prompt)
-        .task {
+        .task { [computer, push] in
             guard model == nil else { return }
             guard let new = computer.makeChat(chat, hasConsent: consent.isAccepted) else { return dismiss() }
-            var opened = push
-            new.onContent = { [store, weak new] in
+            new.onContent = { [store, chat, weak computer, weak new, weak push] in
                 store.model.mirror($0, turnID: $1.turnID, startedAt: $1.turnStartedAt ?? .now)
-                // Only the first content can say that the request of the push has an answer.
-                if let notice = opened?.notice(for: $1) { new?.notice = notice }
-                opened = nil
+                if let computer, let notice = push?.notice(for: $1, in: chat.id, of: computer) { new?.notice = notice }
             }
             model = new
             if !consent.isAccepted { await consent.load() }

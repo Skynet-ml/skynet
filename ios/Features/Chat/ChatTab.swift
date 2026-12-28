@@ -19,8 +19,6 @@ struct ChatRoot: View {
     @State private var pages: ChatPages
     @State private var path: [ChatTabPage] = []
     @State private var pairing: AddComputerModel?
-    /// The push that opened the computer chat on the screen.
-    @State private var openedPush: ComputerPushTarget?
     @State private var isNotPaired = false
     @Environment(Connectivity.self) private var connectivity
 
@@ -73,12 +71,7 @@ struct ChatRoot: View {
             open(pages.chat(id))
         }
         .onChange(of: session.computerPush.screen, initial: true) { _, screen in show(screen) }
-        .onChange(of: path.isEmpty) { _, isEmpty in
-            guard isEmpty else { return }
-            // The person left the computer before the unlock, so a later unlock must not open the chat.
-            session.computerPush.close()
-            openedPush = nil
-        }
+        .onChange(of: path) { _, pages in session.computerPush.pagesChanged(pages) }
         .alert("mobile.computers.not_paired", isPresented: $isNotPaired) {
             Button("mobile.computers.close", role: .cancel) {}
         } message: {
@@ -103,8 +96,7 @@ struct ChatRoot: View {
         case .computerChat(let chat):
             if let computer = session.computers.current {
                 ComputerChatScreen(
-                    computer: computer, chat: chat, consent: session.consent,
-                    push: openedPush?.chatID == chat.id ? openedPush : nil)
+                    computer: computer, chat: chat, consent: session.consent, push: session.computerPush)
                     // A push can put another chat at the same place.
                     .id(ComputerChatPlace(computer: ObjectIdentifier(computer), chatID: chat.id))
             }
@@ -119,7 +111,6 @@ struct ChatRoot: View {
     /// Shows what a tap on a push of a computer opens.
     private func show(_ screen: ComputerPushRoute.Screen?) {
         guard let screen else { return }
-        if case .chat(let target) = screen { openedPush = target }
         if screen == .notPaired { isNotPaired = true }
         path = session.computerPush.show(screen, over: path)
     }

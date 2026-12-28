@@ -267,6 +267,76 @@ struct ComputerPushRouteTests {
         withExtendedLifetime(model) {}
     }
 
+    // MARK: The notice of a push
+
+    /// The first content of a chat with no request. The request of the push has an answer.
+    private func firstContent(_ chat: String = "a") throws -> ComputerChatNotice? {
+        let status = ComputerChatStatus(mode: .supervised)
+        return route.notice(for: status, in: chat, of: try #require(computers.current))
+    }
+
+    /// Goes back one level and opens the same chat from the list.
+    private func openAgain(_ pages: [ChatTabPage]) {
+        route.pagesChanged([.computer])
+        route.pagesChanged(pages)
+    }
+
+    @Test func onlyTheFirstContentUsesThePush() async throws {
+        let pages = await tap(try target(), over: [])
+        route.pagesChanged(pages)
+        #expect(try firstContent() == .requestClosed)
+        #expect(try firstContent() == nil)
+        openAgain(pages)
+        #expect(try firstContent() == nil)
+        // A new push for the same chat has its own notice.
+        route.pagesChanged([.computer])
+        route.pagesChanged(await tap(try target(), over: [.computer]))
+        #expect(try firstContent() == .requestClosed)
+    }
+
+    @Test func aPushEndsWhenItsChatLeavesBeforeTheContent() async throws {
+        let pages = await tap(try target(), over: [])
+        route.pagesChanged(pages)
+        openAgain(pages)
+        #expect(try firstContent() == nil)
+    }
+
+    @Test func aPushForTheChatOnTheScreenSaysNothingLater() async throws {
+        _ = try await write("", in: "a")
+        let pages = await tap(try target(), over: [.computer, .computerChat(row("a"))])
+        openAgain(pages)
+        #expect(try firstContent() == nil)
+    }
+
+    @Test func aPushThatWaitsForTheUnlockKeepsItsNotice() async throws {
+        world.key.error = .cancelled
+        let pages = await tap(try target(), over: [])
+        #expect(pages == [.computer])
+        route.pagesChanged(pages)
+        world.key.error = nil
+        await computers.current?.open()
+        route.pagesChanged(route.show(try #require(route.screen), over: pages))
+        #expect(try firstContent() == .requestClosed)
+    }
+
+    @Test func leavingTheComputerBeforeTheUnlockEndsThePush() async throws {
+        world.key.error = .cancelled
+        route.pagesChanged(await tap(try target(), over: []))
+        route.pagesChanged([])
+        world.key.error = nil
+        await computers.current?.open()
+        #expect(route.screen == nil)
+    }
+
+    @Test func onlyTheChatOfThePushUsesIt() async throws {
+        await computers.select("c2")?.open()
+        let other = try #require(computers.current)
+        route.pagesChanged(await tap(try target(), over: []))
+        #expect(route.notice(for: ComputerChatStatus(mode: .supervised), in: "a", of: other) == nil)
+        #expect(try firstContent("b") == nil)
+        #expect(try firstContent() == .requestClosed)
+    }
+
     // MARK: Text that is not safe yet
 
     private static let queued = ComputerChatQueuedMessage(id: "m1", text: "later")
