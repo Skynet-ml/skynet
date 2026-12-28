@@ -58,6 +58,8 @@ final class FakeHome: @unchecked Sendable {
     private var _access: Result<DirectAccess, RelayFailure> = .failure(.refused(code: "failed", reason: "no_address"))
     private var _holdsAccess = false
     private var heldAccess: [() -> Void] = []
+    private var _holdsNextProof = false
+    private var heldProof: CheckedContinuation<Void, Never>?
 
     /// The ids of the commands that did work.
     var runs: [String] { lock.withLock { _runs } }
@@ -95,6 +97,27 @@ final class FakeHome: @unchecked Sendable {
         lock.withLock {
             heldAccess.forEach { $0() }
             heldAccess = []
+        }
+    }
+    /// Keeps the next proof of a phone on its way to a direct address. The close of the socket does
+    /// not end the wait.
+    func holdNextProof() { lock.withLock { _holdsNextProof = true } }
+    var isHoldingProof: Bool { lock.withLock { heldProof != nil } }
+    func releaseProof() {
+        lock.withLock {
+            defer { heldProof = nil }
+            return heldProof
+        }?.resume()
+    }
+    fileprivate func passProof() async {
+        await withCheckedContinuation { continuation in
+            let isHeld = lock.withLock {
+                guard _holdsNextProof else { return false }
+                _holdsNextProof = false
+                heldProof = continuation
+                return true
+            }
+            if !isHeld { continuation.resume() }
         }
     }
     var openRoutes: Set<String> { lock.withLock { Set(channels.keys) } }
@@ -392,7 +415,10 @@ final class FakeSocket: DirectSocket, @unchecked Sendable {
                 send: { [incoming] in if case .message(_, let body) = $0 { incoming.continuation.yield(body) } },
                 end: { [incoming] in incoming.continuation.finish(throwing: $0 ?? URLError(.networkConnectionLost)) })
             lock.withLock { self.channel = channel }
+            await home.passProof()
             home.open(channel)
+            // The computer sees a close that came before the proof.
+            if isClosed { home.closed(channel) }
         } else {
             home.receive(message, on: channel)
         }

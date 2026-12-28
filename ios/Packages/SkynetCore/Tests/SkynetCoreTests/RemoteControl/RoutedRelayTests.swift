@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SkynetCore
 
@@ -149,11 +150,16 @@ struct RoutedRelayTests {
     }
 
     /// Starts with a phone that gives no access, and waits until the first tries are over.
-    private func startWithoutAccess(_ relay: RoutedRelay) async {
+    private func startWithoutAccess(_ relay: RoutedRelay, last: ComputerAddress = wifi) async {
         home.set(Self.wifi.host, .accessRefused)
         await relay.start()
         await reaches(.server, relay)
-        await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
+        // The server client also has a timer of 60 seconds, so one such timer does not prove the end.
+        await eventually("tries are over") {
+            let delays = clock.delays
+            return home.count("try \(last.host)") == 1 && !delays.contains(.seconds(2))
+                && delays.count(where: { $0 == .seconds(60) }) == 2
+        }
     }
 
     /// The question stays open during more tries, with the app inactive.
@@ -200,7 +206,7 @@ struct RoutedRelayTests {
     @Test func aSecondStartOrAddressIsNotAnAnswer() async {
         home.set(RouteChooserTests.office.host, .accessRefused)
         let relay = makeRelay([Self.wifi, RouteChooserTests.office])
-        await startWithoutAccess(relay)
+        await startWithoutAccess(relay, last: RouteChooserTests.office)
         #expect(await status(relay).problem == nil)
         // A screen can call `start` just before the question opens.
         await relay.start()
@@ -208,6 +214,106 @@ struct RoutedRelayTests {
         await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
         #expect(await status(relay).problem == nil)
         await relay.stop()
+    }
+
+    // MARK: An old try that ends late
+
+    /// What starts a new direct try while an old one runs.
+    enum Restart: CaseIterable, Sendable { case start, twoStarts, front, background, stop, network, options }
+
+    private func restart(_ relay: RoutedRelay, _ restart: Restart) async {
+        switch restart {
+        case .start: await relay.start()
+        case .twoStarts:
+            await relay.start()
+            await relay.start()
+        case .front:
+            await relay.leaveForeground()
+            await relay.enterForeground()
+        case .background:
+            await relay.enterBackground()
+            await relay.enterForeground()
+        case .stop:
+            Task { await relay.stop() }
+            await eventually("server closed") { !home.openRoutes.contains("server") }
+            await relay.start()
+        case .network: await relay.networkChanged(to: "office")
+        case .options:
+            await relay.setOptions(isDirectOn: false, mayUseLocalNetwork: true)
+            await relay.setOptions(isDirectOn: true, mayUseLocalNetwork: true)
+        }
+    }
+
+    /// The server route works, and the proof of the first direct try is on its way.
+    private func startWithALateProof(_ relay: RoutedRelay) async {
+        home.holdNextProof()
+        await relay.start()
+        await eventually("late proof") { home.isHoldingProof }
+        await reaches(.server, relay)
+    }
+
+    /// The computer keeps only the connection that proves its phone last.
+    @Test(arguments: Restart.allCases) func aLateOldTryReplacesNoNewConnection(_ change: Restart) async {
+        let relay = makeRelay()
+        await startWithALateProof(relay)
+        await restart(relay, change)
+        // Time for a new try that does not wait. It would reach the computer before the old one.
+        for _ in 0..<200 where home.count("open \(Self.wifi.host)") == 0 {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(home.count("try \(Self.wifi.host)") == 1)
+        home.releaseProof()
+        await eventually("one route") {
+            let kind = await status(relay).kind
+            return kind == .direct && home.openRoutes == [Self.wifi.host]
+        }
+        #expect(home.count("try \(Self.wifi.host)") == 2)
+        #expect(home.notes.last { $0.hasSuffix(" \(Self.wifi.host)") } == "open \(Self.wifi.host)")
+        await relay.stop()
+    }
+
+    @Test func anOldTryThatNeverEndsHoldsTheNextOneForAShortTime() async {
+        let relay = makeRelay()
+        await startWithALateProof(relay)
+        await relay.start()
+        await pass(RoutedRelay.closeTime)
+        await reaches(.direct, relay)
+        await eventually("one route") { home.openRoutes == [Self.wifi.host] }
+        await relay.stop()
+        home.releaseProof()
+    }
+
+    /// `stop` also comes with a sign-out and with the choice of another computer.
+    @Test(arguments: [true, false]) func aCloseDuringTheWaitOpensNothing(_ isStop: Bool) async {
+        let relay = makeRelay()
+        await startWithALateProof(relay)
+        await relay.start()
+        await eventually("wait") { clock.delays.contains(RoutedRelay.closeTime) }
+        let close = Task { if isStop { await relay.stop() } else { await relay.enterBackground() } }
+        await eventually("try closed") { !clock.delays.contains(.seconds(2)) }
+        home.releaseProof()
+        await close.value
+        await eventually("no wait") { !clock.delays.contains(RoutedRelay.closeTime) }
+        #expect(home.count("try \(Self.wifi.host)") == 1)
+        if isStop { await eventually("nothing open") { home.openRoutes.isEmpty && clock.delays.isEmpty } }
+        await relay.enterForeground()
+        await reaches(.direct, relay)
+        await relay.stop()
+    }
+
+    @Test func aStopEndsAfterItsDirectConnection() async {
+        let relay = makeRelay()
+        await startWithALateProof(relay)
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        let stop = Task {
+            await relay.stop()
+            isOver.withLock { $0 = true }
+        }
+        await eventually("closing") { clock.delays == [RoutedRelay.closeTime] }
+        #expect(!isOver.withLock { $0 })
+        home.releaseProof()
+        await stop.value
+        #expect(clock.delays.isEmpty)
     }
 
     @Test func anOldRefusalWithNoQuestionShowsAtTheNextTest() async {

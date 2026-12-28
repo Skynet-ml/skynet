@@ -136,6 +136,9 @@ public actor RelayClient {
         state = .connecting
     }
 
+    /// Waits after `stop` until the last connection does no more work.
+    func connectionEnd() async { _ = await reader?.result }
+
     /// Gives the present state and each change.
     public func states() -> AsyncStream<RelayState> {
         let (stream, continuation) = AsyncStream.makeStream(of: RelayState.self)

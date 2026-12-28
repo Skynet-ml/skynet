@@ -24,6 +24,9 @@ final class ComputerChatsModel {
     @ObservationIgnored private let services: ComputerServices
     @ObservationIgnored private var link: (any ComputerConnection)?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    /// The end of the last link. The computer has one direct connection for this phone, so the next
+    /// link starts after it.
+    @ObservationIgnored private var closing: Task<Void, Never>?
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var isClosed = false
 
@@ -108,7 +111,7 @@ final class ComputerChatsModel {
         for task in tasks { task.cancel() }
         if let link {
             // The start can still run, and a start after the stop would connect again.
-            Task { [tasks] in
+            closing = Task { [tasks] in
                 await tasks.last?.value
                 await link.stop()
             }
@@ -146,7 +149,8 @@ final class ComputerChatsModel {
                     self?.listFailure = error as? RelayFailure ?? .unreachable
                 }
             },
-            Task {
+            Task { [closing] in
+                await closing?.value
                 guard !Task.isCancelled else { return }
                 await link.start()
             },

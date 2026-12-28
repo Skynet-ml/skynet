@@ -127,6 +127,9 @@ public actor RoutedRelay: ComputerRelay {
     static let drainTime = Duration.seconds(5)
     /// A command without an answer waits this long for the next route.
     static let nextRouteTime = Duration.seconds(15)
+    /// A new direct try waits this long for the end of the old ones. A hung close must leave time in
+    /// `RouteChooser.attemptTime` for the new try.
+    static let closeTime = Duration.milliseconds(500)
     private static let maxTries = 3
     /// The question of iOS opens right after the first refused try and makes the app inactive. An
     /// app that is still active after this time has no open question.
@@ -147,6 +150,9 @@ public actor RoutedRelay: ComputerRelay {
     /// True when the question of iOS about the local network cannot be open any more.
     private var isQuestionAnswered = false
     private var links: [Int: Link] = [:]
+    /// The direct connections that still close, each for `closeTime` at most. The computer keeps
+    /// only the connection that proves its phone last, so an old one must not prove it after a new one.
+    private var closings: [Int: Task<Void, Never>] = [:]
     private var timers: [RouteChooser.Timer: (token: UUID, task: Task<Void, Never>)] = [:]
     private var topics: [String: Topic] = [:]
     private var status = RouteStatus()
@@ -214,8 +220,9 @@ public actor RoutedRelay: ComputerRelay {
         updateAddresses()
     }
 
-    /// Closes all routes and deletes the session keys. Followers end.
-    public func stop() {
+    /// Closes all routes and deletes the session keys. Followers end. It returns when no direct
+    /// connection of this relay can reach the computer any more, so the next relay can start.
+    public func stop() async {
         end(.success(()))
         for follower in followers.values { follower.finish() }
         followers = [:]
@@ -223,6 +230,7 @@ public actor RoutedRelay: ComputerRelay {
         limitFollowers = [:]
         publishedLimits = nil
         status.state = .connecting
+        for closing in closings.values { await closing.value }
     }
 
     /// Gives the present status and each change.
@@ -387,8 +395,10 @@ public actor RoutedRelay: ComputerRelay {
         link.limitWatcher = Task { [weak self] in
             for await limits in await client.limitUpdates() { await self?.changed(new.id, to: limits) }
         }
+        let olds = direct == nil ? [] : Array(closings.values)
         link.watcher = Task { [weak self, direct] in
             let states = await client.states()
+            for old in olds { await old.value }
             if !Task.isCancelled { await client.start() }
             for await state in states {
                 let problem = await direct?.problem
@@ -484,9 +494,25 @@ public actor RoutedRelay: ComputerRelay {
         link.watcher?.cancel()
         link.limitWatcher?.cancel()
         // The start can still run, and a start after the stop would connect again.
-        Task { [client = link.client, watcher = link.watcher] in
+        let end = Task { [client = link.client, watcher = link.watcher] in
             await watcher?.value
             await client.stop()
+            await client.connectionEnd()
+        }
+        guard link.direct != nil else { return }
+        closings[id] = Task { [clock] in
+            let (wait, done) = AsyncStream.makeStream(of: Void.self)
+            let limit = Task {
+                try? await clock.sleep(for: Self.closeTime)
+                done.finish()
+            }
+            Task {
+                await end.value
+                done.finish()
+            }
+            for await _ in wait {}
+            limit.cancel()
+            closings[id] = nil
         }
     }
 

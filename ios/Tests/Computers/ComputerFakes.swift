@@ -126,7 +126,11 @@ final class FakeComputerConnection: ComputerConnection {
     var links: [String: any ComputerChatLink<ChatTranscript>] = [:]
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { links[id] }
     func start() async { starts += 1 }
-    func stop() async { stops += 1 }
+    var stopGate: Gate?
+    func stop() async {
+        _ = try? await stopGate?.wait()
+        stops += 1
+    }
     func returnToFront() async { appChanges.append("front") }
     func leaveFront() async { appChanges.append("inactive") }
     func enterBackground() async {

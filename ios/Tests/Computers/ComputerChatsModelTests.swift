@@ -97,6 +97,23 @@ struct ComputerChatsModelTests {
         #expect(world.connections.count == 2)
         #expect(world.key.questions == 1)
     }
+
+    /// The computer has one direct connection for this phone.
+    @Test func theNextLinkStartsAfterTheEndOfTheLastOne() async throws {
+        let (model, connection) = try await world.openStudio()
+        let gate = Gate()
+        connection.stopGate = gate
+        connection.list.continuation.finish(throwing: RelayFailure.refused(code: "not_allowed", reason: ""))
+        await eventually("refused") { model.failure != nil }
+        await model.retry()
+        await gate.isReached()
+        let next = try #require(world.connections.last)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(next.starts == 0)
+        gate.open()
+        await eventually("next link") { next.starts == 1 }
+        #expect(connection.stops == 1)
+    }
 }
 
 @MainActor
