@@ -83,8 +83,8 @@ final class NewChatWorld {
         let make = Maker()
         self.make = make
         world.store.saved = [
-            World.studio, PairedComputer(id: "c2", name: "Laptop", keys: Data([2])),
-            PairedComputer(id: "c4", name: "Tower", keys: Data([4])),
+            World.studio, SavedComputer(id: "c2", name: "Laptop", keys: Data([2])),
+            SavedComputer(id: "c4", name: "Tower", keys: Data([4])),
         ]
         world.add("c1", "Studio")
         world.add("c2", "Laptop", isOnline: false)

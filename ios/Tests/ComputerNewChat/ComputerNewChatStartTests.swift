@@ -390,7 +390,7 @@ struct ComputerNewChatStartTests {
         let add = model.computers.makeAddModel(replacing: "c1")
         add.typeCode()
         let pairing = Task { await add.submit("code") }
-        world.world.pairing.allow(PairedComputer(id: newID, name: "Studio", keys: Data([9])))
+        world.world.pairing.allow(SavedComputer(id: newID, name: "Studio", keys: Data([9])))
         await pairing.value
         #expect(world.memory.saved.keys.sorted() == ["c4/folder:f1"])
     }
@@ -409,7 +409,7 @@ struct ComputerNewChatStartTests {
         await eventually("the start is on its way") { link.starts.inputs.count == 1 }
         let services = model.computers.services
         try services.store.delete("c1")
-        let new = PairedComputer(id: "c1", name: "Studio", keys: Data([9]))
+        let new = SavedComputer(id: "c1", name: "Studio", keys: Data([9]))
         if isPairedAgain { try services.store.save(new) }
         await link.starts.finish(0, .success("chat1"))
         await send.value

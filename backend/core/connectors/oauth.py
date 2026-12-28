@@ -16,13 +16,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from cryptography.fernet import InvalidToken
+from sqlalchemy import Engine, delete
+from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
 from ..config import settings
+from ..storage.models import WebAuthnChallengeModel
 from .transport import label, no_answer, raise_for_status
 from .vault import ConnectorSecret, vault_cipher
 
@@ -32,6 +35,14 @@ if TYPE_CHECKING:
 STATE_TTL_SECONDS = 600
 API_TIMEOUT = httpx.Timeout(30.0)
 REFRESH_LEEWAY = timedelta(seconds=60)
+# Each deployment sends a phone sign-in to its own app only. An environment without an entry accepts no phone.
+PHONE_CLIENTS = {"production": "ios", "staging": "ios-staging"}
+PHONE_CALLBACK_URLS = {
+    "ios": "skynet-ios://connectors/callback",
+    "ios-staging": "skynet-ios-staging://connectors/callback",
+}
+# Phone sign-ins keep their one-time value in the table of single-use challenges, apart from the passkey purposes.
+_PHONE_PURPOSE = "phone_connect"
 
 
 @dataclass(frozen=True)
@@ -88,7 +99,14 @@ def _require_client_id(app: OAuthApp) -> str:
     return app.client_id
 
 
-def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, *, client: str | None = None) -> str:
+def build_authorize_url(
+    app: OAuthApp,
+    username: str,
+    redirect_uri: str,
+    *,
+    client: str | None = None,
+    phone: tuple[str, str] | None = None,
+) -> str:
     """Start the PKCE authorization-code flow for ``username``.
 
     Args:
@@ -97,6 +115,8 @@ def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, *, clie
         redirect_uri: Callback URL registered on the OAuth app.
         client: ``web``, ``mac`` or ``mac-staging`` when an MCP connection sign-in starts the
             flow (SKY-1240), so the callback ends it with a completion handle.
+        phone: The phone app and the one-time value from :func:`remember_phone_nonce` when a
+            phone starts the flow, so the callback returns to that app.
 
     Returns:
         The URL to send the browser to.
@@ -110,6 +130,8 @@ def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, *, clie
     payload = {"p": app.provider, "u": username, "v": verifier, "r": redirect_uri}
     if client is not None:
         payload["m"] = client
+    if phone is not None:
+        payload["c"], payload["n"] = phone
     state_payload = json.dumps(payload).encode("utf-8")
     state = vault_cipher().encrypt(state_payload).decode("ascii")
     params = {
@@ -137,8 +159,9 @@ def parse_state(app: OAuthApp, state: str) -> dict[str, str]:
 
     Returns:
         The ``{"u": username, "v": verifier, "r": redirect_uri}`` payload,
-        plus ``"a"`` when an account label was chosen before sign-in and
-        ``"m"`` when an MCP connection sign-in started the flow.
+        plus ``"a"`` when an account label was chosen before sign-in,
+        ``"m"`` when an MCP connection sign-in started the flow, and ``"c"``
+        (the app) with ``"n"`` (the one-time value) when a phone started it.
 
     Raises:
         DomainError: 400 when the state is forged, tampered with, minted for
@@ -151,9 +174,27 @@ def parse_state(app: OAuthApp, state: str) -> dict[str, str]:
         raise DomainError("connectors.oauth_state_invalid", status=400) from exc
     if not all(isinstance(payload.get(k), str) for k in ("p", "u", "v", "r")) or payload["p"] != app.provider:
         raise DomainError("connectors.oauth_state_invalid", status=400)
-    if not isinstance(payload.get("a", ""), str) or not isinstance(payload.get("m", ""), str):
+    if not all(isinstance(payload.get(k, ""), str) for k in ("a", "m", "c", "n")):
         raise DomainError("connectors.oauth_state_invalid", status=400)
     return payload
+
+
+def _unchecked_field(state: str, key: str) -> str | None:
+    """Read one text field of a state, with no age check.
+
+    Args:
+        state: The ``state`` value from the callback, which may be forged.
+        key: The payload key.
+
+    Returns:
+        The value, or ``None`` when it is absent or the state does not decrypt.
+    """
+    try:
+        payload = json.loads(vault_cipher().decrypt(state.encode("ascii")))
+    except (InvalidToken, ValueError, UnicodeEncodeError, DomainError):
+        return None
+    value = payload.get(key) if isinstance(payload, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def connection_client(state: str) -> str | None:
@@ -169,12 +210,103 @@ def connection_client(state: str) -> str | None:
     Returns:
         ``web``, ``mac`` or ``mac-staging``, or ``None`` for a plain link or a state that does not decrypt.
     """
-    try:
-        payload = json.loads(vault_cipher().decrypt(state.encode("ascii")))
-    except (InvalidToken, ValueError, UnicodeEncodeError, DomainError):
+    return _unchecked_field(state, "m")
+
+
+def phone_client(state: str) -> str | None:
+    """Return the phone app that started a sign-in, with no age check.
+
+    An old state still returns to the app; the finish step refuses it.
+
+    Args:
+        state: The ``state`` value from the callback, which may be forged.
+
+    Returns:
+        ``ios`` or ``ios-staging``, or ``None`` when no phone started it.
+    """
+    return _unchecked_field(state, "c")
+
+
+def accepts_phone(client: str) -> bool:
+    """Report whether this deployment serves a phone app.
+
+    Args:
+        client: ``ios`` or ``ios-staging``.
+
+    Returns:
+        ``True`` only for the one app of this environment.
+    """
+    return PHONE_CLIENTS.get(settings.app_environment) == client
+
+
+def phone_callback_url(client: str, *, state: str | None, code: str | None, error: str | None) -> str | None:
+    """Build the app URL that ends a phone sign-in.
+
+    Args:
+        client: The phone app from :func:`phone_client`.
+        state: The state from the callback.
+        code: The authorization code from the callback.
+        error: The provider's error, which the URL never repeats.
+
+    Returns:
+        The app's fixed URL with only the state and code, or only an error
+        code; ``None`` when this deployment does not serve the app.
+    """
+    if not accepts_phone(client):
         return None
-    client = payload.get("m") if isinstance(payload, dict) else None
-    return client if isinstance(client, str) else None
+    failed = error or not code or not state
+    params = {"error": "connectors.oauth_failed"} if failed else {"state": state, "code": code}
+    # ``quote`` writes a space as %20: an app does not read ``+`` as a space.
+    return f"{PHONE_CALLBACK_URLS[client]}?{urlencode(params, quote_via=quote)}"
+
+
+def remember_phone_nonce(engine: Engine, username: str, nonce: str) -> None:
+    """Store the one-time value of a phone sign-in until its state expires.
+
+    Args:
+        engine: SQLAlchemy engine for the application database.
+        username: The app user who starts the sign-in.
+        nonce: The value that the state carries.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.execute(delete(WebAuthnChallengeModel).where(WebAuthnChallengeModel.expires_at < now))
+        session.add(
+            WebAuthnChallengeModel(
+                challenge=nonce,
+                purpose=_PHONE_PURPOSE,
+                user_email=username,
+                expires_at=now + timedelta(seconds=STATE_TTL_SECONDS),
+            )
+        )
+        session.commit()
+
+
+def spend_phone_nonce(engine: Engine, username: str, nonce: str) -> bool:
+    """Use up the one-time value of a phone sign-in.
+
+    One DELETE decides, so of two finish requests at the same time only one wins.
+
+    Args:
+        engine: SQLAlchemy engine for the application database.
+        username: The app user who finishes the sign-in.
+        nonce: The value from the state.
+
+    Returns:
+        ``True`` for the first use by the user who started the sign-in.
+    """
+    with Session(engine) as session:
+        spent = session.scalars(
+            delete(WebAuthnChallengeModel)
+            .where(
+                WebAuthnChallengeModel.challenge == nonce,
+                WebAuthnChallengeModel.purpose == _PHONE_PURPOSE,
+                WebAuthnChallengeModel.user_email == username,
+            )
+            .returning(WebAuthnChallengeModel.challenge)
+        ).all()
+        session.commit()
+    return bool(spent)
 
 
 def registered_redirect_uri(provider: str) -> str | None:

@@ -4,7 +4,7 @@ import SkynetCore
 @testable import Skynet
 
 struct NoRelay: ComputerRelay {
-    func send(_ command: RelayCommand, timeout: Duration) async throws -> Data { throw RelayFailure.unreachable }
+    func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data { throw RelayFailure.unreachable }
     func follow(_ name: String, command: @escaping RelayClient.FollowCommand) async -> RelayClient.Updates {
         RelayClient.Updates { $0.finish() }
     }

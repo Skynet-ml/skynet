@@ -1,0 +1,225 @@
+{
+  "user_message": "Fix the test",
+  "checkpoints": [
+    {
+      "after_events": 10,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-tools",
+          "title": "Fix the test"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Fix the test"
+          },
+          {
+            "role": "assistant",
+            "start_steps": [
+              {
+                "id": "repository",
+                "state": "done"
+              },
+              {
+                "id": "setup",
+                "state": "done",
+                "saved_copy": true
+              },
+              {
+                "id": "sandbox",
+                "state": "done"
+              },
+              {
+                "id": "agent",
+                "state": "done"
+              }
+            ],
+            "tools": [
+              {
+                "id": "b1",
+                "tool": "exec_command",
+                "status": "running",
+                "reason": "Run the tests",
+                "kind": "command",
+                "arguments": {
+                  "cmd": "pytest -q"
+                },
+                "output": "1 failed\n\n…\n2 passed\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 15,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-tools",
+          "title": "Fix the test"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Fix the test"
+          },
+          {
+            "role": "assistant",
+            "start_steps": [
+              {
+                "id": "repository",
+                "state": "done"
+              },
+              {
+                "id": "setup",
+                "state": "done",
+                "saved_copy": true
+              },
+              {
+                "id": "sandbox",
+                "state": "done"
+              },
+              {
+                "id": "agent",
+                "state": "done"
+              }
+            ],
+            "tools": [
+              {
+                "id": "b1",
+                "tool": "exec_command",
+                "status": "done",
+                "reason": "Run the tests",
+                "kind": "command",
+                "arguments": {
+                  "cmd": "pytest -q"
+                },
+                "result": "1 failed, 2 passed",
+                "exit_code": 1
+              },
+              {
+                "tool": "create_artifact",
+                "status": "pending",
+                "arguments": {
+                  "content": "# Report\n"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-tools",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "The test passes now.",
+        "start_steps": [
+          {
+            "id": "repository",
+            "state": "done"
+          },
+          {
+            "id": "setup",
+            "state": "done",
+            "saved_copy": true
+          },
+          {
+            "id": "sandbox",
+            "state": "done"
+          },
+          {
+            "id": "agent",
+            "state": "done"
+          }
+        ],
+        "tools": [
+          {
+            "id": "b1",
+            "tool": "exec_command",
+            "status": "done",
+            "reason": "Run the tests",
+            "kind": "command",
+            "arguments": {
+              "cmd": "pytest -q"
+            },
+            "result": "1 failed, 2 passed",
+            "exit_code": 1
+          },
+          {
+            "id": "b2",
+            "tool": "create_artifact",
+            "status": "done",
+            "arguments": {
+              "title": "Report",
+              "content": "# Report\nAll good."
+            },
+            "result": {
+              "artifact_id": "art-1",
+              "version": 1
+            }
+          },
+          {
+            "id": "b3",
+            "tool": "edit",
+            "status": "done",
+            "kind": "file_change",
+            "arguments": {
+              "path": "add.py"
+            },
+            "result": "ok",
+            "changes": [
+              {
+                "path": "add.py",
+                "change": "modify",
+                "diff": "-1\n+2\n"
+              },
+              {
+                "path": "b/new.py",
+                "change": "move",
+                "old_path": "a/old.py"
+              }
+            ]
+          },
+          {
+            "id": "b4",
+            "tool": "view_image",
+            "status": "error",
+            "arguments": {
+              "path": "shot"
+            },
+            "result": "no file",
+            "media": [
+              {
+                "kind": "image",
+                "problem": "unreadable"
+              }
+            ]
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

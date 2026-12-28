@@ -52,12 +52,12 @@ final class ComputerNewChatModel {
     /// The new chat. The app opens it.
     private(set) var started: Started?
 
-    @ObservationIgnored private let connect: (PairedComputer) -> any ComputerNewChatLink
+    @ObservationIgnored private let connect: (SavedComputer) -> any ComputerNewChatLink
     @ObservationIgnored private let language: String
     @ObservationIgnored private let timeZone: String
     @ObservationIgnored private var link: (any ComputerNewChatLink)?
     /// The pairing of the link. A later pairing with the same computer is another one.
-    @ObservationIgnored private var computer: PairedComputer?
+    @ObservationIgnored private var computer: SavedComputer?
     /// How many times a connection opened.
     @ObservationIgnored private var connects = 0
     @ObservationIgnored private var events: Task<Void, Never>?
@@ -75,7 +75,7 @@ final class ComputerNewChatModel {
     init(
         computers: ComputersModel, hasConsent: Bool, language: String,
         timeZone: String = TimeZone.current.identifier,
-        connect: @escaping (PairedComputer) -> any ComputerNewChatLink
+        connect: @escaping (SavedComputer) -> any ComputerNewChatLink
     ) {
         self.computers = computers
         self.hasConsent = hasConsent

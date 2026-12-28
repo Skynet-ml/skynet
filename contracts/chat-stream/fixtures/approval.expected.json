@@ -1,0 +1,234 @@
+{
+  "user_message": "Submit the run",
+  "checkpoints": [
+    {
+      "after_events": 3,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-approval",
+          "title": "Submit the run"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Submit the run"
+          },
+          {
+            "role": "assistant",
+            "tools": [
+              {
+                "id": "e1",
+                "tool": "submit_job",
+                "status": "running",
+                "arguments": {
+                  "budget": 12
+                }
+              }
+            ]
+          }
+        ],
+        "approvals": [
+          {
+            "id": "e1",
+            "tool": "submit_job",
+            "arguments": {
+              "budget": 12,
+              "seed": 9007199254740993
+            },
+            "exact_numbers": {
+              "/budget": "12.0",
+              "/seed": "9007199254740993"
+            },
+            "chat_rule": true,
+            "comment": true
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 7,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-approval",
+          "title": "Submit the run"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Submit the run"
+          },
+          {
+            "role": "assistant",
+            "tools": [
+              {
+                "id": "e1",
+                "tool": "submit_job",
+                "status": "done",
+                "arguments": {
+                  "budget": 12
+                },
+                "result": {
+                  "id": "run-1"
+                }
+              },
+              {
+                "id": "e2",
+                "tool": "delete_job",
+                "status": "running",
+                "arguments": {
+                  "id": "run-0"
+                },
+                "auto_review_denied": true
+              }
+            ]
+          }
+        ],
+        "approvals": [
+          {
+            "id": "e2",
+            "tool": "delete_job",
+            "arguments": {
+              "id": "run-0"
+            },
+            "auto_review_denied": true
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 14,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-approval",
+          "title": "Submit the run"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Submit the run"
+          },
+          {
+            "role": "assistant",
+            "tools": [
+              {
+                "id": "e1",
+                "tool": "submit_job",
+                "status": "done",
+                "arguments": {
+                  "budget": 12
+                },
+                "result": {
+                  "id": "run-1"
+                }
+              },
+              {
+                "id": "e2",
+                "tool": "delete_job",
+                "status": "error",
+                "arguments": {
+                  "id": "run-0"
+                },
+                "result": "User declined",
+                "auto_review_denied": true
+              },
+              {
+                "id": "e3",
+                "tool": "delete_job",
+                "status": "error",
+                "arguments": {
+                  "id": "run-2"
+                },
+                "result": "User declined",
+                "declined": true
+              }
+            ]
+          }
+        ],
+        "approvals": [
+          {
+            "id": "e4",
+            "tool": "command",
+            "arguments": {
+              "command": "rm -r build"
+            },
+            "chat_rule": true,
+            "kind": "command",
+            "title": "Run a command",
+            "detail": "rm -r build",
+            "reason": "Clean the build",
+            "once_only": true,
+            "options": [
+              "accept",
+              "decline"
+            ],
+            "parent_id": "s9"
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-approval",
+      "title": "Submit the run"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Submit the run"
+      },
+      {
+        "role": "assistant",
+        "text": "The run started.",
+        "tools": [
+          {
+            "id": "e1",
+            "tool": "submit_job",
+            "status": "done",
+            "arguments": {
+              "budget": 12
+            },
+            "result": {
+              "id": "run-1"
+            }
+          },
+          {
+            "id": "e2",
+            "tool": "delete_job",
+            "status": "error",
+            "arguments": {
+              "id": "run-0"
+            },
+            "result": "User declined",
+            "auto_review_denied": true
+          },
+          {
+            "id": "e3",
+            "tool": "delete_job",
+            "status": "error",
+            "arguments": {
+              "id": "run-2"
+            },
+            "result": "User declined",
+            "declined": true
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

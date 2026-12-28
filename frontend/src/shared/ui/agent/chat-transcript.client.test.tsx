@@ -93,6 +93,24 @@ void describe("ChatTranscript rewind and regenerate buttons", () => {
     assert.equal(shown(), true);
     assert.equal(shown({ title: "Build" }), false);
   });
+
+  void it("names the phone above each message that came from it, and above no other one", () => {
+    const shown = (fromDevice?: string) =>
+      renderToStaticMarkup(
+        <ChatTranscript
+          messages={[
+            { role: "user", content: "Check the build", fromDevice },
+            { role: "assistant", content: "Green." },
+          ]}
+          streaming={false}
+          editAndResend={() => true}
+          renderToolCall={() => null}
+          isStepCall={() => false}
+        />,
+      ).split(msg("agent.phone.from", { name: "\u2068My iPhone\u2069" })).length - 1;
+    assert.equal(shown("My iPhone"), 1);
+    assert.equal(shown(), 0);
+  });
 });
 
 void describe("ChatTranscript subagent calls", () => {

@@ -55,7 +55,8 @@ private func send(_ text: String, on connection: NWConnection) {
     connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
 }
 
-private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+/// `URLSession` holds the response until the first body byte, so an SSE comment follows the head.
+private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n:\n\n"
 
 @Suite(.timeLimit(.minutes(1))) struct URLSessionEventStreamConnectionTests {
     @Test func textArrivesInSteps() async throws {
@@ -82,6 +83,36 @@ private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n
         var request = URLRequest(url: try await server.start())
         request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
         await #expect(throws: EventStreamError.status(307)) {
+            _ = try await URLSessionEventStreamConnection().open(request)
+        }
+    }
+
+    @Test func aShortJSONAnswerKeepsItsBody() async throws {
+        let body = #"{"state":"finished"}"#
+        let server = try LocalServer(
+            head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+        )
+        defer { server.stop() }
+        let request = URLRequest(url: try await server.start())
+        await #expect(throws: EventStreamError.contentType("application/json", body: Data(body.utf8))) {
+            _ = try await URLSessionEventStreamConnection().open(request)
+        }
+    }
+
+    /// The server gives its errors as `application/problem+json`. The code goes on, and the text does not.
+    @Test(arguments: [
+        ("application/problem+json", #"{"detail":"Server text","code":"billing.byok_key_undecryptable"}"#,
+            "billing.byok_key_undecryptable"),
+        ("application/json; charset=utf-8", #"{"code":"agent.schedule.running"}"#, "agent.schedule.running"),
+        ("application/problem+json", #"{"detail":"Server text"}"#, nil),
+        ("text/html", #"{"code":"x"}"#, nil),
+    ] as [(String, String, String?)])
+    func aRefusalKeepsOnlyItsCode(type: String, body: String, code: String?) async throws {
+        let head = "HTTP/1.1 409 Conflict\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
+        let server = try LocalServer(head: head + body)
+        defer { server.stop() }
+        let request = URLRequest(url: try await server.start())
+        await #expect(throws: EventStreamError.status(409, code: code)) {
             _ = try await URLSessionEventStreamConnection().open(request)
         }
     }

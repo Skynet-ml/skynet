@@ -69,9 +69,9 @@ struct ComputerPairingStoreWithMemory: ComputerPairingStore {
     let store: any ComputerPairingStore
     let memory: any ComputerNewChatMemory
 
-    func pairings() throws -> [PairedComputer] { try store.pairings() }
+    func pairings() throws -> [SavedComputer] { try store.pairings() }
 
-    func save(_ computer: PairedComputer) throws {
+    func save(_ computer: SavedComputer) throws {
         memory.delete(computerID: computer.id)
         try store.save(computer)
     }

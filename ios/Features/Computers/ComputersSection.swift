@@ -6,7 +6,8 @@ import SwiftUI
 /// The Computers section of the Chat tab. Put it in a `List` in a `NavigationStack`.
 struct ComputersSection: View {
     let model: ComputersModel
-    @Binding var openComputerID: String?
+    /// The computer is `model.current` then.
+    let open: () -> Void
     @State private var addModel: AddComputerModel?
 
     var body: some View {
@@ -16,7 +17,7 @@ struct ComputersSection: View {
                     ComputerRowView(row: row)
                 } else {
                     Button {
-                        if model.select(row.id) != nil { openComputerID = row.id }
+                        if model.select(row.id) != nil { open() }
                     } label: {
                         ComputerRowView(row: row)
                     }
@@ -33,12 +34,14 @@ struct ComputersSection: View {
                 .sheet(item: $addModel, onDismiss: { Task { await model.load() } }) { add in
                     AddComputerView(model: add)
                 }
+                .closesForNewScreen(Binding(get: { addModel != nil }, set: { if !$0 { addModel = nil } }))
         } header: {
             // A modifier on a section can run for each row, so it is on the header.
             Text("mobile.computers.title").task { await model.load() }
         } footer: {
             Text("mobile.computers.help")
         }
+        .listRowBackground(ColorTokens.background.color)
     }
 }
 

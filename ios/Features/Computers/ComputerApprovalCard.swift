@@ -19,10 +19,22 @@ struct ComputerApprovalCard<Transcript: Sendable>: View {
                 Text(verbatim: ComputerText.name(model.computer.name))
             }
             LabeledContent("mobile.computer_chat.approval.folder") {
-                Text(verbatim: ComputerText.path(model.folderName(approval))).environment(\.layoutDirection, .leftToRight)
+                Text(verbatim: ComputerText.path(model.folderName(approval)))
+                    .environment(\.layoutDirection, .leftToRight)
+            }
+            if let name = model.otherFolderName(approval) {
+                LabeledContent("mobile.computer_chat.approval.request_folder") {
+                    Text(verbatim: ComputerText.path(name)).environment(\.layoutDirection, .leftToRight)
+                }
             }
             LabeledContent("mobile.computer_chat.approval.tool") {
                 Text(verbatim: ComputerText.path(approval.tool)).environment(\.layoutDirection, .leftToRight)
+            }
+            // The approval covers each of these texts, so the person must see all of them.
+            if approval.shownCommand != nil {
+                ForEach(Array(approval.explanations.enumerated()), id: \.offset) { _, text in
+                    Text(verbatim: ComputerText.name(text)).fixedSize(horizontal: false, vertical: true)
+                }
             }
             command
             HStack {
@@ -56,7 +68,7 @@ struct ComputerApprovalCard<Transcript: Sendable>: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .padding(8)
                 .background(.quaternary, in: .rect(cornerRadius: 8))
-            if ComputerText.hasMarks(approval.command ?? "") {
+            if approval.hasHiddenCharacters {
                 Label("mobile.computer_chat.approval.hidden_characters", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }

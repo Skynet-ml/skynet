@@ -133,11 +133,39 @@ struct AddComputerModelTests {
     }
 
     @Test func aNewKeyReplacesTheOldPairing() async {
-        world.store.saved = [PairedComputer(id: "old", name: "Studio", keys: Data())]
+        world.store.saved = [SavedComputer(id: "old", name: "Studio", keys: Data())]
         let model = makeModel(replacing: "old")
         let task = await compare(model)
         world.pairing.allow(World.studio)
         await task.value
         #expect(world.store.saved == [World.studio])
+    }
+
+    @Test(arguments: [true, false])
+    func aTypedCodeNeedsOneAnswerAboutTheDigits(_ isSame: Bool) async {
+        world.pairing.needsConfirmation = true
+        let model = makeModel()
+        model.typeCode()
+        let task = Task { await model.submit("ABCD") }
+        let offer = PairingOffer(computerName: "Studio", digits: "012345", needsConfirmation: true)
+        await eventually("digits") { model.step == .compare(offer) }
+        #expect(world.pairing.answers.isEmpty)
+        model.confirm(isSame)
+        model.confirm(!isSame)
+        #expect(world.pairing.answers == [isSame])
+        if isSame { world.pairing.allow(World.studio) } else { world.pairing.fail(RemoteControlError.digitsNotConfirmed) }
+        await task.value
+        #expect(model.step == (isSame ? .paired(World.studio) : .failed(.digitsDiffer)))
+        #expect(world.store.saved == (isSame ? [World.studio] : []))
+    }
+
+    @Test func aScannedCodeNeedsNoAnswer() async {
+        let model = makeModel()
+        let task = await compare(model)
+        model.confirm(true)
+        #expect(world.pairing.answers.isEmpty)
+        model.cancel()
+        world.pairing.fail(CancellationError())
+        await task.value
     }
 }
