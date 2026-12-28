@@ -3821,6 +3821,23 @@ async def test_the_push_listener_learns_each_change(world: World) -> None:
     assert world.relay.signals[-1].get("skip_phone_ids", []) == []
 
 
+@pytest.mark.parametrize("cause", ["app_closed", "connection_lost"])
+async def test_a_turn_that_was_cut_off_gives_no_push(world: World, cause: Any) -> None:
+    """The answer is not complete, so no push says that it is ready, also not after a restart."""
+    ends: list[Any] = []
+    listener: Any = SimpleNamespace(
+        started=lambda *_: None, answered=lambda *_: None, ended=lambda *found: ends.append(found[-1])
+    )
+    world.bridge.push = listener
+    world.script = holding(asyncio.Event())
+    world.desk()
+    turn = await world.turn()
+    turn.end.record(cause)
+    turn.stop()
+    await until(lambda: ends)
+    assert (turn.end.cause, ends) == (cause, [None])
+
+
 async def test_a_request_and_its_answer_reach_the_server(world: World) -> None:
     """A phone that is not in the chat gets a push, and its removal has the same event. Off sends nothing."""
     phone = await world.phone()

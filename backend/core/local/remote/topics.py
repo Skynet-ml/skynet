@@ -300,7 +300,8 @@ class Topics:
         self.refresh_chat(turn.chat_id)
         if self.push is not None:
             end = "failed" if self._turns.outcome(turn.chat_id) == "failed" else "done"
-            self.push.ended(turn.chat_id, f"{turn.id}:end", None if turn.end.cause == "stopped" else end)
+            is_cut_off = turn.end.cause in ("stopped", "app_closed", "connection_lost")
+            self.push.ended(turn.chat_id, f"{turn.id}:end", None if is_cut_off else end)
         self.after_turn(turn)
 
     async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:

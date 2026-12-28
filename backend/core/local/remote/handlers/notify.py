@@ -175,7 +175,7 @@ class PushSignals:
         Args:
             chat_id: The opaque id of the chat.
             event_id: The id of the event.
-            end: ``done``, ``failed``, or ``None`` when the person stopped the turn and so knows it.
+            end: ``done``, ``failed``, or ``None`` for a turn that was stopped or cut off, so no answer is ready.
         """
         self._close(chat_id, None)
         if end is not None and not self._is_known(event_id):
