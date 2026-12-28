@@ -38,7 +38,7 @@ import {
   type HostCliProvider,
 } from "../lib/add-provider";
 import { CliAccountsSection } from "./CliAccounts";
-import { CliPicker } from "./CliPicker";
+import { CliPicker, type CliPickerOption } from "./CliPicker";
 import {
   FieldRow,
   FieldRowSkeleton,
@@ -125,12 +125,12 @@ function CliPageSkeleton({ id }: { id: string }) {
 let lastPicked: string | null = null;
 
 /** What stops the CLI from use, for its item in the dropdown. */
-function stateText(provider: HostCliProvider, setups: Setups): string | undefined {
+function cliState(provider: HostCliProvider, setups: Setups): CliPickerOption["state"] {
   const state = providerState(provider);
-  if (state !== "ready") return msg(PROVIDER_STATE_LABELS[state]);
+  if (state !== "ready") return { tone: "cancelled", text: msg(PROVIDER_STATE_LABELS[state]) };
   const cli = TERMINAL_CLIS[provider.id];
   return cli && setups[cli].folder === "signed_out"
-    ? msg("local_providers.wizard.step.sign_in")
+    ? { tone: "paused", text: msg("local_providers.wizard.step.sign_in") }
     : undefined;
 }
 
@@ -205,7 +205,7 @@ export function CliSettingsTab() {
                 id: row.id,
                 name: providerName(row),
                 logo: <Mark provider={row} size={20} />,
-                state: stateText(row, setups),
+                state: cliState(row, setups),
               }))}
               onChange={setPicked}
               onAdd={() => setAdding(true)}

@@ -556,9 +556,13 @@ class CommandsListed:
 
 @dataclass(frozen=True)
 class UsageLimitReached:
-    """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
+    """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it.
+
+    ``window`` names the limit when it stops one model only; ``None`` stops the whole account.
+    """
 
     resets_at: float | None = None
+    window: str | None = None
     type: Literal["usage_limit_reached"] = "usage_limit_reached"
 
 

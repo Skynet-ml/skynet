@@ -11,12 +11,9 @@ import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
-import {
-  CaretRight,
-  Check,
-  Warning,
-} from "@/shared/ui/icons";
+import { CaretRight, Warning } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { StatusPill, type StatusTone } from "@/shared/ui/status-badge";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
 import { TerminalFrame } from "@/shared/ui/xterm-view";
 import {
@@ -60,6 +57,24 @@ const ERROR_KEYS: Record<SetupError, MessageKey> = {
 /** The short state of one CLI: its running step, else its last folder read. */
 export function setupStatusKey(setup: CliSetup): MessageKey {
   return STEP_KEYS[setup.step] ?? (setup.folder ? FOLDER_KEYS[setup.folder] : "localUsage.setup.status.checking");
+}
+
+/** The status color of one CLI, for the state that `setupStatusKey` names. */
+export function setupTone(setup: CliSetup): StatusTone {
+  if (setupSignedIn(setup)) return "success";
+  if (setup.step === "failed") return "failed";
+  if (setup.step === "waiting") return "pending";
+  if (setup.step !== "idle") return "running";
+  switch (setup.folder) {
+    case "signed_out":
+      return "paused";
+    case "not_installed":
+      return "cancelled";
+    case "error":
+      return "failed";
+    default:
+      return "running";
+  }
 }
 
 /** Whether the CLI is signed in, by its setup or its last folder read. */
@@ -138,8 +153,8 @@ function Line({
       transition={{ duration: 0.18, ease: "easeOut" }}
       className={cn(
         "flex items-start gap-2",
-        tone === "ok" && "text-[var(--success)]",
-        tone === "err" && "text-destructive",
+        tone === "ok" && "text-[var(--status-success)]",
+        tone === "err" && "text-[var(--status-failed)]",
         (tone === "dim" || tone === "run") && "text-muted-foreground",
       )}
       role={tone === "err" ? "alert" : undefined}
@@ -401,22 +416,15 @@ function CliMenu({
               <span
                 aria-live="polite"
                 data-status
-                className={cn(
-                  "flex shrink-0 items-center gap-1.5 text-xs",
-                  signedIn
-                    ? "text-[var(--success)]"
-                    : setup.step === "failed"
-                      ? "text-destructive"
-                      : "text-muted-foreground",
-                )}
+                className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
               >
-                {RUNNING_STEPS.has(setup.step) && setup.step !== "waiting" && <Spinner size="xs" />}
-                {signedIn && <Check className="size-3.5" aria-hidden="true" />}
-                {msg(
-                  setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
-                    ? "localUsage.terminal.foundOnMac"
-                    : setupStatusKey(setup),
-                )}
+                <StatusPill tone={setupTone(setup)}>
+                  {msg(
+                    setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
+                      ? "localUsage.terminal.foundOnMac"
+                      : setupStatusKey(setup),
+                  )}
+                </StatusPill>
                 {signedIn && (
                   <AccountInfo tab={cli} account={report.report?.clis.find((entry) => entry.cli === cli)?.quota.account ?? null} />
                 )}

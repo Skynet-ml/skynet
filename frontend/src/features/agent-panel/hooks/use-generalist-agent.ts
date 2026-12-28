@@ -2005,7 +2005,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const last = prev[prev.length - 1];
                 if (!last || last.role !== "assistant") return prev;
                 // The server stores a part with only a plan or commentary when a message came before it.
-                const kept = replyBeforeSteer !== null && (last.plan || last.commentary);
+                const kept =
+                  (replyBeforeSteer !== null && (last.plan || last.commentary)) ||
+                  // The move to the next account starts from this notice.
+                  last.notices?.some((notice) => notice.limit);
                 if (!last.content && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos && !kept) {
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);

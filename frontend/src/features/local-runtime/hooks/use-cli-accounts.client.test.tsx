@@ -1439,7 +1439,7 @@ void test("the skills menu never shows another account's skills", async () => {
   await act(async () => root.unmount());
 });
 
-void test("a stored turn shows the email that its account has now", async () => {
+void test("a stored turn shows the number and the email that its account has now", async () => {
   const rows = [
     { ...row("first", true), name: "" },
     { ...row("a1"), name: "now@example.com" },
@@ -1448,9 +1448,14 @@ void test("a stored turn shows the email that its account has now", async () => 
   const data = { accounts: { "codex-cli": rows }, chat: {} };
   const shown = (account: object, from: typeof data | null = data) =>
     turnAccountName(from, { provider: "codex-cli", ...account });
-  assert.equal(shown({ id: "a1" }), "now@example.com");
-  assert.equal(shown({ id: "a1", email: "before@example.com" }), "now@example.com");
-  assert.equal(shown({ id: "a2" }), msg("cli_accounts.new"));
+  const number = (n: number) => msg("cli_accounts.number", { n });
+  assert.equal(shown({ id: "a1" }), `${number(2)} (now@example.com)`);
+  assert.equal(shown({ id: "a1", email: "before@example.com" }), `${number(2)} (now@example.com)`);
+  assert.equal(shown({ id: "a2" }), number(3));
+  assert.equal(shown({ id: "a2", email: "before@example.com" }), `${number(3)} (before@example.com)`);
+  // The only account of a CLI needs no number next to its email.
+  const only = { accounts: { "codex-cli": [{ ...row("first", true), name: "me@example.com" }] }, chat: {} };
+  assert.equal(shown({ id: "first" }, only), "me@example.com");
   assert.equal(shown({ id: "gone" }), msg("cli_accounts.error.removed"));
   // An older version stored the email and no id.
   assert.equal(shown({ email: "old@example.com" }), "old@example.com");

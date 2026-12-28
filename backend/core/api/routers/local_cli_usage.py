@@ -49,7 +49,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...async_tasks import log_failure
 from ...config import settings
-from ...local import cli_session, cli_update, provider_usage
+from ...local import cli_accounts, cli_session, cli_update, provider_usage
 from ...local.chat_providers import antigravity_sign_in, kept_clis
 from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
@@ -93,15 +93,16 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The document from :func:`local_cli_usage`, with a ``quota`` on each CLI, which is
-            its first account, ``account_name`` of that account, ``accounts`` with a quota for each added account, and
-            ``providers``: every other added provider with its token log key and its limits.
+            its first account, ``account_name`` of that account, ``order`` with every account id in the user's order,
+            ``accounts`` with a quota for each added account, and ``providers``: every other added
+            provider with its token log key and its limits.
         """
         report = await asyncio.to_thread(local_cli_usage, job_store.engine, user.username)
         quotas = await asyncio.to_thread(read_cli_quotas, settings)
         accounts = await asyncio.to_thread(read_account_quotas)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
-            entry.update(accounts.get(entry["cli"], {"account_name": "", "accounts": []}))
+            entry.update(accounts.get(entry["cli"], {"account_name": "", "order": [], "accounts": []}))
         providers = await provider_usage.providers()
         limits = await asyncio.to_thread(provider_usage.read_quotas, [entry["id"] for entry in providers])
         for entry in providers:
@@ -198,6 +199,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         tz: Annotated[str, Query(max_length=64)] = "UTC",
         since: Annotated[date | None, Query()] = None,
         until: Annotated[date | None, Query()] = None,
+        cli: Annotated[Literal["claude", "codex"] | None, Query()] = None,
+        account: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dict[str, Any]:
         """Report each local CLI's tokens and cost from its own transcripts.
 
@@ -207,6 +210,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             tz: The viewer's IANA time zone, for day boundaries.
             since: The first day of a picked range; it needs ``until`` and overrides ``days``.
             until: The last day of a picked range.
+            cli: The CLI of ``account``.
+            account: Report only this account of ``cli``. Without both, the report has every CLI and account.
 
         Returns:
             The document from :func:`read_token_usage`.
@@ -216,13 +221,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
                 half given, reversed or too long.
         """
         del user
+        only = (cli, account) if cli and account else None
         if since is None and until is None:
             if days not in ALLOWED_DAYS:
                 raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
-            return read_token_usage(days, tz, state_dir=settings.local_state_dir)
+            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only)
         if since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
             raise HTTPException(status_code=422, detail=f"since and until must span 1 to {MAX_SPAN_DAYS} days")
-        return read_token_usage(days, tz, state_dir=settings.local_state_dir, span=(since, until))
+        return read_token_usage(days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only)
 
     @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
@@ -258,12 +264,13 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         del user
         loop = asyncio.get_running_loop()
 
-        def stop_kept() -> None:
-            """Stop the provider's kept CLIs on the API loop, which owns their timers and locks."""
+        def signed_in() -> None:
+            """Forget the old sign-in's limit, and stop the kept CLIs on the API loop, which owns their timers."""
+            cli_accounts.clear_limit(CLI_PROVIDER_IDS[cli], cli_accounts.FIRST)
             stop = asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
             stop.add_done_callback(log_failure)
 
-        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=stop_kept)
+        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=signed_in)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

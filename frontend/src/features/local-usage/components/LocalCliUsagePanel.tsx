@@ -4,7 +4,13 @@ import { useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
-import { cliAccountName, cliLabel, CliPicker, FIRST_ACCOUNT } from "@/features/local-runtime";
+import {
+  CliAccountPicker,
+  cliAccountName,
+  cliAccountNumber,
+  cliLabel,
+  FIRST_ACCOUNT,
+} from "@/features/local-runtime";
 import { useSettingsActions } from "@/features/settings";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -19,10 +25,13 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import {
   ArrowCounterClockwise,
   Coins,
+  Crown,
+  Envelope,
   Gauge,
   Gift,
   Warning,
 } from "@/shared/ui/icons";
+import { InfoRows } from "@/shared/ui/info-rows";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { ProgressBar } from "@/shared/ui/progress-bar";
@@ -53,6 +62,7 @@ import {
 import {
   MAX_SPAN_DAYS,
   USAGE_PERIODS,
+  useAccountTokenUsage,
   useCliTokenUsage,
   type UsagePeriod,
 } from "../hooks/use-cli-token-usage";
@@ -197,7 +207,9 @@ function CodexCredits({
             <p className="text-sm font-medium">{msg("localUsage.creditsLeft")}</p>
             <p className="text-xs text-muted-foreground">{msg("localUsage.creditsNote")}</p>
           </div>
-          <span className="text-sm tabular-nums text-muted-foreground">{formatCredits(credits.balance, locale)}</span>
+          <span className="text-sm tabular-nums text-muted-foreground">
+            {formatCredits(credits.balance, locale)}
+          </span>
         </div>
       )}
       {count > 0 && (
@@ -209,9 +221,7 @@ function CodexCredits({
             <p className="text-sm font-medium">
               {msg("localUsage.reset.count", { count: formatCount(count, locale) })}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {msg("localUsage.reset.note")}
-            </p>
+            <p className="text-xs text-muted-foreground">{msg("localUsage.reset.note")}</p>
           </div>
           {onReset && (
             <Button
@@ -237,7 +247,11 @@ function CodexCredits({
           <span
             className={cn(
               "flex items-center gap-1.5 text-sm",
-              success ? "text-[var(--success)]" : outcome === "error" ? "text-[var(--warning)]" : "text-muted-foreground",
+              success
+                ? "text-[var(--status-success)]"
+                : outcome === "error"
+                  ? "text-[var(--status-failed)]"
+                  : "text-muted-foreground",
             )}
           >
             {success ? (
@@ -275,7 +289,9 @@ function CliQuota({
 }) {
   const name = cliLabel(entry.cli);
   const { quota } = entry;
-  const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
+  const windows = CLI_QUOTA_WINDOWS.flatMap((window) =>
+    quota.windows.filter((item) => item.window === window),
+  );
   const models = quota.models ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   useRememberedCount(
@@ -326,17 +342,23 @@ function CliQuota({
   );
 }
 
-/** The limits of one account that the user added, under its name. Its sign-in is in the CLI providers settings. */
-function AddedAccountQuota({ entry, account, locale }: { entry: CliUsageEntry; account: CliAccountUsage; locale: string }) {
-  return (
-    <Section title={cliAccountName(account, entry.accounts ?? [])}>
-      {account.quota.status === "reconnect" ? (
-        <p className="text-sm text-muted-foreground">{msg("localUsage.signedOut", { cli: cliLabel(entry.cli) })}</p>
-      ) : (
-        <CliQuota entry={{ ...entry, quota: account.quota }} locale={locale} />
-      )}
-    </Section>
-  );
+/** Every account of a CLI in the order of the settings: the usage report keeps the CLI's own account apart. */
+function allAccounts(
+  entry: CliUsageEntry | undefined,
+): Array<Pick<CliAccountUsage, "id" | "name"> & { quota?: CliAccountUsage["quota"] }> {
+  const accounts = [
+    { id: FIRST_ACCOUNT, name: entry?.account_name ?? "", quota: entry?.quota },
+    ...(entry?.accounts ?? []),
+  ];
+  const order = entry?.order ?? [];
+  const place = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+  return accounts.sort((a, b) => place(a.id) - place(b.id));
+}
+
+/** The accounts to choose from: the signed-in ones. With none, all of them, so the sign-in row still shows. */
+function accountChoices(accounts: ReturnType<typeof allAccounts>) {
+  const signedIn = accounts.filter((item) => item.quota?.status !== "reconnect");
+  return signedIn.length > 0 ? signedIn : accounts;
 }
 
 /**
@@ -355,7 +377,9 @@ function ProviderQuotaView({
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const { quota, name } = entry;
-  const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
+  const windows = CLI_QUOTA_WINDOWS.flatMap((window) =>
+    quota.windows.filter((item) => item.window === window),
+  );
   const models = quota.models ?? [];
   const allow = async () => {
     if (!onAllow) return;
@@ -401,10 +425,17 @@ function ProviderQuotaView({
       )}
       {quota.status === "ok" &&
         windows.map((item) => (
-          <QuotaRow key={item.window} label={msg(WINDOW_KEYS[item.window])} quota={item} locale={locale} />
+          <QuotaRow
+            key={item.window}
+            label={msg(WINDOW_KEYS[item.window])}
+            quota={item}
+            locale={locale}
+          />
         ))}
       {quota.status === "ok" &&
-        models.map((model) => <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />)}
+        models.map((model) => (
+          <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />
+        ))}
     </div>
   );
 }
@@ -449,15 +480,15 @@ function TokenParts({
   provider,
   name,
   tokens,
-  manyAccounts,
+  periodReady,
   locale,
 }: {
   provider: string;
   /** The added provider's own name; absent uses the token report's name for `provider`. */
   name?: string;
   tokens: TokenUsageState;
-  /** The CLI has added accounts, and its local logs do not split the use between them. */
-  manyAccounts: boolean;
+  /** The first report is in, so the period can change. */
+  periodReady: boolean;
   locale: string;
 }) {
   const { report } = tokens;
@@ -469,7 +500,7 @@ function TokenParts({
   return (
     <div className="flex flex-col gap-4" data-usage-tokens={provider}>
       {/* The range filter waits for the first report, so it does not show over an empty part. */}
-      {report && (
+      {periodReady && (
         <RangePicker
           range={tokens.days === "custom" ? "custom" : String(tokens.days)}
           customFrom={tokens.customFrom}
@@ -485,9 +516,6 @@ function TokenParts({
           onPreset={(value) => tokens.onDays(Number(value) as UsagePeriod)}
           onCustom={tokens.onCustom}
         />
-      )}
-      {manyAccounts && report && (
-        <p className="text-xs text-muted-foreground">{msg("localUsage.tokens.allAccounts")}</p>
       )}
       {tokens.failed && <InlineErrorRow message={msg("localUsage.tokens.loadFailed")} />}
       {report?.pricing.status === "unavailable" && (
@@ -543,41 +571,70 @@ export function LocalCliUsageView({
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
   const [selected, setSelected] = useState<string>(defaultCli);
+  // Only what this screen shows. The account that a CLI uses is set in the CLI providers settings.
+  const [picked, setPicked] = useState<Record<string, string>>({});
   // Every provider the user added gets an item: its plan use where a reader exists, and its cost and tokens.
   const providers = report?.providers ?? [];
   const covered = new Set(providers.flatMap((item) => (item.usage_key ? [item.usage_key] : [])));
   // A CLI that Skynet reads only from its local logs, and that no added provider covers, shows only cost and tokens.
   const extra = tokens?.report
     ? [...new Set(tokens.report.buckets.map((bucket) => bucket.provider))]
-        .filter(
-          (provider) => !isCli(provider) && !covered.has(provider) && !NO_PLAN.has(provider),
-        )
+        .filter((provider) => !isCli(provider) && !covered.has(provider) && !NO_PLAN.has(provider))
         .sort(byLogOnlyOrder)
     : [];
   // An item that the new read or period no longer has falls back, so the screen is never empty.
   const providerEntry = providers.find((item) => item.id === selected) ?? null;
-  const shown = isCli(selected) || extra.includes(selected) || providerEntry ? selected : defaultCli;
+  const shown =
+    isCli(selected) || extra.includes(selected) || providerEntry ? selected : defaultCli;
   const cli = isCli(shown) ? shown : null;
   const added = cli ? null : providerEntry;
   const entry = cli ? report?.clis.find((item) => item.cli === cli) : undefined;
-  const account = entry?.quota.status === "reconnect" ? null : entry?.quota.account;
-  const addedAccounts = entry?.accounts ?? [];
+  const accounts = allAccounts(entry);
+  const choices = accountChoices(accounts);
+  const current = choices.find((item) => item.id === picked[shown]) ?? choices[0]!;
+  const shownEntry = entry && current.quota ? { ...entry, quota: current.quota } : undefined;
+  const account = current.quota?.status === "reconnect" ? null : current.quota?.account;
+  const accountTokens = useAccountTokenUsage(
+    cli && accounts.length > 1 ? { cli, id: current.id } : null,
+    tokens,
+  );
+  // A failed read has no account, but the app can know the email from an earlier one.
+  const email = account?.email || current.name;
+  const accountValue = (value: string | null | undefined, dir: "ltr" | "auto") => {
+    if (current.quota ? current.quota.status === "loading" && !value : loading)
+      return { value: <Skeleton width={96} height={14} /> };
+    return value ? { value, dir, truncate: true } : { value: msg("localUsage.valueUnknown") };
+  };
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <CliPicker
+        <CliAccountPicker
           value={shown}
-          onChange={setSelected}
+          account={current.id}
+          onChange={(id, next) => {
+            setSelected(id);
+            if (next) setPicked((before) => ({ ...before, [id]: next }));
+          }}
           options={[
-            ...CLI_ORDER.map((value) => ({
-              id: value as string,
-              name: cliLabel(value),
-              logo: <CliLogo cli={value} size={20} />,
-              state:
-                report?.clis.find((item) => item.cli === value)?.quota.status === "reconnect"
-                  ? msg("local_providers.wizard.step.sign_in")
-                  : undefined,
-            })),
+            ...CLI_ORDER.map((value) => {
+              const row = report?.clis.find((item) => item.cli === value);
+              const all = allAccounts(row);
+              return {
+                id: value as string,
+                name: cliLabel(value),
+                logo: <CliLogo cli={value} size={20} />,
+                state:
+                  all.every((item) => item.quota?.status === "reconnect")
+                    ? { tone: "paused" as const, text: msg("local_providers.wizard.step.sign_in") }
+                    : undefined,
+                accounts: accountChoices(all).map((item) => ({
+                  id: item.id,
+                  name: cliAccountName(item, all),
+                  short: cliAccountNumber(item, all),
+                  plan: item.quota?.status === "reconnect" ? null : item.quota?.account?.plan,
+                })),
+              };
+            }),
             ...providers.map((item) => ({
               id: item.id,
               name: item.name,
@@ -592,16 +649,19 @@ export function LocalCliUsageView({
             })),
           ]}
         />
-        {account && (
-          <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {account.email && (
-              <bdi className="truncate" dir="ltr">
-                {account.email}
-              </bdi>
-            )}
-            {account.email && account.plan && <span aria-hidden="true">·</span>}
-            {account.plan && <bdi className="shrink-0">{account.plan}</bdi>}
-          </p>
+        {/* A signed-out CLI has no account; its sign-in row shows below. */}
+        {cli && (current.quota || loading) && current.quota?.status !== "reconnect" && (
+          <InfoRows
+            className="gap-y-2 pt-1 text-sm"
+            rows={[
+              { icon: Envelope, label: msg("localUsage.account"), ...accountValue(email, "ltr") },
+              {
+                icon: Crown,
+                label: msg("localUsage.plan"),
+                ...accountValue(account?.plan, "auto"),
+              },
+            ]}
+          />
         )}
       </div>
       <div className="flex flex-col gap-4">
@@ -613,19 +673,13 @@ export function LocalCliUsageView({
           >
             {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
             {!report && loading && <QuotaSkeleton cli={cli} />}
-            {/* With one account, the limits need no name. */}
-            {addedAccounts.length > 0 && (
-              <div className="pb-3">
-                <SettingsHeading>{cliAccountName({ id: FIRST_ACCOUNT, name: entry?.account_name ?? "" }, [])}</SettingsHeading>
-              </div>
-            )}
             {/* Each body fades in on its own; an exit animation would hold the next body back. */}
-            {entry && (
+            {shownEntry && (
               <div
-                key={`usage-${entry.cli}`}
+                key={`usage-${shownEntry.cli}-${current.id}`}
                 className="animate-in fade-in duration-150 motion-reduce:animate-none"
               >
-                {entry.quota.status === "reconnect" ? (
+                {shownEntry.quota.status === "reconnect" ? (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="min-w-0 flex-1 text-sm text-muted-foreground">
                       {msg("localUsage.signedOut", { cli: cliLabel(cli) })}
@@ -637,16 +691,17 @@ export function LocalCliUsageView({
                     )}
                   </div>
                 ) : (
-                  <CliQuota entry={entry} locale={locale} onCodexReset={onCodexReset} />
+                  <CliQuota
+                    entry={shownEntry}
+                    locale={locale}
+                    // The reset works on the CLI's own account only.
+                    onCodexReset={current.id === FIRST_ACCOUNT ? onCodexReset : undefined}
+                  />
                 )}
               </div>
             )}
           </motion.div>
         )}
-        {entry &&
-          addedAccounts.map((account) => (
-            <AddedAccountQuota key={account.id} entry={entry} account={account} locale={locale} />
-          ))}
         {added && (
           <div
             key={`provider-${added.id}`}
@@ -659,8 +714,8 @@ export function LocalCliUsageView({
           <TokenParts
             provider={added ? (added.usage_key ?? added.id) : shown}
             name={added?.name}
-            tokens={tokens}
-            manyAccounts={addedAccounts.length > 0}
+            tokens={cli && accounts.length > 1 ? { ...tokens, ...accountTokens } : tokens}
+            periodReady={tokens.report !== null}
             locale={locale}
           />
         )}

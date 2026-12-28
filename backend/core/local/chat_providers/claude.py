@@ -234,6 +234,8 @@ _USAGE_LIMIT_WINDOWS = {
     "overage": "overage",
 }
 _OVERAGE_INCLUDED = "seven_day_overage_included"
+# These stop one model; the account still works with the other ones.
+_MODEL_WINDOWS = frozenset({"seven_day_opus", "seven_day_sonnet", _OVERAGE_INCLUDED})
 _INTERRUPT_MARKERS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 _CANCELLED = "User cancelled tool execution."
 # The levels ``claude --effort`` takes; it runs one that a model lacks at the nearest level.
@@ -3565,9 +3567,13 @@ class ClaudeCodeSession:
         self._announced_limits.add(key)
         message = _usage_limit_notice(info, time.time(), self._overage_included)
         resets_at = info.get("resetsAt")
+        window = info.get("rateLimitType")
         return [
             Notice(level="error", message=message, kind="rate_limit"),
-            UsageLimitReached(float(resets_at) if isinstance(resets_at, int | float) else None),
+            UsageLimitReached(
+                float(resets_at) if isinstance(resets_at, int | float) else None,
+                window if window in _MODEL_WINDOWS else None,
+            ),
         ]
 
     def _command_lifecycle(self, record: dict[str, Any]) -> list[ProviderEvent]:
