@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -41,6 +41,8 @@ from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...error_reporting import configure_error_reporting
+from ...local.remote import relay_client
+from ...local.remote.relay import PairingText, PhonePresence, PhoneText, RemovedPhones, SessionWanted
 from ...remote_control import pairing, protocol, registry, relay, session
 from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...remote_control.tests.test_pairing import vectors
@@ -56,6 +58,7 @@ from .. import phone_auth
 from ..auth import refuse_phone_off_list
 from ..errors import DomainError
 from ..routers import remote_control
+from ..routers.desktop_link import create_desktop_link_router
 from ..routers.remote_control import create_remote_control_router
 from .test_desktop_link import _domain_error_json, _Store
 from .test_remote_control_registry import ALICE, BOB, Key, Link, _add_users, _phone_link, _web
@@ -140,6 +143,8 @@ def relay_app(engine: Engine, store: RelayStore | None) -> FastAPI:
     app.state.job_store = job_store
     app.add_exception_handler(DomainError, _domain_error_json)
     app.include_router(create_remote_control_router(job_store=job_store, relay_store=store))
+    # The computer reads the id of its sign-in here before it proves its key.
+    app.include_router(create_desktop_link_router(job_store=job_store))
     return app
 
 
@@ -2425,3 +2430,57 @@ async def test_a_redis_error_does_not_carry_a_message(
     assert "RedisError" in caplog.text
     assert MARKER not in caplog.text
     assert MARKER not in repr(Item({}, MARKER))
+
+
+# --- The client of the computer (SKY-1706) ---
+
+
+@needs_redis
+async def test_the_client_of_the_computer_works_with_this_relay(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own tests use a fake server. Here it proves its key, pairs, reads, answers and removes with the real one."""
+    monkeypatch.setattr(settings, "hosted_api_url", home.first)
+    monkeypatch.setattr(relay_client.computer_key, "signing_key", lambda *_: home.key.private)
+    monkeypatch.setattr(relay_client.hosted_link, "access_token", lambda *_: home.mac.token)
+    monkeypatch.setattr(relay_client, "_mac_name", lambda: "Studio Mac")
+    monkeypatch.setattr(relay_client.platform, "system", lambda: "Darwin")
+    phone_id = home.phone_ids[home.phone.id]
+    client = relay_client.HostedRelay(home.engine, "local-user")
+    # Turned off at the server, so only the proof of the key opens the stream.
+    await client.turn_off()
+
+    source = cast("AsyncGenerator[Any, None]", client.frames())
+    async with contextlib.aclosing(source) as frames, asyncio.timeout(30):
+
+        async def next_frame() -> Any:
+            """Return the next frame that is no presence."""
+            return await anext(frame async for frame in frames if not isinstance(frame, PhonePresence))
+
+        assert await next_frame() == RemovedPhones(())
+        await client.keep_phones([phone_id])
+
+        offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+        await client.open_offer("one", offer)
+        new_phone = _phone_link(home.engine)
+        waiting = await open_sse(home.client, f"{home.second}/remote-control/pairing", new_phone.headers)
+        await waiting.next("ready")
+        assert (await waiting.next("message"))["text"] == offer
+        request = pair_request(home.key.id)
+        assert await home.command(request, phone=new_phone) == (200, 1)
+        assert await next_frame() == PairingText("one", new_phone.id, request)
+        await client.close_offer("one")
+
+        phone = await home.reader()
+        assert await next_frame() == SessionWanted(phone_id)
+        command = home.stop_command("stop")
+        assert await home.command(command) == (200, 1)
+        assert await next_frame() == PhoneText(phone_id, command)
+        answer = home.answers.seal("remote.result", "done")
+        await client.post("phone", phone_id, [answer])
+        await phone.next("ready")
+        assert (await phone.next("message"))["text"] == answer
+
+        home.remove()
+        assert await next_frame() == RemovedPhones((phone_id,))
+        await client.confirm_removed([phone_id])
+        with Session(home.engine) as session:
+            assert session.get_one(RemotePhoneModel, home.pairing).removal_confirmed_at is not None

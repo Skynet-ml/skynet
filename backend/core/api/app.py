@@ -72,6 +72,8 @@ from ..exceptions import AppError
 from ..i18n_en import t_en
 from ..local import app_terminal, cli_update
 from ..local.chat_providers import kept_clis
+from ..local.remote.bridge import Bridge
+from ..local.remote.relay_client import HostedRelay
 from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
@@ -975,6 +977,13 @@ def create_app(
     schedule_runner = ChatScheduleRunner(job_store)
     # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
     follow_up_runner = PullRequestFollowUpRunner(job_store)
+    phone_engine = getattr(job_store, "engine", None) if settings.local_mode else None
+    # Answers the paired phones of the desktop app; it connects only while the person has phone control on.
+    phone_bridge = (
+        Bridge(phone_engine, job_store, HostedRelay(phone_engine, settings.local_user_email.strip().lower()))
+        if phone_engine is not None
+        else None
+    )
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -1063,6 +1072,8 @@ def create_app(
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
+        if phone_bridge is not None:
+            await phone_bridge.start()
         if not settings.local_mode:
             follow_up_runner.start()
         warn_if_local_key_uncapped()
@@ -1150,6 +1161,8 @@ def create_app(
             stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(stop_at):
+                    if phone_bridge is not None:
+                        await phone_bridge.stop()
                     # First, because the Mac app kills a backend that takes too long to stop.
                     await asyncio.to_thread(stop_exports)
                     await asyncio.to_thread(app_terminal.close_all)
@@ -1704,7 +1717,10 @@ def create_app(
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(
         create_generalist_agent_router(
-            job_store=job_store, schedule_runner=schedule_runner, follow_up_runner=follow_up_runner
+            job_store=job_store,
+            schedule_runner=schedule_runner,
+            follow_up_runner=follow_up_runner,
+            phone_bridge=phone_bridge,
         ),
         tags=["Optimizations"],
     )
@@ -1741,7 +1757,7 @@ def create_app(
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_proxy_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_mcp_router(), tags=["Auth"])
-    app.include_router(create_local_remote_control_router(job_store=job_store), tags=["Auth"])
+    app.include_router(create_local_remote_control_router(job_store=job_store, bridge=phone_bridge), tags=["Auth"])
     app.include_router(create_account_data_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_notification_preferences_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_local_notifications_router(job_store=job_store), tags=["Settings"])

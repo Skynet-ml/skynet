@@ -510,6 +510,25 @@ def set_chat(engine: Engine, username: str, conversation_id: str, allowed: bool)
     return None
 
 
+def allow_started_chat(session: Session, row: AgentConversationModel) -> None:
+    """Put a chat that a phone starts on the phone, also while "all chats" is off.
+
+    It needs no dialog: the phone made all that is in the chat. The caller commits both rows together. No HTTP
+    route may reach this function.
+
+    Args:
+        session: The open session that creates the chat.
+        row: The new chat, which is not in the database yet.
+
+    Raises:
+        ValueError: The chat is not new. Only the person can put such a chat on the phone.
+    """
+    if row not in session.new:
+        raise ValueError("Only a new chat goes on the phone with no question.")
+    # Both are an insert. So the id of a stored chat, or of a chat with a choice of the person, fails the commit.
+    session.add(RemoteControlChatModel(conversation_id=row.id, username=row.username, allowed=True))
+
+
 def _is_plain(char: str) -> bool:
     """Tell whether a character cannot change how a dialog shows the text around it.
 

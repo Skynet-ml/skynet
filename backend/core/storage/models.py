@@ -3435,6 +3435,22 @@ class RemoteControlChatModel(Base):
     allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
+class RemoteControlQueueModel(Base):
+    """The messages of phones that wait for the end of a turn in one chat, in their order (SKY-1706).
+
+    They are here so that a restart of the app loses none. ``held`` means that nothing starts before the person says so.
+    """
+
+    __tablename__ = "remote_control_queues"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    held: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    messages: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False)
+
+
 class RemoteControlPhoneModel(Base):
     """A paired phone. The keys are public P-256 points in the 65-byte uncompressed form."""
 

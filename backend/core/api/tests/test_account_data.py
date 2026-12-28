@@ -96,6 +96,7 @@ from ...storage.models import (
     RemoteControlFolderModel,
     RemoteControlLimitsModel,
     RemoteControlPhoneModel,
+    RemoteControlQueueModel,
     RunCallModel,
     RunCandidateModel,
     ScheduleRunModel,
@@ -368,6 +369,12 @@ def _seed_phone_control(engine: Engine, username: str) -> None:
                 RemoteControlLimitsModel(username=username, enabled=True, full_access=True),
                 RemoteControlFolderModel(username=username, path=f"/code/{username}"),
                 RemoteControlChatModel(conversation_id=f"phone-chat-{username}"[:36], username=username, allowed=False),
+                RemoteControlQueueModel(
+                    conversation_id=f"phone-chat-{username}"[:36],
+                    username=username,
+                    held=True,
+                    messages=[{"text": "t"}],
+                ),
                 RemoteControlPhoneModel(
                     username=username,
                     phone_id="phone-1",
@@ -400,15 +407,16 @@ def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> 
     Args:
         harness: The test client and its engine.
     """
-    empty = {"limits": None, "folders": [], "chats": [], "phones": [], "commands": []}
-    assert harness.client.get("/account/export").json()["phone_control"] == empty
+    empty = {"limits": None, "folders": [], "chats": [], "phones": [], "commands": [], "queues": []}
+    assert download_export(harness.client).json()["phone_control"] == empty
     for username in (_EMAIL, _OTHER):
         _seed_phone_control(harness.engine, username)
-    body = harness.client.get("/account/export")
+    body = download_export(harness.client)
     control = body.json()["phone_control"]
     assert (control["limits"]["enabled"], control["limits"]["max_mode"]) == (True, "supervised")
     assert control["folders"] == [{"path": f"/code/{_EMAIL}", "kind": "folder"}]
     assert control["chats"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "allowed": False}]
+    assert control["queues"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "messages": [{"text": "t"}]}]
     [phone] = control["phones"]
     assert phone.keys() == {"phone_id", "name", "paired_at"}
     [command] = control["commands"]
@@ -416,7 +424,7 @@ def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> 
     for hidden in ("public_key", "key-bytes", "content-hash", f"Phone of {_OTHER}"):
         assert hidden not in body.text
     for export_format in EXPORT_FORMATS:
-        assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
+        assert download_export(harness.client, export_format).status_code == 200
 
 
 def test_delete_turns_phone_control_off_and_removes_the_phones(
@@ -448,6 +456,7 @@ def test_delete_turns_phone_control_off_and_removes_the_phones(
             RemoteControlLimitsModel,
             RemoteControlFolderModel,
             RemoteControlChatModel,
+            RemoteControlQueueModel,
             RemoteControlPhoneModel,
             RemoteControlCommandModel,
         ):

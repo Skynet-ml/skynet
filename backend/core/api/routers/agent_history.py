@@ -290,6 +290,11 @@ class ConversationMessage(BaseModel):
     commentary: str | None = None
     # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
     scheduled: dict[str, str] | None = None
+    # The name of the paired phone that sent this user turn, from router_metadata. Only the owner gets it.
+    from_device: str | None = None
+    # Who answered the approvals and questions of the turn, from router_metadata; only while phone control was on.
+    # Each one is ``{id, kind, title, approved, answered_by}``, and a question has no ``approved``. Only the owner gets it.
+    answers: list[dict[str, Any]] | None = None
     # True for a user message sent into a running turn, from router_metadata.
     steer: bool | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
@@ -1519,6 +1524,8 @@ def conversation_detail(
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
                 scheduled=meta.get("scheduled"),
+                from_device=meta.get("from_device") if owned else None,
+                answers=meta.get("answers") if owned else None,
                 steer=is_steer(m) or None,
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
@@ -1878,8 +1885,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes. A turn that still runs, its subagents and the start of the
-    sandbox belong to the source chat.
+    its cost goes. A turn that still runs, its subagents, the start of the
+    sandbox and what phone control keeps belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1890,7 +1897,20 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    dropped = ("stats", "side_cents", "helpers", "start_steps", TURN_RUNS_KEY, AUTHOR_KEY)
+    dropped = (
+        "stats",
+        "side_cents",
+        "helpers",
+        "start_steps",
+        "from_device",
+        "answers",
+        "turn_settings",
+        "open_requests",
+        "unread_steers",
+        "lost",
+        TURN_RUNS_KEY,
+        AUTHOR_KEY,
+    )
     copy = {key: value for key, value in meta.items() if key not in dropped}
     if isinstance(copy.get("compaction"), dict):
         # As for the rows: the marks name the source chat's writers.

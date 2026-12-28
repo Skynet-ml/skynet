@@ -34,7 +34,9 @@ import contextlib
 import json
 import logging
 import secrets
+import sys
 import time
+import weakref
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -86,6 +88,8 @@ FOLLOWER_SECONDS = 15
 # The oldest events leave a log above either limit. One tool result can be large, so a count alone is no limit.
 MAX_EVENTS = 50_000
 MAX_CHARS = 16_000_000
+# What all logs of the memory store hold together, in bytes. Python needs up to 4 bytes for each character.
+MAX_MEMORY_BYTES = 32 * 1024 * 1024
 # One write or read takes at most this much, so a long backlog does not need one long command.
 _BATCH_EVENTS = 200
 _BATCH_CHARS = 1_000_000
@@ -391,7 +395,18 @@ class _MemoryLog:
     entries: list[Entry] = field(default_factory=list)
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     followers: dict[str, float] = field(default_factory=dict)
+    size: int = 0
+    ended: bool = False
     end_seen: bool = False
+
+    def drop_oldest(self, count: int) -> None:
+        """Forget the oldest entries.
+
+        Args:
+            count: How many.
+        """
+        self.size -= sum(sys.getsizeof(entry.text) for entry in self.entries[:count])
+        del self.entries[:count]
 
 
 class MemoryTurnLogs:
@@ -423,11 +438,26 @@ class MemoryTurnLogs:
         log = self._logs[turn_id]
         async with log.changed:
             log.entries.extend(entries)
+            log.size += sum(sys.getsizeof(entry.text) for entry in entries)
             if log.entries:
-                del log.entries[: first - log.entries[0].n]
+                log.drop_oldest(max(0, first - log.entries[0].n))
             log.changed.notify_all()
+        log.ended = ended
+        self._fit()
         if ended:
             asyncio.get_running_loop().call_later(KEEP_SECONDS, self._forget, turn_id, log)
+
+    def _fit(self) -> None:
+        """Forget the oldest events until all logs fit into the memory limit: first of an ended turn, then of the largest.
+
+        A client that still needs one of them gets 410, as for each other event that is gone.
+        """
+        while sum(log.size for log in self._logs.values()) > MAX_MEMORY_BYTES:
+            long = [log for log in self._logs.values() if len(log.entries) > 1]
+            if not long:
+                return
+            log = max(long, key=lambda one: (one.ended, one.size))
+            log.drop_oldest(max(1, len(log.entries) // 8))
 
     def _forget(self, turn_id: str, log: _MemoryLog) -> None:
         """Delete a log, unless a newer one took its place.
@@ -564,16 +594,18 @@ def turn_log_store() -> TurnLogStore:
     return _store
 
 
-def uses_turn_log(detach: bool) -> bool:
+def uses_turn_log(detach: bool, *, followed: bool = False) -> bool:
     """Decide if a turn runs without its client and writes a log. No other place decides it.
 
     Args:
         detach: Whether the client asked for it.
+        followed: Whether phone control follows the local turn.
 
     Returns:
-        True for a hosted turn whose client asked. A local turn always ends with its client.
+        True for a hosted turn whose client asked, and for a local turn while phone control is on. Each other local
+        turn ends with its client.
     """
-    return detach and not settings.local_mode
+    return followed if settings.local_mode else detach
 
 
 async def follower_count(turn_id: str) -> int:
@@ -618,6 +650,10 @@ class TurnLog:
         self._failed = False
         self._created = asyncio.Event()
         self._client: asyncio.Queue[Entry] | None = None
+        # The memory of what waits for the client, in bytes.
+        self._client_size = 0
+        # Since when the oldest waiting event is there.
+        self.waits_since = 0.0
 
     def append(self, text: str) -> None:
         """Add the turn's next event.
@@ -631,11 +667,30 @@ class TurnLog:
             if self._client.full():
                 self._client = None
             else:
+                if self._client.empty():
+                    self.waits_since = time.monotonic()
                 self._client.put_nowait(entry)
+                self._client_size += sys.getsizeof(text)
+                if self in _WINDOWS:
+                    _fit_windows()
         if not self._failed:
             self._pending.append(entry)
             self._pending_chars += len(text)
             self._wake.set()
+
+    def waiting(self) -> tuple[int, int]:
+        """Return how much waits for the client.
+
+        Returns:
+            The number of events, and their memory in bytes.
+        """
+        return (self._client.qsize(), self._client_size) if self._client is not None else (0, 0)
+
+    def end_client(self) -> None:
+        """End the stream of the client, and forget what waits for it."""
+        client, self._client, self._client_size = self._client, None, 0
+        while client is not None and not client.empty():
+            client.get_nowait()
 
     async def write(self) -> None:
         """Store the events until the last one is stored, and renew the log meanwhile.
@@ -705,8 +760,10 @@ class TurnLog:
         Returns:
             The response. It ends early for a client that reads too slowly, which then joins again.
         """
-        client: asyncio.Queue[Entry] = asyncio.Queue(_MAX_WAITING_EVENTS)
+        client: asyncio.Queue[Entry] = asyncio.Queue(0 if settings.local_mode else _MAX_WAITING_EVENTS)
         self._client = client
+        if settings.local_mode:
+            _WINDOWS.add(self)
 
         async def read() -> list[Entry] | None:
             """Take what the turn wrote since the last read.
@@ -720,10 +777,15 @@ class TurnLog:
                 if self._client is not client:
                     return None
                 try:
-                    return [await asyncio.wait_for(client.get(), _READ_SECONDS)]
+                    entries = [await asyncio.wait_for(client.get(), _READ_SECONDS)]
                 except TimeoutError:
                     return []
-            return [client.get_nowait() for _ in range(client.qsize())]
+            else:
+                entries = [client.get_nowait() for _ in range(client.qsize())]
+            if self._client is client:
+                self._client_size -= sum(sys.getsizeof(entry.text) for entry in entries)
+                self.waits_since = time.monotonic()
+            return entries
 
         async def events() -> AsyncGenerator[str]:
             """Follow the turn, and leave no queue that fills behind a client that left.
@@ -737,9 +799,31 @@ class TurnLog:
                         yield text
             finally:
                 if self._client is client:
-                    self._client = None
+                    self.end_client()
 
         return _FollowerResponse(events())
+
+
+# The logs that a window of this computer follows.
+_WINDOWS: weakref.WeakSet[TurnLog] = weakref.WeakSet()
+# A window that reads takes a waiting event in much less time than this.
+_STALLED_SECONDS = 5.0
+
+
+def _fit_windows() -> None:
+    """End the stream of the window that did not read for the longest time until all fit into the memory limit.
+
+    The desktop window cannot join a turn again, so no count of events ends its stream. A window that reads can have
+    the largest event, so the size does not choose. One event that just came says nothing about its window, so it can
+    stay above the limit for a moment. Then a window with more events ends only when all need more than twice the limit.
+    """
+    while (size := sum(log.waiting()[1] for log in _WINDOWS)) > MAX_MEMORY_BYTES:
+        waiting = sorted((log for log in _WINDOWS if log.waiting()[0]), key=lambda log: log.waits_since)
+        if waiting[0].waiting()[0] == 1 and time.monotonic() - waiting[0].waits_since < _STALLED_SECONDS:
+            waiting = [log for log in waiting if log.waiting()[0] > 1]
+            if size <= 2 * MAX_MEMORY_BYTES or not waiting:
+                return
+        waiting[0].end_client()
 
 
 class _FollowerResponse(StreamingResponse):

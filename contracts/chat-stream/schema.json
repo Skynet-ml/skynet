@@ -723,6 +723,10 @@
         "turn_id": {
           "type": "string",
           "description": "The id for the turn events route. Only a turn that goes on without its client has it."
+        },
+        "from_device": {
+          "type": "string",
+          "description": "The name of the paired phone that sent the message. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1268,6 +1272,10 @@
               "cancel"
             ]
           }
+        },
+        "subagent": {
+          "type": "object",
+          "description": "The subagent that asks. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1307,6 +1315,10 @@
         },
         "expired": {
           "type": "boolean"
+        },
+        "answered_by": {
+          "type": "string",
+          "description": "The name of the paired phone that answered first. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1352,6 +1364,10 @@
         "parent_id": {
           "type": "string",
           "description": "The id of the tool call of the subagent or the script that this belongs to."
+        },
+        "subagent": {
+          "type": "object",
+          "description": "The subagent that asks. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1372,6 +1388,10 @@
         },
         "expired": {
           "type": "boolean"
+        },
+        "answered_by": {
+          "type": "string",
+          "description": "The name of the paired phone that answered first. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [
@@ -1437,6 +1457,10 @@
         },
         "message_id": {
           "type": "integer"
+        },
+        "from_device": {
+          "type": "string",
+          "description": "The name of the paired phone that sent the message. Only the desktop app sends it, while phone control is on."
         }
       },
       "required": [

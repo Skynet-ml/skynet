@@ -123,6 +123,9 @@ def stoppable_turn(conversation_id: str | None, end: TurnEnd) -> Generator[anyio
         if conversation_id is not None and chat_deleted(conversation_id):
             end.record("stopped")
             scope.cancel()
+        # A Stop can also come before the task of a detached turn takes its first step.
+        if end.cause == "stopped":
+            scope.cancel()
         # As for a delete: the stop of the server did not find a turn that began later.
         if end.detached and server_stops():
             end.record("app_closed")
@@ -149,6 +152,27 @@ def stop_turn(owner: str, steer_key: str) -> bool:
     for turn in turns:
         turn.stop()
     return bool(turns)
+
+
+def stop_ending(end: TurnEnd) -> bool:
+    """Stop the one turn that has this end, also a turn with no steer key.
+
+    Args:
+        end: The end of the turn.
+
+    Returns:
+        Whether the turn runs here.
+    """
+    with _TURNS_LOCK:
+        turns = [turn for turn in _TURNS if turn.end is end]
+    for turn in turns:
+        turn.stop()
+    return bool(turns)
+
+
+def turn_runs() -> bool:
+    """Tell whether this process streams any turn now."""
+    return bool(_TURNS)
 
 
 def lose_turns() -> None:

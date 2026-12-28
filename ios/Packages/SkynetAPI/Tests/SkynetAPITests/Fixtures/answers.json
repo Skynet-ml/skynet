@@ -302,6 +302,21 @@
      "scheduled": {
       "key": "key שלום"
      },
+     "from_device": "from_device שלום",
+     "answers": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
      "steer": true,
      "narration": [
       {
@@ -1980,6 +1995,21 @@
      "scheduled": {
       "key": "key שלום"
      },
+     "from_device": "from_device שלום",
+     "answers": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
      "steer": true,
      "narration": [
       {
