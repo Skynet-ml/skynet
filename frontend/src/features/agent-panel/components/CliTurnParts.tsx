@@ -134,12 +134,15 @@ export function CliTurnParts({
   message,
   streaming = false,
   accounts,
+  live = false,
   onContinueWith,
 }: {
   message: AgentMessage;
   streaming?: boolean;
   /** The CLI's accounts as they are now; the message keeps the ones of its own time. */
   accounts?: readonly AccountChoice[];
+  /** This chat was at work here, so a usage limit moves it to the next account by itself. */
+  live?: boolean;
   /** Continues the chat on another account; absent when the limit is not the chat's latest state. */
   onContinueWith?: (limit: AccountLimit, account: string) => void;
 }) {
@@ -165,7 +168,14 @@ export function CliTurnParts({
       {folded.length > 0 && <WarningsRow notices={folded} />}
       {notices.map((n, i) =>
         n.limit ? (
-          <AccountLimitRow key={i} limit={n.limit} accounts={accounts} onContinueWith={onContinueWith} />
+          <AccountLimitRow
+            key={i}
+            limit={n.limit}
+            accounts={accounts}
+            // Each notice would move the chat, so only the latest limit does.
+            live={live && !notices.slice(i + 1).some((later) => later.limit)}
+            onContinueWith={onContinueWith}
+          />
         ) : (
           <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
         ),
@@ -188,14 +198,46 @@ const canContinue = (provider: string, id: string) =>
     () => false,
   );
 
-/** A CLI account at its usage limit. The user waits or picks another account; Skynet never switches by itself. */
+const ANSWERED_KEY = "app.account-limits-answered";
+// Enough for the chats at work, with no list that grows forever.
+const ANSWERED_MAX = 200;
+
+/**
+ * Record that a usage limit has its answer: a move or a click of the user. Two windows
+ * can show the same chat at work, and each would send its own message.
+ *
+ * Args:
+ *   id: The limit's id, or an empty string when it has none.
+ *
+ * Returns:
+ *   False when the limit had an answer already.
+ */
+function answerLimit(id: string): boolean {
+  if (!id) return true;
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(ANSWERED_KEY) ?? "[]");
+    const ids: unknown[] = Array.isArray(stored) ? stored : [];
+    if (ids.includes(id)) return false;
+    window.localStorage.setItem(ANSWERED_KEY, JSON.stringify([...ids, id].slice(-ANSWERED_MAX)));
+  } catch {
+    // With no storage, each window answers for itself.
+  }
+  return true;
+}
+
+/**
+ * A CLI account at its usage limit. A chat that was at work here goes on by itself on
+ * the next account in the user's order. In a chat opened later the user waits or picks another account.
+ */
 function AccountLimitRow({
   limit,
   accounts = [],
+  live = false,
   onContinueWith,
 }: {
   limit: AccountLimit;
   accounts?: readonly AccountChoice[];
+  live?: boolean;
   onContinueWith?: (limit: AccountLimit, account: string) => void;
 }) {
   const [waits, setWaits] = React.useState(false);
@@ -233,17 +275,50 @@ function AccountLimitRow({
     };
   }, [onContinueWith]);
   const asking = React.useRef(false);
+  // Set by any click of the user: it wins over the automatic move.
+  const stay = React.useRef(false);
   const continueWith = async (id: string) => {
     if (asking.current) return;
+    stay.current = true;
+    answerLimit(limit.id);
     asking.current = true;
     const can = await canContinue(provider, id);
     asking.current = false;
     if (can) continueRef.current?.(limit, id);
     else setReady((now) => now.filter((other) => other !== id));
   };
+  const [movedTo, setMovedTo] = React.useState<string | null>(null);
+  // One try for each notice: when no account can take the chat, the buttons stay.
+  const tried = React.useRef(false);
+  // The user can pick an account in the model menu while an account is asked.
+  const liveRef = React.useRef(live);
+  React.useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
+  React.useEffect(() => {
+    if (!live || !open || !ids || tried.current) return;
+    tried.current = true;
+    const usable = ids.split(" ");
+    const order = limit.others.map((other) => other.id).filter((id) => usable.includes(id));
+    void (async () => {
+      for (const id of order) {
+        const can = await canContinue(provider, id);
+        if (stay.current || !liveRef.current || !continueRef.current) break;
+        if (!can) continue;
+        if (!answerLimit(limit.id)) break;
+        setMovedTo(id);
+        continueRef.current(limit, id);
+        break;
+      }
+    })();
+  }, [live, open, ids, limit, provider]);
+  const next = accounts.find(({ id }) => id === movedTo);
   const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
   // The chat stores only the ids. A notice of an older version can still hold a name.
-  const reached = accounts.find((row) => row.id === limit.account.id)?.name || limit.account.name;
+  const row = accounts.find(({ id }) => id === limit.account.id);
+  const reached = row
+    ? cliAccountName({ id: row.id, name: row.name || limit.account.name }, accounts)
+    : limit.account.name;
   const time =
     limit.resetsAt === null ? null : formatReset(new Date(limit.resetsAt).toISOString(), getActiveIntlLocale());
   return (
@@ -256,7 +331,12 @@ function AccountLimitRow({
             : msg("cli_accounts.limit.reached_unknown", { cli })}
           {time && ` ${msg("cli_accounts.limit.resets", { time })}`}
         </p>
-        {open && (
+        {next && (
+          <p dir="auto" className="text-muted-foreground">
+            {msg("cli_accounts.limit.moving", { name: cliAccountName(next, accounts) })}
+          </p>
+        )}
+        {open && !next && (
           <>
             {offers.length > 0 && (
               <p dir="auto" className="text-muted-foreground">
@@ -264,7 +344,15 @@ function AccountLimitRow({
               </p>
             )}
             <div className="flex min-w-0 flex-wrap gap-2">
-              <Button variant="outline" size="xs" onClick={() => setWaits(true)}>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  stay.current = true;
+                  answerLimit(limit.id);
+                  setWaits(true);
+                }}
+              >
                 {msg("cli_accounts.limit.wait")}
               </Button>
               {offers.map((other) => (

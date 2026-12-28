@@ -258,7 +258,8 @@ function accountLimit(raw: unknown): AccountLimit | undefined {
   const others = list(data.others).flatMap(named);
   if (typeof data.provider !== "string" || !account || !others.length) return undefined;
   const resets = new Date((num(data.resets_at) ?? NaN) * 1000).getTime();
-  return { provider: data.provider, account, others, resetsAt: Number.isNaN(resets) ? null : resets };
+  const resetsAt = Number.isNaN(resets) ? null : resets;
+  return { id: String(data.id ?? ""), provider: data.provider, account, others, resetsAt };
 }
 
 /** A `provider_notice`; an unknown level reads as info. */

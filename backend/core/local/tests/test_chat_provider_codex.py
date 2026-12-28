@@ -53,6 +53,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.cli_commands import CliHook
+from core.local.tests.test_cli_accounts import pause
 
 # The fake replays the app-server's JSON lines as T3's generated schema and a live
 # codex-cli 0.177.4 session show them: no "jsonrpc" field, integer ids.
@@ -953,7 +954,7 @@ async def test_the_model_list_follows_the_chats_account(tmp_path: Path, monkeypa
     """
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     work, team = (cli_accounts.add("codex-cli").id for _ in range(2))
-    cli_accounts.update("codex-cli", team, default=True)
+    cli_accounts.reorder("codex-cli", [team, cli_accounts.FIRST, work])
     homes: list[str] = []
 
     async def start(_session: codex.CodexChatSession, _cwd: Path, env: dict[str, str]) -> None:
@@ -2808,8 +2809,8 @@ async def test_the_model_list_of_a_paused_account_stays_its_own(
     """A chat keeps a paused account, so its model list does not become the default's."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     work, team = (cli_accounts.add("codex-cli").id for _ in range(2))
-    cli_accounts.update("codex-cli", team, default=True)
-    cli_accounts.update("codex-cli", work, paused=True)
+    cli_accounts.reorder("codex-cli", [team, cli_accounts.FIRST, work])
+    pause("codex-cli", work)
     assert Path(cli_accounts.listing_env("codex-cli", work)["CODEX_HOME"]).name == work
 
 

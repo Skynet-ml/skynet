@@ -238,7 +238,8 @@ def ensure(
     Raises:
         OSError: When the shell cannot start, the backend stops, the chat is deleted, a chat took
             the draft, or another user owns it.
-        AccountError: When a CLI account of the chat cannot be used. The shell never starts on another one.
+        AccountError: When a CLI account of the chat cannot be used. The shell never starts on another one, but
+            OpenCode always uses its first account here (see ``chat_env``).
     """
     with _LOCK:
         if _closed:

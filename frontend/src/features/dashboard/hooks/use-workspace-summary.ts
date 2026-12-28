@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import {
+  listDatasetEntries,
   listDatasets,
   setApiAuthToken,
   type DatasetSummary,
@@ -14,12 +15,13 @@ const RECENT_LIMIT = 2;
 interface WorkspaceDatasetsSummary {
   total: number;
   recent: DatasetSummary[];
-  usage: DatasetUsageMeter;
 }
 
 export interface WorkspaceSummary {
   datasets: WorkspaceDatasetsSummary | null;
   loading: boolean;
+  usage: DatasetUsageMeter | null;
+  usageLoading: boolean;
 }
 
 function byRecency(a: { updated_at: string }, b: { updated_at: string }): number {
@@ -29,13 +31,16 @@ function byRecency(a: { updated_at: string }, b: { updated_at: string }): number
 /**
  * Fetch the light workspace summary the dashboard strip renders: the dataset
  * library (the balance comes from the shared BalanceProvider, which the header
- * chip already keeps warm). The call is a cheap list endpoint; it fails soft
- * to null so an outage never blanks the other cards.
+ * chip already keeps warm). The list is a cheap call. The storage meter needs a
+ * full storage scan, so it comes on its own and never holds the list. Both fail
+ * soft to null so an outage never blanks the other cards.
  */
 export function useWorkspaceSummary(): WorkspaceSummary {
   const { data: session, status } = useSession();
   const [datasets, setDatasets] = useState<WorkspaceDatasetsSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [usage, setUsage] = useState<DatasetUsageMeter | null>(null);
+  const [usageLoading, setUsageLoading] = useState(true);
 
   const token = session?.backendAccessToken;
   const hasToken = Boolean(token);
@@ -55,22 +60,27 @@ export function useWorkspaceSummary(): WorkspaceSummary {
     let cancelled = false;
     void (async () => {
       try {
-        const library = await listDatasets();
+        const library = await listDatasetEntries();
         if (cancelled) return;
         setDatasets({
           total: library.datasets.length,
           recent: [...library.datasets].sort(byRecency).slice(0, RECENT_LIMIT),
-          usage: library.usage,
         });
       } catch {
         // Fail soft: the datasets card stays empty instead of blanking the strip.
       }
       if (!cancelled) setLoading(false);
     })();
+    void (async () => {
+      const library = await listDatasets().catch(() => null);
+      if (cancelled) return;
+      if (library) setUsage(library.usage);
+      setUsageLoading(false);
+    })();
     return () => {
       cancelled = true;
     };
   }, [status, hasToken]);
 
-  return { datasets, loading };
+  return { datasets, loading, usage, usageLoading };
 }

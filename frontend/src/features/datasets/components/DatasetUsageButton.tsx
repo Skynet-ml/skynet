@@ -8,6 +8,8 @@ import { CountPill } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { StatusBadge } from "@/shared/ui/status-badge";
 import type { DatasetOptimizationRef } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
@@ -26,6 +28,13 @@ export function DatasetUsageButton({
   const count = optimizations?.length ?? 0;
   const boneRows = useSkeletonRows("dataset-usage", 40, 3);
   useRememberedCount("dataset-usage", count > 0 ? count : null);
+  // The read begins before this button shows, so its time here teaches nothing.
+  const wait = useWait({
+    key: "dataset-usage",
+    active: optimizations === null,
+    failed: true,
+    typicalMs: 2000,
+  });
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -37,13 +46,16 @@ export function DatasetUsageButton({
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-1.5">
         {optimizations === null ? (
-          <RowsSkeleton
-            rows={boneRows}
-            label={msg("datasets.detail.loading")}
-            className="max-h-80 overflow-hidden"
-            rowClassName="min-h-[40px] gap-2.5 px-2.5 py-2"
-            end={72}
-          />
+          <div className="relative">
+            <RowsSkeleton
+              rows={boneRows}
+              label={msg("datasets.detail.loading")}
+              className="max-h-80 overflow-hidden"
+              rowClassName="min-h-[40px] gap-2.5 px-2.5 py-2 any-pointer-coarse:min-h-[44px]"
+              end={72}
+            />
+            <WaitProgress floating wait={wait} label={msg("datasets.detail.loading")} />
+          </div>
         ) : optimizations.length === 0 ? (
           <EmptyState
             variant="list"

@@ -269,6 +269,11 @@ async def test_stop_kills_running_commands() -> None:
     await box.start()
     task = asyncio.create_task(box.exec("sleep 60 & echo $! > child.pid; wait"))
     child = await _read_pid(box, "child.pid")
+    # The command can write its pid before exec sees the process. A stop in that gap is a stop during the spawn.
+    for _ in range(500):
+        if box._groups:
+            break
+        await asyncio.sleep(0.02)
     await box.stop()
     result = await asyncio.wait_for(task, 10)
     assert not result.ok

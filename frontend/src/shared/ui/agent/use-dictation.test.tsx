@@ -367,6 +367,62 @@ void it("records with no request, then sends the whole take once and hands back 
   assert.deepEqual(texts, ["hello there"]);
 });
 
+void it("a long take waits with an estimate from the length of the takes before it", async (t) => {
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", dom.window.setInterval);
+  t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
+  const { view, unmount } = await mount();
+  const transcribe = async (seconds: number, waitMs: number) => {
+    await startTake(view);
+    recorders.at(-1)!.speak();
+    await tickTo(seconds * 1000);
+    await React.act(async () => view.current!.finish());
+    await tickTo(waitMs);
+    const shown = view.current!.wait;
+    await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
+    return shown;
+  };
+  const first = await transcribe(10, 2000);
+  const second = await transcribe(30, 2000);
+  const after = view.current!.wait;
+  await unmount();
+  assert.equal(first?.secondsLeft, null, "nothing says how long the first one takes");
+  // 10 seconds of speech took 2, so 30 seconds take 6.
+  assert.equal(Math.round(second?.secondsLeft ?? 0), 4);
+  assert.equal(after, null);
+});
+
+void it("a live take whose stream fails waits for its clip, and teaches no live time", async (t) => {
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", dom.window.setInterval);
+  t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
+  dom.window.localStorage.clear();
+  const { view, unmount } = await mount();
+  /** Fail a live stream 3 seconds after its take ends, then answer its clip 2 seconds later. */
+  const failLive = async () => {
+    const { socket } = await startLive(view);
+    await React.act(async () => socket.onopen!());
+    recorders.at(-1)!.speak();
+    await tickTo(10_000);
+    await React.act(async () => view.current!.finish());
+    await tickTo(3000);
+    const live = view.current!.wait;
+    await React.act(async () => socket.onclose!());
+    await settle();
+    await tickTo(2000);
+    const clip = view.current!.wait;
+    await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
+    return { live, clip };
+  };
+  const first = await failLive();
+  const second = await failLive();
+  await unmount();
+  assert.equal(first.live?.elapsedMs, 3000);
+  assert.equal(first.clip?.elapsedMs, 2000, "the clip is a wait of its own");
+  assert.equal(second.live?.secondsLeft, null, "the failed stream taught nothing");
+  assert.ok(second.clip?.fraction, "the clip before it gives an estimate");
+});
+
 void it("an unmount during a take sends nothing and releases the mic", async () => {
   const { view, unmount } = await mount();
   const stream = await startTake(view);

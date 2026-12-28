@@ -482,7 +482,9 @@ class OpenCodeV2:
         if state == "failed":
             error = data.get("error") or {}
             message = error.get("message") or error.get("type")
-            return [_v1("session.error", sessionID=self._session_id, error={"name": message})]
+            return [
+                _v1("session.error", sessionID=self._session_id, error={"name": message, "type": error.get("type")})
+            ]
         if state == "interrupted" and data.get("reason") != "superseded":
             return [_v1("session.error", sessionID=self._session_id, error={"name": "MessageAbortedError"})]
         self._ended = True

@@ -414,7 +414,8 @@ def test_the_events_of_a_turn_on_the_users_own_key_match_the_schema() -> None:
             yield {"event": "compaction_error", "data": {"reason": "threshold", "cents": None}}
             yield {"event": "error", "data": {"error": "invalid key"}}
 
-        return [event async for event in agent_mod._own_key_events(turn(), "openai::openai/m", config, [lm])]
+        events = agent_mod._own_key_events(turn(), "openai::openai/m", config, [lm], {"sk-test"})
+        return [event async for event in events]
 
     failed, error = asyncio.run(adapted())
     assert _problems([failed, error]) == []

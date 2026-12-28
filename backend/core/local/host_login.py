@@ -5,9 +5,9 @@ and Claude desktop apps run their terminals: the user's login shell (``$SHELL -l
 CLI's login command is typed into it, and the raw output streams to an xterm.js terminal in
 the wizard. Keys and size changes come back as they are.
 
-Claude Code and Codex sign in on an account's folder. The key ``<provider id>@<account id>`` names
+Claude Code, Codex, Pi, OpenCode and fx sign in on an account's folder. The key ``<provider id>@<account id>`` names
 the account, and the bare provider id is the first account, the Mac's own sign-in. The VM sign-in in
-``cli_login_folders`` stays for a Mac without these CLIs, and for Antigravity.
+``cli_login_folders`` stays for a Mac without Claude Code or Codex, and for Antigravity.
 
 :func:`login_methods` lists the ways to sign in to a provider, as T3 Code offers them. A request names
 a method by its id only: a fixed table, or the agent's own list, gives the command. An API key goes from
@@ -49,7 +49,16 @@ from core.local.chat_providers import kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
 from core.local.claude_code import cli_argv, find_cli
-from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_command, login_line
+from core.local.cli_accounts import (
+    FIRST,
+    VENDORS,
+    AccountError,
+    clear_limit,
+    folder_env,
+    login_changed,
+    login_command,
+    login_line,
+)
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
 from core.local.terminal import TerminalSession, find_program, shell_env
 from core.platform_compat import IS_WINDOWS
@@ -67,14 +76,12 @@ _METHODS_SECONDS = 30.0
 _MAX_ACP_METHODS = 32
 _MAX_METHOD_ID = 128
 
-# Built-in CLIs with a login subcommand. Antigravity has none for the Mac: its first chat signs in.
+# Built-in CLIs with a login subcommand and one account. ``VENDORS`` has the ones with several accounts.
+# Antigravity has none for the Mac: its first chat signs in.
 COMMANDS: dict[str, tuple[str, list[str]]] = {
     "muse": ("muse", ["login"]),
-    "opencode": ("opencode", ["auth", "login"]),
     "kiro": ("kiro-cli", ["login", "--use-device-flow"]),
     "copilot": ("copilot", ["login", "--device-code"]),
-    "fx": ("fx", ["login"]),
-    "pi": ("pi", []),
 }
 
 
@@ -256,7 +263,7 @@ def _account_of(provider_id: str) -> tuple[str, str]:
         provider_id: ``<provider id>`` or ``<provider id>@<account id>``.
 
     Returns:
-        The provider and the account id; the first account for a bare Claude Code or Codex, and an empty id
+        The provider and the account id; the first account for a bare id of a CLI in ``VENDORS``, and an empty id
         for a CLI with one account only.
     """
     vendor, _, account_id = provider_id.partition("@")
@@ -760,6 +767,9 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
                 await _install_cli(session, provider)
         elif _account_of(session.provider_id)[1]:
             await _start_account(session)
+            if _account_of(session.provider_id)[0] == "pi":
+                await asyncio.sleep(_PI_PROMPT_SECONDS)
+                session.write("/login\r")
         elif isinstance(provider, RegistryProviderFactory):
             await _start_acp(session, provider)
         else:
@@ -771,9 +781,6 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             method = _built_in_method(session.provider_id, session.method_id)
             argv = [binary, *(method.args if method else args)]
             await _run_command(session, shell_env(provider_id=session.provider_id), argv, method)
-            if session.provider_id == "pi":
-                await asyncio.sleep(_PI_PROMPT_SECONDS)
-                session.write("/login\r")
         if session.status == "running":
             remaining = LOGIN_SECONDS - (time.monotonic() - session.started)
             try:
@@ -794,7 +801,10 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             vendor, account_id = _account_of(session.provider_id)
             if isinstance(provider, RegistryProviderFactory):
                 await asyncio.to_thread(_follow_pick, provider, session)
-            # An account that was removed meanwhile has no kept CLI: the removal stopped them.
+            if account_id:
+                # The new sign-in can be another subscription, so the old limit says nothing about it.
+                await asyncio.to_thread(clear_limit, vendor, account_id)
+            # An account that is not on the list has no kept CLI.
             with contextlib.suppress(AccountError):
                 env = folder_env(vendor, account_id) if account_id else {}
                 await kept_clis.stop_provider(vendor, kept_clis.account_folder(vendor, env))

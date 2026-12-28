@@ -4,12 +4,13 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import { ApiError } from "@/shared/lib/api";
+import { rememberLayout, resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
@@ -125,7 +126,8 @@ const BOT = {
   updated_at: null,
 };
 
-type Answer = (path: string, search: string) => { status: number; body: unknown };
+type Reply = { status: number; body: unknown };
+type Answer = (path: string, search: string) => Reply | Promise<Reply>;
 
 // One DOM for every mounted picker; each test sets ``answer`` for the API.
 void describe("RepoPicker in a DOM", () => {
@@ -162,7 +164,7 @@ void describe("RepoPicker in a DOM", () => {
       const url = new URL(String(input), "https://api.example.test");
       const search = url.searchParams.get("search") ?? "";
       calls.push(`${url.pathname}?${search}`);
-      const { status, body } = answer(url.pathname, search);
+      const { status, body } = await answer(url.pathname, search);
       return new Response(JSON.stringify(body), {
         status,
         headers: { "Content-Type": "application/json" },
@@ -246,6 +248,23 @@ void describe("RepoPicker in a DOM", () => {
       assert.doesNotMatch(text, /Private|Public/);
     } finally {
       await unmount();
+    }
+  });
+
+  void it("draws the empty box as a bone when the last list was empty", async () => {
+    setClientLocale("en");
+    rememberLayout("submit:repos:gitlab", 0);
+    const { createRoot } = await import("react-dom/client");
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      // The list request starts in this render and answers after it.
+      React.act(() => root.render(<RepoPicker value="" onPick={() => {}} host="gitlab" />));
+      const box = container.querySelector('[role="status"] .border-dashed');
+      assert.equal(box?.textContent, buildActiveCatalog("en")["submit.blackbox.repo.repos_empty"]);
+    } finally {
+      await React.act(async () => root.unmount());
+      resetLayoutHintsForTests();
     }
   });
 
@@ -366,9 +385,68 @@ void describe("RepoPicker in a DOM", () => {
   });
 
   void it("names GitLab, not GitHub, while it looks up a typed path", async () => {
-    answer = () => ({ status: 200, body: { repositories: [] } });
+    answer = (_path, search) =>
+      search ? new Promise(() => {}) : { status: 200, body: { repositories: [] } };
     const text = await render("gitlab", "team/missing");
     assert.match(text, /Looking for that repository on GitLab/);
     assert.doesNotMatch(text, /GitHub/);
+  });
+
+  void it("shows the lookup's wait outside the status, and only a good lookup teaches its time", async () => {
+    const { expectedWait } = await import("@/shared/lib/wait-estimate");
+    Object.assign(globalThis, { localStorage: dom.window.localStorage });
+    dom.window.localStorage.clear();
+    let now = 0;
+    const clock = mock.method(performance, "now", () => now);
+    const settle = (ms: number) =>
+      React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      });
+    try {
+      for (const [status, learned] of [
+        [500, null],
+        [200, 3000],
+      ] as const) {
+        let reply = () => {};
+        answer = (_path, search) =>
+          search
+            ? new Promise((resolve) => {
+                reply = () => resolve({ status, body: { repositories: [] } });
+              })
+            : { status: 200, body: { repositories: [] } };
+        const { container, unmount } = await mountPicker("gitlab", "");
+        try {
+          const input = container.querySelector("input")!;
+          const setValue = Object.getOwnPropertyDescriptor(
+            dom.window.HTMLInputElement.prototype,
+            "value",
+          )!.set!;
+          await React.act(async () => {
+            setValue.call(input, "team/missing");
+            input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+          });
+          now += 3000;
+          await settle(700);
+          const line = container.querySelector('[role="progressbar"]');
+          assert.ok(line, "the lookup shows no wait line");
+          assert.equal(line.closest('[role="status"]'), null);
+          reply();
+          await settle(20);
+          assert.equal(container.querySelector('[role="progressbar"]'), null);
+          assert.equal(expectedWait("submit-repo-lookup:gitlab"), learned, `status ${status}`);
+        } finally {
+          await unmount();
+        }
+      }
+    } finally {
+      clock.mock.restore();
+    }
+  });
+
+  void it("says that nothing matches after the lookup finds no repository", async () => {
+    answer = () => ({ status: 200, body: { repositories: [] } });
+    const text = await render("gitlab", "team/missing");
+    assert.match(text, /No repositories match/);
+    assert.doesNotMatch(text, /Looking for that repository/);
   });
 });

@@ -9,13 +9,18 @@
  * The backend does this ranking; these helpers lay out the picker rows.
  */
 
-import type { FacetOption } from "@/shared/lib/api";
+import type { FacetDimension, FacetOption } from "@/shared/lib/api";
 
 /** Values shown per dimension before the user has to search or ask for more. */
 export const FACET_LIMIT = 8;
 /** Values added per "Show more"; the backend caps a single list at `FACET_LIMIT_MAX`. */
 export const FACET_LIMIT_STEP = 24;
 export const FACET_LIMIT_MAX = 50;
+
+/** Where the row count of a field's opening list is kept for its next skeleton. */
+export function facetLayoutKey(corpus: string, dimension: FacetDimension): string {
+  return `explore:filters:${corpus}:${dimension}`;
+}
 
 export interface PickerRow {
   value: string;

@@ -73,7 +73,11 @@ function VisibilityRow({
         onValueChange={(next) => handleChange(next === "private")}
         disabled={saving}
       >
-        <SelectTrigger size="sm" className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}>
+        <SelectTrigger
+          size="sm"
+          className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}
+          widthFor={[msg("share.visibility.public"), msg("share.visibility.private")]}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

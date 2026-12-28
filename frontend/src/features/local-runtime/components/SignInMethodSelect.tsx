@@ -50,13 +50,14 @@ export function SignInMethodSelect({
   const id = React.useId();
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-sm font-medium">
+      {/* Not a <label>: a click on its full-width line would open the menu. */}
+      <span id={`${id}-label`} className="text-sm font-medium">
         {msg("cli_settings.signInMethod.title")}
-      </label>
+      </span>
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger
-          id={id}
           size="sm"
+          aria-labelledby={`${id}-label`}
           aria-describedby={error ? `${id}-error` : undefined}
           className={cn(TOUCH_FIELD_SM, "w-full min-w-0")}
         >

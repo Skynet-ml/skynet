@@ -284,6 +284,8 @@ export interface WizardV2Shell extends WizardV2Context {
   draft: SetupDraftStatus;
   /** A `?clone=` source run is still loading into the setup. */
   cloneLoading: boolean;
+  /** The source run did not load, so the setup starts without it. */
+  cloneFailed: boolean;
   /** A linked Mac may start the run on the web instead of on the Mac. */
   hostedChoice: boolean;
   /** The user's choice; it stays Web when the link drops, so a Web run never starts on the Mac. */
@@ -1356,6 +1358,7 @@ export function WizardV2Provider({
   // server-scrubbed payload; the user still walks it forward one step at a time.
   const cloneRan = useRef(false);
   const [cloneLoading, setCloneLoading] = useState(() => cloning);
+  const [cloneFailed, setCloneFailed] = useState(false);
   useEffect(() => {
     if (!cloneFrom || cloneRan.current) return;
     cloneRan.current = true;
@@ -1371,7 +1374,10 @@ export function WizardV2Provider({
         patchWorkspace(slices.workspace);
         patchMeta(slices.meta);
       })
-      .catch(() => toast.error(msg("submit.clone.failed")))
+      .catch(() => {
+        setCloneFailed(true);
+        toast.error(msg("submit.clone.failed"));
+      })
       .finally(() => setCloneLoading(false));
     // Runs once per mount; a later ?clone= change remounts the page.
   }, []);
@@ -1726,6 +1732,7 @@ export function WizardV2Provider({
     restored: draftLoaded,
     draft: draftStatus,
     cloneLoading,
+    cloneFailed,
     state,
     goTo,
     goNext,

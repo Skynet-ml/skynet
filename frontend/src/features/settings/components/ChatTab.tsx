@@ -82,6 +82,8 @@ function MicrophoneRow({ value }: { value: string }) {
         setDevicePrefs({ microphone: next === SYSTEM_MICROPHONE ? "" : next.slice("mic:".length) })
       }
       onOpenChange={(open) => open && load()}
+      // The open menu can add device names of any length, so the width is fixed.
+      className="sm:w-72"
     />
   );
 }

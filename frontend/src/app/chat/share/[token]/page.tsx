@@ -14,12 +14,13 @@ import {
   type SharedChat,
 } from "@/features/agent-panel";
 import { setApiAuthToken } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { preloadMessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { GitFork } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { PageLoading } from "@/shared/ui/page-loading";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -36,6 +37,8 @@ export default function ChatSharePage() {
   const { data: session, status } = useSession();
   const [chat, setChat] = useState<SharedChat | null>(null);
   const [failed, setFailed] = useState(false);
+  const [answered, setAnswered] = useState(false);
+  const wait = useWait({ key: "shared-chat", active: !answered, failed });
   const [forking, setForking] = useState(false);
   const toolNames = useToolNames(chat?.conversation.messages, chat?.conversation.id);
   const resolveMedia = useMemo(() => sharedChatMediaResolver(token), [token]);
@@ -48,6 +51,7 @@ export default function ChatSharePage() {
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     void getSharedChat(token).then((res) => {
       if (cancelled) return;
+      setAnswered(true);
       if (!res) setFailed(true);
       // An editor (or the owner) continues the real chat, not a read-only copy of it.
       else if (res.role !== "viewer")
@@ -83,7 +87,7 @@ export default function ChatSharePage() {
   }
 
   if (!chat) {
-    return <LoadingState fullPage className="min-h-dvh" />;
+    return <PageLoading wait={wait} />;
   }
 
   const title =

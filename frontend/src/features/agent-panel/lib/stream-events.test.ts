@@ -666,6 +666,7 @@ const LIMIT_EVENT = {
   message: "",
   retry_in_s: null,
   limit: {
+    id: "limit-1",
     provider: "claude-code",
     account: { id: "first", name: "" },
     others: [{ id: "a1", name: "Work" }, { name: "no id" }],
@@ -673,6 +674,7 @@ const LIMIT_EVENT = {
   },
 };
 const LIMIT = {
+  id: "limit-1",
   provider: "claude-code",
   account: { id: "first", name: "" },
   others: [{ id: "a1", name: "Work" }],

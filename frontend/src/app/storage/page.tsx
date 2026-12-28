@@ -2,7 +2,7 @@
 
 import { notFound } from "next/navigation";
 import { Suspense, useSyncExternalStore } from "react";
-import { StorageView } from "@/features/storage";
+import { StorageSkeleton, StorageView } from "@/features/storage";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 
@@ -16,7 +16,7 @@ export default function StoragePage() {
     () => true,
     () => false,
   );
-  if (isLocalMode() && !hydrated) return null;
+  if (isLocalMode() && !hydrated) return <StorageSkeleton />;
   // The Mac's own data has no storage budget (SKY-1187).
   if (isLocalMode() && !web) notFound();
   return (

@@ -14,6 +14,8 @@ import { CATEGORY_META, STORAGE_CATEGORY_ORDER } from "../lib/categories";
 import { cn } from "@/shared/lib/utils";
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
+import { useWait } from "@/shared/hooks/use-wait";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 
 /**
@@ -61,7 +63,7 @@ export function StorageView() {
         if (!cancelled && id === reqId.current) setUsage(res);
       })
       .catch(() => {
-        if (!cancelled) setError(true);
+        if (!cancelled && id === reqId.current) setError(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -70,6 +72,8 @@ export function StorageView() {
       cancelled = true;
     };
   }, [source, attempt]);
+
+  const wait = useWait({ key: `storage-usage:${source}`, active: loading, failed: error });
 
   // Every category is listed, so the user sees each kind of data the app keeps
   // even before it holds anything; the biggest come first, empty ones last.
@@ -82,7 +86,14 @@ export function StorageView() {
     })).sort((a, b) => b.bytes - a.bytes);
   }, [usage]);
 
-  if (loading || swapping) return <StorageSkeleton />;
+  if (loading || swapping) {
+    return (
+      <div className="relative">
+        <WaitProgress wait={wait} label={msg("storage.page.loading")} floating />
+        <StorageSkeleton />
+      </div>
+    );
+  }
 
   if (error || !usage) {
     return (

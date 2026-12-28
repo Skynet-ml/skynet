@@ -405,7 +405,8 @@ def _folder_skills(root: Path, name: str, listed: object) -> tuple[SkillFile, ..
     # A folder that is also in the manifest gives nothing twice, because ``_add`` knows its files.
     for folder in [root / "skills", *filter(None, (inside(root, path) for path in _paths(listed)))]:
         if (folder / SKILL_FILE).is_file():
-            _add(found, f"{name}:{folder.name}", folder / SKILL_FILE, {})
+            # The plugin's own folder has the version as its name.
+            _add(found, name if folder.samefile(root) else f"{name}:{folder.name}", folder / SKILL_FILE, {})
             continue
         for skill, path in _skill_dirs(folder):
             _add(found, f"{name}:{skill}", path, {})
@@ -890,20 +891,33 @@ def summary(plugin: InstalledPlugin) -> dict[str, Any]:
 
     Returns:
         ``{id, name, description, author, has_logo, enabled, copies, skills, servers}``. A skill or a server
-        that two copies have is one row.
+        that two copies have is one row. Its ``can_sync`` says if the sync looks at it.
     """
     skills: dict[str, dict[str, Any]] = {}
     servers: dict[str, dict[str, Any]] = {}
     for copy in plugin.copies:
         source = {"slug": copy.slug, "name": copy.cli}
         for file in copy.skills:
-            row = {"id": file.id, "name": file.name, "description": file.skill.description, "sources": []}
-            sources = skills.setdefault(file.name, row)["sources"]
+            row = {
+                "id": file.id,
+                "name": file.name,
+                "description": file.skill.description,
+                "sources": [],
+                "can_sync": False,
+            }
+            shown = skills.setdefault(file.name, row)
+            # The sync reads only the copies that are on. It sends the folder of a skill, and a command is one file.
+            if copy.enabled and file.skill.path.name == SKILL_FILE:
+                shown["can_sync"] = True
+            sources = shown["sources"]
             if source not in sources:
                 sources.append(source)
         for server in copy.servers:
             kind, address = server_address(server.raw)
-            servers.setdefault(server.name, {"name": server.name, "type": kind, "address": address})
+            row = {"name": server.name, "type": kind, "address": address, "can_sync": False}
+            shown = servers.setdefault(server.name, row)
+            if copy.enabled and kind == "http":
+                shown["can_sync"] = True
     return {
         "id": plugin.id,
         "name": plugin.name,

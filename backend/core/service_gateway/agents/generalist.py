@@ -76,7 +76,7 @@ from ...brand import APP_NAME
 from ...config import settings
 from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
-from ...constants import TOKEN_SOURCE_BYOK
+from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...exceptions import ServiceError
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode, turn_mode
 from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
@@ -8705,8 +8705,8 @@ async def run_generalist_agent(
         """
         child = build_turn_lm(config)
         child.side_call = True
-        # A Mac app subagent may bill another way than its parent, so the turn meters it under its own source.
-        child.token_source = config.token_source
+        # A subagent may bill another way than its parent, so the turn meters it under its own source.
+        child.token_source = config.token_source or TOKEN_SOURCE_MANAGED
         # A subagent can outlive the turn, and then its use has its own bill.
         child.helper_call = helper_call()
         if late is not None and late.handed_over:

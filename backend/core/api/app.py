@@ -100,6 +100,7 @@ from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
+from .account_export_job import stop_exports
 from .auth import refuse_phone_off_list
 from .directory_client import build_directory_client
 from .errors import DomainError
@@ -1141,6 +1142,7 @@ def create_app(
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(stop_at):
                     # First, because the Mac app kills a backend that takes too long to stop.
+                    await asyncio.to_thread(stop_exports)
                     await asyncio.to_thread(app_terminal.close_all)
                     await asyncio.to_thread(quit_commands)
                     kept_clis.quit_all()

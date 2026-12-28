@@ -25,6 +25,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import { RemovableRow, rowKey, RowList, RowPresence } from "@/shared/ui/list-motion";
@@ -230,7 +231,12 @@ interface ComposerProps {
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
   /** Images, video and audio for the next message. They share one row with the attached files, as in Claude. */
-  media?: { items: readonly MediaAttachment[]; onRemove: (id: string) => void };
+  media?: {
+    items: readonly MediaAttachment[];
+    onRemove: (id: string) => void;
+    /** The time the uploads still need, under the row; it draws nothing for a short one. */
+    progress?: React.ReactNode;
+  };
   /** The next message has content besides the draft, so an empty draft can still be sent. */
   sendsEmpty?: boolean;
   /** Repository file paths that "@" lists, as in Codex; a pick puts "@path " in the draft. */
@@ -1792,6 +1798,7 @@ export function Composer({
               </RemovableRow>
             )}
           </RowPresence>
+          {!inline && media?.progress}
           {!dictating ? (
             // `contents` keeps the layout; the box only catches the pointer on skill and model tokens.
             <div
@@ -1953,14 +1960,18 @@ export function Composer({
                 className={cn("flex min-w-0 items-center gap-2", inline ? "w-36" : "flex-1 px-2")}
               >
                 {!recording && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
-                <DictationWave
-                  stream={dictation.stream}
-                  processing={!recording}
-                  className={cn(
-                    "min-w-8 flex-1 transition-colors duration-300 motion-reduce:transition-none",
-                    recording ? "text-foreground" : "text-muted-foreground",
-                  )}
-                />
+                {dictation.wait ? (
+                  <WaitProgress wait={dictation.wait} label={msg("agent.composer.transcribing")} />
+                ) : (
+                  <DictationWave
+                    stream={dictation.stream}
+                    processing={!recording}
+                    className={cn(
+                      "min-w-8 flex-1 transition-colors duration-300 motion-reduce:transition-none",
+                      recording ? "text-foreground" : "text-muted-foreground",
+                    )}
+                  />
+                )}
               </div>
             )}
             <div className="relative ms-auto flex min-w-0 items-center justify-end gap-1.5">

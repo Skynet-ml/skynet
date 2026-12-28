@@ -30,9 +30,11 @@ import {
 import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
 
 import { toast } from "react-toastify";
+import { useWait } from "@/shared/hooks/use-wait";
 import { startOpenRouterOAuth } from "@/shared/lib/api";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { Spinner } from "@/shared/ui/spinner";
+import { waitText } from "@/shared/ui/wait-progress";
 import {
   cachedCatalog,
   getModelCatalog,
@@ -200,6 +202,78 @@ export function menuDefaultModel(
   return models.find((m) => m.available !== false) ?? available[0] ?? null;
 }
 
+interface CliNotice {
+  text: string;
+  busy: boolean;
+  action?: { label: string; icon: React.ReactNode; run: () => void };
+}
+
+/** When `active` became true (`Date.now()`), so a menu that opens later shows the whole time. */
+function useSince(active: boolean): number | null {
+  const [since, setSince] = React.useState<number | null>(null);
+  React.useEffect(() => setSince(active ? Date.now() : null), [active]);
+  return since;
+}
+
+/**
+ * The state of a CLI list above the models. It stays mounted without a notice, so the end of
+ * a load teaches the next one. It holds the clock itself, so a tick does not draw the catalog.
+ */
+function CliNoticeRow({
+  waitKey,
+  subject,
+  since,
+  notice,
+  failed,
+}: {
+  waitKey: string;
+  subject?: string;
+  since: number | null;
+  notice: CliNotice | null;
+  failed: boolean;
+}) {
+  const wait = useWait({
+    key: waitKey,
+    active: !!notice?.busy,
+    subject,
+    startedAt: since,
+    failed,
+  });
+  if (!notice) return null;
+  const shown = wait && waitText(wait);
+  return (
+    <div className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
+      {notice.busy && <Spinner className="size-3.5 shrink-0" />}
+      <p role="status" className="min-w-0 flex-1">
+        {notice.text}
+      </p>
+      {shown && (
+        <span
+          role="progressbar"
+          aria-label={notice.text}
+          aria-valuetext={[shown.percent, shown.time].filter(Boolean).join(", ")}
+          className="shrink-0 tabular-nums"
+        >
+          {shown.percent} {shown.time}
+        </span>
+      )}
+      {notice.action && (
+        <DropdownMenuItem
+          className="shrink-0 gap-1.5 text-xs text-foreground"
+          onSelect={(event) => {
+            // The menu stays open to show the models.
+            event.preventDefault();
+            notice.action!.run();
+          }}
+        >
+          {notice.action.icon}
+          {notice.action.label}
+        </DropdownMenuItem>
+      )}
+    </div>
+  );
+}
+
 /**
  * Open the effort slider first; the model name unfolds the list above it. The
  * whole catalog goes through it, so it draws again only when its props change.
@@ -230,6 +304,14 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   React.useEffect(() => {
     if (savedEffort === "none") onEffortChange(null);
   }, [savedEffort, onEffortChange]);
+  const cliSince = useSince(cliModels?.state === "loading");
+  const antigravityRuns = !!cliModels?.onCancelAntigravity;
+  const antigravitySince = useSince(antigravityRuns);
+  const [antigravityStopped, setAntigravityStopped] = React.useState(false);
+  // The row's effects run before this one, so the end of a stopped list still finds the mark.
+  React.useEffect(() => {
+    if (!antigravityRuns) setAntigravityStopped(false);
+  }, [antigravityRuns]);
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
   // Null follows the current pick, so the menu opens on the pick's section.
@@ -538,36 +620,37 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   };
   const retryIcon = <ArrowClockwise aria-hidden className="size-3.5 shrink-0" />;
   // Antigravity lists its models apart from the other CLIs, so its notice shows next to theirs.
-  const cliNotices: Array<{
-    text: string;
-    busy: boolean;
-    action?: { label: string; icon: React.ReactNode; run: () => void };
-  }> = [];
+  let cliNotice: CliNotice | null = null;
   if (cliModels?.state === "failed") {
-    cliNotices.push({
+    cliNotice = {
       text: msg("cli_models.load_failed"),
       busy: false,
       action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetry },
-    });
+    };
   } else if (cliModels?.state === "loading") {
-    cliNotices.push({ text: msg("cli_models.loading"), busy: true });
+    cliNotice = { text: msg("cli_models.loading"), busy: true };
   }
+  let antigravityNotice: CliNotice | null = null;
   if (cliModels?.onCancelAntigravity) {
-    cliNotices.push({
+    const cancel = cliModels.onCancelAntigravity;
+    antigravityNotice = {
       text: msg("cli_models.antigravity"),
       busy: true,
       action: {
         label: msg("shared.agent.cancel"),
         icon: <X aria-hidden className="size-3.5 shrink-0" />,
-        run: cliModels.onCancelAntigravity,
+        run: () => {
+          setAntigravityStopped(true);
+          cancel();
+        },
       },
-    });
+    };
   } else if (cliModels?.onRetryAntigravity) {
-    cliNotices.push({
+    antigravityNotice = {
       text: msg("cli_models.antigravity_failed"),
       busy: false,
       action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetryAntigravity },
-    });
+    };
   }
   const modelRows = (
     <div
@@ -648,27 +731,19 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
           </div>
         )}
       </div>
-      {cliNotices.map((cliNotice) => (
-        <div key={cliNotice.text} className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
-          {cliNotice.busy && <Spinner className="size-3.5 shrink-0" />}
-          <p role="status" className="min-w-0 flex-1">
-            {cliNotice.text}
-          </p>
-          {cliNotice.action && (
-            <DropdownMenuItem
-              className="shrink-0 gap-1.5 text-xs text-foreground"
-              onSelect={(event) => {
-                // The menu stays open to show the models.
-                event.preventDefault();
-                cliNotice.action!.run();
-              }}
-            >
-              {cliNotice.action.icon}
-              {cliNotice.action.label}
-            </DropdownMenuItem>
-          )}
-        </div>
-      ))}
+      <CliNoticeRow
+        waitKey="cli-models"
+        subject={side}
+        since={cliSince}
+        notice={cliNotice}
+        failed={cliModels?.state !== "ready"}
+      />
+      <CliNoticeRow
+        waitKey="cli-models:antigravity"
+        since={antigravitySince}
+        notice={antigravityNotice}
+        failed={antigravityStopped || !cliModels || !!antigravityNotice}
+      />
       <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain edge-fade-y [--edge-fade-start:0px] pb-1">
         <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
@@ -810,7 +885,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(noModels || cliNotices.length > 0);
+          setModelsOpen(noModels || !!cliNotice || !!antigravityNotice);
           setSearch("");
           setSection(null);
           setSlide(null);

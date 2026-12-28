@@ -15,7 +15,7 @@ from typing import Any
 from core.api.model_catalog import REASONING_EFFORTS
 from core.local import cli_session
 from core.local.chat_providers import antigravity_sign_in, registry
-from core.local.cli_accounts import AccountError
+from core.local.cli_accounts import FIRST, AccountError
 from core.models.blackbox import CliSetup
 
 logger = logging.getLogger(__name__)
@@ -102,7 +102,10 @@ async def run_cli_list(provider_id: str | None = None) -> list[dict[str, Any]]:
         Skynet cannot tell. ``models`` holds ``{id, label}`` rows, and ``efforts`` the levels of all of them.
     """
     entries = [entry for entry in await registry.provider_list() if provider_id in (None, entry["id"])]
-    rows, signed_out = await registry.host_cli_listing(provider_id=provider_id, user_asked=provider_id is not None)
+    # An OpenCode run always uses the first account; the other CLIs run on their default.
+    rows, signed_out = await registry.host_cli_listing(
+        provider_id=provider_id, user_asked=provider_id is not None, accounts={"opencode": FIRST}
+    )
     out = {entry["provider"] for entry in signed_out}
     models: dict[str, list[dict[str, str]]] = {}
     levels: dict[str, set[str]] = {}

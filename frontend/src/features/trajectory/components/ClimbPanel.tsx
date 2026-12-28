@@ -242,7 +242,7 @@ export function ClimbPanel({ job, engine, blackbox, source, replay = false }: Cl
   });
 
   return (
-    <FadeIn delay={0.12}>
+    <FadeIn direction="none" delay={0.12}>
       <Card className="relative overflow-hidden">
         <div
           className="absolute inset-x-0 top-0 h-px bg-gradient-to-l from-transparent via-primary-fill/40 to-transparent"

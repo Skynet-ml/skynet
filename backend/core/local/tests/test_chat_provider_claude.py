@@ -2055,6 +2055,31 @@ def test_offerable_suggestion() -> None:
     assert claude.offerable_suggestion("hi", "hi", True) is None
 
 
+@pytest.mark.parametrize(
+    ("kind", "window"),
+    [
+        ("seven_day_opus", "seven_day_opus"),
+        ("seven_day_sonnet", "seven_day_sonnet"),
+        ("seven_day_overage_included", "seven_day_overage_included"),
+        ("five_hour", None),
+        ("seven_day", None),
+        ("overage", None),
+        ("new_window", None),
+        (None, None),
+    ],
+)
+async def test_a_limit_names_its_window_only_when_it_stops_one_model(kind: str | None, window: str | None) -> None:
+    """A window that Skynet does not know counts for the whole account.
+
+    Args:
+        kind: The window that the CLI names.
+        window: The window in the event.
+    """
+    session = claude.PROVIDER.create()
+    reached = session._limit_notice({"status": "rejected", "rateLimitType": kind, "resetsAt": 4102444800})
+    assert reached[1:] == [UsageLimitReached(4102444800.0, window)]
+
+
 def test_usage_limit_notice() -> None:
     """The usage-limit text and wait match T3's describeClaudeUsageLimit."""
     info = {"rateLimitType": "seven_day", "resetsAt": 1000 + 2 * 3600 + 5 * 60}

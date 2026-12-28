@@ -4,7 +4,6 @@ import { ChartBar, Database, XCircle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
-import { FadeIn } from "@/shared/ui/motion";
 import { TERMS } from "@/shared/lib/terms";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -72,25 +71,18 @@ export function AnalyticsEmpty({
       description={config.description}
       action={config.action}
       className={isNoData ? EMPTY_CARD_STATE : "min-h-[40dvh] justify-center"}
-    >
-      {isNoData && <div className="h-8" aria-hidden="true" />}
-    </EmptyState>
+    />
   );
 
   // Same card, padding and toolbar-height spacer as the Jobs tab empty state.
-  // The h-8 spacer takes the place of the Jobs tab's small action button.
-  return (
-    <FadeIn>
-      {isNoData ? (
-        <Card className="overflow-hidden border-border/60">
-          <CardContent className="px-3 pt-4 sm:px-6 sm:pt-5">
-            <div className={cn("mb-3", CARD_TOOLBAR_HEIGHT)} aria-hidden="true" />
-            {empty}
-          </CardContent>
-        </Card>
-      ) : (
-        empty
-      )}
-    </FadeIn>
+  return isNoData ? (
+    <Card className="overflow-hidden border-border/60">
+      <CardContent className="px-3 pt-4 sm:px-6 sm:pt-5">
+        <div className={cn("mb-3", CARD_TOOLBAR_HEIGHT)} aria-hidden="true" />
+        {empty}
+      </CardContent>
+    </Card>
+  ) : (
+    empty
   );
 }

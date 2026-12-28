@@ -41,7 +41,8 @@ const WIDTHS = ["58%", "42%", "66%", "50%"];
 /**
  * Bones of a plain list. Pass the real list's and row's classes, so the frame
  * and spacing are the real ones. `icon` and `end` are the sizes of the leading
- * mark and the trailing control in px; `meta` adds the small second line.
+ * mark and the trailing control in px; the mark follows the root font size, as a
+ * `size-*` icon does. `meta` adds the small second line.
  */
 export function RowsSkeleton({
   rows,
@@ -67,8 +68,8 @@ export function RowsSkeleton({
           <div key={row} className={cn("flex items-center gap-3", rowClassName)}>
             {icon !== undefined && (
               <Skeleton
-                width={icon}
-                height={icon}
+                width={`${icon / 16}rem`}
+                height={`${icon / 16}rem`}
                 borderRadius={Math.min(10, icon / 4)}
                 containerClassName="shrink-0 leading-none"
               />

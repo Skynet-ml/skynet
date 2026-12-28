@@ -17,7 +17,7 @@ from typing import Any
 
 from core.local import cli_settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpProviderFactory
-from core.local.chat_providers.base import ContextCompacted, ProviderEvent, ToolFinished, ToolKind
+from core.local.chat_providers.base import ContextCompacted, ProviderEvent, ToolFinished, ToolKind, UsageLimitReached
 from core.local.claude_code import search_path
 from core.local.cli_probe import cli_env
 
@@ -36,9 +36,21 @@ _CLIENT_META = {
             "assistant.turn_start",
             "assistant.idle",
             "tool.execution_start",
+            "session.error",
         ]
     }
 }
+# The codes for a used-up plan. The ``*rate_limited`` codes and ``capacity`` pass after a short time.
+_LIMIT_CODES = frozenset(
+    {
+        "quota_exceeded",
+        "session_quota_exceeded",
+        "free_quota_exceeded",
+        "overage_limit_reached",
+        "billing_not_configured",
+        "additional_spend_limit_reached",
+    }
+)
 _SEARCH_TOOLS = {"glob", "grep", "rg"}
 _DELTA_KINDS = {"agent_message_chunk": "assistant.message_delta", "agent_thought_chunk": "assistant.reasoning_delta"}
 
@@ -149,6 +161,10 @@ class CopilotChatProvider(AcpChatProvider):
             and data.get("outcome") in (None, "applied")
         ):
             return [ContextCompacted()]
+        # The prompt's own error ends the turn; this event is the only one that names the limit.
+        elif kind == "session.error" and root:
+            if data.get("errorType") == "quota" or str(data.get("errorCode")) in _LIMIT_CODES:
+                return [UsageLimitReached()]
         # Copilot holds session/prompt while an attached async shell runs (github/copilot-cli#5293).
         elif kind in ("assistant.turn_start", "assistant.idle") and root and agent_id is None:
             self._report_foreground_work(kind == "assistant.idle", data.get("aborted") is True)

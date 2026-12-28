@@ -41,9 +41,8 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { UpdateButton, UPDATE_REMINDER_KEY, formatTimeLeft, updateProgressLabel } = await import(
-  "./update-button"
-);
+const { formatTimeLeft } = await import("@/shared/lib/formatters");
+const { UpdateButton, UPDATE_REMINDER_KEY, updateProgressLabel } = await import("./update-button");
 
 type Status = "none" | "downloading" | "ready" | "installing";
 

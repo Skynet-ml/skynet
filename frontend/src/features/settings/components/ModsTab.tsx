@@ -20,7 +20,7 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { useColorTheme } from "@/shared/providers";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Palette, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -29,7 +29,10 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cancelDelete, deleteWithUndo, isDeleteHeld, useHeldDeletes } from "@/shared/ui/undo-delete";
 import { forgetColors, hideColors } from "../lib/color-removal";
-import { MODS_KEY } from "../lib/mods-resource";
+import { useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { MODS_KEY, readMods } from "../lib/mods-resource";
+import { EmptyStateSkeleton } from "./EmptyStateSkeleton";
+import { LoadingArea } from "@/shared/ui/loading-area";
 
 /** A mod saved again keeps its name, so the time of the save tells the two apart. */
 const heldId = (mod: LookMod) => `mod:${mod.name}:${mod.updated_at}`;
@@ -37,6 +40,14 @@ const heldId = (mod: LookMod) => `mod:${mod.name}:${mod.updated_at}`;
 /** The list while it loads: bones in the shape of a row. */
 function ModsSkeleton() {
   const rows = useSkeletonRows(MODS_KEY, 50, 2);
+  if (rows === 0) {
+    return (
+      <EmptyStateSkeleton
+        title={msg("settings.mods.empty")}
+        description={msg("settings.mods.empty_description")}
+      />
+    );
+  }
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
@@ -50,7 +61,10 @@ function ModsSkeleton() {
               <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
               <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
             </div>
-            <Skeleton width={32} height={18} borderRadius={9} />
+            <div className="flex shrink-0 items-center gap-1">
+              <Bone className="h-5 w-9 rounded-full" />
+              <IconButtonBone />
+            </div>
           </li>
         ))}
       </ul>
@@ -72,9 +86,10 @@ export function ModsTab() {
     reload: load,
     set,
     stale,
-  } = useCachedResource(MODS_KEY, listMods);
+  } = useCachedResource(MODS_KEY, readMods);
   const held = useHeldDeletes();
   const mods = data?.mods.filter((mod) => !held.has(heldId(mod)));
+  const wait = useFirstLoadWait(MODS_KEY, !mods && !loadFailed, loadFailed);
   const sectionRef = React.useRef<HTMLElement>(null);
   useRememberedCount(MODS_KEY, mods && !loadFailed ? mods.length : null);
   // One action at a time for all rows: two at once could leave the wrong colors on screen.
@@ -189,7 +204,9 @@ export function ModsTab() {
           }
         />
       ) : !mods ? (
-        <ModsSkeleton />
+        <LoadingArea wait={wait}>
+          <ModsSkeleton />
+        </LoadingArea>
       ) : mods.length === 0 ? (
         <EmptyState
           variant="compact"

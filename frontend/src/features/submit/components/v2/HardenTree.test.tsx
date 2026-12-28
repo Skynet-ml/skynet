@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\",\"react-loading-skeleton/dist/skeleton.css\":\"$PWD/src/features/optimizations/components/__fixtures__/style-stub.ts\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -245,6 +245,8 @@ void describe("focusLost", () => {
 void describe("HardenMetricScreen", () => {
   const state = (j: HardeningJob) => ({
     job: j,
+    since: null as number | null,
+    timed: false,
     loading: false,
     busy: false,
     hasScorer: true,
@@ -269,6 +271,159 @@ void describe("HardenMetricScreen", () => {
     assert.doesNotMatch(render(job({ status: "preflight" })), /role="tree"/);
     assert.doesNotMatch(render(job({ status: "preflight_failed", preflight_failures: ["no scorer"] })), /role="tree"/);
     assert.match(render(job({ status: "running" })), /role="tree"/);
+  });
+
+  void it("learns the time of each part apart, and only from a part that it saw whole", async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      localStorage: dom.window.localStorage,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const { expectedWait } = await import("@/shared/lib/wait-estimate");
+    let now = 100_000;
+    const clocks = [
+      mock.method(performance, "now", () => now),
+      mock.method(Date, "now", () => now),
+    ];
+    const learned = () =>
+      ["preflight", "round", "fix", "finish"].map((part) => expectedWait(`harden-${part}`));
+    const round = (status: string, verdict: "confirmed" | null) =>
+      [
+        {
+          index: 1,
+          status,
+          exploits: [exploit({ user_verdict: verdict })],
+          fix: null,
+          sessions: [],
+        },
+      ] as never;
+    /** Mount on `from`, wait `ms`, and show `to`. */
+    const pass = async (
+      from: Partial<HardeningJob>,
+      to: Partial<HardeningJob>,
+      ms: number,
+      seen: boolean,
+    ) => {
+      const root = createRoot(document.getElementById("root")!);
+      const show = (j: HardeningJob, since: number | null, timed: boolean) =>
+        React.act(async () =>
+          root.render(
+            <HardenMetricScreen
+              active
+              guided={false}
+              onBack={() => {}}
+              hardening={{ ...state(j), since, timed }}
+              reflectionModel={null}
+            />,
+          ),
+        );
+      await show(job(from), seen ? now : null, false);
+      now += ms;
+      await show(job(to), now, seen);
+      await React.act(async () => root.unmount());
+    };
+    const attack = { status: "running", round: 0 } as const;
+    const review = {
+      status: "waiting_review",
+      round: 1,
+      rounds_detail: round("waiting_review", null),
+    } as const;
+    const draft = {
+      status: "running",
+      round: 1,
+      rounds_detail: round("running", "confirmed"),
+    } as const;
+    try {
+      // The screen opened in the middle, or the part ended without a result.
+      await pass({ status: "preflight" }, attack, 9000, false);
+      await pass(attack, review, 9000, false);
+      await pass({ status: "preflight" }, { status: "preflight_failed" }, 9000, true);
+      await pass(attack, { status: "budget_stop" }, 9000, true);
+      assert.deepEqual(learned(), [null, null, null, null]);
+
+      await pass({ status: "preflight" }, attack, 2000, true);
+      assert.deepEqual(learned(), [2000, null, null, null]);
+      await pass(attack, review, 8000, true);
+      assert.deepEqual(learned(), [2000, 8000, null, null]);
+      const fixed = {
+        ...draft,
+        status: "waiting_fix",
+        rounds_detail: round("waiting_fix", "confirmed"),
+      } as const;
+      await pass(draft, fixed, 4000, true);
+      assert.deepEqual(learned(), [2000, 8000, 4000, null]);
+      const last = {
+        status: "running",
+        round: 3,
+        rounds_detail: round("approved", "confirmed"),
+      } as const;
+      await pass(last, { ...last, status: "done" }, 3000, true);
+      assert.deepEqual(learned(), [2000, 8000, 4000, 3000]);
+    } finally {
+      for (const clock of clocks) clock.mock.restore();
+    }
+  });
+
+  void it("shows the wait of the first read, and learns only a good read that stayed in view", async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      localStorage: dom.window.localStorage,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const { expectedWait } = await import("@/shared/lib/wait-estimate");
+    let now = 100_000;
+    const clock = mock.method(performance, "now", () => now);
+    mock.timers.enable({ apis: ["setInterval"] });
+    const { job: _, ...idle } = state(job({}));
+    try {
+      for (const [end, learned] of [
+        [{ loadFailed: true, active: true }, null],
+        [{ loadFailed: false, active: false }, null],
+        [{ loadFailed: false, active: true }, 3000],
+      ] as const) {
+        const root = createRoot(document.getElementById("root")!);
+        const show = (loading: boolean, active: boolean, loadFailed: boolean) =>
+          React.act(async () =>
+            root.render(
+              <HardenMetricScreen
+                active={active}
+                guided={false}
+                onBack={() => {}}
+                hardening={{ ...idle, job: null, loading, loadFailed }}
+                reflectionModel={null}
+              />,
+            ),
+          );
+        await show(true, true, false);
+        assert.equal(document.querySelector('[role="progressbar"]'), null);
+        now += 3000;
+        await React.act(async () => mock.timers.tick(500));
+        const line = document.querySelector('[role="progressbar"]');
+        assert.ok(line, "the settings bones show no wait line");
+        assert.equal(line.closest('[role="status"]'), null);
+        // The settings form needs the whole wizard, so the screen ends on a job.
+        await React.act(async () =>
+          root.render(
+            <HardenMetricScreen
+              active={end.active}
+              guided={false}
+              onBack={() => {}}
+              hardening={{ ...state(job({ status: "done" })), loadFailed: end.loadFailed }}
+              reflectionModel={null}
+            />,
+          ),
+        );
+        assert.equal(expectedWait("harden-load"), learned, JSON.stringify(end));
+        await React.act(async () => root.unmount());
+      }
+    } finally {
+      mock.timers.reset();
+      clock.mock.restore();
+    }
   });
 });
 
@@ -527,6 +682,8 @@ void describe("HardenSessionDrawer keys after a verdict", () => {
     });
     const hardening = {
       job: j,
+      since: null,
+      timed: false,
       loading: false,
       busy: false,
       hasScorer: true,

@@ -1312,6 +1312,14 @@ export type LocalSkillVersion = {
   replaces: string | null;
 };
 
+/** What a sync button switches: all, the plugins only, one own skill (its folder) or one plugin (its id). */
+export type SkillsSyncTarget =
+  | { kind: "all" | "plugins" }
+  | { kind: "skill" | "plugin"; name: string };
+
+/** An MCP server of a plugin with a plain address, so it can go to the account. */
+export type SkillsSyncServer = { name: string; url: string };
+
 /** The skills sync of this Mac (SKY-1407), as the local API reports it. */
 export type LocalSkillsSync = {
   /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
@@ -1334,9 +1342,28 @@ export type LocalSkillsSync = {
       error: "offline" | "failed" | "folder" | null;
       /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
       waiting: Array<
-        { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
+        | { name: string; digest: string; side: "mac"; plugin?: string; secret?: boolean }
+        | (LocalSkillVersion & { side: "web" })
       >;
-      skipped: Array<{ name: string; reason: string }>;
+      skipped: Array<{ name: string; reason: string; plugin?: string }>;
+      /** The user's choices: a skill or plugin without an own choice follows `all` or `all_plugins`. */
+      choice: {
+        all: boolean;
+        skills: Record<string, boolean>;
+        all_plugins: boolean;
+        plugins: Record<string, boolean>;
+      };
+      /** The plugins that sync, by id. */
+      plugins: Record<
+        string,
+        {
+          name: string;
+          total: number;
+          synced: number;
+          waiting: number;
+          servers: SkillsSyncServer[];
+        }
+      >;
     }
 );
 
@@ -1345,12 +1372,23 @@ export function getLocalSkillsSync() {
   return request<LocalSkillsSync>("/local/skills-sync");
 }
 
-/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
-export function previewLocalSkillsSync() {
+/**
+ * List what goes to the account when the user switches `target` on; `secret` marks a possible key.
+ * Without a target it lists what is on now and still needs an approval.
+ */
+export function previewLocalSkillsSync(target?: SkillsSyncTarget) {
+  const query = target ? `?${new URLSearchParams(target)}` : "";
   return request<{
     send: Array<{ name: string; digest: string; secret: boolean }>;
     skipped: Array<{ name: string; reason: string }>;
-  }>("/local/skills-sync/preview");
+    plugins: Array<{
+      id: string;
+      name: string;
+      servers: SkillsSyncServer[];
+      send: Array<{ name: string; digest: string; secret: boolean }>;
+      skipped: Array<{ name: string; reason: string }>;
+    }>;
+  }>(`/local/skills-sync/preview${query}`);
 }
 
 /**
@@ -1370,14 +1408,15 @@ export function getLocalSkillVersionFiles(id: string, digest: string) {
   }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
 }
 
-/** Turn the skills sync on or off, or approve the exact versions that wait. */
+/** Turn the skills sync, or only `target`, on or off; `approved` holds the exact versions the user agreed to. */
 export function updateLocalSkillsSync(
   on: boolean,
   approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
+  target?: SkillsSyncTarget,
 ) {
   return request<LocalSkillsSync>("/local/skills-sync", {
     method: "PUT",
-    body: JSON.stringify({ on, approved }),
+    body: JSON.stringify({ on, approved, target }),
   });
 }
 
@@ -1459,6 +1498,8 @@ export interface PluginServer {
   name: string;
   type: "http" | "stdio";
   address: string | null;
+  /** True for a web server of a copy that is on. The sync still leaves out one that needs a key. */
+  can_sync: boolean;
 }
 
 /** A plugin of one or more CLIs on this Mac; it is on when one of its copies is on. */
@@ -1470,7 +1511,8 @@ export interface InstalledPlugin {
   has_logo: boolean;
   enabled: boolean;
   copies: PluginCopy[];
-  skills: PluginSkill[];
+  /** The sync reads only the copies that are on, and it does not send a command. */
+  skills: Array<PluginSkill & { can_sync: boolean }>;
   servers: PluginServer[];
 }
 
@@ -1941,35 +1983,30 @@ export function updateSetupBilling(settings: SetupBillingSettings) {
 
 export type AccountExportFormat = "json" | "csv" | "xlsx" | "parquet" | "feather" | "pkl";
 
-/**
- * Download every record the caller owns in `format` and hand the file to the
- * browser. JSON and Pickle are one file, Excel is one workbook with a sheet per
- * table, and CSV, Parquet and Feather are a ZIP with one file per table. The
- * name is built here because a cross-origin response hides `Content-Disposition`.
- */
-export async function exportAccountData(format: AccountExportFormat): Promise<void> {
-  const res = await fetchWithAuthRetry(
-    `${apiBase()}/account/export?format=${encodeURIComponent(format)}`,
-    { method: "GET" },
+export interface AccountExportStatus {
+  state: "none" | "building" | "ready" | "failed";
+  format: AccountExportFormat | null;
+  /** When a ready file is deleted. */
+  expires_at: string | null;
+}
+
+/** Build a file with every record the caller owns, on the server. A running build is not started twice. */
+export function startAccountExport(format: AccountExportFormat) {
+  return request<AccountExportStatus>(
+    `/account/export/start?format=${encodeURIComponent(format)}`,
+    { method: "POST" },
   );
-  if (!res.ok) {
-    const parsed = parseError(await res.text().catch(() => ""));
-    throw new ApiError(
-      parsed.message ?? formatMsg("auto.shared.lib.api.template.1", { p1: res.status }),
-      { status: res.status, code: parsed.code, params: parsed.params },
-    );
-  }
-  const blob = await res.blob();
-  const stamp = new Date().toISOString().slice(0, 10);
-  const zipped = format === "csv" || format === "parquet" || format === "feather";
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `skynet-account-export_${stamp}${zipped ? `_${format}.zip` : `.${format}`}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** Read whether the caller's export is being built, is ready or failed. */
+export function getAccountExport() {
+  return request<AccountExportStatus>("/account/export/status");
+}
+
+/** Make a link that downloads the caller's ready export for a short time without a sign-in. */
+export async function createAccountExportLink(): Promise<string> {
+  const { url } = await request<{ url: string }>("/account/export/link", { method: "POST" });
+  return url.startsWith("/") ? `${apiBase()}${url}` : url;
 }
 
 /** Irreversibly delete the caller's account and all its data. */

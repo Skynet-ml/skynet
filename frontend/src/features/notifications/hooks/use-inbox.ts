@@ -71,8 +71,12 @@ export interface Inbox {
   counts: NotificationUnreadCounts;
   items: NotificationItem[];
   status: InboxStatus;
+  /** When the first read of this list began. Null while no such read runs. */
+  loadingSince: number | null;
   hasMore: boolean;
   loadingMore: boolean;
+  /** The next page did not load. `loadMore` tries again. */
+  loadMoreFailed: boolean;
   loadMore: () => void;
   retry: () => void;
   markRead: (item: NotificationItem) => void;
@@ -132,8 +136,15 @@ export function useInbox({
   const [counts, setCounts] = React.useState<NotificationUnreadCounts>(NO_UNREAD);
   const [items, setItems] = React.useState<NotificationItem[]>([]);
   const [status, setStatus] = React.useState<InboxStatus>("loading");
+  // The list that `items` and `status` are of. The render that changes the list still holds the old ones.
+  const [listOf, setListOf] = React.useState(identity);
+  const [loadingSince, setLoadingSince] = React.useState<number | null>(null);
   const [cursor, setCursor] = React.useState<string | null>(null);
   const [loadingMore, setLoadingMore] = React.useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = React.useState(false);
+  // A ref too, so `loadMore` stays the same function when a page fails: a new
+  // one makes the list ask again at once, without end while the server is down.
+  const loadingMoreNow = React.useRef(false);
   // A response for a tab the user already left must not land on the new one.
   const tabRef = React.useRef(identity);
   React.useLayoutEffect(() => {
@@ -213,6 +224,7 @@ export function useInbox({
   const refreshHead = React.useCallback(() => {
     const requested = identity;
     const read = (listReads.current += 1);
+    if (!headLoaded.current) setLoadingSince((since) => since ?? Date.now());
     listNotifications(tab)
       .then((page) => {
         if (tabRef.current !== requested || read < listShown.current) return;
@@ -222,6 +234,7 @@ export function useInbox({
         // Once the user scrolled past the first page, keep the deeper cursor.
         if (!headLoaded.current) setCursor(page.next_cursor);
         headLoaded.current = true;
+        setLoadingSince(null);
         // A newer read may have failed: only the newest answer ends the retry.
         headDue.current = read !== listReads.current;
         setStatus("ready");
@@ -230,7 +243,10 @@ export function useInbox({
         if (tabRef.current !== requested || read < listShown.current) return;
         headDue.current = true;
         // A failed background poll keeps what is on screen.
-        if (!headLoaded.current) setStatus("error");
+        if (!headLoaded.current) {
+          setLoadingSince(null);
+          setStatus("error");
+        }
       });
   }, [tab, identity, withoutRemoving, withReading]);
 
@@ -253,10 +269,14 @@ export function useInbox({
     removing.current.clear();
     reading.current.clear();
     setCounts(NO_UNREAD);
+    loadingMoreNow.current = false;
     setLoadingMore(false);
+    setLoadMoreFailed(false);
+    setLoadingSince(null);
     setItems([]);
     setCursor(null);
     setStatus("loading");
+    setListOf(identity);
   }, [identity]);
 
   const refresh = () => {
@@ -290,18 +310,26 @@ export function useInbox({
   }, [enabled, open]);
 
   const loadMore = React.useCallback(() => {
-    if (!cursor || loadingMore) return;
+    if (!cursor || loadingMoreNow.current) return;
     const requested = identity;
+    loadingMoreNow.current = true;
     setLoadingMore(true);
+    setLoadMoreFailed(false);
     listNotifications(tab, cursor)
       .then((page) => {
         if (tabRef.current !== requested) return;
         setItems((prev) => appendPage(prev, withReading(withoutRemoving(page.items))));
         setCursor(page.next_cursor);
       })
-      .catch(() => undefined)
-      .finally(() => { if (tabRef.current === requested) setLoadingMore(false); });
-  }, [cursor, loadingMore, tab, identity, withoutRemoving, withReading]);
+      .catch(() => {
+        if (tabRef.current === requested) setLoadMoreFailed(true);
+      })
+      .finally(() => {
+        if (tabRef.current !== requested) return;
+        loadingMoreNow.current = false;
+        setLoadingMore(false);
+      });
+  }, [cursor, tab, identity, withoutRemoving, withReading]);
 
   const retry = React.useCallback(() => {
     setStatus("loading");
@@ -437,12 +465,15 @@ export function useInbox({
     });
   };
 
+  const own = listOf === identity;
   return {
     counts: shownCounts,
-    items: shownItems,
-    status,
+    items: own ? shownItems : [],
+    status: own ? status : "loading",
+    loadingSince: own ? loadingSince : null,
     hasMore: cursor !== null && !allCleared,
     loadingMore,
+    loadMoreFailed,
     loadMore,
     retry,
     markRead,

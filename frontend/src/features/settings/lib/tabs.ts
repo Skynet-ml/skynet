@@ -194,7 +194,11 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.plugins",
     keywordsKey: "app.shell.search.kw.plugins",
     rowKeys: [],
-    macRowKeys: ["settings.plugins.title", "settings.plugins.directory"],
+    macRowKeys: [
+      "settings.plugins.title",
+      "settings.plugins.sync.label",
+      "settings.plugins.directory",
+    ],
     group: "workflows",
   },
   mods: {

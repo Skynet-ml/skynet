@@ -406,6 +406,18 @@ for (const role of ["owner", "viewer"])
     assert.equal(hint?.viewer, role === "viewer");
   });
 
+void test("the loading page of the next visit has the rows of page 1", async () => {
+  rows = Array.from({ length: 203 }, (_, i) => ({ q: `row ${i}` }));
+  await show("paged");
+  const next = document.querySelector<HTMLButtonElement>(
+    `button[aria-label="${msg("datasets.editor.next_page")}"]`,
+  );
+  await React.act(async () => next!.click());
+  await React.act(async () => next!.click());
+  assert.equal(cells().length, 3, "page 3 is open");
+  assert.equal(layoutHint<EditorLayout>(editorLayoutKey("paged"))?.rows, 100);
+});
+
 void test("a former viewer gets the export button when the role request fails", async () => {
   rememberLayout(editorLayoutKey("no-role"), { viewer: true });
   libraryFail = true;
