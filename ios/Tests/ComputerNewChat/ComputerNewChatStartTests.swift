@@ -655,12 +655,16 @@ struct ComputerNewChatStartTests {
         #expect(isSameID == isSameText && model.started?.chatID == "chat2")
         await world.links[0].starts.finish(0, .failure(RelayFailure.answerLost))
         await first.value
-        #expect(model.computers.unfinishedStarts.isEmpty)
+        // The chat of another text says nothing about the first start.
+        #expect(unfinishedIDs == (isSameText ? [] : [firstID]))
     }
 
     // MARK: Other choices after a start with no result
 
     private var firstID: String { world.links[0].starts.inputs[0].clientTurnID }
+    private var unfinishedIDs: [String] {
+        (model.computers.unfinishedStarts["c1"] ?? []).map(\.request.clientTurnID)
+    }
 
     /// A new sheet, in which the person selects another folder and a wider mode for the same text, and sends.
     /// The phone asks for the first start before it sends anything.
@@ -774,7 +778,67 @@ struct ComputerNewChatStartTests {
         await link.results.finish(0, .success(.unknown))
         await eventually("the phone says so") { model.problem == .startUnknown }
         model.choose(folder: "f1")
+        let secondID = second.starts.inputs[0].clientTurnID
+        await expectTheFirstIDAgain(stays: [secondID])
+
+        // The next sheet asks for the second start.
+        await world.reopen(text: "Another text")
+        await link.results.finish(0, .success(.started(chatID: "chat2")))
+        await eventually("the second chat is known") { model.started?.chatID == "chat2" }
+        #expect(link.results.inputs == [secondID] && unfinishedIDs.isEmpty)
+    }
+
+    /// The second text gets its chat, and that says nothing about the first one.
+    @Test(arguments: [true, false])
+    func aChatOfAnotherTextKeepsTheFirstStart(isFoundLater: Bool) async {
+        if isFoundLater {
+            let send = await sendAnotherText()
+            await link.results.finish(1, .success(.started(chatID: "chat2")))
+            await send.value
+        } else {
+            let first = await reopenDuringTheStart(text: "Another text")
+            await link.results.finish(0, .success(.unknown))
+            await eventually("the phone says so") { model.problem == .startUnknown }
+            await world.links[0].starts.finish(0, .failure(RelayFailure.answerLost))
+            await first.value
+            model.choose(folder: "f1")
+            await send(.success("chat2"))
+        }
+        #expect(model.started?.chatID == "chat2" && unfinishedIDs == [firstID])
+
+        await world.reopen()
+        await link.results.finish(0, .success(.unknown))
+        await eventually("the phone says so") { model.problem == .startUnknown }
+        model.choose(folder: "f1")
         await expectTheFirstIDAgain()
+    }
+
+    /// The computer never knows any of many starts. Each new sheet still lets the person send.
+    @Test func manyUnknownStartsBlockNoSheet() async {
+        await world.ready()
+        for number in 0..<25 {
+            let text = "Text \(number)"
+            model.text = text
+            #expect(model.canSend)
+            guard model.canSend else { return }
+            let old = link
+            let question = old.results.inputs.count
+            let send = Task { await model.send() }
+            await old.starts.finish(0, .failure(RelayFailure.answerLost))
+            await eventually("the phone asks") { old.results.inputs.count == question + 1 }
+            await world.reopen(text: text)
+            await old.results.finish(question, .failure(RelayFailure.offline))
+            await send.value
+            await link.results.finish(0, .success(.unknown))
+            await eventually("the phone says so") { model.problem == .startUnknown && model.canChange }
+            model.choose(folder: "f1")
+        }
+        #expect(unfinishedIDs.count == 20 && Set(unfinishedIDs).count == 20)
+        #expect(unfinishedIDs.last == link.results.inputs[0])
+        model.text = "The last text"
+        await send(.success("chat1"))
+        // The oldest one made room for the last text, and that one has its chat.
+        #expect(model.started?.chatID == "chat1" && unfinishedIDs.count == 19)
     }
 
     /// A new sheet in which the person sends another text after an unknown start. Its answer is lost too.
@@ -793,13 +857,13 @@ struct ComputerNewChatStartTests {
     }
 
     /// The person writes the first text again. With its id the computer makes no second chat.
-    private func expectTheFirstIDAgain() async {
+    private func expectTheFirstIDAgain(stays: [String] = []) async {
         model.text = "Fix it"
         #expect(model.canSend)
         guard model.canSend else { return }
         await send(.success("chat1"))
         #expect(link.starts.inputs.last?.clientTurnID == firstID)
-        #expect(model.started?.chatID == "chat1" && model.computers.unfinishedStarts.isEmpty)
+        #expect(model.started?.chatID == "chat1" && unfinishedIDs == stays)
     }
 
     @Test(arguments: [ComputerNewChatResult.notStarted, .refused(code: "start_failed")])

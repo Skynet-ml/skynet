@@ -74,6 +74,8 @@ final class ComputerNewChatModel {
     @ObservationIgnored private var turnIDs: [String: String] = [:]
     /// The starts of an earlier sheet that the computer does not know. The person read that, and can send.
     private var unsure: Set<String> = []
+    /// The most starts to keep for a computer that never knows the result. The oldest goes first.
+    private static let maxLost = 20
     /// The starts with no known result on each computer, the newest last. They outlive the sheet, because the
     /// draft does too.
     private var lost: [String: [Start]] {
@@ -480,7 +482,7 @@ final class ComputerNewChatModel {
             problem = .changed
             return
         }
-        lost[start.computerID, default: []].append(start)
+        lost[start.computerID] = (lost[start.computerID] ?? []).suffix(Self.maxLost - 1) + [start]
         do {
             let chatID = try await link.start(start.request)
             guard visit == self.visit else { return }
@@ -514,7 +516,7 @@ final class ComputerNewChatModel {
             finish(earlier, chatID: chatID, hasOtherChoices: true)
             return nil
         case .notStarted, .refused:
-            hasNoChat(earlier)
+            removeLost(earlier)
             // No chat can start from a refused id any more.
             turnIDs[start.computerID] = result == .notStarted ? earlier.request.clientTurnID : nil
         case .unknown: break
@@ -550,12 +552,12 @@ final class ComputerNewChatModel {
         switch result {
         case .started(let chatID): finish(start, chatID: chatID, hasOtherChoices: hasOtherChoices(than: start))
         case .notStarted:
-            hasNoChat(start)
+            removeLost(start)
             turnIDs[id] = start.request.clientTurnID
             sending = .no
             problem = .notStarted
         case .refused(let code):
-            hasNoChat(start)
+            removeLost(start)
             await refused(start, code: code)
         case .unknown where turnIDs[id] != start.request.clientTurnID:
             // It is from an earlier sheet. Without a way on, no chat could start here until the app ends.
@@ -569,15 +571,15 @@ final class ComputerNewChatModel {
         }
     }
 
-    /// The computer answered the question about this id. The older starts of other texts still have no known result.
-    private func hasNoChat(_ start: Start) {
+    /// The result of this id is known now. The starts of other texts still have none.
+    private func removeLost(_ start: Start) {
         keep(lost[start.computerID, default: []].filter { !$0.hasID(of: start) }, on: start.computerID)
     }
 
     private func keep(_ starts: [Start], on computerID: String) {
         lost[computerID] = starts.isEmpty ? nil : starts
-        // The person read about it before a newer one could go.
-        if let older = starts.last { unsure.insert(older.request.clientTurnID) }
+        // The person read about it before another one could go.
+        if let start = starts.last { unsure.insert(start.request.clientTurnID) }
     }
 
     /// The computer can have the start.
@@ -615,7 +617,7 @@ final class ComputerNewChatModel {
 
     /// Opens the chat of a start. A chat that can have other choices than the sheet does not open by itself.
     private func finish(_ start: Start, chatID: String, hasOtherChoices: Bool = false) {
-        lost[start.computerID] = nil
+        removeLost(start)
         turnIDs[start.computerID] = nil
         sending = .no
         guard isPaired else {
