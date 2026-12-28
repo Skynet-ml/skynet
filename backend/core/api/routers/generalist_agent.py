@@ -236,6 +236,7 @@ from ..model_router import (
     route_agent_model,
     route_local_byok_model,
 )
+from ..phone_auth import require_ai_consent
 from ..phone_turn import PhoneTurn
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
@@ -7235,6 +7236,7 @@ def create_generalist_agent_router(
                 and (req.conversation_id or not (req.chat_history or req.compaction_summary))
                 else None,
                 command_variables=command_variables,
+                phone=current_user.phone,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -7797,7 +7799,8 @@ def create_generalist_agent_router(
             A :class:`ConfirmApprovalResponse` with ``resolved=True`` on success.
 
         Raises:
-            DomainError: 403 when an API token approves a schedule; 404 when the call id is unknown locally and no durable
+            DomainError: 403 when an API token approves a schedule, or when a phone
+                approves without the consent to outside AI (a decline needs none); 404 when the call id is unknown locally and no durable
                 store is bound (store-less deployments) — the client surfaces
                 it as a UI warning. With a store, an unmatched confirm is
                 persisted for the replica that owns the stream to pick up.
@@ -7808,6 +7811,8 @@ def create_generalist_agent_router(
             and getattr(request.state, "auth_channel", None) == "api_token"
         ):
             raise DomainError("agent.schedule.session_required", status=403)
+        if req.approved and current_user.phone:
+            require_ai_consent(request, current_user.username)
         if live_turns.answered_by_phone(current_user.username, req.call_id) is not None:
             # Nothing waits any more, so nothing is stored. The window hears who answered from the turn's event.
             return ConfirmApprovalResponse(resolved=False)

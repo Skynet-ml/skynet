@@ -29,7 +29,7 @@ from .desktop_auth import (
 )
 from .errors import DomainError
 from .monthly_active_users import enforce_monthly_active_user_limit
-from .phone_auth import PHONE_SCOPE, is_phone, phone_route_allowed, require_phone_route
+from .phone_auth import PHONE_SCOPE, is_phone, phone_route_allowed, require_phone_route, require_route_consent
 from .token_hashing import DESKTOP_TOKEN_PREFIX, hash_api_token
 
 _EXPECTED_ALGORITHM = "HS256"
@@ -421,14 +421,19 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
             ``auth.desktop_token_not_allowed`` for a desktop link token on a
             route outside the desktop sync allowlist, or 401
             ``desktop.link_revoked`` for a token of a revoked link, or 403
-            ``auth.phone_route_not_allowed`` for a phone off its list.
+            ``auth.phone_route_not_allowed`` for a phone off its list, or 403
+            ``ai_consent.required`` for a phone that starts model work without
+            the person's consent.
     """
     if not authorization or not authorization.startswith("Bearer "):
         raise DomainError("auth.missing_token", status=401)
     token = authorization.removeprefix("Bearer ").strip()
     if token.startswith(DESKTOP_TOKEN_PREFIX):
         # The desktop check already enforces the MAU cap.
-        return _authenticate_desktop_token(request, token)
+        user = _authenticate_desktop_token(request, token)
+        if user.phone:
+            require_route_consent(request, user.username)
+        return user
     if is_api_token(token):
         user = _authenticate_api_token(request, token)
         request.state.auth_channel = "api_token"
@@ -456,6 +461,8 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
             link_id=link_id if linked else None,
             phone=phone,
         )
+        if user.phone:
+            require_route_consent(request, user.username)
     app_state = getattr(getattr(request, "app", None), "state", None)
     enforce_monthly_active_user_limit(
         getattr(app_state, "job_store", None),

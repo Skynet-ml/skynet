@@ -91,6 +91,11 @@ import Testing
 
     @Test func veryLongLineShowsItsStart() {
         let line = DiffLine(kind: .added, text: String(repeating: "a", count: 1_000_000), oldNumber: nil, newNumber: 1)
-        #expect(line.shownText.count == 4001)
+        #expect(line.shownText.filter { $0 != "\n" } == String(repeating: "a", count: 4000) + "…")
+        // No line is wider than the system can draw.
+        #expect(line.shownText.split(separator: "\n").allSatisfy { $0.count <= CodeTokenCache.longestLine })
+        let hebrew = DiffLine(
+            kind: .added, text: String(repeating: "\u{5D0}", count: 3000), oldNumber: nil, newNumber: 1)
+        #expect(hebrew.shownText.unicodeScalars.count { $0 == "\u{5D0}" } == 3000)
     }
 }
