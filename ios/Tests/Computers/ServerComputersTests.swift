@@ -11,6 +11,24 @@ private final class MemoryItem: TokenStore, @unchecked Sendable {
     func clear() throws { data = nil }
 }
 
+/// Loses the connection for the requests in `lost`. The list of computers is request 1.
+private actor WeakConnection: ChatRequestSender {
+    let computer: SoftwareComputer
+    let lost: Set<Int>
+    private var count = 0
+
+    init(_ computer: SoftwareComputer, lost: Set<Int>) {
+        self.computer = computer
+        self.lost = lost
+    }
+
+    func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        count += 1
+        if lost.contains(count) { throw URLError(.networkConnectionLost) }
+        return try await computer.send(request)
+    }
+}
+
 @MainActor
 struct ServerComputersTests {
     private static let code = "00000000000000000000000000"
@@ -43,6 +61,7 @@ struct ServerComputersTests {
         let pairing = pairing()
         _ = try await pairing.start(code: Self.code)
         pairing.confirm(true)
+        await computer.allow()
         return try await pairing.waitForAllow()
     }
 
@@ -51,10 +70,13 @@ struct ServerComputersTests {
     @Test func aTypedCodePairsAfterThePersonComparesTheDigits() async throws {
         let pairing = pairing()
         let offer = try await pairing.start(code: Self.code)
-        #expect(offer.computerName == "Studio")
         #expect(offer.digits.count == 6)
         #expect(offer.needsConfirmation)
+        // The server tells the phone nothing but the name before "Allow".
+        let row = try #require(try await server.computers().first)
+        #expect(!row.isPaired && row.id == nil)
         pairing.confirm(true)
+        await computer.allow()
         let result = try await pairing.waitForAllow()
         #expect(result.id == computer.id)
         #expect(result.name == "Studio")
@@ -74,6 +96,58 @@ struct ServerComputersTests {
         _ = try await pairing.start(code: Self.code)
         pairing.cancel()
         await #expect(throws: CancellationError.self) { try await pairing.waitForAllow() }
+    }
+
+    @Test func aLostConnectionAfterAllowKeepsThePairing() async throws {
+        // Request 2 answers the offer of the computer, and request 3 asks for its name.
+        let weak = RemoteControlServer(requests: WeakConnection(computer, lost: [3]), streams: computer)
+        let pairing = ServerComputerPairing(server: weak, account: "person@example.com", maker: .software)
+        _ = try await pairing.start(code: Self.code)
+        pairing.confirm(true)
+        await computer.allow()
+        #expect(try await pairing.waitForAllow().name == "Studio")
+    }
+
+    @Test func cancelAfterAllowRemovesTheNewPairing() async throws {
+        let pairing = pairing()
+        _ = try await pairing.start(code: Self.code)
+        // The phone does not know yet that the computer allowed it.
+        await computer.allow()
+        #expect(try await server.computers().first?.isPaired == true)
+        pairing.cancel()
+        await pairing.cleanup?.value
+        #expect(try await server.computers().first?.isPaired == false)
+    }
+
+    @Test func aPairingThatCannotBeSavedLeavesNothingOnTheServer() async throws {
+        let store = FakeStore()
+        store.saveError = CocoaError(.fileWriteUnknown)
+        let pairing = pairing()
+        let world = World()
+        let model = AddComputerModel(
+            services: ComputerServices(
+                directory: world.directory, store: store, camera: world.camera, unlock: world.unlock,
+                makePairing: { pairing }, connect: { _ in FakeComputerConnection() }))
+        model.typeCode()
+        let submit = Task { await model.submit(Self.code) }
+        await eventually("digits") { if case .compare = model.step { true } else { false } }
+        model.confirm(true)
+        await computer.allow()
+        await submit.value
+        #expect(model.step == .failed(.notSaved))
+        await pairing.cleanup?.value
+        #expect(try await server.computers().first?.isPaired == false)
+    }
+
+    @Test func cancelBeforeAllowKeepsTheOldPairing() async throws {
+        _ = try await pair()
+        let old = try await server.computers().first?.pairingID
+        let again = pairing()
+        _ = try await again.start(code: Self.code)
+        again.cancel()
+        await again.cleanup?.value
+        #expect(old != nil)
+        #expect(try await server.computers().first?.pairingID == old)
     }
 
     // MARK: Directory
@@ -125,6 +199,20 @@ struct ServerComputersTests {
         saved.lock()
         for _ in 0..<1000 where await key.isOpen { await Task.yield() }
         #expect(await !key.isOpen)
+    }
+
+    @Test func aKeyThatDoesNotLoadNowKeepsItsPairing() async throws {
+        let studio = try await pair()
+        try saved().save(studio)
+        let failing = ComputerKeyMaker(
+            device: { _ in throw CocoaError(.fileReadUnknown) }, command: ComputerKeyMaker.software.command)
+        let broken = SavedComputers(item: item, account: "person@example.com", maker: failing)
+        #expect(try broken.pairings().isEmpty)
+        let laptop = SavedComputer(id: "laptop", name: "Laptop", keys: studio.keys)
+        try broken.save(laptop)
+        #expect(try saved().pairings() == [studio, laptop])
+        try broken.delete(laptop.id)
+        #expect(try saved().pairings() == [studio])
     }
 
     // MARK: Connection

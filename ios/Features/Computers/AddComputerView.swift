@@ -68,7 +68,6 @@ struct AddComputerView: View {
             ProgressView("mobile.computers.connecting")
         case .compare(let offer):
             Section {
-                Text(verbatim: offer.computerName).font(.headline)
                 Text(verbatim: offer.digits)
                     .font(.largeTitle.monospacedDigit().bold())
                     .frame(maxWidth: .infinity)

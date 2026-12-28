@@ -62,10 +62,9 @@ final class ComputersModel {
             }
             loadFailure = nil
             shownLoad = load
-        } catch is CancellationError {
-            return
         } catch {
-            guard load > shownLoad else { return }
+            // A cancelled request can end with an error of the connection.
+            guard !Task.isCancelled, !(error is CancellationError), load > shownLoad else { return }
             shownLoad = load
             loadFailure = error as? RelayFailure ?? .unreachable
         }

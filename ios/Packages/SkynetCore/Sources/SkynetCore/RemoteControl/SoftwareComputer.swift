@@ -11,7 +11,9 @@ import FoundationNetworking
 #endif
 
 /// A computer with real keys and encryption, behind the remote control routes of the server, in memory.
-/// The app tests and the smoke test pair with it. It allows each phone. A release build does not have it.
+/// The app tests and the smoke test pair with it. A release build does not have it.
+///
+/// As on the real server, a phone sees no id and no pairing before `allow`.
 public actor SoftwareComputer: ChatRequestSender, EventStreamConnection {
     public struct Command: Sendable {
         public let type: String
@@ -37,6 +39,10 @@ public actor SoftwareComputer: ChatRequestSender, EventStreamConnection {
     private let key = SoftwareKeySigner()
     private let nonce = randomBytes()
     private var phone: Phone?
+    /// The phone that waits for `allow`, and the message for it.
+    private var asking: (phone: Phone, result: String)?
+    private var pairingCount = 0
+    private var pairingID: String { "pairing-\(pairingCount)" }
     private var session: RemoteSession?
     private var opening: (id: Data, key: P256.KeyAgreement.PrivateKey)?
     private var pairings: [EventStream.Continuation] = []
@@ -68,12 +74,12 @@ public actor SoftwareComputer: ChatRequestSender, EventStreamConnection {
             var row: [String: Any] = ["name": name, "removal_id": "row", "paired": phone != nil]
             if phone != nil {
                 row.merge([
-                    "id": id, "pairing_id": "pairing", "platform": "mac", "enabled": true,
+                    "id": id, "pairing_id": pairingID, "platform": "mac", "enabled": true,
                     "last_seen_at": Date.now.ISO8601Format(),
                 ]) { $1 }
             }
             return (200, try JSONSerialization.data(withJSONObject: [row]))
-        case "DELETE" where path == "/remote-control/phones/pairing":
+        case "DELETE" where phone != nil && path == "/remote-control/phones/\(pairingID)":
             phone = nil
             return (204, Data())
         case "POST" where path == "/remote-control/computers/\(id)/commands":
@@ -97,6 +103,15 @@ public actor SoftwareComputer: ChatRequestSender, EventStreamConnection {
             if request.value(forHTTPHeaderField: "Last-Event-ID") == nil { startSession() }
         }
         return events
+    }
+
+    /// The person chooses "Allow". The server knows the phone before the phone hears of it.
+    public func allow() {
+        guard let (phone, result) = asking else { return }
+        asking = nil
+        self.phone = phone
+        pairingCount += 1
+        for pairing in pairings { emit(result, to: pairing) }
     }
 
     /// Sends signed events to the phone.
@@ -157,7 +172,6 @@ public actor SoftwareComputer: ChatRequestSender, EventStreamConnection {
         try PairingCrypto.check(
             fields.bytes("mac", count: 32), secret: secret, role: .phone, data: values.requestBytes)
         let transcript = values.transcript(computerNonce: nonce)
-        phone = Phone(deviceKey: values.deviceKey, commandKey: values.commandKey)
         let reveal = encodeWire(
             "pair.reveal",
             [
@@ -170,10 +184,8 @@ public actor SoftwareComputer: ChatRequestSender, EventStreamConnection {
                 ("decision", .string("allowed")),
                 ("mac", mac(PairingCrypto.resultBytes(transcript: transcript, decision: "allowed"))),
             ])
-        for pairing in pairings {
-            emit(reveal, to: pairing)
-            emit(result, to: pairing)
-        }
+        asking = (Phone(deviceKey: values.deviceKey, commandKey: values.commandKey), result)
+        for pairing in pairings { emit(reveal, to: pairing) }
     }
 
     private func startSession() {

@@ -17,7 +17,7 @@ struct AddComputerModelTests {
         model.typeCode()
         let task = Task { await model.submit(" ABCD \n") }
         await eventually("digits") {
-            model.step == .compare(PairingOffer(computerName: "Studio", digits: "012345"))
+            model.step == .compare(PairingOffer(digits: "012345"))
         }
         return task
     }
@@ -130,6 +130,8 @@ struct AddComputerModelTests {
         world.pairing.allow(World.studio)
         await task.value
         #expect(model.step == .failed(.notSaved))
+        // This removes the new pairing from the server.
+        #expect(world.pairing.cancels == 1)
     }
 
     @Test func aNewKeyReplacesTheOldPairing() async {
@@ -147,7 +149,7 @@ struct AddComputerModelTests {
         let model = makeModel()
         model.typeCode()
         let task = Task { await model.submit("ABCD") }
-        let offer = PairingOffer(computerName: "Studio", digits: "012345", needsConfirmation: true)
+        let offer = PairingOffer(digits: "012345", needsConfirmation: true)
         await eventually("digits") { model.step == .compare(offer) }
         #expect(world.pairing.answers.isEmpty)
         model.confirm(isSame)

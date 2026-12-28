@@ -34,7 +34,6 @@ struct ComputerChat: Identifiable, Hashable, Sendable {
 
 /// What the person compares with the computer.
 struct PairingOffer: Equatable, Sendable {
-    let computerName: String
     let digits: String
     /// The person must say that both screens show the same digits. A scanned code proves it already.
     var needsConfirmation = false
