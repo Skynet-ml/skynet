@@ -286,8 +286,20 @@ public actor RoutedRelay: ComputerRelay {
     private func removeLimitFollower(_ id: UUID) { limitFollowers[id] = nil }
 
     private func changed(_ id: Int, to limits: RemoteLimits) {
-        links[id]?.limits = limits
+        guard let link = links[id] else { return }
+        let old = link.limits
+        link.limits = limits
         publishLimits()
+        // The question at the opening got a refusal. The first limits of a link need no question,
+        // because the opening asks.
+        guard let old, !Self.allowsRoute(old), Self.allowsRoute(limits), link.isOpen, link.target == .server,
+            chooser.active?.id == id
+        else { return }
+        readAccess(over: link, id)
+    }
+
+    private static func allowsRoute(_ limits: RemoteLimits) -> Bool {
+        limits.groups.contains { $0.group == "route" && $0.state == "allowed" }
     }
 
     private func publishLimits() {

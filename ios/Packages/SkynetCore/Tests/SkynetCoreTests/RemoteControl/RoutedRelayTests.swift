@@ -898,6 +898,84 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
+    private func limits(route: String, terminal: String = "off") -> RemoteLimits {
+        RemoteLimits(
+            allChats: true, folders: [], highestMode: "ask",
+            groups: [.init(group: "route", state: route), .init(group: "terminal", state: terminal)],
+            sessionApproval: false)
+    }
+
+    /// Sends limits over the server route and waits until the phone has them.
+    private func allow(
+        _ limits: RemoteLimits, _ relay: RoutedRelay, sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        home.send(limits, over: "server")
+        await eventually("limits", sourceLocation: sourceLocation) {
+            for await present in await relay.limitUpdates() { return present == limits }
+            return false
+        }
+    }
+
+    /// Reaches the server route of a computer where the person turned the direct route off.
+    private func startWithRouteOff() async -> RoutedRelay {
+        let relay = makeRelay(RouteRecord())
+        home.access = .failure(.refused(code: "not_allowed"))
+        await relay.start()
+        await reaches(.server, relay)
+        await eventually("first question") { home.accessQuestions == 1 }
+        await allow(limits(route: "off"), relay)
+        return relay
+    }
+
+    @Test func aRouteThatThePersonTurnsOnIsFound() async {
+        let relay = await startWithRouteOff()
+        home.access = .success(DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash))
+        await allow(limits(route: "allowed"), relay)
+        await reaches(.direct, relay)
+        #expect(saved.last?.access?.addresses == [Self.wifi])
+        await relay.stop()
+    }
+
+    @Test func aRouteThatThePersonTurnsOnCanOpenItsPortLater() async {
+        let relay = await startWithRouteOff()
+        home.access = .failure(.refused(code: "failed", reason: "no_address"))
+        await allow(limits(route: "allowed"), relay)
+        await waitsForQuestion(RoutedRelay.addressWaits[0])
+        #expect(home.accessQuestions == 2)
+        home.access = .success(DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash))
+        await pass(RoutedRelay.addressWaits[0])
+        await reaches(.direct, relay)
+        await relay.stop()
+    }
+
+    @Test func otherLimitsAskNoQuestion() async {
+        let relay = await startWithRouteOff()
+        await allow(limits(route: "off", terminal: "allowed"), relay)
+        await allow(limits(route: "not_built"), relay)
+        // One more question would need some time to come.
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(home.accessQuestions == 1)
+        await allow(limits(route: "allowed"), relay)
+        await eventually("question") { home.accessQuestions == 2 }
+        await allow(limits(route: "allowed", terminal: "allowed"), relay)
+        await allow(limits(route: "off"), relay)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(home.accessQuestions == 2)
+        await relay.stop()
+    }
+
+    @Test func theFirstLimitsAskNoSecondQuestion() async {
+        let relay = makeRelay(RouteRecord())
+        home.access = .failure(.refused(code: "busy"))
+        await relay.start()
+        await reaches(.server, relay)
+        await eventually("first question") { home.accessQuestions == 1 }
+        await allow(limits(route: "allowed"), relay)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(home.accessQuestions == 1)
+        await relay.stop()
+    }
+
     @Test func anAnswerWhileTheAppIsAwayStartsNoQuestion() async {
         home.set(Self.wifi.host, .silent)
         let relay = makeRelay()
