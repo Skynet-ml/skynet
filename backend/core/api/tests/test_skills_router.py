@@ -7,6 +7,7 @@ import json
 import tarfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,9 +16,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from httpx import Response
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import QueuePool, StaticPool
 
 from ...service_gateway.agents import web_skills
 from ...service_gateway.agents.web_skills import (
@@ -27,7 +28,9 @@ from ...service_gateway.agents.web_skills import (
     load_account_skill,
     skill_archives,
 )
-from ...storage.models import AccountSkillModel, Base, UserModel
+from ...storage.account_files import SKILL_PREFIX, account_store, read_skill_archive
+from ...storage.models import Base, UserModel
+from ...storage.remote import RemoteDBJobStore
 from .. import rate_limit
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -71,8 +74,8 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
 
     store = SimpleNamespace(
         engine=engine,
-        get_effective_user_storage_quota=lambda _username: state.quota,
-        compute_user_storage=lambda _username: SimpleNamespace(total=0),
+        get_effective_user_storage_quota=lambda _username, connection: state.quota,
+        compute_user_storage=lambda _username, connection: SimpleNamespace(total=0),
     )
     server.include_router(create_skills_router(job_store=store))
     server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
@@ -116,6 +119,53 @@ def _add(app: SimpleNamespace, name: str = "greet", text: bytes = _TEXT) -> dict
     return response.json()
 
 
+class _OneConnectionStore(RemoteDBJobStore):
+    """The real quota queries on a pool that has only one connection."""
+
+    def __init__(self, path: Path) -> None:
+        """Create the tables in a database file.
+
+        Args:
+            path: The file.
+        """
+        self._engine = create_engine(
+            f"sqlite:///{path}",
+            connect_args={"check_same_thread": False},
+            poolclass=QueuePool,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.2,
+        )
+        Base.metadata.create_all(self._engine)
+        self._session_factory = sessionmaker(bind=self._engine)
+
+
+def test_an_upload_checks_the_quota_on_its_own_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An upload that holds the lock needs no second connection, which the waiting uploads could keep."""
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    store = _OneConnectionStore(tmp_path / "db.sqlite")
+    store.set_user_storage_quota_override(_ALICE, 10_000)
+    server = FastAPI()
+    server.include_router(create_skills_router(job_store=store))
+    server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_ALICE, role="user", groups=()
+    )
+    app = SimpleNamespace(client=TestClient(server))
+    added = _upload(app, ("greet/SKILL.md", _TEXT))
+    assert added.status_code == 201, added.text
+    digest = web_skills.read_upload([("greet/SKILL.md", _TEXT)]).digest
+    changed = app.client.put(
+        f"{_PATH}/{added.json()['id']}?digest={digest}",
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", _TEXT + b"More text. " * 90))],
+    )
+    assert changed.status_code == 200, changed.text
+    store.set_user_storage_quota_override(_ALICE, 1)
+    refused = _upload(app, ("other/SKILL.md", _TEXT))
+    assert refused.status_code == 409, refused.text
+    store.engine.dispose()
+
+
 def test_a_folder_upload_is_listed_switched_and_deleted(app: SimpleNamespace) -> None:
     """The user adds a folder, sees it, turns it off and on, and deletes it."""
     added = _add(app)
@@ -143,8 +193,9 @@ def test_the_archive_holds_the_files_and_the_mode_of_a_script(app: SimpleNamespa
     """The backend packs regular files itself, so no client sets a mode, an owner or a link."""
     _add(app)
 
-    with Session(app.engine) as session:
-        archive = session.scalars(select(AccountSkillModel.archive)).one()
+    stored = read_skill_archive(app.engine)
+    assert stored is not None
+    archive = stored[1]
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as packed:
         entries = [(entry.name, entry.mode, entry.isreg(), entry.uid) for entry in packed]
     assert entries == [("SKILL.md", 0o644, True, 0), ("scripts/run.sh", 0o755, True, 0)]
@@ -165,8 +216,9 @@ def test_hebrew_names_and_descriptions_stay_exact(app: SimpleNamespace) -> None:
 
     assert added.status_code == 201, added.text
     assert (added.json()["name"], added.json()["description"]) == ("סיכום פגישה", "כותב סיכום של פגישה")
-    with Session(app.engine) as session:
-        archive = session.scalars(select(AccountSkillModel.archive)).one()
+    stored = read_skill_archive(app.engine)
+    assert stored is not None
+    archive = stored[1]
     assert exported_files(archive)[1] == {"path": "תבנית.md", "text": "שלום"}
 
 
@@ -282,38 +334,16 @@ def test_the_limits_of_a_skill(app: SimpleNamespace) -> None:
     assert (large.status_code, large.json()["code"]) == (413, "agent.skill.too_large")
 
 
-def test_the_limits_of_an_account(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The count, the total of the skills and the storage quota each stop an upload."""
-    _add(app, "a")
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
-    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.limit"
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 50)
-    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", 100)
-    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.account_full"
-    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", 10**6)
+def test_only_the_storage_limits_an_account(app: SimpleNamespace) -> None:
+    """An account can hold more than the former 50 skills, until its storage is full."""
+    for number in range(51):
+        _add(app, f"s{number}")
     app.quota = 10
-    assert _upload(app, ("b/SKILL.md", _TEXT)).status_code == 409
+    refused = _upload(app, ("b/SKILL.md", _TEXT))
+    assert (refused.status_code, refused.json()["code"]) == (409, "user.storage.quota_exceeded")
     app.quota = 10**9
     app.user = _BOB
     _add(app, "a")
-
-
-def test_a_full_account_can_still_change_a_skill(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A new version takes the place of the old one, so neither the count nor the total refuses it."""
-    path = f"{_PATH}/{_add(app)['id']}"
-    digest = app.client.get(f"{path}/files").json()["digest"]
-    text = _TEXT + b"More.\n"
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
-    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", len(text))
-
-    changed = app.client.put(
-        path,
-        params={"digest": digest},
-        data={"paths": json.dumps(["greet/SKILL.md"])},
-        files=[("files", ("file", text))],
-    )
-    assert changed.status_code == 200
-    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.limit"
 
 
 @pytest.mark.parametrize("name", ["greet", "GREET"])
@@ -458,3 +488,22 @@ def test_an_upload_for_another_account_is_refused(app: SimpleNamespace) -> None:
     )
     assert answer.status_code == 409
     assert app.client.get(_PATH).json()["skills"] == []
+
+
+def test_a_skill_whose_stored_files_are_missing_answers_404(app: SimpleNamespace) -> None:
+    """The code differs from the one of a deleted skill, the list still has the skill, and an upload repairs it."""
+    path = f"{_PATH}/{_add(app)['id']}"
+    digest = app.client.get(f"{path}/files").json()["digest"]
+    for key in account_store().list(SKILL_PREFIX):
+        account_store().delete(key)
+    answer = app.client.get(f"{path}/files")
+    assert (answer.status_code, answer.json()["code"]) == (404, "agent.skill.files_missing")
+    assert [skill["name"] for skill in app.client.get(_PATH).json()["skills"]] == ["greet"]
+    changed = app.client.put(
+        path,
+        params={"digest": digest},
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", _TEXT + b"More.\n"))],
+    )
+    assert changed.status_code == 200, changed.text
+    assert app.client.get(f"{path}/files").status_code == 200

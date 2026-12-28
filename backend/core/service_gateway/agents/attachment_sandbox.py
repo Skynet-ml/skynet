@@ -212,8 +212,9 @@ class ChatFile:
 
 # Takes the ids a workspace holds; gives the ids the chat holds now, and the chat's other files.
 FileLoader = Callable[[set[str]], tuple[set[str], Iterable[ChatFile]]]
-# Takes the skill folders a box needs and the ones to skip; gives the ones that are on now, and the other archives.
-SkillLoader = Callable[[set[str], set[str]], tuple[set[str], Iterable[tuple[str, bytes]]]]
+# Takes the skill folders a box needs and the ones to skip; gives the ones that are on now, and the other ones with
+# the reader of their archive.
+SkillLoader = Callable[[set[str], set[str]], tuple[set[str], Iterable[tuple[str, Callable[[], bytes]]]]]
 
 
 class CommandRunner(Protocol):
@@ -1336,11 +1337,11 @@ class SandboxCommandRunner(SessionTable):
             self._sync_repo(env, prefetched)
             return env
 
-    def _sync_skills(self) -> tuple[set[str], Iterable[tuple[str, bytes]]]:
+    def _sync_skills(self) -> tuple[set[str], Iterable[tuple[str, Callable[[], bytes]]]]:
         """Find the skills that the box may hold, and the archives that it needs.
 
         Returns:
-            The folders of the skills that are on now, and each missing archive with its folder.
+            The folders of the skills that are on now, and each missing folder with the reader of its archive.
         """
         have = self._copied | self._failed
         wanted = self._wanted_skills | {key for key in have if is_skill_key(key)}
@@ -1378,8 +1379,18 @@ class SandboxCommandRunner(SessionTable):
             self._copied -= set(gone)
         for file in new:
             self._copy_in(env, file.id, partial(self._put, env, file))
-        for key, archive in archives:
-            self._copy_in(env, key, partial(self._put_archive, env, archive, key, f"{key}.new"))
+        for key, read in archives:
+            self._copy_in(env, key, partial(self._put_skill, env, read, key))
+
+    def _put_skill(self, env: SandboxEnvironment, read: Callable[[], bytes], key: str) -> None:
+        """Read one skill archive and copy it into the box.
+
+        Args:
+            env: The running box.
+            read: Reads the archive.
+            key: The skill's folder.
+        """
+        self._put_archive(env, read(), key, f"{key}.new")
 
     def _copy_in(self, env: SandboxEnvironment, name: str, put: Callable[[], None]) -> None:
         """Copy one attached file or skill into the box, and keep a failed one out.

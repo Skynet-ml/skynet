@@ -69,6 +69,7 @@ from ..routers.local_runtime import require_local_mode
 from ..routers.optimizations import create_optimizations_router
 from ..routers.optimizations import repository as repository_module
 from ..routers.turn_events import create_turn_events_router
+from .export_rig import download_export
 from .test_cloud_chat_own_key import _KEY, _PICK, _PLATFORM_KEY, _completion, _event, world  # noqa: F401
 from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
 from .test_optimization_repository import COMMIT, _FakeGithub
@@ -462,7 +463,7 @@ def _kind_reads(engine: Engine, call: Callable[[], Any]) -> tuple[Any, int]:
         ("desktop", "/datasets/samples", 200, 2),
         ("desktop", "/admin/quotas", 401, 1),
         ("phone", "/optimizations", 200, 1),
-        ("phone", "/account/export", 200, 2),
+        ("phone", "/account/export/status", 200, 2),
         ("phone", "/datasets/samples", 403, 1),
     ],
 )
@@ -499,7 +500,7 @@ def test_a_phone_needs_the_phone_scope(harness: Any) -> None:
     client, engine = harness
     headers = _bearer(_phone(client, engine, scope="identity")["access_token"])
     assert client.get("/desktop/v1/whoami", headers=headers).json()["scopes"] == ["identity"]
-    response = client.get("/account/export", headers=headers)
+    response = client.get("/account/export/status", headers=headers)
     assert (response.status_code, _code(response)) == (403, "desktop.scope_missing")
 
 
@@ -520,9 +521,9 @@ def test_a_dead_phone_link_stops_both_forms(harness: Any, form: str) -> None:
     client, engine = harness
     pair = _phone(client, engine)
     headers = _headers(form, pair)
-    assert client.get("/account/export", headers=headers).status_code == 200
+    assert client.get("/account/export/status", headers=headers).status_code == 200
     assert client.post("/desktop/link/revoke", json={"token": pair["access_token"]}).json() == {"ok": True}
-    response = client.get("/account/export", headers=headers)
+    response = client.get("/account/export/status", headers=headers)
     assert (response.status_code, _code(response)) == (401, "desktop.link_revoked")
 
 
@@ -545,7 +546,7 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
         ALICE, key, key_id=None, hosted_key_id="h", digest="d", hosted_account="a"
     )
     headers = _headers("link", pair)
-    export = client.get("/account/export", headers=headers)
+    export = download_export(client, headers=headers)
     assert export.json()["provider_keys"][0]["last4"] == _PROVIDER_SECRET[-4:]
     streams = {path for _, path in PHONE_ROUTES if path.endswith("/stream")}
     answered = 0

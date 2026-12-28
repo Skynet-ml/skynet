@@ -146,6 +146,23 @@ def test_healthy_probe_lines_stay_out_in_both_start_orders(uvicorn_first: bool) 
     assert "/queue" in lines[1]
 
 
+def test_the_token_of_an_export_link_stays_out_of_the_access_line() -> None:
+    """The line of an export download stays, without its query. Other lines keep their query."""
+    observability.configure_logging()
+    access = logging.getLogger("uvicorn.access")
+    lines = []
+    for path in ("/account/export/file?token=secret", "/account/export/file/?token=secret", "/queue?page=2"):
+        args = ("10.0.0.1:1", "GET", path, "1.1", 206)
+        record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+        assert access.filter(record)
+        lines.append(record.getMessage())
+    assert lines == [
+        '10.0.0.1:1 - "GET /account/export/file HTTP/1.1" 206',
+        '10.0.0.1:1 - "GET /account/export/file/ HTTP/1.1" 206',
+        '10.0.0.1:1 - "GET /queue?page=2 HTTP/1.1" 206',
+    ]
+
+
 def test_configure_logging_twice_adds_one_access_filter() -> None:
     """A second ``configure_logging`` call does not stack another access filter."""
     access = logging.getLogger("uvicorn.access")

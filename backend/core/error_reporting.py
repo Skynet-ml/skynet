@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import sentry_sdk
 
@@ -54,6 +54,8 @@ def configure_error_reporting(service_name: str) -> bool:
         max_request_body_size="never",
         traces_sample_rate=settings.sentry_traces_sample_rate,
         before_send=_scrub_event,
+        # A sampled request does not pass ``before_send``, and its query can hold the token of an export link.
+        before_send_transaction=cast(Any, _scrub_event),
     )
     sentry_sdk.set_tag("service", service_name)
     _configured = True

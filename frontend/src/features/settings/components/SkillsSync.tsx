@@ -11,10 +11,13 @@ import {
   updateLocalSkillsSync,
   type LocalSkillsSync,
   type LocalSkillVersion,
+  type SkillsSyncServer,
+  type SkillsSyncTarget,
 } from "@/shared/lib/api";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { ArrowCounterClockwise, BookOpenText } from "@/shared/ui/icons";
@@ -24,17 +27,34 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 
+import { addServersToAccount, compareWithAccount } from "../lib/plugin-server-sync";
+
 const POLL_MS = 3000;
 const LIST = "flex flex-col divide-y divide-border/50 rounded-lg border border-border/50";
 const ITEM = "flex items-center justify-between gap-3 px-3 py-2 text-xs";
 
 type Preview = Awaited<ReturnType<typeof previewLocalSkillsSync>>;
+type RunningSync = Extract<LocalSkillsSync, { on: true }>;
+
+/** What the dialog shows, so the user agrees to exactly this. */
+interface Asked {
+  /** The switch that asks, or null for new versions of what is on already. */
+  target: SkillsSyncTarget | null;
+  preview: Preview;
+  servers: SkillsSyncServer[];
+  taken: string[];
+}
 
 /** Keep the direction of a name apart from the sentence around it. */
 const isolated = (name: string) => `\u2068${name}\u2069`;
 
+const nameList = (names: string[]) =>
+  new Intl.ListFormat(getActiveIntlLocale(), { style: "long", type: "conjunction" }).format(
+    names.map(isolated),
+  );
+
 /** Say why a skill did not sync, or where it is off. */
-function skipText(reason: string, skill: string): string {
+export function skipText(reason: string, skill: string): string {
   const name = isolated(skill);
   switch (reason) {
     case "link":
@@ -47,6 +67,10 @@ function skipText(reason: string, skill: string): string {
       return formatMsg("settings.skills.sync.skip_unreadable", { name });
     case "off":
       return formatMsg("settings.skills.sync.skip_off", { name });
+    case "taken":
+      return formatMsg("settings.skills.sync.skip_taken", { name });
+    case "removed":
+      return formatMsg("settings.skills.sync.skip_removed", { name });
     case "web_off":
       return formatMsg("settings.skills.sync.web_off", { name });
     default:
@@ -55,7 +79,7 @@ function skipText(reason: string, skill: string): string {
 }
 
 /** Say when the last sync ended, or that one runs now. */
-function stateText(sync: Extract<LocalSkillsSync, { on: true }>): string {
+function stateText(sync: RunningSync): string {
   if (sync.syncing) return msg("settings.skills.sync.running");
   if (!sync.synced_at) return msg("settings.skills.sync.never");
   return formatMsg("settings.skills.sync.last", { time: formatRelativeTime(sync.synced_at) });
@@ -195,11 +219,128 @@ function VersionReview({
 /** Name one version against one state of this Mac. */
 const versionKey = ({ id, digest, replaces }: LocalSkillVersion) => `${id}:${digest}:${replaces}`;
 
+/** The title and the first text of the dialog: a plugin sends other things than a skill. */
+function askedText({ target, preview }: Asked): { title: string; description: string } {
+  if (target?.kind === "all")
+    return {
+      title: msg("settings.skills.sync.confirm_title"),
+      description: msg("settings.skills.sync.confirm_body"),
+    };
+  if (target?.kind === "skill")
+    return {
+      title: formatMsg("settings.skills.sync.one_off", { name: isolated(target.name) }),
+      description: msg("settings.skills.sync.confirm_body"),
+    };
+  const plugin = target?.kind === "plugin" && preview.plugins[0];
+  return {
+    title: plugin
+      ? formatMsg("settings.skills.sync.one_off", { name: isolated(plugin.name) })
+      : msg("settings.plugins.sync.label"),
+    description: msg("settings.plugins.sync.description"),
+  };
+}
+
+/** The list the user agrees to before anything leaves this Mac. */
+function AskedList({ preview, servers, taken }: Asked) {
+  const { send } = preview;
+  const plugins = preview.plugins
+    .map((plugin) => ({
+      ...plugin,
+      // Two plugins can bring one server; it goes once, under the first one.
+      servers: servers.filter(
+        ({ url }) =>
+          preview.plugins.find(({ servers }) => servers.some((held) => held.url === url))?.id ===
+          plugin.id,
+      ),
+    }))
+    .filter((plugin) => plugin.send.length + plugin.servers.length > 0);
+  const skipped = [
+    ...preview.skipped,
+    ...preview.plugins.flatMap((plugin) => plugin.skipped),
+    ...taken.map((name) => ({ name, reason: "taken" })),
+  ];
+  return (
+    <>
+      {send.length + plugins.length === 0 && (
+        <p className="text-sm text-muted-foreground">{msg("settings.skills.sync.none")}</p>
+      )}
+      {send.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm">{msg("settings.skills.sync.list")}</p>
+          <ul className={`${LIST} max-h-60 overflow-y-auto`}>
+            {send.map(({ name, secret }) => (
+              <li key={name} className="flex flex-col px-3 py-2">
+                <span dir="auto" className="break-words text-sm">
+                  {name}
+                </span>
+                {secret && (
+                  <span className="text-xs text-muted-foreground">
+                    {msg("settings.skills.sync.secret")}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {plugins.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm">{msg("settings.plugins.sync.list")}</p>
+          <ul className={`${LIST} max-h-60 overflow-y-auto`}>
+            {plugins.map((plugin) => {
+              const safe = plugin.send.filter(({ secret }) => !secret);
+              return (
+                <li
+                  key={plugin.id}
+                  className="flex flex-col gap-0.5 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  <span dir="auto" className="break-words text-sm text-foreground">
+                    {plugin.name}
+                  </span>
+                  {safe.length > 0 && (
+                    <span className="break-words">
+                      {msg("settings.tab.skills")}: {nameList(safe.map(({ name }) => name))}
+                    </span>
+                  )}
+                  {plugin.send
+                    .filter(({ secret }) => secret)
+                    .map(({ name }) => (
+                      <span key={name} className="break-words">
+                        <bdi>{name}</bdi>: {msg("settings.skills.sync.secret")}
+                      </span>
+                    ))}
+                  {plugin.servers.map(({ name, url }) => (
+                    <span key={url} className="break-words">
+                      {msg("connectors.mcp.heading")}: <bdi>{name}</bdi>{" "}
+                      <bdi dir="ltr" className="break-all">
+                        {new URL(url).host}
+                      </bdi>
+                    </span>
+                  ))}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {skipped.length > 0 && (
+        <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto text-xs text-muted-foreground">
+          {skipped.map(({ name, reason }, index) => (
+            <li key={`${index}-${name}`} dir="auto" className="break-words">
+              {skipText(reason, name)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 /**
- * Settings → Skills in the Mac app: the switch that keeps the user's own skills
- * the same on this Mac and in the web chat (SKY-1407).
+ * The skills sync and its actions, for the switch for all and for the button of each skill and plugin.
+ * Call it once on a screen and render `dialog` once: nothing leaves this Mac before the user confirms the list in it.
  */
-export function SkillsSync() {
+export function useSkillsSync() {
   const { data, failed, loading, reload, set, stale } = useCachedResource(
     "local:skills-sync",
     getLocalSkillsSync,
@@ -208,8 +349,9 @@ export function SkillsSync() {
   const on = sync !== null;
   // One action at a time, so an older answer cannot replace a newer one.
   const [busy, setBusy] = React.useState(false);
-  // The list the user agrees to before the first skill leaves this Mac.
-  const [preview, setPreview] = React.useState<Preview | null>(null);
+  // The dialog keeps its last content while it closes.
+  const [asked, setAsked] = React.useState<Asked | null>(null);
+  const [asking, setAsking] = React.useState(false);
 
   React.useEffect(() => {
     if (!on || busy) return;
@@ -229,15 +371,167 @@ export function SkillsSync() {
       setBusy(false);
     }
   };
-  const change = (action: () => Promise<LocalSkillsSync>) =>
+  const change = (action: () => Promise<LocalSkillsSync>) => run(async () => set(await action()));
+  /** Show what goes when `target` goes on, or without it the new versions that wait. */
+  const ask = (target: SkillsSyncTarget | null) =>
     run(async () => {
-      set(await action());
-      setPreview(null);
+      const preview = await previewLocalSkillsSync(target ?? undefined);
+      const found = preview.plugins.flatMap(({ servers }) => servers);
+      setAsked({ target, preview, ...(await compareWithAccount(found)) });
+      setAsking(true);
     });
-  const toggle = (next: boolean) =>
-    next
-      ? run(async () => setPreview(await previewLocalSkillsSync()))
-      : change(() => updateLocalSkillsSync(false));
+  const confirm = ({ target, preview, servers }: Asked) =>
+    run(async () => {
+      const approved = preview.plugins.flatMap(({ send }) =>
+        send
+          .filter(({ secret }) => !secret)
+          .map(({ name, digest }) => ({ name, digest, side: "mac" as const })),
+      );
+      // Without a target and a version, the same call would switch everything on.
+      if (target || approved.length > 0)
+        set(await updateLocalSkillsSync(true, approved, target ?? undefined));
+      setAsking(false);
+      // The servers must not go to the account of another user who took over the page.
+      if (!stale()) await addServersToAccount(servers);
+    });
+
+  const dialog = (
+    <ConfirmDialog
+      open={asking}
+      onOpenChange={setAsking}
+      title=""
+      {...(asked && askedText(asked))}
+      confirmLabel={
+        asked && !asked.target ? msg("agent.approval.approve") : msg("settings.skills.sync.turn_on")
+      }
+      cancelLabel={msg("settings.security.macs.cancel")}
+      onConfirm={() => asked && void confirm(asked)}
+      pending={busy}
+    >
+      {asked && <AskedList {...asked} />}
+    </ConfirmDialog>
+  );
+
+  return {
+    data,
+    sync,
+    failed,
+    loading,
+    reload,
+    busy,
+    change,
+    /** Take one waiting version, on this Mac or in the account. */
+    approve: (approval: { name: string; digest: string; side: "mac" | "web" }) =>
+      void change(() => updateLocalSkillsSync(true, [approval])),
+    /** Switch on after the user agreed to the list, or off at once. */
+    toggle: (target: SkillsSyncTarget, next: boolean) =>
+      void (next
+        ? ask(target)
+        : change(() =>
+            // Without a target, everything goes off.
+            updateLocalSkillsSync(false, [], target.kind === "all" ? undefined : target),
+          )),
+    review: () => void ask(null),
+    dialog,
+  };
+}
+
+export type SkillsSyncControl = ReturnType<typeof useSkillsSync>;
+
+/** How the sync goes, and the plugins that wait for the user. `unsent` are the plugins with a server to add. */
+export function SyncStatus({
+  sync,
+  unsent = [],
+  busy,
+  onReview,
+  onSend,
+}: {
+  sync: RunningSync;
+  unsent?: string[];
+  busy: boolean;
+  onReview: () => void;
+  onSend: (approval: { name: string; digest: string; side: "mac" }) => void;
+}) {
+  const rows = sync.waiting.flatMap((row) =>
+    row.side === "mac" && row.plugin ? [{ ...row, plugin: row.plugin }] : [],
+  );
+  // One line stands for all of them, not one line for each skill. A possible key needs its own answer.
+  const ids = new Set([
+    ...rows.filter(({ secret }) => !secret).map(({ plugin }) => plugin),
+    ...unsent,
+  ]);
+  const waiting = [...ids].map((id) => sync.plugins[id]?.name ?? id);
+  const secrets = rows.filter(({ secret }) => secret);
+  return (
+    <>
+      <p role="status" className="text-xs text-muted-foreground">
+        {stateText(sync)}
+      </p>
+      {sync.error && <InlineErrorRow message={errorText(sync.error)} />}
+      {waiting.length + secrets.length > 0 && (
+        <ul className={LIST}>
+          {waiting.length > 0 && (
+            <li className={ITEM}>
+              <span className="min-w-0 break-words">
+                {formatMsg("settings.plugins.sync.waiting", { names: nameList(waiting) })}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={busy}
+                onClick={onReview}
+              >
+                {msg("settings.plugins.sync.review")}
+              </Button>
+            </li>
+          )}
+          {secrets.map(({ name, digest, side }) => (
+            <SecretRow
+              key={name}
+              name={name}
+              busy={busy}
+              onSend={() => onSend({ name, digest, side })}
+            />
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** A skill of this Mac that can hold a key, so the user sends it by name. */
+function SecretRow({ name, busy, onSend }: { name: string; busy: boolean; onSend: () => void }) {
+  return (
+    <li className={ITEM}>
+      <span dir="auto" className="min-w-0 break-words">
+        {formatMsg("settings.skills.sync.waiting", { name: isolated(name) })}
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="shrink-0"
+        disabled={busy}
+        onClick={onSend}
+        aria-label={formatMsg("settings.skills.sync.send_aria", { name })}
+      >
+        {msg("settings.skills.sync.send")}
+      </Button>
+    </li>
+  );
+}
+
+/**
+ * Settings → Skills in the Mac app: the switch that keeps the user's own skills
+ * the same on this Mac and in the web chat (SKY-1407), and the plugins with them.
+ */
+export function SkillsSync({ control }: { control: SkillsSyncControl }) {
+  const { data, sync, failed, loading, reload, busy, change, approve, toggle, review, dialog } =
+    control;
+  // `SyncStatus` shows the plugins that wait.
+  const waiting = sync?.waiting.filter((row) => row.side === "web" || !row.plugin);
 
   return (
     <section className="flex flex-col gap-2.5">
@@ -248,9 +542,9 @@ export function SkillsSync() {
         description={msg("settings.skills.sync.description")}
       >
         <Switch
-          checked={on}
+          checked={!!sync?.choice.all}
           disabled={busy || !data}
-          onCheckedChange={(next) => void toggle(next)}
+          onCheckedChange={(next) => toggle({ kind: "all" }, next)}
           aria-label={msg("settings.skills.sync.label")}
         />
       </SettingsRow>
@@ -263,43 +557,24 @@ export function SkillsSync() {
           }
         />
       )}
-      {sync && (
+      {sync && waiting && (
         <>
-          <p role="status" className="text-xs text-muted-foreground">
-            {stateText(sync)}
-          </p>
-          {sync.error && <InlineErrorRow message={errorText(sync.error)} />}
-          {sync.waiting.length + sync.skipped.length > 0 && (
+          <SyncStatus sync={sync} busy={busy} onReview={review} onSend={approve} />
+          {waiting.length + sync.skipped.length > 0 && (
             <ul className={LIST}>
-              {sync.waiting.map((row) => {
+              {waiting.map((row) => {
                 const { name, digest, side } = row;
-                const approve = () =>
-                  void change(() => updateLocalSkillsSync(true, [{ name, digest, side }]));
+                const send = () => approve({ name, digest, side });
                 return row.side === "web" ? (
                   <li key={versionKey(row)} className={ITEM}>
-                    <VersionReview version={row} busy={busy} onAdd={approve} />
+                    <VersionReview version={row} busy={busy} onAdd={send} />
                   </li>
                 ) : (
-                  <li key={`mac-${name}`} className={ITEM}>
-                    <span dir="auto" className="min-w-0 break-words">
-                      {formatMsg("settings.skills.sync.waiting", { name: isolated(name) })}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="shrink-0"
-                      disabled={busy}
-                      onClick={approve}
-                      aria-label={formatMsg("settings.skills.sync.send_aria", { name })}
-                    >
-                      {msg("settings.skills.sync.send")}
-                    </Button>
-                  </li>
+                  <SecretRow key={`mac-${name}`} name={name} busy={busy} onSend={send} />
                 );
               })}
-              {sync.skipped.map(({ name, reason }) => (
-                <li key={`${reason}-${name}`} className={ITEM}>
+              {sync.skipped.map(({ name, reason, plugin }) => (
+                <li key={`${plugin}-${reason}-${name}`} className={ITEM}>
                   <span dir="auto" className="min-w-0 break-words text-muted-foreground">
                     {skipText(reason, name)}
                   </span>
@@ -366,45 +641,7 @@ export function SkillsSync() {
           </ul>
         </>
       )}
-      <ConfirmDialog
-        open={preview !== null}
-        onOpenChange={(open) => !open && setPreview(null)}
-        title={msg("settings.skills.sync.confirm_title")}
-        description={msg("settings.skills.sync.confirm_body")}
-        confirmLabel={msg("settings.skills.sync.turn_on")}
-        cancelLabel={msg("settings.security.macs.cancel")}
-        onConfirm={() => void change(() => updateLocalSkillsSync(true))}
-        pending={busy}
-      >
-        {preview?.send.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{msg("settings.skills.sync.none")}</p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <p className="text-sm">{msg("settings.skills.sync.list")}</p>
-            <ul className={`${LIST} max-h-60 overflow-y-auto`}>
-              {preview?.send.map(({ name, secret }) => (
-                <li key={name} className="flex flex-col px-3 py-2">
-                  <span dir="auto" className="break-words text-sm">
-                    {name}
-                  </span>
-                  {secret && (
-                    <span className="text-xs text-muted-foreground">
-                      {msg("settings.skills.sync.secret")}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto text-xs text-muted-foreground">
-          {preview?.skipped.map(({ name, reason }) => (
-            <li key={name} dir="auto" className="break-words">
-              {skipText(reason, name)}
-            </li>
-          ))}
-        </ul>
-      </ConfirmDialog>
+      {dialog}
     </section>
   );
 }

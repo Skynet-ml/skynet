@@ -12,6 +12,7 @@ import {
   openInstalledSkill,
   setInstalledSkillEnabled,
   type InstalledSkill,
+  type LocalSkillsSync,
   type PluginSkill,
 } from "@/shared/lib/api";
 import {
@@ -29,6 +30,7 @@ import {
   ArrowLeft,
   ArrowSquareOut,
   BookOpenText,
+  CloudArrowUp,
   Code,
   Eye,
   FolderOpen,
@@ -50,6 +52,8 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+
+import { SkillsSync, skipText, useSkillsSync, type SkillsSyncControl } from "./SkillsSync";
 
 export const SKILLS = "local:installed-skills";
 const ACTION = "text-muted-foreground hover:text-foreground";
@@ -115,6 +119,68 @@ export function IconAction({
       </Button>
     </TooltipButton>
   );
+}
+
+/** One skill or plugin in the sync: `part` when some of it does not sync, `unknown` when nobody can tell. */
+export type SyncState = "off" | "on" | "waiting" | "part" | "unknown";
+
+/** The sync button of one skill or plugin. `note` replaces the tooltip when it says more. */
+export function SyncButton({
+  name,
+  state,
+  note,
+  disabled,
+  onToggle,
+}: {
+  name: string;
+  state: SyncState;
+  note?: string;
+  disabled: boolean;
+  onToggle: (on: boolean) => void;
+}) {
+  const values = { name: `\u2068${name}\u2069` };
+  const label = {
+    off: formatMsg("settings.skills.sync.one_off", values),
+    on: formatMsg("settings.skills.sync.one_on", values),
+    waiting: formatMsg("settings.skills.sync.one_waiting", values),
+    part: formatMsg("settings.skills.sync.one_part", values),
+    unknown: `${values.name}: ${msg("localUsage.valueUnknown")}`,
+  }[state];
+  return (
+    <IconAction
+      label={note ?? label}
+      className={cn(
+        "shrink-0",
+        state === "on" && "text-primary hover:text-primary",
+        (state === "waiting" || state === "part") &&
+          "text-[var(--warning)] hover:text-[var(--warning)]",
+      )}
+      disabled={disabled}
+      // The note can hide the state from the name.
+      aria-pressed={state !== "off"}
+      onClick={() => onToggle(state === "off")}
+    >
+      <CloudArrowUp className="size-4" />
+    </IconAction>
+  );
+}
+
+/** The folder of a skill that the sync can send: only the ones in the user's own skills folder. */
+const syncFolder = ({ deletable, path }: InstalledSkill) =>
+  deletable ? /^~\/\.claude\/skills\/([^/]+)(?:\/SKILL\.md)?$/i.exec(path)?.[1] : undefined;
+
+/** The state of one own skill, by its folder. The Mac compares folder names without their case. */
+function skillSync(sync: LocalSkillsSync, folder: string): { state: SyncState; note?: string } {
+  if (!sync.on) return { state: "off" };
+  const same = (name: string) => name.toLowerCase() === folder.toLowerCase();
+  const own = Object.entries(sync.choice.skills).find(([name]) => same(name));
+  if (!(own ? own[1] : sync.choice.all)) return { state: "off" };
+  if (sync.waiting.some((row) => same(row.name) && !("plugin" in row && row.plugin)))
+    return { state: "waiting" };
+  const skipped = sync.skipped.find(({ name, plugin }) => same(name) && !plugin);
+  return skipped
+    ? { state: "part", note: skipText(skipped.reason, skipped.name) }
+    : { state: "on" };
 }
 
 function FileIconImage({ path }: { path: string }) {
@@ -319,12 +385,15 @@ export function SkillView({
 function SkillRow({
   skill,
   busy,
+  sync,
   onOpen,
   onToggle,
   onDelete,
 }: {
   skill: InstalledSkill;
   busy: boolean;
+  /** The sync button; a skill that cannot sync has none. */
+  sync: React.ReactNode;
   onOpen: () => void;
   onToggle: (enabled: boolean) => void;
   onDelete: () => void;
@@ -373,6 +442,7 @@ function SkillRow({
           )}
         </span>
       </button>
+      {sync}
       <Switch
         checked={skill.enabled}
         disabled={busy || !skill.editable}
@@ -396,8 +466,19 @@ function SkillRow({
   );
 }
 
+/** Settings → Skills in the Mac app. Both parts share one sync, so only one action runs at a time. */
+export function LocalSkills() {
+  const sync = useSkillsSync();
+  return (
+    <div className="flex flex-col gap-8">
+      <SkillsSync control={sync} />
+      <InstalledSkills sync={sync} />
+    </div>
+  );
+}
+
 /** Every skill of the CLIs on this Mac, with the CLIs that have it. A click opens the skill. */
-export function InstalledSkills() {
+function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
   const { data, failed, loading, reload } = useCachedResource(SKILLS, getInstalledSkills);
   const [query, setQuery] = React.useState("");
   const [skill, setSkill] = React.useState<InstalledSkill | null>(null);
@@ -505,22 +586,37 @@ export function InstalledSkills() {
             </p>
           )}
           <ul className="flex flex-col gap-2">
-            {shown.map((entry) => (
-              <SkillRow
-                key={entry.id}
-                skill={entry}
-                busy={busy.has(entry.id)}
-                onOpen={() => {
-                  setSkill(entry);
-                  setOpen(true);
-                }}
-                onToggle={(enabled) => void toggle(entry.id, enabled)}
-                onDelete={() => {
-                  setDoomed(entry);
-                  setConfirming(true);
-                }}
-              />
-            ))}
+            {shown.map((entry) => {
+              const folder = syncFolder(entry);
+              return (
+                <SkillRow
+                  key={entry.id}
+                  skill={entry}
+                  busy={busy.has(entry.id)}
+                  sync={
+                    sync.data &&
+                    entry.enabled &&
+                    folder && (
+                      <SyncButton
+                        name={entry.name}
+                        {...skillSync(sync.data, folder)}
+                        disabled={sync.busy}
+                        onToggle={(on) => sync.toggle({ kind: "skill", name: folder }, on)}
+                      />
+                    )
+                  }
+                  onOpen={() => {
+                    setSkill(entry);
+                    setOpen(true);
+                  }}
+                  onToggle={(enabled) => void toggle(entry.id, enabled)}
+                  onDelete={() => {
+                    setDoomed(entry);
+                    setConfirming(true);
+                  }}
+                />
+              );
+            })}
           </ul>
         </>
       )}

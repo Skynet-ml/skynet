@@ -43,6 +43,7 @@ def test_configure_uses_private_low_volume_defaults(monkeypatch: pytest.MonkeyPa
     assert captured["max_request_body_size"] == "never"
     assert captured["traces_sample_rate"] == 0.05
     assert captured["before_send"] is error_reporting._scrub_event
+    assert captured["before_send_transaction"] is error_reporting._scrub_event
 
 
 @pytest.mark.parametrize(("git_sha", "release"), [("0f5104ee" * 5, "0f5104ee" * 5), ("", None)])

@@ -129,8 +129,7 @@ import { prefetchMods } from "../lib/mods-resource";
 import { ModsTab } from "./ModsTab";
 import { prefetchAccountSkills } from "@/shared/lib/account-skills";
 import { InstalledPlugins, prefetchPlugins } from "./InstalledPlugins";
-import { InstalledSkills, prefetchInstalledSkills } from "./InstalledSkills";
-import { SkillsSync } from "./SkillsSync";
+import { LocalSkills, prefetchInstalledSkills } from "./InstalledSkills";
 import { SkillsTab } from "./SkillsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
 import { SecurityTab, prefetchSecurity } from "./SecurityTab";
@@ -1575,10 +1574,7 @@ export function SettingsModal() {
                 </TabsContent>
                 <TabsContent value="skills">
                   {isLocalMode() ? (
-                    <div className="flex flex-col gap-8">
-                      <SkillsSync />
-                      <InstalledSkills />
-                    </div>
+                    <LocalSkills />
                   ) : (
                     <SkillsTab />
                   )}

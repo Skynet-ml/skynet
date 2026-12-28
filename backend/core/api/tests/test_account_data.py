@@ -51,7 +51,9 @@ from ...service_gateway.agents import chat_stop, chat_workspace
 from ...service_gateway.agents.web_skills import delete_skill, read_upload, store_skill
 from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
+from ...storage.account_files import EXPORT_PREFIX, SKILL_PREFIX, account_store
 from ...storage.models import (
+    AccountExportModel,
     AccountSkillDeletionModel,
     AccountSkillModel,
     AgentCodeStateModel,
@@ -114,6 +116,7 @@ from ..errors import DomainError
 from ..routers import account_data as account_data_mod
 from ..routers.account_data import create_account_data_router
 from ..routers.accounts import create_accounts_router
+from .export_rig import download_export
 
 _SECRET = "test-internal-secret"
 _AUTH_HEADER = {"X-Internal-Auth": _SECRET}
@@ -258,7 +261,7 @@ def test_export_returns_owned_data_without_secrets(harness: SimpleNamespace) -> 
     Args:
         harness: The test client and its engine.
     """
-    resp = harness.client.get("/account/export")
+    resp = download_export(harness.client)
     assert resp.status_code == 200
     assert "attachment" in resp.headers["content-disposition"]
     body = resp.json()
@@ -291,7 +294,7 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
     Args:
         harness: The test client and its engine.
     """
-    body = harness.client.get("/account/export").json()
+    body = download_export(harness.client).json()
     assert body["app_theme"] is None
     assert body["mods"] == []
 
@@ -310,7 +313,7 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
                 )
             )
         session.commit()
-    body = harness.client.get("/account/export").json()
+    body = download_export(harness.client).json()
     assert body["app_theme"]["theme"] == {"label": _EMAIL}
     assert body["app_theme"]["mod"] == "ocean"
     [mod] = body["mods"]
@@ -318,7 +321,7 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
     assert mod["description"] == f"Look of {_EMAIL}"
     assert mod["look"] == look
     for export_format in EXPORT_FORMATS:
-        assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
+        assert download_export(harness.client, export_format).status_code == 200
 
 
 def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace) -> None:
@@ -365,7 +368,7 @@ def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
             ]
         )
         session.commit()
-    keys = sorted(harness.client.get("/account/export").json()["provider_keys"], key=lambda key: key["last4"])
+    keys = sorted(download_export(harness.client).json()["provider_keys"], key=lambda key: key["last4"])
     assert [(key["last4"], key["deleted_at"] is None) for key in keys] == [("1111", True), ("2222", False)]
     assert all("secret_ciphertext" not in key for key in keys)
 
@@ -401,11 +404,11 @@ def test_export_carries_each_chat_saved_setup_draft_until_it_is_deleted(harness:
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.get("/account/export").json()["setup_drafts"] == []
+    assert download_export(harness.client).json()["setup_drafts"] == []
     _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
     _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
 
-    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    drafts = download_export(harness.client).json()["setup_drafts"]
     assert [draft["conversation_id"] for draft in drafts] == ["chat-1", "chat-2"]
     assert drafts[0]["values"] == {"goal": "goal of chat-1"}
     assert drafts[0]["chat"]["messages"][0]["content"] == "set up chat-1"
@@ -416,7 +419,7 @@ def test_export_carries_each_chat_saved_setup_draft_until_it_is_deleted(harness:
         assert row is not None
         row.deleted = True
         session.commit()
-    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    drafts = download_export(harness.client).json()["setup_drafts"]
     assert [draft["conversation_id"] for draft in drafts] == ["chat-2"]
 
 
@@ -616,7 +619,7 @@ def test_export_carries_each_chat_feedback_reports(harness: SimpleNamespace) -> 
     _seed_feedback_report(harness.engine, _EMAIL)
     _seed_feedback_report(harness.engine, _OTHER)
 
-    [chat] = harness.client.get("/account/export").json()["agent_conversations"]
+    [chat] = download_export(harness.client).json()["agent_conversations"]
 
     [report] = chat["feedback_reports"]
     assert set(report) == {"tool_name", "user_quote", "summary", "created_at"}
@@ -653,7 +656,7 @@ def test_export_carries_the_pull_requests_of_each_chat(harness: SimpleNamespace)
             )
             session.commit()
 
-    [chat] = harness.client.get("/account/export").json()["agent_conversations"]
+    [chat] = download_export(harness.client).json()["agent_conversations"]
 
     [pull] = chat["pull_requests"]
     assert pull.pop("created_at")
@@ -720,7 +723,7 @@ def test_export_lists_and_delete_removes_the_chat_media(
             )
         session.commit()
 
-    exported = harness.client.get("/account/export").json()["chat_media"]
+    exported = download_export(harness.client).json()["chat_media"]
     assert [(m["filename"], m["kind"], m["byte_size"]) for m in exported] == [(filename, kind, 4)]
     assert "data" not in exported[0]
 
@@ -818,7 +821,7 @@ def test_delete_drops_only_the_account_sandbox_images(
                 )
             )
         session.commit()
-    exported = harness.client.get("/account/export").json()
+    exported = download_export(harness.client).json()
 
     assert harness.client.post("/account/delete").status_code == 200
 
@@ -847,9 +850,16 @@ def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) 
     store_skill(harness.engine, _EMAIL, upload, written_by="web")
     store_skill(harness.engine, _OTHER, upload, written_by="web")
 
-    (skill,) = harness.client.get("/account/export").json()["skills"]
+    (skill,) = download_export(harness.client).json()["skills"]
+    link = harness.client.post("/account/export/link").json()["url"]
+    assert [len(account_store().list(prefix)) for prefix in (SKILL_PREFIX, EXPORT_PREFIX)] == [2, 1]
     assert harness.client.post("/account/delete").status_code == 200
 
+    # The stored files of the account go with it, and an open link stops.
+    with Session(harness.engine) as session:
+        assert account_store().list("") == [session.scalar(select(AccountSkillModel.storage_key))]
+        assert session.scalars(select(AccountExportModel)).all() == []
+    assert harness.client.get(link).status_code == 404
     assert (skill["name"], skill["enabled"]) == ("ברכה", True)
     assert skill["files"] == [{"path": "SKILL.md", "text": "Say שלום."}, {"path": "logo.bin", "base64": "/wA="}]
     with Session(harness.engine) as session:
@@ -866,7 +876,7 @@ def test_export_and_delete_include_the_deleted_skills(harness: SimpleNamespace) 
     for owner in (_EMAIL, _OTHER):
         delete_skill(harness.engine, owner, store_skill(harness.engine, owner, upload, written_by="web"))
 
-    (deletion,) = harness.client.get("/account/export").json()["skill_deletions"]
+    (deletion,) = download_export(harness.client).json()["skill_deletions"]
     assert harness.client.post("/account/delete").status_code == 200
 
     assert set(deletion) == {"skill_id", "deleted_at"}
@@ -1639,7 +1649,7 @@ def test_export_includes_channels_and_connectors_without_secrets(harness: Simple
     Args:
         harness: The test client and its engine.
     """
-    body = harness.client.get("/account/export").json()
+    body = download_export(harness.client).json()
     raw = json.dumps(body)
 
     assert body["export_format"] == "skynet-account-export/v2"
@@ -1669,7 +1679,7 @@ def test_export_renders_every_format(harness: SimpleNamespace, export_format: st
         harness: The test client and its engine.
         export_format: The export format to download.
     """
-    resp = harness.client.get("/account/export", params={"format": export_format})
+    resp = download_export(harness.client, export_format)
     assert resp.status_code == 200
     disposition = resp.headers["content-disposition"]
     assert "attachment" in disposition
@@ -1706,7 +1716,7 @@ def test_export_rejects_unknown_format(harness: SimpleNamespace) -> None:
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.get("/account/export", params={"format": "docx"}).status_code == 422
+    assert harness.client.post("/account/export/start", params={"format": "docx"}).status_code == 422
 
 
 def test_delete_removes_channels_and_connectors(harness: SimpleNamespace) -> None:
