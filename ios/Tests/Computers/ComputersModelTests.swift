@@ -156,6 +156,16 @@ struct ComputersModelTests {
         #expect(model.rows?.map(\.name) == ["old"])
     }
 
+    /// `URLSession` reports a cancel as an error of the connection.
+    @Test func aCancelledRequestShowsNoError() async {
+        world.directory.failsWhenCancelled = true
+        let model = ComputersModel(services: world.services)
+        let load = Task { await model.load() }
+        load.cancel()
+        await load.value
+        #expect(model.loadFailure == nil)
+    }
+
     @Test func aListAfterSignOutIsNotShown() async throws {
         let model = ComputersModel(services: world.services)
         let loads = await startTwoLoads(model)

@@ -60,17 +60,22 @@ final class SavedComputers: ComputerPairingStore, ComputerKeyUnlocking {
 
     /// Without the pairings of another account, and without keys that this phone cannot read.
     func pairings() throws -> [SavedComputer] {
+        try stored().filter { (try? keys(of: $0)) != nil }
+    }
+
+    /// Also with keys that this phone cannot read now. A change of one pairing must not erase them.
+    private func stored() throws -> [SavedComputer] {
         guard let data = try item.load() else { return [] }
         return ((try? JSONDecoder().decode([SavedComputer].self, from: data)) ?? [])
-            .filter { (try? keys(of: $0)) != nil }
+            .filter { (try? JSONDecoder().decode(ComputerKeyData.self, from: $0.keys))?.account == account }
     }
 
     func save(_ computer: SavedComputer) throws {
-        try write(try pairings().filter { $0.id != computer.id } + [computer])
+        try write(try stored().filter { $0.id != computer.id } + [computer])
     }
 
     func delete(_ computerID: String) throws {
-        try write(try pairings().filter { $0.id != computerID })
+        try write(try stored().filter { $0.id != computerID })
         loaded[computerID] = nil
     }
 

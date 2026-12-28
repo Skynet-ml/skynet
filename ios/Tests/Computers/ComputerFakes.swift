@@ -42,8 +42,14 @@ final class FakeDirectory: ComputerDirectory, @unchecked Sendable {
     /// Holds call number n of `computers`, and each `remove`, until its gate opens.
     var listGates: [Gate] = []
     var removeGate: Gate?
+    /// `computers` waits for a cancel, then fails as `URLSession` does.
+    var failsWhenCancelled = false
 
     func computers() async throws -> [Computer] {
+        if failsWhenCancelled {
+            while !Task.isCancelled { await Task.yield() }
+            throw RelayFailure.unreachable
+        }
         if !listGates.isEmpty { return try await listGates.removeFirst().wait() }
         if let error { throw error }
         return list
@@ -66,7 +72,7 @@ final class FakePairing: ComputerPairing, @unchecked Sendable {
     func start(code: String) async throws -> PairingOffer {
         codes.append(code)
         if let startError { throw startError }
-        return PairingOffer(computerName: "Studio", digits: "012345", needsConfirmation: needsConfirmation)
+        return PairingOffer(digits: "012345", needsConfirmation: needsConfirmation)
     }
     func confirm(_ isSame: Bool) { answers.append(isSame) }
     func waitForAllow() async throws -> SavedComputer {

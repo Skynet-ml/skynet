@@ -34,13 +34,30 @@ struct ServerComputerDirectory: ComputerDirectory {
 
 /// One pairing through the server. The new keys exist only in its result until the store saves them.
 final class ServerComputerPairing: ComputerPairing {
+    private struct Work {
+        var task: Task<SavedComputer, any Error>?
+        var isCancelled = false
+        /// The computer that showed the digits.
+        var computerID: String?
+        /// The pairings of this phone from before.
+        var oldPairings: Set<String> = []
+        var cleanup: Task<Void, Never>?
+    }
+
     private let server: RemoteControlServer
     private let account: String
     private let maker: ComputerKeyMaker
     private let answers = AsyncStream<Bool>.makeStream()
-    private let work = Mutex<(task: Task<SavedComputer, any Error>?, isCancelled: Bool)>((nil, false))
+    private let work = Mutex(Work())
+    private let earlier: Task<Void, Never>?
 
-    init(server: RemoteControlServer, account: String, maker: ComputerKeyMaker) {
+    /// - Parameter earlier: The cleanup of the last try. It ends before this one starts, so it cannot remove
+    ///   the new pairing.
+    init(
+        server: RemoteControlServer, account: String, maker: ComputerKeyMaker,
+        after earlier: Task<Void, Never>? = nil
+    ) {
+        self.earlier = earlier
         self.server = server
         self.account = account
         self.maker = maker
@@ -68,6 +85,9 @@ final class ServerComputerPairing: ComputerPairing {
     }
 
     private func run(code: String, show: @escaping @Sendable (PairingOffer) -> Void) async throws -> SavedComputer {
+        await earlier?.value
+        let old = Set(try await server.computers().compactMap(\.pairingID))
+        work.withLock { $0.oldPairings = old }
         let device: (signer: any RemoteKeySigner, data: Data)
         let command: any ComputerCommandKey
         do {
@@ -79,23 +99,9 @@ final class ServerComputerPairing: ComputerPairing {
         let flow = PairingFlow(
             server: server, account: account, phoneName: await UIDevice.current.name,
             deviceKey: device.signer.publicKey, commandKey: command.publicKey)
-        let (names, named) = AsyncStream<String>.makeStream()
-        let paired = try await flow.run(code: code) { [server, answers] offer in
-            let name: String
-            do {
-                let computers = try await server.computers()
-                guard let computer = computers.first(where: { $0.id == offer.computerID }) else {
-                    throw RelayFailure.removed
-                }
-                name = computer.name
-            } catch {
-                // The flow waits for a new stream after its own connection error, but the digits come one time only.
-                throw PairingFailure(error)
-            }
-            named.yield(name)
-            show(
-                PairingOffer(
-                    computerName: name, digits: offer.digits, needsConfirmation: offer.needsConfirmation))
+        let paired = try await flow.run(code: code) { [self] offer in
+            work.withLock { $0.computerID = offer.computerID }
+            show(PairingOffer(digits: offer.digits, needsConfirmation: offer.needsConfirmation))
             guard offer.needsConfirmation else { return nil }
             for await isSame in answers.stream {
                 guard isSame else { throw RemoteControlError.digitsNotConfirmed }
@@ -103,13 +109,27 @@ final class ServerComputerPairing: ComputerPairing {
             }
             throw CancellationError()
         }
-        named.finish()
+        let name = try await name(of: paired.computerID)
         let keys = ComputerKeyData(
             computerKey: paired.computerKey, account: paired.account, deviceKey: device.data,
             commandKey: command.dataRepresentation)
         return SavedComputer(
-            id: paired.computerID, name: await names.first { _ in true } ?? "",
-            keys: try JSONEncoder().encode(keys))
+            id: paired.computerID, name: name, keys: try JSONEncoder().encode(keys))
+    }
+
+    /// The server names a computer only for a phone that the computer allowed.
+    private func name(of computerID: String) async throws -> String {
+        while true {
+            do {
+                guard let computer = try await server.computers().first(where: { $0.id == computerID }) else {
+                    throw RelayFailure.removed
+                }
+                return computer.name
+            } catch RelayFailure.unreachable {
+                // The pairing worked, and its result comes one time only. The caller sets the time limit.
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     func confirm(_ isSame: Bool) { answers.continuation.yield(isSame) }
@@ -125,10 +145,30 @@ final class ServerComputerPairing: ComputerPairing {
 
     func cancel() {
         work.withLock {
+            guard !$0.isCancelled else { return }
             $0.isCancelled = true
-            $0.task?.cancel()
+            guard let task = $0.task else { return }
+            task.cancel()
+            $0.cleanup = Task {
+                _ = await task.result
+                await removeNewPairing()
+            }
         }
     }
+
+    /// The computer can allow the phone before the phone knows it, or the phone cannot save the keys.
+    /// Without its keys the new pairing has no use. The screen shows the first failure, also when this fails.
+    private func removeNewPairing() async {
+        let (computerID, old) = work.withLock { ($0.computerID, $0.oldPairings) }
+        guard let computerID,
+            let id = try? await server.computers().first(where: { $0.id == computerID })?.pairingID,
+            !old.contains(id)
+        else { return }
+        try? await server.removePairing(id)
+    }
+
+    /// The work after `cancel`.
+    var cleanup: Task<Void, Never>? { work.withLock { $0.cleanup } }
 }
 
 /// The encrypted connection to one computer.
@@ -198,10 +238,16 @@ extension ComputerServices {
     ) -> ComputerServices {
         // The computer signs the email of its own sign-in as the account.
         let saved = SavedComputers(item: item, account: account.email, maker: maker)
+        var last: ServerComputerPairing?
         return ComputerServices(
             directory: ServerComputerDirectory(server: server), store: saved, camera: SystemCameraPermission(),
             unlock: ComputerUnlock(key: saved),
-            makePairing: { ServerComputerPairing(server: server, account: account.email, maker: maker) },
+            makePairing: {
+                let pairing = ServerComputerPairing(
+                    server: server, account: account.email, maker: maker, after: last?.cleanup)
+                last = pairing
+                return pairing
+            },
             connect: { computer in
                 guard let keys = try? saved.keys(of: computer) else { return UnreadableConnection() }
                 return RelayComputerConnection(server: server, keys: keys)
