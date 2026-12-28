@@ -74,8 +74,9 @@ final class ComputerNewChatModel {
     @ObservationIgnored private var turnIDs: [String: String] = [:]
     /// The starts of an earlier sheet that the computer does not know. The person read that, and can send.
     private var unsure: Set<String> = []
-    /// The start with no known result on each computer. It outlives the sheet, because the draft does too.
-    private var lost: [String: Start] {
+    /// The starts with no known result on each computer, the newest last. They outlive the sheet, because the
+    /// draft does too.
+    private var lost: [String: [Start]] {
         get { computers.unfinishedStarts }
         set { computers.unfinishedStarts = newValue }
     }
@@ -248,6 +249,8 @@ final class ComputerNewChatModel {
     /// The keys and the choices have no use now, and this phone must not show the folders any more.
     private func removed() {
         forget()
+        // It can offer a chat that this phone cannot open any more.
+        problem = nil
         // The old connection must not act on a new pairing.
         if isPaired, let computer { try? computers.services.store.delete(computer.id) }
         Task { [computers] in await computers.load() }
@@ -421,7 +424,7 @@ final class ComputerNewChatModel {
     /// Why the person cannot start a chat on the computer now.
     var obstacle: ComputerNewChatObstacle? {
         if access != .open { return .locked }
-        if sending == .no, case .computer(let id) = place, let start = lost[id],
+        if sending == .no, case .computer(let id) = place, let start = lost[id]?.last,
             !unsure.contains(start.request.clientTurnID)
         {
             return .startUnknown
@@ -477,15 +480,20 @@ final class ComputerNewChatModel {
             problem = .changed
             return
         }
-        let earlier = lost[start.computerID]
-        lost[start.computerID] = start
+        lost[start.computerID, default: []].append(start)
         do {
             let chatID = try await link.start(start.request)
             guard visit == self.visit else { return }
             finish(start, chatID: chatID)
         } catch {
             // Also after the end of the sheet, a sure "no" needs no question later.
-            if !Self.isLostAnswer(error), lost[start.computerID] == start { lost[start.computerID] = earlier }
+            // It says nothing about an earlier start, also not about one with the same id.
+            if !Self.isLostAnswer(error), var starts = lost[start.computerID],
+                let index = starts.lastIndex(of: start)
+            {
+                starts.remove(at: index)
+                keep(starts, on: start.computerID)
+            }
             guard visit == self.visit else { return }
             await explain(error, of: start)
         }
@@ -496,7 +504,7 @@ final class ComputerNewChatModel {
     ///
     /// Gives the start to send now, or nothing when this one must not go.
     private func askBefore(_ start: Start) async -> Start? {
-        guard let link, let earlier = lost[start.computerID] else { return nil }
+        guard let link, let earlier = lost[start.computerID]?.last(where: { $0.hasID(of: start) }) else { return nil }
         let visit = visit
         sending = .asking
         let result = try? await link.result(of: earlier.request.clientTurnID)
@@ -506,7 +514,7 @@ final class ComputerNewChatModel {
             finish(earlier, chatID: chatID, hasOtherChoices: true)
             return nil
         case .notStarted, .refused:
-            lost[start.computerID] = nil
+            hasNoChat(earlier)
             // No chat can start from a refused id any more.
             turnIDs[start.computerID] = result == .notStarted ? earlier.request.clientTurnID : nil
         case .unknown: break
@@ -527,7 +535,7 @@ final class ComputerNewChatModel {
 
     /// Asks the computer what became of a start with a lost answer. It sends no start.
     func askAgain() async {
-        guard sending == .unknown || sending == .no, case .computer(let id) = place, let start = lost[id]
+        guard sending == .unknown || sending == .no, case .computer(let id) = place, let start = lost[id]?.last
         else { return }
         let visit = visit
         sending = .asking
@@ -542,12 +550,12 @@ final class ComputerNewChatModel {
         switch result {
         case .started(let chatID): finish(start, chatID: chatID, hasOtherChoices: hasOtherChoices(than: start))
         case .notStarted:
-            lost[id] = nil
+            hasNoChat(start)
             turnIDs[id] = start.request.clientTurnID
             sending = .no
             problem = .notStarted
         case .refused(let code):
-            lost[id] = nil
+            hasNoChat(start)
             await refused(start, code: code)
         case .unknown where turnIDs[id] != start.request.clientTurnID:
             // It is from an earlier sheet. Without a way on, no chat could start here until the app ends.
@@ -556,9 +564,20 @@ final class ComputerNewChatModel {
             problem = .startUnknown
         case .unknown, nil:
             // The start of an earlier sheet can end with a sure "no" during the question.
-            sending = lost[id] == nil ? .no : .unknown
+            sending = lost[id]?.contains { $0.hasID(of: start) } == true ? .unknown : .no
             if case .stopped = connection { giveUpAsking() }
         }
+    }
+
+    /// The computer answered the question about this id. The older starts of other texts still have no known result.
+    private func hasNoChat(_ start: Start) {
+        keep(lost[start.computerID, default: []].filter { !$0.hasID(of: start) }, on: start.computerID)
+    }
+
+    private func keep(_ starts: [Start], on computerID: String) {
+        lost[computerID] = starts.isEmpty ? nil : starts
+        // The person read about it before a newer one could go.
+        if let older = starts.last { unsure.insert(older.request.clientTurnID) }
     }
 
     /// The computer can have the start.
@@ -625,7 +644,8 @@ final class ComputerNewChatModel {
 
     /// Opens the chat that did not open by itself. A text that the person wrote after it stays in the draft.
     func openEarlierChat() {
-        guard canChange, case .computer(let computerID) = place, let chat = problem?.earlierChat else { return }
+        guard canChange, isPaired, case .computer(let computerID) = place, let chat = problem?.earlierChat
+        else { return }
         if trimmedText == chat.text { text = "" }
         started = Started(computerID: computerID, chatID: chat.id)
     }
@@ -651,6 +671,8 @@ final class ComputerNewChatModel {
         let target: ComputerNewChatTarget
         /// An earlier start with this id had other choices, and nobody knows if it made the chat.
         let canHaveOtherChoices: Bool
+
+        func hasID(of other: Start) -> Bool { request.clientTurnID == other.request.clientTurnID }
     }
 
     private func makeStart() -> Start? {
@@ -664,7 +686,7 @@ final class ComputerNewChatModel {
         }
         let turnID: String
         var canHaveOtherChoices = false
-        if let earlier = lost[computerID], earlier.request.text == trimmedText {
+        if let earlier = lost[computerID]?.last(where: { $0.request.text == trimmedText }) {
             // The computer makes one chat of an id. So the same text again gives the earlier chat, if there is one.
             turnID = earlier.request.clientTurnID
             canHaveOtherChoices = earlier.canHaveOtherChoices || hasOtherChoices(than: earlier)

@@ -294,9 +294,11 @@ struct ComputerNewChatRelayLinkTests {
         let old = ComputerNewChatRelayLink(
             client: FakeNewChatRelay([.failure(.answerLost)]), starts: starts, times: Self.quick)
         await #expect(throws: RelayFailure.answerLost) { try await old.start(request()) }
-        computers.unfinishedStarts["c1"] = .init(
-            computerID: "c1", request: request(), payer: .cli("codex"), settings: .init(model: "codex/big"),
-            target: .folder("f1"), canHaveOtherChoices: false)
+        computers.unfinishedStarts["c1"] = [
+            .init(
+                computerID: "c1", request: request(), payer: .cli("codex"), settings: .init(model: "codex/big"),
+                target: .folder("f1"), canHaveOtherChoices: false)
+        ]
 
         let add = computers.makeAddModel(replacing: "c1")
         add.typeCode()

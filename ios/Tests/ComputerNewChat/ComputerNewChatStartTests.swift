@@ -712,6 +712,96 @@ struct ComputerNewChatStartTests {
         #expect(link.starts.inputs.isEmpty)
     }
 
+    /// The computer removes this phone while the sheet offers the earlier chat.
+    @Test(arguments: [true, false])
+    func aRemovalTakesTheEarlierChatAway(isUnsure: Bool) async {
+        let send = await sendOtherChoices()
+        if isUnsure {
+            await link.results.finish(1, .success(.unknown))
+            await link.starts.finish(0, .success("chat1"))
+        } else {
+            await link.results.finish(1, .success(.started(chatID: "chat1")))
+        }
+        await send.value
+        #expect(model.problem?.earlierChat?.id == "chat1")
+        link.emit(.stopped(.removed))
+        await eventually("the choices are gone") { model.report == nil }
+        #expect(model.problem == nil)
+        model.openEarlierChat()
+        #expect(model.started == nil && model.text == " Fix it ")
+    }
+
+    /// The pairing can go before the connection tells the sheet about it.
+    @Test func theEarlierChatDoesNotOpenWithNoPairing() async {
+        let send = await sendOtherChoices()
+        await link.results.finish(1, .success(.started(chatID: "chat1")))
+        await send.value
+        world.world.store.saved = []
+        model.openEarlierChat()
+        #expect(model.started == nil && model.text == " Fix it ")
+    }
+
+    /// Nobody knows about the first text. The second text surely has no chat, and that says nothing about the first.
+    @Test(arguments: [ComputerNewChatResult.notStarted, .refused(code: "start_failed")])
+    func aSureNoToAnotherTextKeepsTheFirstStart(result: ComputerNewChatResult) async {
+        let send = await sendAnotherText()
+        await link.results.finish(1, .success(result))
+        if result != .notStarted { await link.reports.finish(1, .success(.full)) }
+        await send.value
+        await expectTheFirstIDAgain()
+    }
+
+    /// The same, when the sheet closed before the answer about the second text.
+    @Test func aSureNoInALaterSheetKeepsTheFirstStart() async {
+        let send = await sendAnotherText()
+        let second = link
+        await world.reopen(text: "Another text")
+        await second.results.finish(1, .failure(RelayFailure.offline))
+        await send.value
+        await link.results.finish(0, .success(.notStarted))
+        await eventually("the phone says so") { model.problem == .notStarted }
+        model.choose(folder: "f1")
+        await expectTheFirstIDAgain()
+    }
+
+    /// Nobody knows about both texts. The first one still has its own id.
+    @Test func theFirstTextKeepsItsIDBehindANewerUnknownStart() async {
+        let send = await sendAnotherText()
+        let second = link
+        await world.reopen(text: "Another text")
+        await second.results.finish(1, .failure(RelayFailure.offline))
+        await send.value
+        await link.results.finish(0, .success(.unknown))
+        await eventually("the phone says so") { model.problem == .startUnknown }
+        model.choose(folder: "f1")
+        await expectTheFirstIDAgain()
+    }
+
+    /// A new sheet in which the person sends another text after an unknown start. Its answer is lost too.
+    private func sendAnotherText() async -> Task<Void, Never> {
+        let first = await reopenDuringTheStart(text: "Another text")
+        await link.results.finish(0, .success(.unknown))
+        await eventually("the phone says so") { model.problem == .startUnknown }
+        await world.links[0].starts.finish(0, .failure(RelayFailure.answerLost))
+        await first.value
+        model.choose(folder: "f1")
+        let send = Task { await model.send() }
+        await link.starts.finish(0, .failure(RelayFailure.answerLost))
+        await eventually("the phone asks for the second start") { link.results.inputs.count == 2 }
+        #expect(link.starts.inputs[0].clientTurnID != firstID)
+        return send
+    }
+
+    /// The person writes the first text again. With its id the computer makes no second chat.
+    private func expectTheFirstIDAgain() async {
+        model.text = "Fix it"
+        #expect(model.canSend)
+        guard model.canSend else { return }
+        await send(.success("chat1"))
+        #expect(link.starts.inputs.last?.clientTurnID == firstID)
+        #expect(model.started?.chatID == "chat1" && model.computers.unfinishedStarts.isEmpty)
+    }
+
     @Test(arguments: [ComputerNewChatResult.notStarted, .refused(code: "start_failed")])
     func otherChoicesStartWhenThereIsNoEarlierChat(result: ComputerNewChatResult) async {
         let send = await sendOtherChoices()
@@ -749,7 +839,7 @@ struct ComputerNewChatStartTests {
         await send.value
         #expect(link.starts.inputs.isEmpty && model.problem == .startUnknown && model.sending == .no)
         expectOtherChoicesStay()
-        #expect(model.computers.unfinishedStarts["c1"]?.request.clientTurnID == firstID)
+        #expect(model.computers.unfinishedStarts["c1"]?.last?.request.clientTurnID == firstID)
     }
 
     @Test func aLowerLimitDuringTheQuestionAboutTheEarlierStart() async {

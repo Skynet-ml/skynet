@@ -26,8 +26,8 @@ final class ComputersModel {
     /// The computer that is open now.
     private(set) var current: ComputerChatsModel?
 
-    /// The starts of new chats with no known result, by computer. They are only in memory.
-    var unfinishedStarts: [String: ComputerNewChatModel.Start] = [:]
+    /// The starts of new chats with no known result, by computer, the newest last. They are only in memory.
+    var unfinishedStarts: [String: [ComputerNewChatModel.Start]] = [:]
 
     @ObservationIgnored let services: ComputerServices
     @ObservationIgnored private let newChatStarts = ComputerNewChatStarts()
@@ -98,7 +98,7 @@ final class ComputersModel {
             guard let self else { return }
             if current?.computer.id == id { closeCurrent() }
             // The computer does not tell a new pairing about the commands of the old one.
-            if let start = unfinishedStarts[id] { newChatStarts.forget(start.request.clientTurnID) }
+            for start in unfinishedStarts[id] ?? [] { newChatStarts.forget(start.request.clientTurnID) }
         }
         adding = model
         return model
