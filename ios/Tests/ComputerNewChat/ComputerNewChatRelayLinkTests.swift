@@ -172,8 +172,9 @@ struct ComputerNewChatRelayLinkTests {
         #expect(!body.contains("folder_id"))
     }
 
-    @Test func aStartWithAnUnknownResultIsALostAnswer() async {
-        let link = link(FakeNewChatRelay([.failure(.refused(code: "result_unknown"))]))
+    @Test(arguments: [("result_unknown", ""), ("failed", "cancelled"), ("failed", "error")])
+    func aStartWithAnUnknownResultIsALostAnswer(_ code: String, _ reason: String) async {
+        let link = link(FakeNewChatRelay([.failure(.refused(code: code, reason: reason))]))
         await #expect(throws: RelayFailure.answerLost) { try await link.start(request()) }
     }
 
@@ -212,8 +213,56 @@ struct ComputerNewChatRelayLinkTests {
         #expect(result == .refused(code: "repository_not_allowed"))
     }
 
-    @Test func aStopOfTheAppOnTheComputerLeavesItUnknown() async throws {
-        #expect(try await result(#"{"state":"done","code":"result_unknown"}"#).result == .unknown)
+    @Test(
+        arguments: [
+            #"{"state":"done","code":"result_unknown"}"#,
+            #"{"state":"done","code":"failed","reason":"cancelled"}"#,
+            #"{"state":"done","code":"failed","reason":"error"}"#,
+        ])
+    func aStopOfTheAppOnTheComputerLeavesItUnknown(_ status: String) async throws {
+        #expect(try await result(status).result == .unknown)
+    }
+
+    private static let sureNo = #"{"state":"done","code":"failed","reason":"busy"}"#
+
+    /// Loses the answer of a start, sends it again with the same id, and gets a sure "no" for the second one.
+    private func resultOfTwoStarts(
+        _ statuses: String..., times: ComputerNewChatRelayLink.Times = quick
+    ) async throws -> (result: ComputerNewChatResult, asked: [String], starts: [String]) {
+        let relay = FakeNewChatRelay(
+            [.failure(.answerLost), .failure(.refused(code: "failed", reason: "busy"))]
+                + statuses.map { .success($0) })
+        let link = link(relay, times)
+        await #expect(throws: RelayFailure.answerLost) { try await link.start(request()) }
+        await #expect(throws: RelayFailure.refused(code: "failed", reason: "busy")) {
+            try await link.start(request())
+        }
+        let result = try await link.result(of: "turn1")
+        let asked = try await relay.commands.dropFirst(2).map {
+            try JSONDecoder().decode([String: String].self, from: $0.body)["command_id"] ?? ""
+        }
+        return (result, asked, Array(await relay.ids().prefix(2)))
+    }
+
+    @Test func aRefusedSecondStartDoesNotHideTheChatOfTheFirst() async throws {
+        let (result, asked, starts) = try await resultOfTwoStarts(
+            #"{"state":"done","code":"ok","ids":{"chat_id":"chat1","turn_id":"t"}}"#, Self.sureNo)
+        #expect(result == .started(chatID: "chat1"))
+        #expect(asked == [starts[0]])
+    }
+
+    @Test func aRefusedSecondStartDoesNotMakeTheFirstOneSure() async throws {
+        let (result, asked, starts) = try await resultOfTwoStarts(
+            #"{"state":"done","code":"result_unknown"}"#, Self.sureNo)
+        #expect(result == .unknown)
+        #expect(asked == starts)
+    }
+
+    @Test func onlyASureNoForEachStartIsANo() async throws {
+        let (result, asked, starts) = try await resultOfTwoStarts(
+            #"{"state":"done","code":"failed","reason":"repository_not_allowed"}"#, Self.sureNo)
+        #expect(result == .refused(code: "busy"))
+        #expect(asked == starts)
     }
 
     @Test func aStartThatCannotArriveAnyMoreDidNotStart() async throws {

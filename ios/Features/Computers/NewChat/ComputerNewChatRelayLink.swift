@@ -10,7 +10,8 @@ final class ComputerNewChatStarts {
         let madeAt: ContinuousClock.Instant
     }
 
-    fileprivate(set) var commands: [String: Command] = [:]
+    /// Every command of an id, the oldest first. A second start with the same id says nothing about the first.
+    fileprivate(set) var commands: [String: [Command]] = [:]
 
     /// Nobody can ask about this start any more.
     func forget(_ clientTurnID: String) { commands[clientTurnID] = nil }
@@ -112,11 +113,11 @@ final class ComputerNewChatRelayLink: ComputerNewChatLink {
             // Nothing left the phone.
             throw RelayFailure(error)
         }
-        starts.commands[request.clientTurnID] = .init(id: command.id, madeAt: .now)
+        starts.commands[request.clientTurnID, default: []].append(.init(id: command.id, madeAt: .now))
         let answer: Data
         do {
             answer = try await client.send(command, timeout: .seconds(60))
-        } catch RelayFailure.refused("result_unknown", _) {
+        } catch RelayFailure.refused(let code, let reason) where Self.isUnsure(code: code, reason: reason) {
             throw RelayFailure.answerLost
         }
         // The computer said yes, so the chat can exist.
@@ -125,8 +126,20 @@ final class ComputerNewChatRelayLink: ComputerNewChatLink {
     }
 
     func result(of clientTurnID: String) async throws -> ComputerNewChatResult {
-        guard let command = starts.commands[clientTurnID] else { return .unknown }
         let end = ContinuousClock.now + times.patience
+        var results: [ComputerNewChatResult] = []
+        for command in starts.commands[clientTurnID] ?? [] {
+            let result = try await result(of: command, until: end)
+            if case .started = result { return result }
+            results.append(result)
+        }
+        // One command that can have made the chat is enough to be not sure.
+        return results.contains(.unknown) ? .unknown : results.last ?? .unknown
+    }
+
+    private func result(
+        of command: ComputerNewChatStarts.Command, until end: ContinuousClock.Instant
+    ) async throws -> ComputerNewChatResult {
         while true {
             let wasFinal = ContinuousClock.now >= command.madeAt + times.lifetime
             let answer = try await client.send(
@@ -138,13 +151,19 @@ final class ComputerNewChatRelayLink: ComputerNewChatLink {
                 if wasFinal { return .notStarted }
             case .done, .refused:
                 if status.code == "ok" { return status.ids?["chat_id"].map { .started(chatID: $0) } ?? .unknown }
-                if status.code == "result_unknown" { return .unknown }
+                let code = status.code ?? ""
                 let reason = status.reason ?? ""
-                return .refused(code: reason.isEmpty ? status.code ?? "" : reason)
+                if Self.isUnsure(code: code, reason: reason) { return .unknown }
+                return .refused(code: reason.isEmpty ? code : reason)
             }
             guard ContinuousClock.now < end else { return .unknown }
             try await Task.sleep(for: times.pause)
         }
+    }
+
+    /// The computer stopped in the middle of the work, so the chat can exist.
+    private static func isUnsure(code: String, reason: String) -> Bool {
+        code == "result_unknown" || code == "failed" && ["cancelled", "error"].contains(reason)
     }
 
     private static func body(_ request: ComputerNewChatRequest) -> Body {
