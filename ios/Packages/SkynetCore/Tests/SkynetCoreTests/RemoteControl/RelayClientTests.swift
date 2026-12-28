@@ -292,8 +292,8 @@ struct RelayClientTests {
 
         // The person tries the same command again while the old question is open.
         relay.question = nil
-        let second = Task { try await client.send(late) }
-        await eventually("The second try waits") { clock.delays.contains(.seconds(60)) }
+        let second = Task { try await client.send(late, timeout: .seconds(61)) }
+        await eventually("The second try waits") { clock.delays.contains(.seconds(61)) }
         let next = try stopCommand()
         let third = Task { try await client.send(next) }
         answer.yield()
@@ -318,8 +318,8 @@ struct RelayClientTests {
         }
         let short = Task { try await client.send(first, timeout: .seconds(5)) }
         await eventually("The first command waits") { clock.delays.contains(.seconds(5)) }
-        let long = Task { try await client.send(second) }
-        await eventually("The second command waits") { clock.delays.contains(.seconds(60)) }
+        let long = Task { try await client.send(second, timeout: .seconds(61)) }
+        await eventually("The second command waits") { clock.delays.contains(.seconds(61)) }
         begin.continuation.yield()
         for await _ in asked.stream { break }
         clock.advance(by: .seconds(5))

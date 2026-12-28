@@ -1,3 +1,5 @@
+import Foundation
+
 /// The permission mode of a chat, from the narrowest to the widest.
 public enum ComputerChatMode: String, CaseIterable, Comparable, Sendable {
     case supervised
@@ -68,11 +70,6 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         case mcpTool = "mcp_tool"
     }
 
-    /// What "Allow for this session" covers: this one action, or each request of this kind.
-    public enum Reach: String, Sendable {
-        case action, kind
-    }
-
     /// The call id.
     public let id: String
     public let turnID: String
@@ -80,18 +77,22 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
     public let tool: String
     /// The full arguments. Nothing when the computer did not send all of them.
     public let command: String?
-    /// The id of an approved folder. `ComputerPolicy.folders` has its name.
+    /// The id of an approved folder.
     public let folder: String
+    public let folderName: String
+    /// What the computer says about the request. Each one can be empty.
+    public let title, detail, reason: String
     /// The choices that the request offers. The hash covers them.
     public let choices: [String]
     /// The name of the subagent that asks. It is empty when the computer knows no name.
     public let subagent: String?
-    /// Nothing when the request does not offer "Allow for this session".
-    public let sessionReach: Reach?
+    /// The request of the computer. An approval covers its hash.
+    public let request: RemoteApproval?
 
     public init(
         id: String, turnID: String, kind: Kind, tool: String, command: String?, folder: String,
-        choices: [String] = [], subagent: String? = nil, sessionReach: Reach? = nil
+        folderName: String = "", title: String = "", detail: String = "", reason: String = "",
+        choices: [String] = [], subagent: String? = nil, request: RemoteApproval? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -99,9 +100,13 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         self.tool = tool
         self.command = command
         self.folder = folder
+        self.folderName = folderName
+        self.title = title
+        self.detail = detail
+        self.reason = reason
         self.choices = choices
         self.subagent = subagent
-        self.sessionReach = sessionReach
+        self.request = request
     }
 }
 
@@ -165,24 +170,29 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var title: String?
     /// Nothing when no turn runs.
     public var turnID: String?
+    public var turnStartedAt: Date?
     public var approvals: [ComputerChatApproval]
     public var questions: [ComputerChatQuestion]
     public var queue: [ComputerChatQueuedMessage]
+    /// True when nothing of the queue starts until the person says so, for example after a stop.
+    public var isQueueHeld: Bool
     /// The name of the device that answered a request, by call id.
     public var answeredBy: [String: String]
 
     public init(
         mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
-        approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
-        queue: [ComputerChatQueuedMessage] = [], answeredBy: [String: String] = [:]
+        turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
+        queue: [ComputerChatQueuedMessage] = [], isQueueHeld: Bool = false, answeredBy: [String: String] = [:]
     ) {
         self.mode = mode
         self.folderID = folderID
         self.title = title
         self.turnID = turnID
+        self.turnStartedAt = turnStartedAt
         self.approvals = approvals
         self.questions = questions
         self.queue = queue
+        self.isQueueHeld = isQueueHeld
         self.answeredBy = answeredBy
     }
 
@@ -205,10 +215,12 @@ public enum ComputerChatAction: Equatable, Sendable {
     /// Starts a turn.
     case send(ComputerChatText)
     /// Goes into the turn that runs.
-    case steer(ComputerChatText)
+    case steer(ComputerChatText, turnID: String)
     /// Waits for the end of the turn that runs.
     case queue(ComputerChatText)
     case takeBack(messageID: String)
+    /// Starts a held queue again.
+    case resumeQueue
     case stop(turnID: String)
     case compact
     /// Approves one time. It has the full request, because the signature covers its hash.

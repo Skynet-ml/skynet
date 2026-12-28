@@ -154,6 +154,23 @@ public final class ChatModel {
         state.phase = .ready
     }
 
+    /// Shows a chat that another source reads, for example one on a computer. The model loads nothing itself.
+    public init(mirror chat: ChatTranscript) {
+        source = NoChatSource()
+        open = nil
+        pace = .live
+        state.phase = .ready
+        mirror(chat)
+    }
+
+    /// Shows the next state of a mirrored chat, with the turn that runs.
+    public func mirror(_ chat: ChatTranscript, turnID: String? = nil, startedAt: Date = .now) {
+        self.chat = chat
+        self.turnID = turnID
+        turnStart = startedAt
+        showAll()
+    }
+
     private var isStored: Bool { !(source is NoChatSource) }
 
     // MARK: Actions

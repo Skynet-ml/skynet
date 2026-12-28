@@ -46,6 +46,8 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     private var isHolding = false
     /// Runs before a command is sealed, as the Face ID question does.
     var question: (@Sendable (RemoteCommand) async -> Void)?
+    /// What the computer says about an earlier command.
+    var status: String?
     var refuse: (RemoteCommand) -> RelayFailure? = { _ in nil }
 
     var sessionCount: Int { lock.withLock { nextSession } }
@@ -101,6 +103,12 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
         if command.type == .chatsFollowList {
             let body = try? JSONDecoder().decode([String: String].self, from: command.body)
             follow("chats", after: body?["after"].flatMap(Int.init))
+        } else if command.type == .chatsFollow {
+            let body = try? JSONDecoder().decode([String: String].self, from: command.body)
+            follow(command.chatID, after: body?["after"].flatMap(Int.init))
+        } else if command.type == .commandStatus, let status {
+            emit(.answer(commandID: command.id, body: Data(status.utf8)))
+            return
         } else if results[command.id] == nil {
             logRuns.append(command.id)
             results[command.id] = Data("done \(command.type.rawValue)".utf8)
@@ -198,6 +206,10 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
             }
             sayHello()
         }
+    }
+
+    func expireLog(_ topic: String = "chats") {
+        lock.withLock { oldestID[topic] = logs[topic]?.count ?? 0 }
     }
 
     // MARK: Session

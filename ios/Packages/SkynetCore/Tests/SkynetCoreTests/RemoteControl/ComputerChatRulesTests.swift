@@ -6,7 +6,8 @@ struct ComputerChatRulesTests {
     static let approval = ComputerChatApproval(
         id: "a", turnID: "t", kind: .command, tool: "bash", command: "ls", folder: "web")
     static let working: [ComputerChatAction] = [
-        .send(ComputerChatText("a")), .steer(ComputerChatText("a")), .queue(ComputerChatText("a")), .compact,
+        .send(ComputerChatText("a")), .steer(ComputerChatText("a"), turnID: "t"),
+        .queue(ComputerChatText("a")), .resumeQueue, .compact,
         .approve(approval), .answer(ComputerChatQuestion(id: "q", turnID: "t", items: []), [:]),
     ]
     static let safe: [ComputerChatAction] = [.takeBack(messageID: "m"), .stop(turnID: "t"), .deny(approval)]
@@ -42,7 +43,7 @@ struct ComputerChatRulesTests {
             #expect(ComputerChatAction.stop(turnID: "t").confirmation(in: mode) == .none)
             let text: ComputerChatConfirmation = mode == .supervised ? .openKey : .askAgain
             #expect(ComputerChatAction.send(ComputerChatText("a")).confirmation(in: mode) == text)
-            #expect(ComputerChatAction.steer(ComputerChatText("a")).confirmation(in: mode) == text)
+            #expect(ComputerChatAction.steer(ComputerChatText("a"), turnID: "t").confirmation(in: mode) == text)
             #expect(ComputerChatAction.queue(ComputerChatText("a")).confirmation(in: mode) == text)
         }
     }

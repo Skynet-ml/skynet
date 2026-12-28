@@ -75,6 +75,8 @@ public actor RelayClient {
 
     private var state = RelayState.connecting
     private var stateFollowers: [UUID: AsyncStream<RelayState>.Continuation] = [:]
+    private var limits: RemoteLimits?
+    private var limitFollowers: [UUID: AsyncStream<RemoteLimits>.Continuation] = [:]
     private var topics: [String: Topic] = [:]
     private var pending: [String: Pending] = [:]
     private var outbox: [RemoteCommand] = []
@@ -125,6 +127,9 @@ public actor RelayClient {
         topics = [:]
         for follower in stateFollowers.values { follower.finish() }
         stateFollowers = [:]
+        for follower in limitFollowers.values { follower.finish() }
+        limitFollowers = [:]
+        limits = nil
         state = .connecting
     }
 
@@ -142,6 +147,22 @@ public actor RelayClient {
 
     private func removeStateFollower(_ id: UUID) {
         stateFollowers[id] = nil
+    }
+
+    /// What the computer allows: the newest value, then each change.
+    public func limitUpdates() -> AsyncStream<RemoteLimits> {
+        let (stream, continuation) = AsyncStream.makeStream(of: RemoteLimits.self)
+        let id = UUID()
+        limitFollowers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeLimitFollower(id) }
+        }
+        if let limits { continuation.yield(limits) }
+        return stream
+    }
+
+    private func removeLimitFollower(_ id: UUID) {
+        limitFollowers[id] = nil
     }
 
     private func set(_ new: RelayState) {
@@ -258,6 +279,9 @@ public actor RelayClient {
         case .ready:
             expireSession(after: Self.maxLifetime, reason: .sessionEnded)
             connected()
+        case .limits(let limits):
+            self.limits = limits
+            for follower in limitFollowers.values { follower.yield(limits) }
         case .answer(let id, let body):
             finish(id, with: .success(body))
         case .refusal(let id, let failure):

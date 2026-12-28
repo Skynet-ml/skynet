@@ -6,6 +6,8 @@ public enum RelayMessage: Equatable, Sendable {
     case hello(answer: Data)
     /// The computer accepted the session. Commands work now.
     case ready
+    /// What the computer allows. It comes after `ready`, and again after each change.
+    case limits(RemoteLimits)
     /// The answer to a command.
     case answer(commandID: String, body: Data)
     /// The computer refused a command.

@@ -97,8 +97,8 @@ public actor PairedRelaySession: RelaySession {
 
     private func messages(of incoming: RemoteIncoming) throws -> [RelayMessage] {
         switch incoming {
-        case .ready:
-            return [.ready]
+        case .ready(let limits, _, _):
+            return [.limits(limits), .ready]
         case .result(let result):
             if let error = result.error {
                 return [.refusal(commandID: result.commandID, failure: RelayFailure(error, reason: result.reason))]
@@ -115,6 +115,7 @@ public actor PairedRelaySession: RelaySession {
                 throw RemoteControlError.malformed
             }
             return try zip(events, objects).compactMap { event, object in
+                if let limits = event.limits { return .limits(limits) }
                 if let snapshot = object["snapshot"] { return try self.snapshot(snapshot) }
                 guard let topic = event.type.hasPrefix("list.") ? Self.chatsTopic : event.chatID else { return nil }
                 return .event(

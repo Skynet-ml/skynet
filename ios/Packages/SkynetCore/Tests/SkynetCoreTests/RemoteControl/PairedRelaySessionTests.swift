@@ -78,6 +78,18 @@ struct PairedRelaySessionTests {
         await client.stop()
     }
 
+    @Test func aFollowerOfTheLimitsGetsWhatTheComputerAllows() async throws {
+        let client = try makeClient()
+        var before = await client.limitUpdates().makeAsyncIterator()
+        await client.start()
+        let limits = try #require(await before.next())
+        #expect(ComputerPolicy(limits).highestMode == .supervised)
+        // A later follower does not wait for the next change.
+        var after = await client.limitUpdates().makeAsyncIterator()
+        #expect(await after.next() == limits)
+        await client.stop()
+    }
+
     @Test func aLockedKeySendsNothing() async throws {
         let client = try makeClient(commandKey: LockedSigner())
         await client.start()

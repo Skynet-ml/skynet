@@ -2,23 +2,22 @@ import Foundation
 
 /// The part of the relay client that a chat and its panels use.
 public protocol ComputerRelay: Sendable {
-    func send(_ command: RelayCommand, timeout: Duration) async throws -> Data
+    func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data
     func follow(_ name: String, command: @escaping RelayClient.FollowCommand) async -> RelayClient.Updates
 }
 
 extension RelayClient: ComputerRelay {}
 
-/// Writes the commands of one chat. The protocol types fill it.
+/// Writes the commands of one chat. `ComputerChatEncoder` is the real one.
 public protocol ComputerChatEncoding: Sendable {
     /// The name of the chat in the messages of the computer.
     var topic: String { get }
     /// Opens the chat with no id, and follows it from an event id.
-    func follow(after lastEventID: String?) -> RelayCommand
-    func command(for action: ComputerChatAction) throws -> RelayCommand
+    func follow(after lastEventID: String?) throws -> RemoteCommand
+    func command(for action: ComputerChatAction) throws -> RemoteCommand
 }
 
-/// Reads the messages of one chat. The reducer of the chat stream fills it, so there is no
-/// second one here.
+/// Reads the messages of one chat. `ComputerChatReducer` is the real one.
 public protocol ComputerChatReducing: Sendable {
     associatedtype Transcript: Sendable
 
@@ -28,7 +27,7 @@ public protocol ComputerChatReducing: Sendable {
     /// Replaces everything.
     mutating func load(_ snapshot: Data) throws
     /// Throws when the event does not continue the present state, or when it cannot be read.
-    mutating func apply(id: String, _ event: Data) throws
+    mutating func apply(id: String?, _ event: Data) throws
 }
 
 /// The complete state of a chat after a snapshot or an event.
@@ -53,6 +52,7 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
 
     private let relay: any ComputerRelay
     private let encoder: any ComputerChatEncoding
+    private let statusDelays: [Duration]
     private var reducer: Reducer
     private var load = 0
     /// Gaps with no good event between them.
@@ -60,7 +60,13 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
     private var runner: Task<Void, Never>?
     private var reader: Task<Void, any Error>?
 
-    public init(relay: any ComputerRelay, encoder: any ComputerChatEncoding, reducer: Reducer) {
+    /// - Parameter statusDelays: The waits before each question about a command with no answer. The
+    ///   connection needs some seconds to come back.
+    public init(
+        relay: any ComputerRelay, encoder: any ComputerChatEncoding, reducer: Reducer,
+        statusDelays: [Duration] = [.zero, .seconds(2), .seconds(5)]
+    ) {
+        self.statusDelays = statusDelays
         self.relay = relay
         self.encoder = encoder
         self.reducer = reducer
@@ -89,9 +95,36 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
         return load
     }
 
-    /// Sends one time. After `.answerLost` the computer may have done the work.
+    /// Sends one time. When the answer is lost, it asks the computer what became of the command. After
+    /// `.answerLost` nobody knows, and the computer may have done the work.
     public func send(_ action: ComputerChatAction) async throws {
-        _ = try await relay.send(encoder.command(for: action), timeout: .seconds(60))
+        let command = try encoder.command(for: action)
+        do {
+            _ = try await relay.send(command, timeout: .seconds(60))
+        } catch RelayFailure.answerLost {
+            try await confirm(command)
+        }
+    }
+
+    private func confirm(_ command: RemoteCommand) async throws {
+        for delay in statusDelays {
+            try? await Task.sleep(for: delay)
+            guard let answer = try? await relay.send(.status(of: command), timeout: .seconds(10)),
+                let status = try? JSONDecoder().decode(RemoteCommandStatus.self, from: answer)
+            else { continue }
+            switch status.state {
+            // The chat shows how it ends.
+            case .running: return
+            // It can still arrive.
+            case .notKnown: continue
+            case .done, .refused:
+                if status.code == "ok" { return }
+                let error = status.code.flatMap(RemoteControlError.init(rawValue:)) ?? .failed
+                if error == .resultUnknown { throw RelayFailure.answerLost }
+                throw RelayFailure(error, reason: status.reason ?? "")
+            }
+        }
+        throw RelayFailure.answerLost
     }
 
     private func close() {
@@ -128,7 +161,7 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
 
     private func read(_ number: Int, _ contents: Contents.Continuation) async throws {
         // The client gives no event before the snapshot.
-        let updates = await relay.follow(encoder.topic) { [encoder] in encoder.follow(after: $0) }
+        let updates = await relay.follow(encoder.topic) { [encoder] in try encoder.follow(after: $0) }
         for try await update in updates {
             try Task.checkCancellation()
             switch update {
