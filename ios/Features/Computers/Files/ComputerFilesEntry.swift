@@ -1,3 +1,4 @@
+import Foundation
 import SkynetCore
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
@@ -30,36 +31,66 @@ final class ComputerFilesEntry: ComputerPanelEntry {
                 model: model,
                 blocks: ComputerFileBlocks(
                     code: { AnyView(ComputerFileText(code: $0)) },
-                    markdown: { text in
-                        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                        return AnyView(
-                            ComputerFileText(code: ComputerFileCode(lines: lines, language: "md", shownLine: nil)))
-                    })))
+                    markdown: { AnyView(ComputerFileMarkdown(text: $0)) })))
     }
     #endif
 }
 
-/// Opens the command key for each read, because all reads of project content need it.
+/// Sends the file commands. It opens the command key for each one, because all reads of project content need it.
 @MainActor
 private struct ComputerFilesLink: ComputerFileReading {
+    /// The contract takes no longer text.
+    private static let longestQuery = 256
+
     let context: ComputerPanelContext
 
     func list(_ folderID: String, path: String, after: String?) async throws -> ComputerFilePage {
         try await openKey(folderID)
-        // SKY-1733: send `files.list`.
-        throw ComputerFileError.connectionLost
+        let answer: ListAnswer = try await send(
+            .filesList, ListBody(folderID: folderID, path: path.isEmpty ? nil : path, after: after))
+        return ComputerFilePage(
+            entries: answer.entries.map { ComputerFileEntry(name: $0.name, isFolder: $0.kind == .folder) },
+            next: answer.next)
     }
 
     func search(_ folderID: String, query: String) async throws -> ComputerFileMatches {
         try await openKey(folderID)
-        // SKY-1733: send `files.search`.
-        throw ComputerFileError.connectionLost
+        let answer: SearchAnswer = try await send(
+            .filesSearch, SearchBody(folderID: folderID, query: String(query.unicodeScalars.prefix(Self.longestQuery))))
+        return ComputerFileMatches(paths: answer.paths, isCut: answer.truncated)
     }
 
     func read(_ folderID: String, path: String, offset: Int, version: String?) async throws -> ComputerFilePart {
         try await openKey(folderID)
-        // SKY-1733: send `files.read`.
-        throw ComputerFileError.connectionLost
+        let answer: ReadAnswer = try await send(
+            .filesRead, ReadBody(folderID: folderID, path: path, offset: offset, version: version))
+        guard let data = Self.bytes(answer.data) else { throw ComputerFileError.refused("bad_answer") }
+        return ComputerFilePart(
+            kind: answer.kind.shown, size: answer.size, version: answer.version, data: data, next: answer.next,
+            isCut: answer.cut)
+    }
+
+    /// The bytes of a base64url text without padding.
+    private static func bytes(_ text: String) -> Data? {
+        let standard = text.replacing("-", with: "+").replacing("_", with: "/")
+        return Data(base64Encoded: standard + String(repeating: "=", count: (4 - standard.utf8.count % 4) % 4))
+    }
+
+    private func send<Answer: Decodable>(_ type: RemoteCommandType, _ body: some Encodable) async throws -> Answer {
+        do {
+            let command = try RemoteCommand(type, body: body)
+            return try JSONDecoder().decode(
+                Answer.self, from: try await context.relay.send(command, timeout: .seconds(30)))
+        } catch RelayFailure.refused(let code, let reason) {
+            // `failed` says nothing alone. A plain `not_allowed` means that the person ended the permission.
+            throw ComputerFileError.refused(code == "failed" || reason == "private" ? reason ?? code : code)
+        } catch RelayFailure.locked {
+            throw ComputerFileError.locked(.cancelled)
+        } catch is DecodingError {
+            throw ComputerFileError.refused("bad_answer")
+        } catch {
+            throw ComputerFileError.connectionLost
+        }
     }
 
     private func openKey(_ folderID: String) async throws {
@@ -74,4 +105,75 @@ private struct ComputerFilesLink: ComputerFileReading {
             policy.folders.contains(where: { $0.id == folderID })
         else { throw ComputerFileError.refused("not_allowed") }
     }
+}
+
+private struct ListBody: Encodable {
+    enum CodingKeys: String, CodingKey {
+        case folderID = "folder_id"
+        case path, after
+    }
+
+    let folderID: String
+    let path: String?
+    let after: String?
+}
+
+private struct SearchBody: Encodable {
+    enum CodingKeys: String, CodingKey {
+        case folderID = "folder_id"
+        case query
+    }
+
+    let folderID: String
+    let query: String
+}
+
+private struct ReadBody: Encodable {
+    enum CodingKeys: String, CodingKey {
+        case folderID = "folder_id"
+        case path, offset, version
+    }
+
+    let folderID: String
+    let path: String
+    let offset: Int
+    let version: String?
+}
+
+private struct ListAnswer: Decodable {
+    struct Entry: Decodable {
+        enum Kind: String, Decodable { case folder, file }
+
+        let name: String
+        let kind: Kind
+    }
+
+    let entries: [Entry]
+    let next: String?
+}
+
+private struct SearchAnswer: Decodable {
+    let paths: [String]
+    let truncated: Bool
+}
+
+private struct ReadAnswer: Decodable {
+    enum Kind: String, Decodable {
+        case text, image, other
+
+        var shown: ComputerFilePart.Kind {
+            switch self {
+            case .text: .text
+            case .image: .picture
+            case .other: .binary
+            }
+        }
+    }
+
+    let kind: Kind
+    let size: Int
+    let version: String
+    let data: String
+    let next: Int?
+    let cut: Bool
 }

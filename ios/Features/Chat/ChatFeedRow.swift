@@ -70,6 +70,13 @@ private struct ChatAnswerBlock: View {
         // SwiftUI shows no menu that has no item.
         MarkdownBlockView(part.block).contextMenu {
             if store.isMirror {
+                if let open = store.onOpenFile {
+                    ForEach(ComputerFileReference.names(in: part.block), id: \.self) { name in
+                        Button { open(name) } label: {
+                            Label { Text(verbatim: ComputerText.path(name)) } icon: { Image(systemName: "doc.text") }
+                        }
+                    }
+                }
                 if let id = part.messageID {
                     Button { store.mailReport = String(id) } label: {
                         Label("mobile.computer_chat.report", systemImage: "flag")

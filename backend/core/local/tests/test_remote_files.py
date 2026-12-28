@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import os
-from collections.abc import Callable, Iterator
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from core.local import folder_tree
+from core.local.remote import command_log
 from core.local.remote.handlers import files as files_module
 from core.local.remote.handlers.files import (
     MAX_PATH,
@@ -17,12 +21,14 @@ from core.local.remote.handlers.files import (
     MAX_RESULTS,
     MAX_TEXT_BYTES,
     PAGE_ENTRIES,
-    PART_BYTES,
-    FileAccess,
     FileRefusedError,
-    ProjectFiles,
     is_plain_path,
+    list_folder,
+    read_file,
+    search_files,
 )
+from core.local.tests import test_remote_bridge as bridge_tests
+from core.remote_control.protocol import FILE_PART_BYTES
 from core.tests.windows_paths import make_junction, on_windows
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -116,8 +122,20 @@ def _write(root: Path, files: dict[str, str | bytes]) -> Path:
     return root
 
 
+def _bytes(text: str) -> bytes:
+    """Read base64url without padding.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The bytes.
+    """
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
 class Computer:
-    """The handler with limits that a test can change, and its log."""
+    """An approved folder, and what a phone gets from it."""
 
     def __init__(self, root: Path) -> None:
         """Approve one folder.
@@ -126,9 +144,6 @@ class Computer:
             root: The folder.
         """
         self.root = root
-        self.folders = {"f1": root}
-        self.log: list[FileAccess] = []
-        self.files = ProjectFiles(lambda: self.folders, self.log.append)
 
     def names(self, path: str = "") -> list[str]:
         """List the names of the first page of a folder.
@@ -139,7 +154,7 @@ class Computer:
         Returns:
             The names.
         """
-        return [entry["name"] for entry in self.files.list("p1", "f1", path)["entries"]]
+        return [entry["name"] for entry in list_folder(self.root, path)["entries"]]
 
     def found(self, query: str) -> list[str]:
         """Search by name.
@@ -150,18 +165,21 @@ class Computer:
         Returns:
             The paths.
         """
-        return [entry["path"] for entry in self.files.search("p1", "f1", query)["results"]]
+        return search_files(self.root, query)["paths"]
 
-    def read(self, path: str) -> dict[str, Any]:
-        """Read the first part of a file.
+    def read(self, path: str, offset: int = 0, version: str | None = None) -> dict[str, Any]:
+        """Read one part of a file.
 
         Args:
             path: The path of the file.
+            offset: Where the part starts.
+            version: The state of the part before.
 
         Returns:
-            The answer.
+            The answer, with ``data`` as bytes.
         """
-        return self.files.read("p1", "f1", path)
+        answer = read_file(self.root, path, offset, version)
+        return {**answer, "data": _bytes(answer["data"])}
 
     def read_all(self, path: str) -> bytes:
         """Read each part of a file.
@@ -174,9 +192,9 @@ class Computer:
         """
         answer = self.read(path)
         data = answer["data"]
-        while answer["next"] is not None:
+        while "next" in answer:
             assert answer["next"] == len(data)
-            answer = self.files.read("p1", "f1", path, answer["next"], answer["version"])
+            answer = self.read(path, answer["next"], answer["version"])
             data += answer["data"]
         return data
 
@@ -220,27 +238,25 @@ def _refused_everywhere(computer: Computer, path: str) -> set[str]:
     Returns:
         The codes of both refusals.
     """
-    return {_refusal(lambda: computer.read(path)), _refusal(lambda: computer.files.list("p1", "f1", path))}
+    return {_refusal(lambda: computer.read(path)), _refusal(lambda: computer.names(path))}
 
 
 def test_a_phone_lists_folders_first_and_reads_a_file(computer: Computer) -> None:
     """A folder gives its names, and a file its text."""
     _write(computer.root, {"Zoo.txt": "z", "apple.txt": "a"})
-    answer = computer.files.list("p1", "f1")
-    assert answer == {
+    assert list_folder(computer.root) == {
         "entries": [
-            {"name": "src", "type": "dir"},
-            {"name": "apple.txt", "type": "file", "size": 1},
-            {"name": "README.md", "type": "file", "size": 5},
-            {"name": "Zoo.txt", "type": "file", "size": 1},
-        ],
-        "next": None,
+            {"name": "src", "kind": "folder", "private": False},
+            {"name": "apple.txt", "kind": "file", "private": False, "size": 1},
+            {"name": "README.md", "kind": "file", "private": False, "size": 5},
+            {"name": "Zoo.txt", "kind": "file", "private": False, "size": 1},
+        ]
     }
     assert computer.names("src") == ["lib", "main.py"]
     part = computer.read("src/lib/a.py")
     version = part.pop("version")
     assert version
-    assert part == {"kind": "text", "size": 2, "data": b"a\n", "next": None, "cut": False}
+    assert part == {"kind": "text", "size": 2, "data": b"a\n", "cut": False}
 
 
 @pytest.mark.parametrize("path", [*ESCAPES, *WINDOWS_FORMS])
@@ -269,6 +285,7 @@ def test_plain_names_stay_plain() -> None:
         assert is_plain_path(path)
     assert not is_plain_path("")
     assert not is_plain_path("a" * (MAX_PATH + 1))
+    assert not is_plain_path("~/a.txt")
     assert not is_plain_path("\udc80.txt")
 
 
@@ -376,7 +393,7 @@ def test_an_approved_folder_that_became_a_link_is_refused(computer: Computer, tm
     assert _refusal(computer.names) in {"private", "not_found"}
 
     (tmp_path / "door").symlink_to(tmp_path / "moved", target_is_directory=True)
-    computer.folders = {"f1": tmp_path / "door/src"}
+    computer.root = tmp_path / "door/src"
     assert _refusal(lambda: computer.read("main.py")) == "private"
 
 
@@ -476,50 +493,20 @@ def test_a_pipe_does_not_block(computer: Computer) -> None:
     assert "pipe" not in computer.names()
 
 
-def test_off_means_refused(computer: Computer) -> None:
-    """With files off, or for a folder that is not approved, each command is refused and reads nothing."""
-    assert _refusal(lambda: computer.files.list("p1", "other")) == "not_allowed"
-    computer.folders = {}
-    assert _refusal(lambda: computer.files.list("p1", "f1")) == "not_allowed"
-    assert _refusal(lambda: computer.files.search("p1", "f1", "main")) == "not_allowed"
-    assert _refusal(lambda: computer.read("README.md")) == "not_allowed"
-
-
-def test_files_that_go_off_during_a_command_give_nothing(computer: Computer) -> None:
-    """The computer checks the limits again before it answers, and at the next part."""
-    answers: Iterator[dict[str, Path]]
-    for call in (
-        lambda files: files.list("p1", "f1"),
-        lambda files: files.search("p1", "f1", "main"),
-        lambda files: files.search("p1", "f1", "e" * 5),
-        lambda files: files.read("p1", "f1", "README.md"),
-    ):
-        answers = iter([{"f1": computer.root}, {}])
-        files = ProjectFiles(lambda answers=answers: next(answers), computer.log.append)
-        assert _refusal(lambda call=call, files=files: call(files)) == "not_allowed"
-
-    _write(computer.root, {"big.txt": "a" * (PART_BYTES + 1)})
-    first = computer.read("big.txt")
-    computer.folders = {}
-    assert _refusal(lambda: computer.files.read("p1", "f1", "big.txt", first["next"], first["version"])) == (
-        "not_allowed"
-    )
-
-
 def test_a_folder_comes_in_pages(computer: Computer) -> None:
     """Pages of 500 hold each name one time, also when the folder changes between them."""
     many = _write(computer.root / "many", {f"f{index:04}": "" for index in range(2 * PAGE_ENTRIES)})
     (many / "sub").mkdir()
-    first = computer.files.list("p1", "f1", "many")
+    first = list_folder(computer.root, "many")
     assert len(first["entries"]) == PAGE_ENTRIES
     (many / "f0000").unlink()
     names = [entry["name"] for entry in first["entries"]]
-    after = first["next"]
+    after = first.get("next")
     while after is not None:
-        page = computer.files.list("p1", "f1", "many", after)
+        page = list_folder(computer.root, "many", after)
         assert len(page["entries"]) <= PAGE_ENTRIES
         names += [entry["name"] for entry in page["entries"]]
-        after = page["next"]
+        after = page.get("next")
     assert names == ["sub", *(f"f{index:04}" for index in range(2 * PAGE_ENTRIES))]
 
 
@@ -534,24 +521,24 @@ def test_the_search_finds_names_and_stops_at_its_limit(computer: Computer) -> No
     assert _refusal(lambda: computer.found("  ")) == "invalid"
 
     _write(computer.root / "many", {f"hit{index}": "" for index in range(MAX_RESULTS)})
-    answer = computer.files.search("p1", "f1", "hit")
-    assert (len(answer["results"]), answer["cut"]) == (MAX_RESULTS, False)
+    answer = search_files(computer.root, "hit")
+    assert (len(answer["paths"]), answer["truncated"]) == (MAX_RESULTS, False)
     _write(computer.root / "many", {"hit-more": ""})
-    answer = computer.files.search("p1", "f1", "hit")
-    assert (len(answer["results"]), answer["cut"]) == (MAX_RESULTS, True)
+    answer = search_files(computer.root, "hit")
+    assert (len(answer["paths"]), answer["truncated"]) == (MAX_RESULTS, True)
 
 
 def test_the_search_stops_in_a_very_large_folder(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
     """After the most entries of a tree, the answer says that there can be more."""
     monkeypatch.setattr(files_module, "FOLDER_ENTRIES_MAX", 2)
-    assert computer.files.search("p1", "f1", "main") == {"results": [], "cut": True}
+    assert search_files(computer.root, "main") == {"paths": [], "truncated": True}
 
 
 def test_a_large_text_file_shows_its_first_part(computer: Computer) -> None:
     """Text stops at 1 MB, comes in parts, and never ends in half a character."""
     _write(computer.root, {"whole.txt": "a" * MAX_TEXT_BYTES, "large.txt": "a" + "ש" * MAX_TEXT_BYTES})
     whole = computer.read("whole.txt")
-    assert (whole["cut"], len(whole["data"])) == (False, PART_BYTES)
+    assert (whole["cut"], len(whole["data"])) == (False, FILE_PART_BYTES)
     assert len(computer.read_all("whole.txt")) == MAX_TEXT_BYTES
     large = computer.read("large.txt")
     assert (large["cut"], large["size"]) == (True, 2 * MAX_TEXT_BYTES + 1)
@@ -561,30 +548,28 @@ def test_a_large_text_file_shows_its_first_part(computer: Computer) -> None:
 
 def test_the_parts_of_a_file_come_from_one_state(computer: Computer) -> None:
     """A file that changes between two parts is refused, and a part past the end too."""
-    _write(computer.root, {"big.txt": "a" * (PART_BYTES + 1)})
+    _write(computer.root, {"big.txt": "a" * (FILE_PART_BYTES + 1)})
     first = computer.read("big.txt")
-    _write(computer.root, {"big.txt": "b" * (PART_BYTES + 2)})
-    read = computer.files.read
-    assert _refusal(lambda: read("p1", "f1", "big.txt", first["next"], first["version"])) == "changed"
-    assert _refusal(lambda: read("p1", "f1", "big.txt", first["next"])) == "changed"
+    _write(computer.root, {"big.txt": "b" * (FILE_PART_BYTES + 2)})
+    assert _refusal(lambda: computer.read("big.txt", first["next"], first["version"])) == "changed"
+    assert _refusal(lambda: computer.read("big.txt", first["next"])) == "changed"
     version = computer.read("big.txt")["version"]
-    assert _refusal(lambda: read("p1", "f1", "big.txt", 10 * PART_BYTES, version)) == "invalid"
-    assert _refusal(lambda: read("p1", "f1", "big.txt", -1, version)) == "invalid"
+    assert _refusal(lambda: computer.read("big.txt", 10 * FILE_PART_BYTES, version)) == "invalid"
 
 
 def test_a_picture_has_its_own_limit(computer: Computer) -> None:
     """A picture up to 5 MB comes in full. A larger one gives only its size."""
     picture = PNG + b"\0" * (MAX_PICTURE_BYTES - len(PNG))
     _write(computer.root, {"a.png": picture, "b.png": picture + b"\0", "c.png": PNG})
-    assert computer.read("a.png")["kind"] == "picture"
+    assert (computer.read("a.png")["kind"], computer.read("a.png")["media_type"]) == ("image", "image/png")
     assert computer.read_all("a.png") == picture
     assert computer.read_all("c.png") == PNG
     large = computer.read("b.png")
-    assert (large["kind"], large["size"], large["data"], large["next"], large["cut"]) == (
-        "picture",
+    assert (large["kind"], large["size"], large["data"], "next" in large, large["cut"]) == (
+        "image",
         MAX_PICTURE_BYTES + 1,
         b"",
-        None,
+        False,
         True,
     )
 
@@ -594,7 +579,7 @@ def test_a_binary_file_gives_only_its_size(computer: Computer, content: bytes) -
     """A phone gets no bytes of a file that is not text and not a picture."""
     _write(computer.root, {"tool.bin": content})
     part = computer.read("tool.bin")
-    assert (part["kind"], part["size"], part["data"], part["next"]) == ("binary", len(content), b"", None)
+    assert (part["kind"], part["size"], part["data"], "next" in part) == ("other", len(content), b"", False)
 
 
 @pytest.mark.parametrize(
@@ -612,33 +597,6 @@ def test_empty_and_hebrew_files_are_text(computer: Computer, content: bytes, tex
     _write(computer.root, {"a.txt": content})
     part = computer.read("a.txt")
     assert (part["kind"], part["data"].decode(), part["cut"]) == ("text", text, False)
-
-
-def test_each_command_is_in_the_log(computer: Computer) -> None:
-    """The log has the folder, path, phone and time, also of a refused path. It comes before the work."""
-    computer.names("src")
-    computer.found("main")
-    computer.read("README.md")
-    _refusal(lambda: computer.read(".env"))
-    lines = [(line.phone_id, line.command, line.folder_id, line.path) for line in computer.log]
-    assert lines == [
-        ("p1", "list", "f1", "src"),
-        ("p1", "search", "f1", "main"),
-        ("p1", "read", "f1", "README.md"),
-        ("p1", "read", "f1", ".env"),
-    ]
-    assert all(line.time.tzinfo is not None for line in computer.log)
-
-    def broken(_: FileAccess) -> None:
-        """Fail to write.
-
-        Raises:
-            OSError: Always.
-        """
-        raise OSError("disk full")
-
-    with pytest.raises(OSError, match="disk full"):
-        ProjectFiles(lambda: computer.folders, broken).read("p1", "f1", "README.md")
 
 
 def test_a_file_that_the_user_may_not_read(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -660,6 +618,46 @@ def test_a_file_that_the_user_may_not_read(computer: Computer, monkeypatch: pyte
     assert _refusal(lambda: computer.read("README.md")) == "unreadable"
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Only Unix has named pipes.")
+def test_a_pipe_that_replaces_a_file_does_not_block(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The computer opens without a wait, and reads only a real file."""
+    real = files_module.open_file
+
+    def swap(folder: int, name: str) -> int:
+        """Put a pipe in the place of the listed file, then open it.
+
+        Args:
+            folder: The open folder.
+            name: The name of the file.
+
+        Returns:
+            The open pipe.
+        """
+        (computer.root / "README.md").unlink()
+        os.mkfifo(computer.root / "README.md")
+        return real(folder, name)
+
+    monkeypatch.setattr(files_module, "open_file", swap)
+    assert _refusal(lambda: computer.read("README.md")) == "not_found"
+
+
+def test_a_name_that_a_phone_cannot_send_back_is_not_shown(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The contract refuses a path that starts with ``~`` or is too long, so no list shows one."""
+    # A Mac cannot make a real path of the limit.
+    monkeypatch.setattr(files_module, "MAX_PATH", 20)
+    _write(computer.root, {"~a.txt": "", "b/~a.txt": "", f"b/{'x' * 18}": "", f"b/{'x' * 19}": ""})
+    assert "~a.txt" not in computer.names()
+    assert computer.found("~a") == ["b/~a.txt"]
+    assert computer.names("b") == ["x" * 18, "~a.txt"]
+    assert computer.found("xx") == [f"b/{'x' * 18}"]
+
+
+@pytest.mark.parametrize("mark", ["x", "eA", "_w", "ZP8"])
+def test_a_page_mark_that_no_page_gave_is_refused(computer: Computer, mark: str) -> None:
+    """A mark is text from the phone, so it can be anything."""
+    assert _refusal(lambda: list_folder(computer.root, "", mark)) == "invalid"
+
+
 def test_a_missing_file_or_folder(computer: Computer) -> None:
     """A path that is not there, a folder as a file, and a file as a folder."""
     assert _refused_everywhere(computer, "none.txt") == {"not_found"}
@@ -674,3 +672,201 @@ def test_windows_refuses_a_junction(computer: Computer, tmp_path: Path) -> None:
     make_junction(computer.root / "door", tmp_path / "outside")
     assert _refused_everywhere(computer, "door/secret.txt") == {"private"}
     assert "door" not in computer.names()
+
+
+# The computer with its bridge, its relay in memory and its chats.
+world = bridge_tests.world
+
+
+@pytest.fixture
+def built(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let ``world`` take the real handler. A test asks for this before ``world``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    stub = bridge_tests.stub_module
+    monkeypatch.setattr(bridge_tests, "stub_module", lambda name: files_module if name == "files" else stub(name))
+
+
+def _folder_id(phone: Any) -> str:
+    """Return the id of the approved folder, as the phone knows it.
+
+    Args:
+        phone: The connected phone.
+
+    Returns:
+        The id.
+    """
+    return phone.ready["limits"]["folders"][0]["folder_id"]
+
+
+async def test_a_phone_reads_the_files_of_an_approved_folder(built: None, world: bridge_tests.World) -> None:
+    """List, search and read a file in parts over the bridge."""
+    text = "ש" * FILE_PART_BYTES
+    _write(world.project, {"docs/שלום.md": text, "docs/a.png": PNG, "docs/b.txt": "b"})
+    await world.change(files=True)
+    phone = await world.phone()
+    folder = {"folder_id": _folder_id(phone)}
+
+    listed = await phone.ask("files.list", {**folder, "path": "docs"})
+    assert [entry["name"] for entry in listed["body"]["entries"]] == ["a.png", "b.txt", "שלום.md"]
+    found = await phone.ask("files.search", {**folder, "query": "שלום"})
+    assert found["body"] == {"paths": ["docs/שלום.md"], "truncated": False}
+    picture = await phone.ask("files.read", {**folder, "path": "docs/a.png"})
+    assert (picture["body"]["kind"], _bytes(picture["body"]["data"])) == ("image", PNG)
+
+    part = await phone.ask("files.read", {**folder, "path": "docs/שלום.md"})
+    data, version = _bytes(part["body"]["data"]), part["body"]["version"]
+    while (offset := part["body"].get("next")) is not None:
+        body = {**folder, "path": "docs/שלום.md", "offset": offset, "version": version}
+        part = await phone.ask("files.read", body)
+        data += _bytes(part["body"]["data"])
+    assert data.decode() == text
+
+
+async def test_a_folder_with_more_names_reaches_the_phone_in_pages(built: None, world: bridge_tests.World) -> None:
+    """The mark of a page passes the contract in both directions, also for a long Hebrew name."""
+    last = "ת" * 120
+    _write(
+        world.project / "many", {f"f{index:04}": "" for index in range(PAGE_ENTRIES - 1)} | {last: "", last + "ת": ""}
+    )
+    await world.change(files=True)
+    phone = await world.phone()
+    body = {"folder_id": _folder_id(phone), "path": "many"}
+
+    first = await phone.ask("files.list", body)
+    assert len(first["body"]["entries"]) == PAGE_ENTRIES
+    second = await phone.ask("files.list", {**body, "after": first["body"]["next"]})
+    assert [entry["name"] for entry in second["body"]["entries"]] == [last + "ת"]
+    assert "next" not in second["body"]
+
+
+async def test_a_phone_never_gets_a_private_file_or_one_outside(built: None, world: bridge_tests.World) -> None:
+    """Send each kind of path over the bridge, with the real rules. No answer holds the secret."""
+    outside = _write(world.project.parent / "beside", {"secret.txt": "secret"})
+    _write(
+        world.project,
+        {path: "secret" for path in PRIVATE if path not in (".git", ".ENV", ".GIT/HEAD", "ID_RSA")}
+        | {".gitignore": "ignored.txt\n", "ignored.txt": "secret", "ok.txt": "ok"},
+    )
+    (world.project / "out.txt").symlink_to(outside / "secret.txt")
+    (world.project / "out").symlink_to(outside, target_is_directory=True)
+    await world.change(files=True)
+    phone = await world.phone()
+    folder = {"folder_id": _folder_id(phone)}
+
+    async def refusal(command: str, path: str) -> tuple[str, str | None]:
+        """Send a command that the computer must refuse.
+
+        Args:
+            command: The command.
+            path: The path.
+
+        Returns:
+            The code and the reason.
+        """
+        answer = await phone.ask(command, {**folder, "path": path})
+        assert answer["body"] == {}, path
+        return answer["code"], answer.get("reason")
+
+    for command in ("files.read", "files.list"):
+        for path in (*PRIVATE, "out.txt", "out", "out/secret.txt", "GIT~1/config"):
+            assert await refusal(command, path) == ("not_allowed", "private"), path
+        assert (await refusal(command, "ignored.txt"))[0] == "not_found"
+        for path in (*ESCAPES, str(outside / "secret.txt"), "~/.ssh/id_rsa", ".env::$DATA", ".env."):
+            assert (await refusal(command, path))[0] == "malformed", path
+
+    listed = await phone.ask("files.list", folder)
+    names = {entry["name"] for entry in listed["body"]["entries"]}
+    assert "ok.txt" in names
+    assert not names & {*PRIVATE, ".ssh", ".aws", ".gnupg", "out", "out.txt", "ignored.txt"}
+    for query in ("secret", "env", "id_rsa", "ignored", "server"):
+        assert (await phone.ask("files.search", {**folder, "query": query}))["body"]["paths"] == [], query
+
+
+async def test_files_are_off_until_the_person_allows_them(built: None, world: bridge_tests.World) -> None:
+    """Each command is refused before the person allows files, after the person ends it, and for another folder."""
+    _write(world.project, {"a.txt": "a"})
+    phone = await world.phone()
+    folder = {"folder_id": _folder_id(phone)}
+    commands = {
+        "files.list": folder,
+        "files.search": {**folder, "query": "a"},
+        "files.read": {**folder, "path": "a.txt"},
+    }
+
+    async def codes(**change: Any) -> set[str]:
+        """Send each command.
+
+        Args:
+            change: Fields of the body that are different.
+
+        Returns:
+            The codes of the answers.
+        """
+        return {(await phone.ask(name, {**body, **change}))["code"] for name, body in commands.items()}
+
+    assert await codes() == {"not_allowed"}
+    await world.change(files=True)
+    assert await codes() == {"ok"}
+    assert await codes(folder_id="other") == {"not_allowed"}
+    await world.change(files=False)
+    assert await codes() == {"not_allowed"}
+
+
+async def test_files_that_go_off_during_a_read_give_nothing(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bridge asks the limits again before it sends the answer."""
+    _write(world.project, {"a.txt": "secret"})
+    await world.change(files=True)
+    phone = await world.phone()
+    started, go = threading.Event(), threading.Event()
+    real = files_module.read_file
+
+    def slow(*args: Any) -> dict[str, Any]:
+        """Wait after the read.
+
+        Args:
+            args: The arguments of the read.
+
+        Returns:
+            Its answer.
+        """
+        answer = real(*args)
+        started.set()
+        go.wait(10)
+        return answer
+
+    monkeypatch.setattr(files_module, "read_file", slow)
+    asked = asyncio.create_task(phone.ask("files.read", {"folder_id": _folder_id(phone), "path": "a.txt"}))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        await world.change(files=False)
+    finally:
+        go.set()
+    answer = await asked
+    assert (answer["code"], answer["body"]) == ("not_allowed", {})
+
+
+async def test_the_log_of_the_computer_names_each_read(built: None, world: bridge_tests.World) -> None:
+    """The log has the folder, path, phone and time, also of a refused path, and no answer holds the folder."""
+    _write(world.project, {"src/a.txt": "a"})
+    await world.change(files=True)
+    phone = await world.phone()
+    folder = {"folder_id": _folder_id(phone)}
+    await phone.ask("files.list", folder)
+    await phone.ask("files.search", {**folder, "query": "a.t"})
+    await phone.ask("files.read", {**folder, "path": "src/a.txt"})
+    refused = await phone.ask("files.read", {**folder, "path": ".env"})
+    assert str(world.project) not in str(refused)
+
+    lines = command_log.entries(world.engine, bridge_tests.USER)
+    assert [(line["command"], line["detail"]) for line in reversed(lines)] == [
+        ("files.list", {"folder": str(world.project), "path": ""}),
+        ("files.search", {"folder": str(world.project), "path": "a.t"}),
+        ("files.read", {"folder": str(world.project), "path": "src/a.txt"}),
+        ("files.read", {"folder": str(world.project), "path": ".env"}),
+    ]
+    assert all(line["phone_id"] and line["received_at"] for line in lines)

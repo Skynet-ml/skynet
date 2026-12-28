@@ -28,6 +28,9 @@ struct ComputerChatScreen: View {
                 } transcript: { _, report in
                     ComputerTranscript(store: store, report: report)
                 }
+                .onChange(of: model.panels.canOpenFiles, initial: true) { _, canOpen in
+                    store.onOpenFile = canOpen ? { [panels = model.panels] in panels.open(.files, item: $0) } : nil
+                }
                 .onChange(of: consent.status) { model.hasConsent = consent.isAccepted }
                 .onChange(of: model.hasConsent) { _, hasConsent in
                     // The computer or the server refused a text, so the last known choice is old.

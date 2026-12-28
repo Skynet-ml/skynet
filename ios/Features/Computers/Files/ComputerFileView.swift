@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 
 /// The text of a file for the code block.
-struct ComputerFileCode {
+struct ComputerFileCode: Equatable, Sendable {
     let lines: [String]
     /// The ending of the file name, for the colors.
     let language: String

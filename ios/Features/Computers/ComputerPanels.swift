@@ -133,6 +133,11 @@ final class ComputerPanels {
 
     var visible: [ComputerPanel] { ComputerPanel.allCases.filter { entries[$0] != nil } }
 
+    /// The files panel is on and the folder of the chat is known, so a path in the chat can open.
+    var canOpenFiles: Bool {
+        entries[.files] != nil && context.policy?.folders.contains { $0.id == context.folderID } == true
+    }
+
     /// The count of all panels, for the button.
     var badge: Int { entries.values.reduce(0) { $0 + $1.badge } }
 

@@ -55,6 +55,8 @@ final class ChatStore {
     var mailReport: String?
     /// The chat is on a computer, so the server knows neither its answers nor its turns.
     let isMirror: Bool
+    /// Opens a file that an answer names, such as `src/main.py:12`. Nil when the chat has no files to open.
+    var onOpenFile: ((String) -> Void)?
 
     @ObservationIgnored let model: ChatModel
     /// Sends the newest message again. Nil until the composer sets it; the row of a failed turn then has no button.
