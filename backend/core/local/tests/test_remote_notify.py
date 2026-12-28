@@ -339,6 +339,96 @@ async def test_a_restart_ends_the_requests(computer: Computer) -> None:
     assert len(await computer.after()) == 2
 
 
+async def test_an_end_that_is_not_out_yet_goes_out_after_a_restart(computer: Computer) -> None:
+    """A good end in its 5 seconds and a failed end without a server go out one time."""
+    computer.errors = [ConnectionError()]
+    computer.signals.ended("b", "e2", FAILED)
+    await computer.after()
+    computer.signals.ended("a", "e1", DONE)
+    computer.restart()
+    computer.restart()
+    computer.signals.resume([])
+    computer.signals.ended("a", "e1", DONE)
+    assert await computer.after() == [("failed", "b", "e2")]
+    assert (await computer.after(DONE_SECONDS))[1:] == [("done", "a", "e1")]
+    computer.restart()
+    computer.signals.ended("a", "e1", DONE)
+    computer.signals.ended("b", "e2", FAILED)
+    assert len(await computer.after(DONE_SECONDS)) == 2
+
+
+async def test_a_restart_does_not_make_an_end_younger(computer: Computer) -> None:
+    """The 15 minutes count from the end of the turn, also while the backend is off."""
+    computer.errors = [ConnectionError(), ConnectionError()]
+    computer.signals.ended("a", "e1", FAILED)
+    computer.time += GIVE_UP_SECONDS / 2
+    computer.restart()
+    await computer.after()
+    computer.time += GIVE_UP_SECONDS / 2 - 1
+    computer.restart()
+    await computer.after()
+    assert (computer.errors, computer.sent) == ([], [])
+    computer.time += 1
+    computer.restart()
+    assert await computer.after() == []
+    assert json.loads(computer.path.read_text(encoding="utf-8")) == {"seen": ["e1"], "open": {}, "ends": []}
+
+
+async def test_the_rules_for_an_end_also_apply_after_a_restart(computer: Computer) -> None:
+    """A new turn drops a good end, and a chat that the person took out sends nothing."""
+    for chat, event, end in (("a", "e1", DONE), ("b", "e2", DONE), ("c", "e3", FAILED)):
+        computer.signals.ended(chat, event, end)
+    computer.restart()
+    computer.signals.started("a")
+    computer.signals.started("c")
+    computer.taken_out = {"b"}
+    assert await computer.after(DONE_SECONDS) == [("failed", "c", "e3")]
+
+
+async def test_an_end_that_the_person_sees_after_the_restart_sends_nothing(computer: Computer) -> None:
+    """The person opened the app again and uses its window."""
+    computer.signals.ended("a", "e1", DONE)
+    computer.at_desk = True
+    computer.restart()
+    computer.at_desk = False
+    assert await computer.after(DONE_SECONDS) == []
+
+
+async def test_the_file_has_only_ids_types_and_times(computer: Computer) -> None:
+    """No title and no text can reach the disk."""
+    computer.signals.ended("a", "e1", DONE)
+    assert json.loads(computer.path.read_text(encoding="utf-8")) == {
+        "seen": [],
+        "open": {},
+        "ends": [["done", "a", "e1", 1000.0 + GIVE_UP_SECONDS]],
+    }
+
+
+@pytest.mark.parametrize(
+    "ends", ["", ', "ends": null', ', "ends": 1', ', "ends": [["done"]]', ', "ends": [["x", "a", "e3", 2000]]']
+)
+async def test_a_file_without_good_ends_keeps_the_rest(computer: Computer, ends: str) -> None:
+    """An older version wrote no ends, and damaged ones must not cost the sent events.
+
+    Args:
+        computer: The computer.
+        ends: The part of the file with the ends.
+    """
+    computer.path.parent.mkdir()
+    computer.path.write_text(f'{{"seen": ["e1"], "open": {{"e2": "b"}}{ends}}}', encoding="utf-8")
+    computer.restart()
+    computer.signals.ended("a", "e1", FAILED)
+    assert await computer.after() == [("answered", "b", "e2")]
+
+
+async def test_an_end_that_is_already_seen_does_not_come_back(computer: Computer) -> None:
+    """The list of the sent events wins."""
+    computer.path.parent.mkdir()
+    computer.path.write_text('{"seen": ["e1"], "open": {}, "ends": [["failed", "a", "e1", 1900]]}', encoding="utf-8")
+    computer.restart()
+    assert await computer.after() == []
+
+
 async def test_a_stop_of_the_app_during_the_send(computer: Computer) -> None:
     """The server can have the signal, so the next start removes its push."""
     computer.gate = asyncio.Event()
