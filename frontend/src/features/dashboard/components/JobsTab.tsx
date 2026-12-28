@@ -214,8 +214,8 @@ export function JobsTab({
   const NextIcon = rtl ? CaretLeft : CaretRight;
 
   const layout: JobsLayout | null =
-    // Filters do not outlive the visit, so a filtered list says nothing about the next one.
-    !loading && !pageLoading && data && activeCount === 0
+    // Filters and the open page do not outlive the visit, so only page 1 of the whole list counts.
+    !loading && !pageLoading && data && activeCount === 0 && pageOffset === 0
       ? {
           groups: groupJobsByStatus(filteredItems).map(([, jobs]) => jobs.length),
           shared: showSharedColumns,

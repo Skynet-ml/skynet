@@ -507,10 +507,8 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
     state.mode === "ready"
       ? {
           cols: state.columns.length,
-          rows: Math.max(
-            0,
-            Math.min(state.rows.length - page * EDITOR_PAGE_SIZE, EDITOR_PAGE_SIZE),
-          ),
+          // The next visit starts on page 1, not on the page that is open now.
+          rows: Math.min(state.rows.length, EDITOR_PAGE_SIZE),
           pager: state.rows.length > EDITOR_PAGE_SIZE,
           viewer: summary ? readOnly : lastViewer,
           owner: summary ? summary.role === "owner" : lastLayout?.owner,

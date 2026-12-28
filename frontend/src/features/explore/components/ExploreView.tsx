@@ -338,7 +338,8 @@ function ListPane({
   }, [noRuns, query.corpus, query.size]);
   React.useEffect(() => {
     const list = listRef.current;
-    if (!shown || !list) return;
+    // A new visit starts on page 1 with no filters, so only that list helps its skeleton.
+    if (!shown || !list || query.page !== 1 || response.isActive) return;
     const lines = (el: Element | null) =>
       el ? Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)) : 0;
     rememberResults({
@@ -346,12 +347,11 @@ function ListPane({
         lines(li.querySelector("h3")),
         lines(li.querySelector("p")),
       ]),
-      page: query.page,
       size: query.size,
       total: response.total,
       corpus: query.corpus,
     });
-  }, [shown, query.corpus, query.page, query.size, response.total]);
+  }, [shown, query.corpus, query.page, query.size, response.total, response.isActive]);
 
   if (response.error) {
     return (

@@ -70,7 +70,7 @@ const { SettingsModalProvider } = await import("@/features/settings");
 const { BalanceProvider } = await import("@/features/billing");
 const { ExperienceProvider } = await import("@/features/experience");
 const { msg } = await import("@/shared/lib/messages");
-const { rememberLayout } = await import("@/shared/lib/layout-hint");
+const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
 const { JobsTabSkeleton } = await import("./DashboardSkeleton");
 const { JobsTab } = await import("./JobsTab");
 const { WorkspaceStrip } = await import("./WorkspaceStrip");
@@ -161,40 +161,42 @@ void test("the bones of a run row leave out the columns that the level hides", a
   assert.ok(runIds[1]! > 0);
 });
 
+const offsets: unknown[] = [];
+const tab = (pageLoading: boolean, pageOffset = 20) => (
+  <JobsTab
+    data={{ items: [], total: 100_000 } as never}
+    loading={false}
+    pageLoading={pageLoading}
+    waitProgress={null}
+    error={null}
+    filteredItems={[]}
+    activeCount={0}
+    clearAllFilters={() => {}}
+    colResize={{ widths: {}, setColumnWidth() {}, resetAll() {}, hasResized: false }}
+    sortKey="created_at"
+    sortDir="desc"
+    toggleSort={() => {}}
+    filters={{}}
+    setColumnFilter={() => {}}
+    openFilter={null}
+    setOpenFilter={() => {}}
+    filterOptions={{}}
+    showSharedColumns={false}
+    sessionUser="user"
+    selectedIds={new Set()}
+    toggleRowSelected={() => {}}
+    selectablePageIds={[]}
+    pageAllSelected={false}
+    pageSomeSelected={false}
+    togglePageSelection={() => {}}
+    pageOffset={pageOffset}
+    setPageOffset={(value) => void offsets.push(value)}
+    onOpenJob={() => {}}
+  />
+);
+
 void test("the pager keeps the focus while its page loads, and starts no second load", async () => {
-  const offsets: unknown[] = [];
-  const tab = (pageLoading: boolean, pageOffset = 20) => (
-    <JobsTab
-      data={{ items: [], total: 100_000 } as never}
-      loading={false}
-      pageLoading={pageLoading}
-      waitProgress={null}
-      error={null}
-      filteredItems={[]}
-      activeCount={0}
-      clearAllFilters={() => {}}
-      colResize={{ widths: {}, setColumnWidth() {}, resetAll() {}, hasResized: false }}
-      sortKey="created_at"
-      sortDir="desc"
-      toggleSort={() => {}}
-      filters={{}}
-      setColumnFilter={() => {}}
-      openFilter={null}
-      setOpenFilter={() => {}}
-      filterOptions={{}}
-      showSharedColumns={false}
-      sessionUser="user"
-      selectedIds={new Set()}
-      toggleRowSelected={() => {}}
-      selectablePageIds={[]}
-      pageAllSelected={false}
-      pageSomeSelected={false}
-      togglePageSelection={() => {}}
-      pageOffset={pageOffset}
-      setPageOffset={(value) => void offsets.push(value)}
-      onOpenJob={() => {}}
-    />
-  );
+  offsets.length = 0;
   const { container, unmount } = await mount(tab(true));
   try {
     const next = container.querySelector<HTMLButtonElement>(
@@ -228,4 +230,15 @@ void test("the pager keeps the focus while its page loads, and starts no second 
   } finally {
     await first.unmount();
   }
+});
+
+void test("only page 1 sets the bones of the next visit", async () => {
+  const last = { groups: [7], shared: false, pager: true };
+  rememberLayout(JOBS_LAYOUT_KEY, last);
+  const later = await mount(tab(false, 20));
+  await later.unmount();
+  assert.deepEqual(layoutHint(JOBS_LAYOUT_KEY), last);
+  const first = await mount(tab(false, 0));
+  await first.unmount();
+  assert.deepEqual(layoutHint(JOBS_LAYOUT_KEY), { groups: [], shared: false, pager: true });
 });

@@ -11,11 +11,10 @@ import { Pagination } from "./Pagination";
 // (the global touch-target rule), 24px otherwise, inside a 2px track inset.
 const SEGMENTED_SM_HEIGHT = "h-[48px] lg:h-7 any-pointer-coarse:h-[48px]";
 
-/** What one page of results last rendered, for the next skeleton. */
+/** What page 1 of the unfiltered results last rendered, for the next skeleton. */
 export interface ExploreResultsLayout {
   /** Per row: [title lines, summary lines] (0 summary lines = no summary). */
   rows: Array<[number, number]>;
-  page: number;
   size: number;
   total: number;
   /** Which empty state to draw when there are no rows. */
@@ -24,7 +23,7 @@ export interface ExploreResultsLayout {
 
 /** The layout of a corpus with no runs in it. */
 export function emptyExploreLayout(corpus: string, size: number) {
-  return { rows: [], page: 1, size, total: 0, corpus } satisfies ExploreResultsLayout;
+  return { rows: [], size, total: 0, corpus } satisfies ExploreResultsLayout;
 }
 
 export function exploreLayoutKey(corpus: string): string {
@@ -155,7 +154,7 @@ export function ResultsPaneSkeleton({ layout }: { layout?: ExploreResultsLayout 
       {layout && layout.total > layout.size && (
         <div className="invisible">
           <Pagination
-            page={layout.page}
+            page={1}
             size={layout.size}
             total={layout.total}
             onPageChange={() => {}}
