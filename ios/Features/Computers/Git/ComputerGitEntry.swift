@@ -1,3 +1,4 @@
+import Foundation
 import SkynetCore
 #if canImport(SwiftUI)
 import SwiftUI
@@ -54,40 +55,71 @@ private struct ComputerGitUnlock: ComputerGitConfirming {
     }
 }
 
-/// Opens the command key for each read, because all reads of project content need it.
+/// Sends the commands of the chat. All reads of project content need the open command key.
 @MainActor
 private struct ComputerGitLink: ComputerGitCommanding {
     let context: ComputerPanelContext
 
     func status() async throws -> ComputerGitStatus {
-        try await openKey()
-        // SKY-1733: send `git.status`.
-        throw ComputerGitError.notSent
+        let answer: ComputerGitWire.Status = try await read(.gitStatus) { .init(folderID: $0) }
+        return answer.status
     }
 
-    func diff(of path: String) async throws -> ComputerGitDiff {
-        try await openKey()
-        // SKY-1733: send `git.diff`.
-        throw ComputerGitError.notSent
+    func diff(of file: ComputerGitChosenFile) async throws -> ComputerGitDiff {
+        let answer: ComputerGitWire.Diff = try await read(.gitDiff) {
+            .init(folderID: $0, path: file.path, hash: file.hash)
+        }
+        return ComputerGitDiff(text: answer.diff, isCut: answer.cut)
     }
 
     func branches() async throws -> [String] {
-        try await openKey()
-        // SKY-1733: send `git.branches`.
-        throw ComputerGitError.notSent
+        let answer: ComputerGitWire.Branches = try await read(.gitBranches) { .init(folderID: $0) }
+        return answer.branches.map(\.name)
     }
 
     func pullRequest(of branch: String) async throws -> ComputerGitPullRequest? {
-        try await openKey()
-        // SKY-1733: send `git.pull_request`.
-        throw ComputerGitError.notSent
+        let answer: ComputerGitWire.FoundPullRequest = try await read(.gitReadPullRequest) { .init(folderID: $0) }
+        return answer.pullRequest?.pullRequest
     }
 
     func run(_ action: ComputerGitAction, seen: ComputerGitSeen) async throws -> ComputerGitResult {
         // The limits can change while the person looks at the question of Face ID.
         try check()
-        // SKY-1733: send the command of `action` with `seen`.
-        throw ComputerGitError.notSent
+        let command = try ComputerGitWire.command(action, seen: seen, chatID: context.chatID)
+        // Hooks and a slow remote can take minutes.
+        let answer = try await send(command, timeout: .seconds(600))
+        do {
+            return try ComputerGitWire.result(of: action, from: answer)
+        } catch {
+            throw ComputerGitError.answerLost
+        }
+    }
+
+    private func read<Answer: Decodable>(
+        _ type: RemoteCommandType, body: (String) -> ComputerGitWire.Read
+    ) async throws -> Answer {
+        try await openKey()
+        // Nobody knows the folder before the chat is loaded.
+        guard let folderID = context.folderID else { throw ComputerGitError.notSent }
+        let command = try RemoteCommand(type, chatID: context.chatID, body: body(folderID))
+        do {
+            return try ComputerGitWire.decode(await send(command, timeout: .seconds(120)))
+        } catch ComputerGitError.answerLost {
+            // A read changes nothing, so there is no work that can be done or not done.
+            throw ComputerGitError.notSent
+        } catch is DecodingError {
+            throw ComputerGitError.refused(.other)
+        }
+    }
+
+    private func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data {
+        do {
+            return try await context.relay.send(command, timeout: timeout)
+        } catch let failure as RelayFailure {
+            throw ComputerGitError(failure)
+        } catch {
+            throw ComputerGitError.answerLost
+        }
     }
 
     private func openKey() async throws {

@@ -7,11 +7,12 @@ import Testing
 @Suite struct ComputerGitEntryTests {
     private let world = World()
     private let panels: ComputerPanels
+    private let relay = FakeGitRelay()
 
     init() {
         panels = ComputerPanels(
             context: ComputerPanelContext(
-                computer: World.studio, chatID: "chat", relay: NoRelay(), unlock: world.unlock, hasConsent: true))
+                computer: World.studio, chatID: "chat", relay: relay, unlock: world.unlock, hasConsent: true))
         allow([.git])
     }
 
@@ -34,6 +35,7 @@ import Testing
 
     @Test func aCancelLocksThePanelAndOneAnswerOpensAllReads() async throws {
         panels.update(connection: .connected)
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
         let git = try entry().git
         world.key.error = .cancelled
         await git.load()
@@ -43,9 +45,9 @@ import Testing
         await git.loadBranches()
         await git.showDiff(of: "a.py")
         #expect(world.key.questions == 2 && !git.isLocked)
-        // The real commands wait for SKY-1733.
-        #expect(git.statusProblem == .notSent && git.branchesProblem == .notSent)
-        #expect(git.openDiff?.problem == .notSent)
+        #expect(relay.types == [.gitStatus, .gitBranches, .gitDiff])
+        #expect(git.status?.folderID == "f1" && git.branches == ["fix/login"])
+        #expect(git.openDiff?.diff?.text == "+a")
     }
 
     @Test func aPermissionThatEndsDuringFaceIDHidesThePanel() async throws {

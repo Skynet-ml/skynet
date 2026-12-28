@@ -158,8 +158,13 @@ final class ComputerGit {
         diffRead += 1
         let read = diffRead
         openDiff = OpenDiff(path: path)
+        // The file can go from the status while its diff is open.
+        guard let hash = status?.files.first(where: { $0.path == path && $0.canCommit })?.hash else {
+            openDiff?.problem = .changed
+            return
+        }
         do {
-            let diff = try await commands.diff(of: path)
+            let diff = try await commands.diff(of: ComputerGitChosenFile(path: path, hash: hash))
             if read == diffRead { openDiff?.diff = diff }
         } catch {
             guard read == diffRead, !Task.isCancelled else { return }
@@ -196,7 +201,8 @@ final class ComputerGit {
     private func show(_ status: ComputerGitStatus) {
         let seen = ComputerGitSeen(status)
         if let lastSeen,
-            seen.folderID != lastSeen.folderID || seen.branch != lastSeen.branch || seen.remote != lastSeen.remote
+            seen.folderID != lastSeen.folderID || seen.branch != lastSeen.branch
+                || seen.remoteKey != lastSeen.remoteKey
         {
             pullRequest = nil
             pullRequestProblem = nil
@@ -221,16 +227,17 @@ final class ComputerGit {
     var writeProblem: ComputerGitProblem? {
         if !isAllowed { return .notAllowed }
         guard let status, statusProblem == nil else { return .oldStatus }
-        return status.isAgentWorking ? .agentWorks : nil
+        if status.isAgentWorking { return .agentWorks }
+        return status.problem ?? (status.branch == nil ? .noBranch : nil)
     }
 
     var pushProblem: ComputerGitProblem? {
-        directWriteProblem ?? remoteProblem ?? (status?.ahead == 0 ? .nothingToPush : nil)
+        if let problem = directWriteProblem ?? remoteProblem { return problem }
+        return status?.ahead == 0 ? .nothingToPush : behindProblem
     }
 
     var pullProblem: ComputerGitProblem? {
         if let problem = writeProblem ?? remoteProblem { return problem }
-        if status?.branch == nil { return .noBranch }
         return status?.behind == nil ? .notPushed : nil
     }
 
@@ -240,18 +247,26 @@ final class ComputerGit {
         return status?.ahead == 0 ? nil : .notPushed
     }
 
-    /// The folder is on the default branch or on no branch, so a commit needs a new branch first.
-    var needsNewBranch: Bool { status.map { $0.isDefaultBranch || $0.branch == nil } ?? false }
+    /// The folder is on the default branch, so a commit needs a new branch first.
+    var needsNewBranch: Bool { status?.isDefaultBranch == true }
 
     private var directWriteProblem: ComputerGitProblem? {
         if let writeProblem { return writeProblem }
-        if status?.branch == nil { return .noBranch }
         return status?.isDefaultBranch == true ? .defaultBranch : nil
     }
 
     private var remoteProblem: ComputerGitProblem? { status?.remote == nil ? .noRemote : nil }
 
+    /// The remote refuses a push of a branch that does not have its last commits.
+    private var behindProblem: ComputerGitProblem? {
+        guard let status, let behind = status.behind, behind > 0 else { return nil }
+        return status.ahead == 0 ? .pullFirst : .notFastForward
+    }
+
     // MARK: - Commit
+
+    /// The computer takes this many files in one commit.
+    static let mostFiles = 200
 
     var chosenFiles: [ComputerGitChosenFile] {
         (status?.files ?? []).compactMap { file in
@@ -261,12 +276,19 @@ final class ComputerGit {
     }
 
     var canCommit: Bool {
-        !isWriting && directWriteProblem == nil && !chosenFiles.isEmpty && !trimmed(message).isEmpty
+        !isWriting && directWriteProblem == nil && (1...Self.mostFiles).contains(chosenFiles.count)
+            && !trimmed(message).isEmpty
     }
 
-    var canCommitAndPush: Bool { canCommit && remoteProblem == nil }
+    var canCommitAndPush: Bool { canCommit && pushAfterCommitProblem == nil }
 
-    func isChosen(_ file: ComputerGitFile) -> Bool { !file.isPrivate && !leftOut.contains(file.path) }
+    /// Why a push right after the commit cannot work.
+    var pushAfterCommitProblem: ComputerGitProblem? { remoteProblem ?? behindProblem }
+
+    /// Not all changed files are in the list, or the person chose more than one commit can have.
+    var showsFilesLimit: Bool { status?.isCut == true || chosenFiles.count > Self.mostFiles }
+
+    func isChosen(_ file: ComputerGitFile) -> Bool { file.canCommit && !leftOut.contains(file.path) }
 
     func choose(_ file: ComputerGitFile, _ isChosen: Bool) {
         if isChosen { leftOut.remove(file.path) } else { leftOut.insert(file.path) }
@@ -409,11 +431,6 @@ final class ComputerGit {
                 steps[index].state = .done
             } catch {
                 fail(index, ComputerGitProblem(error))
-                if case ComputerGitError.refused(.changed(let status)) = error, isAllowed {
-                    // An older read must not replace the status that came with the answer.
-                    statusAnswer = statusRead
-                    show(status)
-                }
                 if case ComputerGitError.refused(.notAllowed) = error { limitsChanged(isAllowed: false) }
                 break
             }

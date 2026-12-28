@@ -7,11 +7,12 @@ struct ComputerGitFile: Identifiable, Equatable, Sendable {
     let path: String
     var oldPath: String?
     var change: Change
-    /// The hash of the present content. `nil` for a private file, so no command can name it.
+    /// The hash of the present content. `nil` for a file that no command can name.
     var hash: String?
+    var isPrivate = false
 
     var id: String { path }
-    var isPrivate: Bool { hash == nil }
+    var canCommit: Bool { hash != nil && !isPrivate }
 }
 
 /// The folder of the chat, as the computer reports it.
@@ -29,13 +30,19 @@ struct ComputerGitStatus: Equatable, Sendable {
     var commit: String?
     /// The address of the remote. `nil` when there is none.
     var remote: String?
+    /// The computer compares it with its remotes, also with the parts that the address does not show.
+    var remoteKey: String
     /// False when the computer can push, but cannot open a pull request.
     var isOnGitHub: Bool
     /// `nil` when the remote does not have the branch.
     var ahead: Int?
     var behind: Int?
     var files: [ComputerGitFile]
+    /// The folder has more changed files than `files`.
+    var isCut = false
     var isAgentWorking: Bool
+    /// Why the computer refuses each write now, such as a merge that is not finished.
+    var problem: ComputerGitProblem?
 }
 
 /// The uncommitted changes of one file.
@@ -83,12 +90,14 @@ struct ComputerGitSeen: Equatable, Sendable {
     var branch: String?
     var commit: String?
     var remote: String?
+    var remoteKey: String
 
     init(_ status: ComputerGitStatus) {
         folderID = status.folderID
         branch = status.branch
         commit = status.commit
         remote = status.remote
+        remoteKey = status.remoteKey
     }
 }
 
@@ -119,28 +128,11 @@ enum ComputerGitResult: Equatable, Sendable {
 }
 
 enum ComputerGitError: Error, Equatable {
-    enum Refusal: Equatable, Sendable {
-        case notAllowed
-        /// The folder is not as the person saw it. The computer sends the new status.
-        case changed(ComputerGitStatus)
-        case defaultBranch
-        case agentWorks
-        case noSignIn
-        /// A switch would change files with uncommitted work.
-        case conflicts
-        case notOnGitHub
-        case privateFile
-        case branchExists
-        /// The remote and the computer both have new commits.
-        case notFastForward
-        case other
-    }
-
     /// The command did not leave the phone.
     case notSent
     /// The command left the phone and no answer came. The computer may have done the work.
     case answerLost
-    case refused(Refusal)
+    case refused(ComputerGitProblem)
     /// The person did not open the command key for a read, so nothing was sent.
     case locked(UnlockFailure)
 }
@@ -150,8 +142,7 @@ enum ComputerGitError: Error, Equatable {
 /// `run` sends the command one time. It never repeats it, also not after a new connection.
 protocol ComputerGitCommanding: Sendable {
     func status() async throws -> ComputerGitStatus
-    /// The diff of a file in the status.
-    func diff(of path: String) async throws -> ComputerGitDiff
+    func diff(of file: ComputerGitChosenFile) async throws -> ComputerGitDiff
     func branches() async throws -> [String]
     /// The pull request of a branch, or `nil` when it has none.
     func pullRequest(of branch: String) async throws -> ComputerGitPullRequest?

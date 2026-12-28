@@ -1,5 +1,5 @@
 /// Why the computer did not do an action, or why the phone does not offer it.
-enum ComputerGitProblem: CaseIterable, Equatable {
+enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
     case notSent
     case answerLost
     case notConfirmed
@@ -14,6 +14,20 @@ enum ComputerGitProblem: CaseIterable, Equatable {
     case privateFile
     case branchExists
     case notFastForward
+    /// The remote has commits that the computer does not have.
+    case pullFirst
+    case pushRefused
+    /// The computer cannot reach the remote.
+    case noConnection
+    case hook
+    /// Git on the computer has no name or no signing key.
+    case notSetUp
+    case busy
+    /// A merge or a rebase is not finished.
+    case unfinished
+    case fork
+    case noDrafts
+    case noRepository
     case other
     /// The last status did not load, so the phone does not know what the person would change.
     case oldStatus
@@ -30,17 +44,38 @@ enum ComputerGitProblem: CaseIterable, Equatable {
             case .answerLost, nil: .answerLost
             case .locked(.cancelled): .notConfirmed
             case .locked(.noPasscode): .noPasscode
-            case .refused(.notAllowed): .notAllowed
-            case .refused(.changed): .changed
-            case .refused(.defaultBranch): .defaultBranch
-            case .refused(.agentWorks): .agentWorks
-            case .refused(.noSignIn): .noSignIn
-            case .refused(.conflicts): .conflicts
-            case .refused(.notOnGitHub): .notOnGitHub
-            case .refused(.privateFile): .privateFile
-            case .refused(.branchExists): .branchExists
-            case .refused(.notFastForward): .notFastForward
-            case .refused(.other): .other
+            case .refused(let problem): problem
+            }
+    }
+
+    /// The reason of a refusal, or the `problem` of a status. The phone has no text for a rare one.
+    init(reason: String) {
+        self =
+            switch reason {
+            // After each of these the new status shows what is there now.
+            case "changed", "nothing_to_commit", "branch_not_found", "pull_request_exists": .changed
+            case "default_branch": .defaultBranch
+            case "agent_works": .agentWorks
+            case "not_signed_in": .noSignIn
+            case "conflicts": .conflicts
+            case "not_on_github": .notOnGitHub
+            case "private_file": .privateFile
+            case "branch_exists": .branchExists
+            case "not_fast_forward": .notFastForward
+            case "rejected": .pullFirst
+            case "push_refused": .pushRefused
+            case "host_unreachable": .noConnection
+            case "hooks_changed", "hook_failed", "hook_timeout": .hook
+            case "no_identity", "signing_failed": .notSetUp
+            case "repository_busy": .busy
+            case "merge_in_progress", "rebase_in_progress": .unfinished
+            case "fork_not_supported": .fork
+            case "drafts_not_supported": .noDrafts
+            case "not_repository", "not_repository_root", "unsupported_repository": .noRepository
+            case "detached", "detached_head", "unborn_branch": .noBranch
+            case "no_remote": .noRemote
+            case "not_pushed", "no_remote_branch": .notPushed
+            default: .other
             }
     }
 }

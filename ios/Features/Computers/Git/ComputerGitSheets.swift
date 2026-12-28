@@ -22,12 +22,17 @@ struct ComputerGitCommitSheet: View {
                         .disabled(!git.canCommit)
                     Button("mobile.computer_git.commit_and_push") { git.askToCommit(andPush: true) }
                         .disabled(!git.canCommitAndPush)
+                } footer: {
+                    if git.writeProblem == nil, let problem = git.pushAfterCommitProblem {
+                        ComputerGitProblemText(problem: problem)
+                    }
                 }
             }
             Section("mobile.computer_git.changed_files") {
                 if git.status?.files.isEmpty == true {
                     Text("mobile.computer_git.no_changes").foregroundStyle(.secondary)
                 }
+                if git.showsFilesLimit { Text("mobile.computer_git.files_limit").foregroundStyle(.secondary) }
                 ForEach(git.status?.files ?? []) { file in fileRow(file) }
             }
         }
@@ -37,10 +42,11 @@ struct ComputerGitCommitSheet: View {
     }
 
     @ViewBuilder private func fileRow(_ file: ComputerGitFile) -> some View {
-        if file.isPrivate {
+        if !file.canCommit {
             VStack(alignment: .leading) {
                 fileName(file)
-                Text("mobile.computer_git.private_file").font(.footnote)
+                Text(file.isPrivate ? "mobile.computer_git.private_file" : "mobile.computer_git.blocked_file")
+                    .font(.footnote)
             }
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)

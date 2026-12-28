@@ -201,7 +201,7 @@ import Testing
         await git.load()
         computer.current.commit = "agent-commit"
         computer.current.files = [ComputerGitFile(path: "a.py", change: .edited, hash: "other-hash")]
-        computer.writeErrors[0] = ComputerGitError.refused(.changed(computer.current))
+        computer.writeErrors[0] = ComputerGitError.refused(.changed)
         await commit(andPush: true)
         #expect(computer.writes.count == 1 && computer.writes[0].seen.commit == "commit-0")
         #expect(problems == [.changed, nil] && git.steps[1].state == .waiting)
@@ -213,18 +213,26 @@ import Testing
         #expect(computer.writes[1].action == .commit(message: "Fix login", files: files))
     }
 
-    @Test func aStatusThatCameWithARefusalIsNotReplacedByAnOldRead() async {
+    @Test func aFileThatTheComputerBlocksIsNeverInACommit() async {
+        let blocked = ComputerGitFile(path: "big.bin", change: .added, hash: nil)
+        computer.current.files = [.sample("a.py"), blocked]
         await git.load()
-        computer.holdsStatus = true
-        let old = Task { await git.load() }
-        await computer.waitUntilStatusIsHeld()
-        computer.current.commit = "agent-commit"
-        computer.writeErrors[0] = ComputerGitError.refused(.changed(computer.current))
-        computer.statusError = ComputerGitError.notSent
-        await commit()
-        computer.releaseStatus()
-        await old.value
-        #expect(git.status?.commit == "agent-commit" && git.writeProblem == .oldStatus)
+        git.choose(blocked, true)
+        #expect(!blocked.isPrivate && !git.isChosen(blocked) && git.chosenFiles == chosen("a.py"))
+        await git.showDiff(of: "big.bin")
+        #expect(git.openDiff?.problem == .changed)
+    }
+
+    @Test func oneCommitHasAtMostTwoHundredFiles() async {
+        computer.current.files = (0...200).map { .sample("\($0).py") }
+        await git.load()
+        git.message = "Fix"
+        #expect(git.showsFilesLimit && !git.canCommit)
+        git.choose(.sample("0.py"), false)
+        #expect(!git.showsFilesLimit && git.canCommit)
+        computer.current.isCut = true
+        await git.load()
+        #expect(git.showsFilesLimit && git.canCommit)
     }
 
     // MARK: - Commit and push
@@ -450,11 +458,31 @@ import Testing
         #expect(problems == [.defaultBranch] && git.needsNewBranch)
     }
 
-    @Test func aFolderOnNoBranchNeedsANewBranch() async {
+    @Test func aFolderOnNoBranchTakesNoWrite() async {
         computer.current = .sample(branch: nil)
         await git.load()
-        #expect(git.needsNewBranch && git.pushProblem == .noBranch && git.pullProblem == .noBranch)
-        #expect(git.canMakeBranch && git.canSwitch(to: "main") && computer.pullRequestReads.isEmpty)
+        git.message = "Fix"
+        #expect(!git.needsNewBranch && !git.canCommit && !git.canMakeBranch && !git.canSwitch(to: "main"))
+        #expect(git.writeProblem == .noBranch && git.pushProblem == .noBranch && git.pullProblem == .noBranch)
+        #expect(computer.pullRequestReads.isEmpty)
+    }
+
+    @Test func aMergeThatIsNotFinishedClosesTheWrites() async {
+        computer.current.problem = .unfinished
+        await git.load()
+        git.message = "Fix"
+        #expect(git.writeProblem == .unfinished && !git.canCommit && !git.canPull)
+        #expect(git.pushProblem == .unfinished && git.pullRequestBlock == .unfinished)
+    }
+
+    @Test func aBranchBehindItsRemoteIsPulledFirst() async {
+        computer.current.behind = 2
+        await git.load()
+        git.message = "Fix"
+        #expect(git.canCommit && !git.canCommitAndPush && git.pushAfterCommitProblem == .pullFirst && git.canPull)
+        computer.current.ahead = 1
+        await git.load()
+        #expect(git.pushProblem == .notFastForward)
     }
 
     @Test func searchesAndSwitches() async {
@@ -634,7 +662,7 @@ import Testing
         await git.load()
         git.choose(.sample("b.py"), false)
         computer.current.commit = "agent-commit"
-        computer.writeErrors[0] = ComputerGitError.refused(.changed(computer.current))
+        computer.writeErrors[0] = ComputerGitError.refused(.changed)
         await commit()
         #expect(git.chosenFiles == chosen("a.py", "c.py"))
     }
@@ -642,7 +670,7 @@ import Testing
     @Test func aFolderThatChangedUnderTheQuestionStopsTheWrite() async {
         let changes: [(FakeGitComputer) -> Void] = [
             { $0.current.commit = "agent-commit" }, { $0.current.branch = "other" },
-            { $0.current.remote = "git@github.com:other/app.git" }, { $0.current.files[0].hash = "other-hash" },
+            { $0.current.remoteKey = "other-remote" }, { $0.current.files[0].hash = "other-hash" },
             { $0.current.files[0].hash = nil }, { $0.current.files.removeFirst() },
         ]
         for change in changes {

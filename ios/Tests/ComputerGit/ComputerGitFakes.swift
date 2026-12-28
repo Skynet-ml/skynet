@@ -55,7 +55,8 @@ final class FakeGitComputer: ComputerGitCommanding {
         heldStatus = []
     }
 
-    func diff(of path: String) async throws -> ComputerGitDiff {
+    func diff(of file: ComputerGitChosenFile) async throws -> ComputerGitDiff {
+        let path = file.path
         await onDiff?(path)
         if let diffError { throw diffError }
         return diffs[path] ?? ComputerGitDiff(text: "", isCut: false)
@@ -137,7 +138,7 @@ extension ComputerGitStatus {
     ) -> ComputerGitStatus {
         ComputerGitStatus(
             folderID: "folder-1", folderName: "app", branch: branch, isDefaultBranch: isDefaultBranch,
-            defaultBranch: "main", commit: "commit-0", remote: remote, isOnGitHub: true, ahead: ahead, behind: behind,
+            defaultBranch: "main", commit: "commit-0", remote: remote, remoteKey: remote ?? "", isOnGitHub: true, ahead: ahead, behind: behind,
             files: files, isAgentWorking: false)
     }
 }
@@ -148,7 +149,7 @@ extension ComputerGitFile {
     }
 
     static func hidden(_ path: String) -> ComputerGitFile {
-        ComputerGitFile(path: path, change: .edited, hash: nil)
+        ComputerGitFile(path: path, change: .edited, hash: nil, isPrivate: true)
     }
 }
 
