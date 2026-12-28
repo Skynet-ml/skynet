@@ -7,10 +7,19 @@ import SwiftUI
 enum ContentBrowser {
     static let action = OpenURLAction { open($0) }
 
+    private static weak var page: SFSafariViewController?
+
+    /// Closes the open page. Without an animation, so that a sheet below it can close at the same time.
+    static func close() {
+        page?.dismiss(animated: false)
+    }
+
     private static func open(_ target: URL) -> OpenURLAction.Result {
         guard let url = ContentLink.url(target.absoluteString) else { return .discarded }
         guard url.scheme == "https", let presenter else { return .systemAction }
-        presenter.present(SFSafariViewController(url: url), animated: !UIAccessibility.isReduceMotionEnabled)
+        let page = SFSafariViewController(url: url)
+        self.page = page
+        presenter.present(page, animated: !UIAccessibility.isReduceMotionEnabled)
         return .handled
     }
 

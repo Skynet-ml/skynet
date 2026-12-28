@@ -88,5 +88,6 @@
   "app.update.progress": "Téléchargement de la mise à jour : {done} sur {total} ({percent})",
   "app.update.progress_time": "Téléchargement de la mise à jour : {done} sur {total} ({percent}) · environ {time} restantes",
   "app.update.installing": "Installation de la mise à jour",
-  "app.update.remind_later": "Me le rappeler dans une heure"
+  "app.update.remind_later": "Me le rappeler dans une heure",
+  "mobile.signin.email": "Courriel"
 }

@@ -181,6 +181,48 @@
    "ios_configured": false
   }
  ],
+ "GET /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": true,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "PUT /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": true,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "DELETE /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
  "GET /agent/conversations": [
   [
    {
@@ -527,6 +569,199 @@
    "kind": "kind שלום",
    "mime_type": "mime_type שלום",
    "byte_size": 3
+  }
+ ],
+ "GET /billing/byok/keys": [
+  {
+   "keys": [
+    {
+     "id": "id שלום",
+     "provider": "provider שלום",
+     "label": "label שלום",
+     "last4": "last4 שלום",
+     "api_base": "api_base שלום",
+     "status": "status שלום",
+     "added_at": "added_at שלום",
+     "disabled": true,
+     "sort_order": 3,
+     "shown_length": 3
+    }
+   ],
+   "openrouter_oauth_available": true
+  },
+  {
+   "keys": [],
+   "openrouter_oauth_available": false
+  }
+ ],
+ "POST /billing/byok/keys": [
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": "label שלום",
+   "last4": "last4 שלום",
+   "api_base": "api_base שלום",
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": true,
+   "sort_order": 3,
+   "shown_length": 3
+  },
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": null,
+   "last4": "last4 שלום",
+   "api_base": null,
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": false,
+   "sort_order": 0,
+   "shown_length": 0
+  }
+ ],
+ "DELETE /billing/byok/keys/{key_id}": [
+  {
+   "keys": [
+    {
+     "id": "id שלום",
+     "provider": "provider שלום",
+     "label": "label שלום",
+     "last4": "last4 שלום",
+     "api_base": "api_base שלום",
+     "status": "status שלום",
+     "added_at": "added_at שלום",
+     "disabled": true,
+     "sort_order": 3,
+     "shown_length": 3
+    }
+   ],
+   "openrouter_oauth_available": true
+  },
+  {
+   "keys": [],
+   "openrouter_oauth_available": false
+  }
+ ],
+ "POST /billing/byok/keys/{key_id}/verify": [
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": "label שלום",
+   "last4": "last4 שלום",
+   "api_base": "api_base שלום",
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": true,
+   "sort_order": 3,
+   "shown_length": 3
+  },
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": null,
+   "last4": "last4 שלום",
+   "api_base": null,
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": false,
+   "sort_order": 0,
+   "shown_length": 0
+  }
+ ],
+ "GET /billing/byok/models": [
+  {
+   "providers": [
+    {
+     "slug": "slug שלום",
+     "label": "label שלום",
+     "data_center": "data_center שלום",
+     "env_var": "env_var שלום",
+     "default_base_url": "default_base_url שלום",
+     "has_env_key": true
+    }
+   ],
+   "models": [
+    {
+     "value": "value שלום",
+     "label": "label שלום",
+     "provider": "provider שלום",
+     "byok_provider": "byok_provider שלום",
+     "data_center": "data_center שלום",
+     "supports_thinking": true,
+     "reasoning_efforts": [
+      "reasoning_efforts שלום"
+     ],
+     "default_reasoning_effort": "default_reasoning_effort שלום",
+     "reasoning_mandatory": true,
+     "reasoning_default_enabled": true,
+     "featured": true,
+     "is_default": true,
+     "is_interview_default": true,
+     "is_strongest": true,
+     "display_name": "display_name שלום",
+     "supports_vision": true,
+     "lab_tier": 3,
+     "available": true,
+     "max_input_tokens": 3,
+     "max_output_tokens": 3,
+     "default_temperature": 0.25,
+     "takes_temperature": true,
+     "input_cost_per_token": 0.25,
+     "output_cost_per_token": 0.25,
+     "intelligence_index": 0.25,
+     "artificial_analysis_url": "artificial_analysis_url שלום",
+     "throughput_tps": 0.25,
+     "ttft_ms": 0.25,
+     "latency_ms": 0.25,
+     "zero_retention": true
+    }
+   ],
+   "free": [
+    {
+     "value": "value שלום",
+     "label": "label שלום",
+     "provider": "provider שלום",
+     "byok_provider": "byok_provider שלום",
+     "data_center": "data_center שלום",
+     "supports_thinking": true,
+     "reasoning_efforts": [
+      "reasoning_efforts שלום"
+     ],
+     "default_reasoning_effort": "default_reasoning_effort שלום",
+     "reasoning_mandatory": true,
+     "reasoning_default_enabled": true,
+     "featured": true,
+     "is_default": true,
+     "is_interview_default": true,
+     "is_strongest": true,
+     "display_name": "display_name שלום",
+     "supports_vision": true,
+     "lab_tier": 3,
+     "available": true,
+     "max_input_tokens": 3,
+     "max_output_tokens": 3,
+     "default_temperature": 0.25,
+     "takes_temperature": true,
+     "input_cost_per_token": 0.25,
+     "output_cost_per_token": 0.25,
+     "intelligence_index": 0.25,
+     "artificial_analysis_url": "artificial_analysis_url שלום",
+     "throughput_tps": 0.25,
+     "ttft_ms": 0.25,
+     "latency_ms": 0.25,
+     "zero_retention": true
+    }
+   ],
+   "without_tokenizer": {
+    "key": "key שלום"
+   }
+  },
+  {
+   "providers": [],
+   "models": [],
+   "free": [],
+   "without_tokenizer": {}
   }
  ],
  "GET /billing/wallet": [

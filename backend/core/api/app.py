@@ -35,6 +35,7 @@ from types import FrameType
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -77,6 +78,7 @@ from ..notifications import configure_notification_preferences, start_notificati
 from ..registry import ServiceRegistry
 from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
+from ..service_gateway.agents.chat_box_hold import phone_balance_text
 from ..service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns, lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
@@ -101,7 +103,7 @@ from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
 from .account_export_job import stop_exports
-from .auth import refuse_phone_off_list
+from .auth import caller_is_phone, refuse_phone_off_list
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -131,6 +133,7 @@ from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
+from .routers.ai_consent import create_ai_consent_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
 from .routers.app_theme import create_app_theme_router
@@ -149,6 +152,7 @@ from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
+from .routers.content_reports import create_content_reports_router
 from .routers.continuous import create_continuous_router
 from .routers.dashboard import create_dashboard_router
 from .routers.dataset_library import create_dataset_library_router
@@ -176,6 +180,7 @@ from .routers.mcp_connections import create_mcp_connections_router
 from .routers.mcp_oauth import create_mcp_oauth_router
 from .routers.mcp_probe import create_mcp_probe_router
 from .routers.mcp_proxy import create_mcp_proxy_router
+from .routers.mobile_config import create_mobile_config_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
 from .routers.mods import create_mods_router
@@ -1449,11 +1454,15 @@ def create_app(
         Returns:
             A :class:`JSONResponse` with the shared error envelope.
         """
+        detail = phone_balance_text(exc.detail)
+        # Only a text that sends the user to a payment needs to know the caller.
+        if detail != exc.detail and not await run_in_threadpool(caller_is_phone, request):
+            detail = exc.detail
         return _problem_response(
             request,
             status=exc.status_code,
             error_type=status_to_error_type.get(exc.status_code, "error"),
-            detail=exc.detail,
+            detail=detail,
             code=getattr(exc, "code", None),
             params=getattr(exc, "params", None),
             headers=getattr(exc, "headers", None),
@@ -1709,6 +1718,7 @@ def create_app(
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])
     app.include_router(create_remote_control_router(job_store=job_store), tags=["Phone control"])
     app.include_router(create_desktop_updates_router(), tags=["Desktop link"])
+    app.include_router(create_mobile_config_router(), tags=["Mobile"])
     app.include_router(create_mcp_oauth_router(job_store=job_store), tags=["MCP connection"])
     app.include_router(create_billing_router(job_store=job_store), tags=["Billing"])
     app.include_router(create_execution_budgets_router(job_store=job_store), tags=["Billing"])
@@ -1754,6 +1764,8 @@ def create_app(
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_ai_consent_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_content_reports_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])

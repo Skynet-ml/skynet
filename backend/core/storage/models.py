@@ -2391,6 +2391,49 @@ class AgentFeedbackReportModel(Base):
     __table_args__ = (UniqueConstraint("conversation_id", "user_message_id", name="uq_agent_feedback_reports_message"),)
 
 
+class AiConsentModel(Base):
+    """The consent of one account to send its content to outside AI providers from a phone (SKY-1740).
+
+    One row for each account: a newer text version replaces it, and an account
+    that takes the consent back has no row.
+    """
+
+    __tablename__ = "ai_consent"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    text_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ContentReportModel(Base):
+    """One report of a person about a bad AI answer in a chat (SKY-1740).
+
+    The unique key keeps it to one report for each person and message.
+    ``message_id`` has no foreign key on purpose, as in
+    :class:`AgentFeedbackReportModel`: a regenerate deletes the message, and
+    the report must stay. Deleting the chat deletes its reports.
+    """
+
+    __tablename__ = "content_reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "message_id", name="uq_content_reports_person_message"),)
+
+
 # A chat with no environment works in its scratch files, as a Claude Code
 # session without a folder works in its scratch folder. They live in the
 # database, so a web chat keeps them on any server.

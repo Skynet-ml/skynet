@@ -613,6 +613,9 @@
     "agent.conversation.extra_twice": "Vous ne pouvez ajouter chaque dépôt qu’une seule fois. {repository} est déjà dans cette discussion.",
     "agent.follow_up.busy": "Un autre tour de cette discussion est en cours.",
     "agent.follow_up.message": "Il s’est passé quelque chose sur la pull request #{number} de {repository}. Regardez et corrigez le code si nécessaire.",
-    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé."
+    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé.",
+    "ai_consent.required": "Autorisez l'utilisation de services d'IA externes avant de faire cela.",
+    "ai_consent.text_outdated": "Le texte de consentement a changé. Lisez le nouveau texte et choisissez à nouveau.",
+    "content_reports.message_not_found": "Cette réponse de l'IA est introuvable."
   }
 }

@@ -1054,6 +1054,13 @@ class Settings(BaseSettings):
         description="Private S3 bucket with the Mac app update manifests and zips. Empty answers every update "
         "check with no update.",
     )
+    # A malformed value stops the start, as for the other settings, so a wrong minimum never reaches an installed app.
+    mobile_min_app_version: str = Field(
+        default="",
+        pattern=r"^([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})?$",
+        alias="MOBILE_MIN_APP_VERSION",
+        description="Oldest iPhone app version that the server accepts, as MAJOR.MINOR.PATCH. Empty refuses no version.",
+    )
     step_log_flush_window_seconds: float = Field(
         default=0.5,
         gt=0,

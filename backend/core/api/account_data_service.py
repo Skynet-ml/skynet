@@ -84,6 +84,7 @@ from ..storage.models import (
     AgentMessageModel,
     AgentScratchFileModel,
     AgentStagedDatasetModel,
+    AiConsentModel,
     ApiTokenModel,
     AppThemePreferenceModel,
     ArtifactConnectorGrantModel,
@@ -103,6 +104,7 @@ from ..storage.models import (
     ChatPullRequestModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
+    ContentReportModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ConversationEmbeddingModel,
@@ -356,6 +358,12 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         select(AccountSkillDeletionModel)
         .where(AccountSkillDeletionModel.username == username)
         .order_by(AccountSkillDeletionModel.deleted_at)
+    )
+    consent_row = session.get(AiConsentModel, username)
+    content_report_rows = session.scalars(
+        select(ContentReportModel)
+        .where(ContentReportModel.username == username)
+        .order_by(ContentReportModel.created_at, ContentReportModel.id)
     )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
@@ -875,6 +883,19 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "skill_deletions": [
             {"skill_id": row.skill_id, "deleted_at": _iso(row.deleted_at)} for row in skill_deletion_rows
         ],
+        "ai_consent": {"text_version": consent_row.text_version, "accepted_at": _iso(consent_row.accepted_at)}
+        if consent_row is not None
+        else None,
+        "content_reports": [
+            {
+                "conversation_id": row.conversation_id,
+                "message_id": row.message_id,
+                "reason": row.reason,
+                "note": row.note,
+                "created_at": _iso(row.created_at),
+            }
+            for row in content_report_rows
+        ],
     }
 
 
@@ -1119,6 +1140,7 @@ def delete_account(
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
         )
+        _run_delete(delete(ContentReportModel).where(ContentReportModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentCodeCallModel).where(AgentCodeCallModel.conversation_id.in_(conversation_ids)))
@@ -1128,6 +1150,8 @@ def delete_account(
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
+    # A person can also report an answer in a chat that another account shared.
+    _run_delete(delete(ContentReportModel).where(ContentReportModel.username == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
     deleted_chats = list(
         session.scalars(
@@ -1225,6 +1249,7 @@ def delete_account(
             execution_options={"synchronize_session": False},
         )
     deleted += len(file_keys)
+    _run_delete(delete(AiConsentModel).where(AiConsentModel.username == username))
     _run_delete(delete(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == username))
     # The saved sandbox files go after the commit, with the snapshots of the chats.
     trees.snapshots.extend(

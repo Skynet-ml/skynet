@@ -23,6 +23,7 @@ from core.api.auth import get_authenticated_user, refuse_phone_off_list
 from core.api.errors import DomainError
 from core.api.mcp_mount import _fastmcp_openapi_components, mount_mcp_on_app
 from core.api.model_catalog import CatalogModel
+from core.api.phone_auth import AI_CONSENT_TEXT_VERSION
 from core.api.phone_setup import WIZARD_SCREEN_KEY, WIZARD_SESSION_KEY
 from core.api.phone_turn import PhoneTurn, apply_wizard_patch
 from core.api.routers import desktop_link, models, setup_draft
@@ -46,6 +47,7 @@ from core.service_gateway.agents.generalist import (
 from core.storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from core.storage.models import (
     AgentConversationModel,
+    AiConsentModel,
     BillingCustomerModel,
     DatasetShareGrantModel,
     JobModel,
@@ -171,6 +173,8 @@ def phone(request: pytest.FixtureRequest, setup: _Setup, monkeypatch: pytest.Mon
     with Session(setup.engine) as session:
         session.add(UserModel(email=ALICE, name="Alice Example", password_hash="x"))
         session.add(BillingCustomerModel(username=ALICE, stripe_customer_id="f", balance_cents=100, grant_remaining=0))
+        # The start of a run needs the consent to outside AI (SKY-1740).
+        session.add(AiConsentModel(username=ALICE, text_version=AI_CONSENT_TEXT_VERSION, accepted_at=now))
         session.add(AgentConversationModel(id="phone-chat", username=ALICE, title="", created_at=now, updated_at=now))
         session.commit()
     return _Phone(setup, request.param)
