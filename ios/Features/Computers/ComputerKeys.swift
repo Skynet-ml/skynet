@@ -47,13 +47,15 @@ final class SavedComputers: ComputerPairingStore, ComputerKeyUnlocking {
     private let item: any TokenStore
     private let account: String
     private let maker: ComputerKeyMaker
+    private let routes: ComputerRouteStore
     /// A connection signs with the same key object that the person opened.
     private var loaded: [String: (data: Data, keys: Keys)] = [:]
     private var ending: Task<Void, Never>?
 
     /// - Parameter item: It must not be the item of the session.
-    init(item: any TokenStore, account: String, maker: ComputerKeyMaker) {
+    init(item: any TokenStore, account: String, maker: ComputerKeyMaker, routes: ComputerRouteStore) {
         self.item = item
+        self.routes = routes
         self.account = account
         self.maker = maker
     }
@@ -67,15 +69,19 @@ final class SavedComputers: ComputerPairingStore, ComputerKeyUnlocking {
 
     func save(_ computer: SavedComputer) throws {
         try write(try pairings().filter { $0.id != computer.id } + [computer])
+        // The routes belong to the pairing before this one.
+        routes.delete(computer.id)
     }
 
     func delete(_ computerID: String) throws {
         try write(try pairings().filter { $0.id != computerID })
         loaded[computerID] = nil
+        routes.delete(computerID)
     }
 
     func deleteAll() throws {
         loaded = [:]
+        routes.deleteAll()
         try item.clear()
     }
 

@@ -41,6 +41,7 @@ struct ComputerChatsView: View {
                 }
                 if chats.isEmpty { Text("mobile.computers.chats.empty") }
             }
+            if let routes = model.routes { ComputerConnectionSection(model: routes) }
         }
     }
 }

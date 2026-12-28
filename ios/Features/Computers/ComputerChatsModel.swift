@@ -18,6 +18,8 @@ final class ComputerChatsModel {
     /// Nothing before the first list arrives. The list stays when the computer goes offline.
     private(set) var chats: [ComputerChat]?
     private(set) var listFailure: RelayFailure?
+    /// The routes to the computer. Nothing before the person opens it.
+    private(set) var routes: ComputerConnectionModel?
 
     @ObservationIgnored private let services: ComputerServices
     @ObservationIgnored private var link: (any ComputerConnection)?
@@ -90,6 +92,8 @@ final class ComputerChatsModel {
 
     /// Looks at the connection at once, because iOS can stop it in the background.
     func returnToFront() async { await link?.returnToFront() }
+    func leaveFront() async { await link?.leaveFront() }
+    func enterBackground() async { await link?.enterBackground() }
 
     /// Ends the use of this model, for example after a removal or a sign-out.
     func close() {
@@ -111,6 +115,7 @@ final class ComputerChatsModel {
         }
         tasks = []
         link = nil
+        routes = nil
     }
 
     private func connect() {
@@ -118,7 +123,12 @@ final class ComputerChatsModel {
         self.link = link
         connection = .connecting
         listFailure = nil
+        let routes = link.routes.map {
+            ComputerConnectionModel(computerID: computer.id, routes: $0, settings: services.routeSettings)
+        }
+        self.routes = routes
         tasks = [
+            Task { await routes?.run() },
             Task { [weak self] in
                 for await state in await link.states() {
                     guard !Task.isCancelled else { return }

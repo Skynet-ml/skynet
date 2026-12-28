@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "上次直接連線冇回應。",
   "mobile.computer_connection.error.wrong_key": "有另一部裝置喺你部電腦嘅地址回應。我哋冇傳送任何嘢畀佢。",
   "mobile.computer_connection.error.local_access": "{term.appName} 用唔到你嘅本地網絡，所以喺屋企冇得直接連線。請喺「設定」允許。",
-  "mobile.computer_connection.error.server_needed": "你部電腦每 24 小時要連接 {term.appName} 一次，檢查邊啲電話已經移除。請將電腦連上互聯網。"
+  "mobile.computer_connection.error.server_needed": "你部電腦每 24 小時要連接 {term.appName} 一次，檢查邊啲電話已經移除。請將電腦連上互聯網。",
+  "mobile.computer_connection.error.consent_server": "呢個動作需要經 {term.appName} 連接，但而家用唔到。冇執行任何嘢。請遲啲再試。"
 }

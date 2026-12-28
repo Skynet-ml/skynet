@@ -111,11 +111,14 @@ final class FakeKey: ComputerKeyUnlocking {
 
 @MainActor
 final class FakeComputerConnection: ComputerConnection {
+    let routing = FakeRouting()
+    var routes: (any ComputerRouting)? { routing }
     let state = AsyncStream<RelayState>.makeStream()
     let list = AsyncThrowingStream<[ComputerChat], any Error>.makeStream()
     var starts = 0
     var stops = 0
-    var returns = 0
+    var returns: Int { appChanges.filter { $0 == "front" }.count }
+    var appChanges: [String] = []
 
     func states() async -> AsyncStream<RelayState> { state.stream }
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error> { list.stream }
@@ -124,7 +127,13 @@ final class FakeComputerConnection: ComputerConnection {
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { links[id] }
     func start() async { starts += 1 }
     func stop() async { stops += 1 }
-    func returnToFront() async { returns += 1 }
+    func returnToFront() async { appChanges.append("front") }
+    func leaveFront() async { appChanges.append("inactive") }
+    func enterBackground() async {
+        // A slow change must not end after the next one.
+        for _ in 0..<20 { await Task.yield() }
+        appChanges.append("background")
+    }
 }
 
 /// All fakes together. Time moves only with `time`.
@@ -137,6 +146,7 @@ final class World {
     let key = FakeKey()
     let timer = AsyncStream<Void>.makeStream()
     var connections: [FakeComputerConnection] = []
+    let routeSettings = ComputerRouteStore(defaults: .forOneTest())
     var time = ContinuousClock.now
 
     private(set) lazy var unlock = ComputerUnlock(
@@ -149,6 +159,7 @@ final class World {
 
     private(set) lazy var services = ComputerServices(
         directory: directory, store: store, camera: camera, unlock: unlock,
+        routeSettings: routeSettings,
         makePairing: { [unowned self] in pairing },
         connect: { [unowned self] _ in
             let connection = FakeComputerConnection()
@@ -172,6 +183,11 @@ final class World {
         await chats.open()
         return (chats, try #require(connections.last))
     }
+}
+
+extension UserDefaults {
+    /// Empty defaults that no other test reads.
+    static func forOneTest() -> UserDefaults { UserDefaults(suiteName: "test-\(UUID().uuidString)")! }
 }
 
 /// Waits until a condition is true. A test fails after 5 seconds.

@@ -158,7 +158,7 @@ struct RoutedRelayTests {
 
     /// The question stays open during more tries, with the app inactive.
     private func leaveTheQuestionOpen(_ relay: RoutedRelay) async {
-        await relay.setAppActive(false)
+        await relay.leaveForeground()
         for number in 2...3 {
             await pass(.seconds(60))
             await eventually("try \(number)") { home.count("try \(Self.wifi.host)") == number }
@@ -174,7 +174,7 @@ struct RoutedRelayTests {
         await leaveTheQuestionOpen(relay)
         home.set(Self.wifi.host, .works)
         // The clock does not move from here.
-        await relay.setAppActive(true)
+        await relay.enterForeground()
         await reaches(.direct, relay)
         #expect(await status(relay).problem == nil)
         await relay.stop()
@@ -184,14 +184,14 @@ struct RoutedRelayTests {
         let relay = makeRelay()
         await startWithoutAccess(relay)
         await leaveTheQuestionOpen(relay)
-        await relay.setAppActive(true)
+        await relay.enterForeground()
         await eventually("refused") { await status(relay).problem == .localAccessRefused }
         #expect(await status(relay).kind == .server)
         // The person allows it in Settings and comes back.
-        await relay.setAppActive(false)
+        await relay.leaveForeground()
         await relay.enterBackground()
         home.set(Self.wifi.host, .works)
-        await relay.setAppActive(true)
+        await relay.enterForeground()
         await reaches(.direct, relay)
         #expect(await status(relay).problem == nil)
         await relay.stop()
@@ -226,8 +226,8 @@ struct RoutedRelayTests {
         await relay.start()
         await reaches(.server, relay)
         await eventually("private try") { home.count("try \(Self.tailscale.host)") == 1 }
-        await relay.setAppActive(false)
-        await relay.setAppActive(true)
+        await relay.leaveForeground()
+        await relay.enterForeground()
         await eventually("refused") { await status(relay).problem == .localAccessRefused }
         await eventually("private try") { home.count("try \(Self.tailscale.host)") == 2 }
         await pass(.seconds(2))
@@ -241,20 +241,20 @@ struct RoutedRelayTests {
         let relay = makeRelay()
         await relay.start()
         await reaches(.server, relay)
-        await relay.setAppActive(false)
+        await relay.leaveForeground()
         await pass(.seconds(2))
         await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
         #expect(await status(relay).problem == nil)
         home.set(Self.wifi.host, .works)
-        await relay.setAppActive(true)
+        await relay.enterForeground()
         await reaches(.direct, relay)
         await relay.stop()
     }
 
     @Test func anActiveAppStartsNoRelayThatIsStopped() async {
         let relay = makeRelay()
-        await relay.setAppActive(false)
-        await relay.setAppActive(true)
+        await relay.leaveForeground()
+        await relay.enterForeground()
         #expect(home.notes.isEmpty)
         await relay.start()
         await reaches(.direct, relay)

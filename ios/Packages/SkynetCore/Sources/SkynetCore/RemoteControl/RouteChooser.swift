@@ -33,6 +33,8 @@ struct RouteChooser {
     enum Event {
         /// The app opened, or the person tries again.
         case start
+        /// The app is in front again. An open stream can be dead with no error.
+        case foreground
         case networkChanged(String?)
         case background
         case stop
@@ -108,8 +110,9 @@ struct RouteChooser {
     mutating func handle(_ event: Event) -> [Action] {
         actions = []
         switch event {
-        case .start:
+        case .start, .foreground:
             isRunning = true
+            if case .foreground = event { wasPaused = true }
             backoff.reset()
             if isDirect, let active {
                 actions.append(.probe(active.id))

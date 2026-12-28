@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "Последняя попытка прямого подключения осталась без ответа.",
   "mobile.computer_connection.error.wrong_key": "По адресу вашего компьютера ответило другое устройство. Ему ничего не отправлено.",
   "mobile.computer_connection.error.local_access": "{term.appName} не может использовать локальную сеть, поэтому дома нет прямого подключения. Разрешите доступ в Настройках.",
-  "mobile.computer_connection.error.server_needed": "Компьютер должен подключаться к {term.appName} раз в 24 часа, чтобы проверить, какие телефоны удалены. Подключите компьютер к интернету."
+  "mobile.computer_connection.error.server_needed": "Компьютер должен подключаться к {term.appName} раз в 24 часа, чтобы проверить, какие телефоны удалены. Подключите компьютер к интернету.",
+  "mobile.computer_connection.error.consent_server": "Для этого действия нужно подключение через {term.appName}, а оно сейчас недоступно. Ничего не выполнено. Повторите попытку позже."
 }

@@ -185,26 +185,23 @@ public actor RoutedRelay: ComputerRelay {
         feed(.start)
     }
 
-    /// Call it for each change between active and inactive. An active app tries all routes again
-    /// at once.
+    /// The app is active again, or the person looks at the connection. An open connection can be dead
+    /// with no error, so all routes show that they work or start again.
     ///
     /// A question of iOS makes the app inactive, and its answer makes the app active. So "Allow"
     /// leads to a direct try with no delay, and a try that is refused after that is a real refusal.
-    public func setAppActive(_ isActive: Bool) {
-        guard isActive != isAppActive else { return }
-        isAppActive = isActive
-        guard isActive else { return }
-        if sinceRefusal != nil { isQuestionAnswered = true }
-        if isRunning { start() }
-    }
-
-    /// The app is in front again after a time in the background, where its connections can die.
     public func enterForeground() {
-        feed(.background)
-        start()
+        if !isAppActive, sinceRefusal != nil { isQuestionAnswered = true }
+        isAppActive = true
+        if case .stopped = status.state { status.state = .connecting }
+        isRunning = true
+        feed(.foreground)
     }
 
-    /// Closes the direct route. Topics continue after the next `start` or when the app is active.
+    /// The app is not active, for example because iOS asks a question. The routes stay open.
+    public func leaveForeground() { isAppActive = false }
+
+    /// Closes the direct route. Topics continue after `enterForeground`.
     public func enterBackground() { feed(.background) }
 
     public func networkChanged(to name: String?) { feed(.networkChanged(name)) }

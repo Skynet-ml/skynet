@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "L’ultimo tentativo diretto non ha ricevuto risposta.",
   "mobile.computer_connection.error.wrong_key": "Un altro dispositivo ha risposto all’indirizzo del computer. Non gli è stato inviato nulla.",
   "mobile.computer_connection.error.local_access": "{term.appName} non può usare la rete locale, quindi a casa non c’è una connessione diretta. Consentila in Impostazioni.",
-  "mobile.computer_connection.error.server_needed": "Il computer deve collegarsi a {term.appName} una volta ogni 24 ore per controllare quali telefoni sono stati rimossi. Collega il computer a internet."
+  "mobile.computer_connection.error.server_needed": "Il computer deve collegarsi a {term.appName} una volta ogni 24 ore per controllare quali telefoni sono stati rimossi. Collega il computer a internet.",
+  "mobile.computer_connection.error.consent_server": "Questa azione richiede la connessione tramite {term.appName}, che ora non è disponibile. Non è stato eseguito nulla. Riprova più tardi."
 }

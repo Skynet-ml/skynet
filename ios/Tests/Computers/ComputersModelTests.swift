@@ -253,4 +253,25 @@ struct ComputersModelTests {
         #expect(world.connections.map(\.returns) == [1])
         #expect(world.key.questions == 1)
     }
+
+    @Test func theConnectionGetsTheChangesOfTheAppInOrder() async throws {
+        world.store.saved = [World.studio]
+        let model = ComputersModel(services: world.services)
+        await model.select("c1")?.open()
+        model.leftFront()
+        model.enteredBackground()
+        await model.returnedToFront()
+        #expect(world.connections[0].appChanges == ["inactive", "background", "front"])
+    }
+
+    @Test func aKnownComputerOpensWhileTheServerIsDown() async throws {
+        world.store.saved = [World.studio]
+        world.directory.error = URLError(.cannotConnectToHost)
+        let model = ComputersModel(services: world.services)
+        await model.load()
+        #expect(model.loadFailure == .unreachable)
+        #expect(model.rows == [.init(id: "c1", name: "Studio", platform: nil, status: .unknown)])
+        await model.select("c1")?.open()
+        #expect(world.connections.count == 1)
+    }
 }

@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "آخرین تلاش برای اتصال مستقیم پاسخی نگرفت.",
   "mobile.computer_connection.error.wrong_key": "دستگاه دیگری در نشانی رایانهٔ شما پاسخ داد. چیزی به آن فرستاده نشد.",
   "mobile.computer_connection.error.local_access": "{term.appName} نمی‌تواند از شبکهٔ محلی شما استفاده کند، پس در خانه اتصال مستقیم وجود ندارد. در تنظیمات به آن اجازه دهید.",
-  "mobile.computer_connection.error.server_needed": "رایانهٔ شما باید هر ۲۴ ساعت یک بار به {term.appName} وصل شود تا ببیند کدام تلفن‌ها حذف شده‌اند. رایانه را به اینترنت وصل کنید."
+  "mobile.computer_connection.error.server_needed": "رایانهٔ شما باید هر ۲۴ ساعت یک بار به {term.appName} وصل شود تا ببیند کدام تلفن‌ها حذف شده‌اند. رایانه را به اینترنت وصل کنید.",
+  "mobile.computer_connection.error.consent_server": "این کار به اتصال از طریق {term.appName} نیاز دارد که اکنون در دسترس نیست. چیزی اجرا نشد. بعداً دوباره امتحان کنید."
 }

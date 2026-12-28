@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "הניסיון האחרון לחיבור ישיר לא קיבל תשובה.",
   "mobile.computer_connection.error.wrong_key": "מכשיר אחר ענה בכתובת של המחשב שלך. לא נשלח אליו דבר.",
   "mobile.computer_connection.error.local_access": "ל-{term.appName} אין גישה לרשת המקומית, ולכן אין חיבור ישיר בבית. אפשר לאשר גישה בהגדרות.",
-  "mobile.computer_connection.error.server_needed": "המחשב שלך צריך להתחבר ל-{term.appName} פעם ב-24 שעות, כדי לבדוק אילו טלפונים הוסרו. יש לחבר את המחשב לאינטרנט."
+  "mobile.computer_connection.error.server_needed": "המחשב שלך צריך להתחבר ל-{term.appName} פעם ב-24 שעות, כדי לבדוק אילו טלפונים הוסרו. יש לחבר את המחשב לאינטרנט.",
+  "mobile.computer_connection.error.consent_server": "הפעולה הזו דורשת חיבור דרך {term.appName}, והוא לא זמין כרגע. שום דבר לא בוצע. יש לנסות שוב מאוחר יותר."
 }

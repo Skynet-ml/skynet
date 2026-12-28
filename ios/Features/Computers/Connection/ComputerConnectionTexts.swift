@@ -22,10 +22,3 @@ extension RouteProblem {
         }
     }
 }
-
-extension RelayFailure {
-    /// The text for a failure on any route. Only the direct route refuses with "server needed".
-    var connectionTextKey: String {
-        self == .refused(code: RoutedRelay.serverNeededCode) ? RouteProblem.serverNeeded.textKey : textKey
-    }
-}

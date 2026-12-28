@@ -345,6 +345,17 @@ struct ComputerChatModelTests {
         #expect(model.answeredHere.isEmpty)
     }
 
+    @Test func anAnswerThatNeedsTheServerKeepsTheCard() async {
+        let model = await open()
+        let failure = RelayFailure.refused(
+            code: RoutedRelay.serverNeededCode, reason: RoutedRelay.consentReason)
+        link.errors = [failure]
+        await model.approve(Self.approval)
+        #expect(model.notice == .failed(failure))
+        #expect(model.answeredHere.isEmpty)
+        #expect(link.reloads == 0)
+    }
+
     @Test func aRequestThatIsTooLargeCannotBeApproved() async {
         let large = ComputerChatApproval(
             id: "a1", turnID: "t1", kind: .command, tool: "bash", command: nil, folder: "web")

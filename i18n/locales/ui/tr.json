@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "Son doğrudan bağlantı denemesi yanıt almadı.",
   "mobile.computer_connection.error.wrong_key": "Bilgisayarınızın adresinde başka bir cihaz yanıt verdi. Ona hiçbir şey gönderilmedi.",
   "mobile.computer_connection.error.local_access": "{term.appName} yerel ağınızı kullanamıyor, bu yüzden evde doğrudan bağlantı yok. Ayarlar’da izin verin.",
-  "mobile.computer_connection.error.server_needed": "Bilgisayarınız, hangi telefonların kaldırıldığını denetlemek için 24 saatte bir {term.appName} ile bağlantı kurmalıdır. Bilgisayarınızı internete bağlayın."
+  "mobile.computer_connection.error.server_needed": "Bilgisayarınız, hangi telefonların kaldırıldığını denetlemek için 24 saatte bir {term.appName} ile bağlantı kurmalıdır. Bilgisayarınızı internete bağlayın.",
+  "mobile.computer_connection.error.consent_server": "Bu işlem {term.appName} üzerinden bağlantı gerektirir ve bu bağlantı şu anda kullanılamıyor. Hiçbir şey çalıştırılmadı. Daha sonra yeniden deneyin."
 }

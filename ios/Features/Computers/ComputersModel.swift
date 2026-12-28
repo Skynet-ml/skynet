@@ -8,6 +8,8 @@ import SkynetCore
 final class ComputersModel {
     enum Status: Equatable {
         case notPaired
+        /// The server does not answer, but a direct route can work.
+        case unknown
         case online
         case offline(lastSeen: Date?)
     }
@@ -31,13 +33,16 @@ final class ComputersModel {
     @ObservationIgnored private var startedLoad = 0
     @ObservationIgnored private var shownLoad = 0
     @ObservationIgnored private var signOuts = 0
+    /// The last change of the app that the connection got. The next one waits for it.
+    @ObservationIgnored private var appChange: Task<Void, Never>?
     @ObservationIgnored private weak var adding: AddComputerModel?
 
     init(services: ComputerServices) {
         self.services = services
     }
 
-    /// Loads the list. After an error the loaded rows stay.
+    /// Loads the list. After an error the loaded rows stay. With no rows, the list shows the
+    /// computers that this phone knows, because a direct route needs no server.
     func load() async {
         startedLoad += 1
         let load = startedLoad
@@ -61,6 +66,8 @@ final class ComputersModel {
             guard load > shownLoad else { return }
             shownLoad = load
             loadFailure = error as? RelayFailure ?? .unreachable
+            guard rows == nil, let saved = try? services.store.pairings(), !saved.isEmpty else { return }
+            rows = saved.map { Row(id: $0.id, name: $0.name, platform: nil, status: .unknown) }
         }
     }
 
@@ -113,9 +120,24 @@ final class ComputersModel {
     }
 
     /// The command keys end with the move to the background, so the next use asks again.
-    func enteredBackground() { services.unlock.lock() }
+    func enteredBackground() {
+        services.unlock.lock()
+        tell { await $0.enterBackground() }
+    }
 
-    func returnedToFront() async { await current?.returnToFront() }
+    func leftFront() { tell { await $0.leaveFront() } }
+
+    func returnedToFront() async {
+        tell { await $0.returnToFront() }
+        await appChange?.value
+    }
+
+    private func tell(_ change: @escaping @MainActor (ComputerChatsModel) async -> Void) {
+        appChange = Task { [current, previous = appChange] in
+            await previous?.value
+            if let current { await change(current) }
+        }
+    }
 
     /// The link of the account ended, but the same person can come back. The pairings stay.
     func disconnect() {

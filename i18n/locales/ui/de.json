@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "Der letzte direkte Versuch bekam keine Antwort.",
   "mobile.computer_connection.error.wrong_key": "Ein anderes Gerät hat unter der Adresse deines Computers geantwortet. Es wurde nichts an dieses Gerät gesendet.",
   "mobile.computer_connection.error.local_access": "{term.appName} kann dein lokales Netzwerk nicht verwenden, deshalb gibt es zu Hause keine direkte Verbindung. Erlaube den Zugriff in den Einstellungen.",
-  "mobile.computer_connection.error.server_needed": "Dein Computer muss sich alle 24 Stunden einmal mit {term.appName} verbinden, um zu prüfen, welche Telefone entfernt wurden. Verbinde deinen Computer mit dem Internet."
+  "mobile.computer_connection.error.server_needed": "Dein Computer muss sich alle 24 Stunden einmal mit {term.appName} verbinden, um zu prüfen, welche Telefone entfernt wurden. Verbinde deinen Computer mit dem Internet.",
+  "mobile.computer_connection.error.consent_server": "Diese Aktion braucht die Verbindung über {term.appName}, die gerade nicht verfügbar ist. Es wurde nichts ausgeführt. Versuche es später noch einmal."
 }

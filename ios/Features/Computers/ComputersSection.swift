@@ -13,13 +13,14 @@ struct ComputersSection: View {
     var body: some View {
         Section {
             ForEach(model.rows ?? []) { row in
+                let routes = model.current?.computer.id == row.id ? model.current?.routes : nil
                 if row.status == .notPaired {
                     ComputerRowView(row: row)
                 } else {
                     Button {
                         if model.select(row.id) != nil { open() }
                     } label: {
-                        ComputerRowView(row: row)
+                        ComputerRowView(row: row, routes: routes)
                     }
                     .buttonStyle(.plain)
                 }
@@ -49,12 +50,14 @@ extension AddComputerModel: Identifiable {}
 
 struct ComputerRowView: View {
     let row: ComputersModel.Row
+    /// The routes of the computer that is open.
+    var routes: ComputerConnectionModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: row.name).font(.headline)
             HStack(spacing: 6) {
-                if row.status != .notPaired {
+                if row.status != .notPaired, row.status != .unknown {
                     Circle()
                         .fill(row.status == .online ? Color.green : Color.secondary)
                         .frame(width: 8, height: 8)
@@ -62,6 +65,7 @@ struct ComputerRowView: View {
                 }
                 Text(verbatim: details).font(.subheadline).foregroundStyle(.secondary)
             }
+            if let routes { ComputerRouteLabel(model: routes) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -74,6 +78,8 @@ struct ComputerRowView: View {
         switch row.status {
         case .notPaired:
             parts.append(Localized.text("mobile.computers.not_paired"))
+        case .unknown:
+            break
         case .online:
             parts.append(Localized.text("mobile.computers.online"))
         case .offline(let lastSeen):

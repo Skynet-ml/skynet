@@ -50,7 +50,7 @@ final class ComputerConnectionModel {
     var errorKey: String? {
         if isDirectOn, let problem = status.problem { return problem.textKey }
         switch status.state {
-        case .waiting(let failure), .stopped(let failure): return failure.connectionTextKey
+        case .waiting(let failure), .stopped(let failure): return failure.textKey
         case .connecting, .connected: return nil
         }
     }

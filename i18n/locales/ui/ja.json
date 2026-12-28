@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "前回の直接接続には応答がありませんでした。",
   "mobile.computer_connection.error.wrong_key": "コンピュータのアドレスで別のデバイスが応答しました。そのデバイスには何も送信していません。",
   "mobile.computer_connection.error.local_access": "{term.appName}はローカルネットワークを使用できないため、自宅で直接接続できません。［設定］で許可してください。",
-  "mobile.computer_connection.error.server_needed": "削除されたスマートフォンを確認するため、コンピュータは24時間に1回{term.appName}に接続する必要があります。コンピュータをインターネットに接続してください。"
+  "mobile.computer_connection.error.server_needed": "削除されたスマートフォンを確認するため、コンピュータは24時間に1回{term.appName}に接続する必要があります。コンピュータをインターネットに接続してください。",
+  "mobile.computer_connection.error.consent_server": "この操作には{term.appName}経由の接続が必要ですが、現在利用できません。何も実行されていません。後でもう一度お試しください。"
 }

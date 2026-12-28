@@ -21,6 +21,7 @@ struct ServerComputersTests {
     private let computer: SoftwareComputer
     private let server: RemoteControlServer
     private let item = MemoryItem()
+    private let defaults = UserDefaults.forOneTest()
 
     init() throws {
         computer = try SoftwareComputer(
@@ -32,7 +33,7 @@ struct ServerComputersTests {
     }
 
     private func saved(_ account: String = "person@example.com") -> SavedComputers {
-        SavedComputers(item: item, account: account, maker: .software)
+        SavedComputers(item: item, account: account, maker: .software, routes: ComputerRouteStore(defaults: defaults))
     }
 
     private func pairing() -> ServerComputerPairing {
@@ -111,6 +112,24 @@ struct ServerComputersTests {
         #expect(item.data == nil)
     }
 
+    @Test func theRoutesGoWithThePairing() async throws {
+        let studio = try await pair()
+        let routes = ComputerRouteStore(defaults: defaults)
+        var record = RouteRecord()
+        record.access = DirectAccess(
+            addresses: [try #require(ComputerAddress(host: "192.168.1.5", port: 47100))], keyHash: Data([1]))
+        let changes: [(SavedComputers) throws -> Void] = [
+            { try $0.save(studio) }, { try $0.delete(studio.id) }, { try $0.deleteAll() },
+        ]
+        for change in changes {
+            routes.save(record, studio.id)
+            routes.setDirectOn(false, studio.id)
+            try change(saved())
+            #expect(routes.record(studio.id) == RouteRecord())
+            #expect(routes.isDirectOn(studio.id))
+        }
+    }
+
     @Test func unlockOpensTheKeyAndLockEndsIt() async throws {
         let saved = saved()
         let studio = try await pair()
@@ -133,7 +152,7 @@ struct ServerComputersTests {
         let studio = try await pair()
         let services = ComputerServices.live(
             server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
-            item: item, maker: .software)
+            item: item, maker: .software, defaults: defaults)
         let connection = services.connect(studio)
         let lists = await connection.chats()
         await connection.start()
@@ -154,11 +173,14 @@ struct ServerComputersTests {
         try saved().save(computer)
         let services = ComputerServices.live(
             server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
-            item: item, maker: .software)
+            item: item, maker: .software, defaults: defaults)
         let chats = ComputerChatsModel(computer: computer, services: services)
         let row = ComputerChat(id: "chat", title: "Clean the build", mark: .needsYou)
         #expect(chats.makeChat(row, hasConsent: true) == nil)
         await chats.open()
+        await eventually("The page shows the route") {
+            chats.routes?.routeKey == "mobile.computer_connection.route.server"
+        }
 
         let model = try #require(chats.makeChat(row, hasConsent: true))
         model.open()
@@ -178,7 +200,7 @@ struct ServerComputersTests {
     @Test func aPairingWithUnreadableKeysAsksToPairAgain() async throws {
         let services = ComputerServices.live(
             server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
-            item: item, maker: .software)
+            item: item, maker: .software, defaults: defaults)
         let connection = services.connect(SavedComputer(id: "c1", name: "Studio", keys: Data([1])))
         for await state in await connection.states() {
             #expect(state == .stopped(.keyChanged))

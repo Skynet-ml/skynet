@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "上次直接连接没有收到响应。",
   "mobile.computer_connection.error.wrong_key": "另一台设备在你电脑的地址上作出了响应。没有向它发送任何内容。",
   "mobile.computer_connection.error.local_access": "{term.appName} 无法使用你的本地网络，因此在家时无法直接连接。请在“设置”中允许。",
-  "mobile.computer_connection.error.server_needed": "你的电脑每 24 小时必须连接一次 {term.appName}，以检查哪些手机已被移除。请将电脑连接到互联网。"
+  "mobile.computer_connection.error.server_needed": "你的电脑每 24 小时必须连接一次 {term.appName}，以检查哪些手机已被移除。请将电脑连接到互联网。",
+  "mobile.computer_connection.error.consent_server": "此操作需要通过 {term.appName} 连接，但目前不可用。未执行任何操作。请稍后重试。"
 }

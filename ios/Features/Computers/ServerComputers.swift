@@ -131,22 +131,40 @@ final class ServerComputerPairing: ComputerPairing {
     }
 }
 
-/// The encrypted connection to one computer.
+/// The encrypted connection to one computer, over the best route.
 @MainActor
 final class RelayComputerConnection: ComputerConnection {
-    private let client: RelayClient
+    private let relay: RoutedRelay
+    private let networks: AsyncStream<String?>
+    private var networkTask: Task<Void, Never>?
 
-    init(server: RemoteControlServer, keys: SavedComputers.Keys) {
+    init(
+        server: RemoteControlServer, keys: SavedComputers.Keys, routes: ComputerRouteStore,
+        networks: AsyncStream<String?> = NetworkChanges.names(), save: @escaping @Sendable (RouteRecord) -> Void
+    ) {
         let (paired, device, command) = (keys.paired, keys.device, keys.command)
-        client = RelayClient(route: server.route(to: paired.computerID)) {
-            PairedRelaySession(computer: paired, deviceKey: device, commandKey: command)
-        }
+        let identity = DirectIdentity(
+            computerID: paired.computerID,
+            phoneID: remotePhoneID(deviceKey: device.publicKey, commandKey: command.publicKey), deviceKey: device)
+        self.networks = networks
+        relay = RoutedRelay(
+            setup: RouteSetup(
+                server: server.route(to: paired.computerID),
+                makeDirect: { address, keyHash in
+                    DirectRoute(socket: NetworkDirectSocket(address: address), keyHash: keyHash, identity: identity)
+                },
+                makeSession: { PairedRelaySession(computer: paired, deviceKey: device, commandKey: command) },
+                save: save),
+            record: routes.record(paired.computerID), isDirectOn: routes.isDirectOn(paired.computerID),
+            mayUseLocalNetwork: routes.isLocalNetworkExplained)
     }
 
-    func states() async -> AsyncStream<RelayState> { await client.states() }
+    var routes: (any ComputerRouting)? { relay }
+
+    func states() async -> AsyncStream<RelayState> { await relay.states() }
 
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error> {
-        let lists = client.chatLists()
+        let lists = relay.chatLists()
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -160,20 +178,34 @@ final class RelayComputerConnection: ComputerConnection {
         }
     }
 
-    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { RelayChatLink(client: client, chatID: id) }
+    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { RelayChatLink(client: relay, chatID: id) }
 
-    func start() async { await client.start() }
-    func returnToFront() async { await client.start(isNewNetwork: true) }
-    func stop() async { await client.stop() }
+    func start() async {
+        if networkTask == nil {
+            networkTask = Task { [relay, networks] in
+                for await name in networks { await relay.networkChanged(to: name) }
+            }
+        }
+        await relay.start()
+    }
+
+    func returnToFront() async { await relay.enterForeground() }
+    func leaveFront() async { await relay.leaveForeground() }
+    func enterBackground() async { await relay.enterBackground() }
+
+    func stop() async {
+        networkTask?.cancel()
+        await relay.stop()
+    }
 }
 
 /// One chat over the connection of its computer.
 @MainActor
 private final class RelayChatLink: ComputerChatLink {
-    private let client: RelayClient
+    private let client: RoutedRelay
     private let session: ComputerChatSession<ComputerChatReducer>
 
-    init(client: RelayClient, chatID: String) {
+    init(client: RoutedRelay, chatID: String) {
         self.client = client
         session = ComputerChatSession(
             relay: client, encoder: ComputerChatEncoder(chatID: chatID), reducer: ComputerChatReducer())
@@ -201,12 +233,13 @@ private final class RelayChatLink: ComputerChatLink {
     func reload() async -> Int { await session.reload() }
     func send(_ action: ComputerChatAction) async throws { try await session.send(action) }
     // The person is back on the screen, or wants a new try, and the open stream can be dead.
-    func start() async { await client.start(isNewNetwork: true) }
+    func start() async { await client.enterForeground() }
 }
 
 /// The saved keys cannot be read any more, so the person must pair again.
 @MainActor
 private struct UnreadableConnection: ComputerConnection {
+    var routes: (any ComputerRouting)? { nil }
     func states() async -> AsyncStream<RelayState> {
         AsyncStream { $0.yield(.stopped(.keyChanged)) }
     }
@@ -214,6 +247,8 @@ private struct UnreadableConnection: ComputerConnection {
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { nil }
     func start() async {}
     func returnToFront() async {}
+    func leaveFront() async {}
+    func enterBackground() async {}
     func stop() async {}
 }
 
@@ -234,17 +269,25 @@ extension ComputerChat {
 extension ComputerServices {
     /// The real parts of one signed-in person.
     static func live(
-        server: RemoteControlServer, account: SessionAccount, item: any TokenStore, maker: ComputerKeyMaker
+        server: RemoteControlServer, account: SessionAccount, item: any TokenStore, maker: ComputerKeyMaker,
+        defaults: UserDefaults = .standard
     ) -> ComputerServices {
         // The computer signs the email of its own sign-in as the account.
-        let saved = SavedComputers(item: item, account: account.email, maker: maker)
+        let routes = ComputerRouteStore(defaults: defaults)
+        let saved = SavedComputers(item: item, account: account.email, maker: maker, routes: routes)
         return ComputerServices(
             directory: ServerComputerDirectory(server: server), store: saved, camera: SystemCameraPermission(),
-            unlock: ComputerUnlock(key: saved),
+            unlock: ComputerUnlock(key: saved), routeSettings: routes,
             makePairing: { ServerComputerPairing(server: server, account: account.email, maker: maker) },
             connect: { computer in
                 guard let keys = try? saved.keys(of: computer) else { return UnreadableConnection() }
-                return RelayComputerConnection(server: server, keys: keys)
+                return RelayComputerConnection(server: server, keys: keys, routes: routes) { record in
+                    Task { @MainActor in
+                        // A late answer must not bring back what a removal or a new pairing deleted.
+                        guard try saved.pairings().contains(computer) else { return }
+                        routes.save(record, computer.id)
+                    }
+                }
             })
     }
 }

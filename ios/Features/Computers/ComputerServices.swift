@@ -50,9 +50,11 @@ protocol ComputerKeyUnlocking {
     func lock()
 }
 
-/// The open connection to one computer. The adapter has a `RelayClient` and reads its messages.
+/// The open connection to one computer. The adapter has a `RoutedRelay` and reads its messages.
 @MainActor
 protocol ComputerConnection {
+    /// Nothing when there is no way to the computer.
+    var routes: (any ComputerRouting)? { get }
     func states() async -> AsyncStream<RelayState>
     /// Gives the complete list at the start and after each change.
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error>
@@ -62,6 +64,9 @@ protocol ComputerConnection {
     func start() async
     /// The app is in front again, so the open stream can be dead.
     func returnToFront() async
+    /// The app is on the screen but not active, for example during a question of iOS.
+    func leaveFront() async
+    func enterBackground() async
     func stop() async
 }
 
@@ -72,6 +77,7 @@ struct ComputerServices {
     let store: any ComputerPairingStore
     let camera: any CameraPermission
     let unlock: ComputerUnlock
+    let routeSettings: any ComputerRouteSettings
     let makePairing: () -> any ComputerPairing
     let connect: (SavedComputer) -> any ComputerConnection
 }

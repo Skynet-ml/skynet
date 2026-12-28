@@ -13,6 +13,9 @@ extension RelayFailure {
         case .updateNeeded(.phone): "mobile.computers.error.update_phone"
         case .updateNeeded(.computer): "mobile.computers.error.update_computer"
         case .keyChanged: "mobile.computers.error.key_changed"
+        case .refused(RoutedRelay.serverNeededCode, RoutedRelay.consentReason):
+            "mobile.computer_connection.error.consent_server"
+        case .refused(RoutedRelay.serverNeededCode, _): RouteProblem.serverNeeded.textKey
         case .refused: "mobile.computers.error.refused"
         case .locked: "mobile.computers.error.locked"
         case .answerLost: "mobile.computers.error.answer_lost"

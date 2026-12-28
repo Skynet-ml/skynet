@@ -4,7 +4,7 @@ import Testing
 
 @testable import Skynet
 
-private actor FakeRouting: ComputerRouting {
+actor FakeRouting: ComputerRouting {
     let stream = AsyncStream<RouteStatus>.makeStream()
     private(set) var options: [[Bool]] = []
     private var isSlow = false
@@ -137,8 +137,12 @@ struct ComputerConnectionModelTests {
         #expect(model.errorKey == "mobile.computer_connection.error.server_needed")
         await show(status(.stopped(.removed)), model)
         #expect(model.errorKey == "mobile.computers.error.removed")
-        #expect(RelayFailure.refused(code: RoutedRelay.serverNeededCode).connectionTextKey
-            == "mobile.computer_connection.error.server_needed")
+        // The two reasons of the same code need two texts.
+        let code = RoutedRelay.serverNeededCode
+        #expect(RelayFailure.refused(code: code).textKey == "mobile.computer_connection.error.server_needed")
+        #expect(
+            RelayFailure.refused(code: code, reason: RoutedRelay.consentReason).textKey
+                == "mobile.computer_connection.error.consent_server")
         task.cancel()
     }
 

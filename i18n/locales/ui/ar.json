@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "لم تتلقَّ آخر محاولة اتصال مباشر أي رد.",
   "mobile.computer_connection.error.wrong_key": "رد جهاز آخر على عنوان الكمبيوتر. لم يُرسَل إليه أي شيء.",
   "mobile.computer_connection.error.local_access": "لا يمكن لـ {term.appName} استخدام شبكتك المحلية، لذلك لا يوجد اتصال مباشر في المنزل. اسمح بذلك في الإعدادات.",
-  "mobile.computer_connection.error.server_needed": "يجب أن يتصل الكمبيوتر بـ {term.appName} مرة كل 24 ساعة للتحقق من الهواتف التي أُزيلت. صِل الكمبيوتر بالإنترنت."
+  "mobile.computer_connection.error.server_needed": "يجب أن يتصل الكمبيوتر بـ {term.appName} مرة كل 24 ساعة للتحقق من الهواتف التي أُزيلت. صِل الكمبيوتر بالإنترنت.",
+  "mobile.computer_connection.error.consent_server": "يحتاج هذا الإجراء إلى الاتصال عبر {term.appName}، وهو غير متاح الآن. لم يُنفَّذ أي شيء. حاول مرة أخرى لاحقًا."
 }

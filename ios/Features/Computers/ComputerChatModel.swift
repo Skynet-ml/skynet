@@ -410,8 +410,11 @@ final class ComputerChatModel<Transcript: Sendable> {
         }
     }
 
-    /// The codes of the protocol for a command that the computer does not permit or does not have.
-    private static func isPolicy(_ code: String) -> Bool { code == "not_allowed" || code == "not_supported" }
+    /// The codes of the protocol for a command that the computer does not permit, does not have, or
+    /// runs only through our server. The request on the computer did not change.
+    private static func isPolicy(_ code: String) -> Bool {
+        ["not_allowed", "not_supported", RoutedRelay.serverNeededCode].contains(code)
+    }
 
     private func returnToDraft(_ text: String) {
         draft = draft.isEmpty ? text : draft + "\n" + text

@@ -6767,5 +6767,6 @@
   "mobile.computer_connection.error.no_answer": "The last direct try got no answer.",
   "mobile.computer_connection.error.wrong_key": "Another device answered at the address of your computer. Nothing was sent to it.",
   "mobile.computer_connection.error.local_access": "{term.appName} cannot use your local network, so there is no direct connection at home. Allow it in Settings.",
-  "mobile.computer_connection.error.server_needed": "Your computer must connect to {term.appName} one time every 24 hours, to check which phones were removed. Connect your computer to the internet."
+  "mobile.computer_connection.error.server_needed": "Your computer must connect to {term.appName} one time every 24 hours, to check which phones were removed. Connect your computer to the internet.",
+  "mobile.computer_connection.error.consent_server": "This action needs the connection through {term.appName}, which is not available now. Nothing ran. Try again later."
 }
