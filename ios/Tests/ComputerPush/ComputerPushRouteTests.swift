@@ -155,4 +155,130 @@ struct ComputerPushRouteTests {
         route.close()
         #expect(route.screen == nil)
     }
+
+    // MARK: A chat on the screen
+
+    /// Shows the chat as the Chat tab does, and writes a draft in it.
+    private func write(
+        _ draft: String, in chat: String, of computer: String = "c1"
+    ) async throws -> ComputerChatModel<ChatTranscript> {
+        let chats = try #require(computers.select(computer))
+        await chats.open()
+        let connection = try #require(world.connections.last)
+        for id in ["a", "b"] { connection.links[id] = SilentChatLink() }
+        let model = try #require(chats.makeChat(row(chat), hasConsent: true))
+        model.open()
+        model.draft = draft
+        return model
+    }
+
+    private func row(_ id: String) -> ComputerChat { ComputerChat(id: id, title: "Chat \(id)", mark: nil) }
+
+    /// The pages that the Chat tab has after the tap: one change for the screen during Face ID, and one
+    /// for the screen after it.
+    private func tap(_ target: ComputerPushTarget, over pages: [ChatTabPage]) async -> [ChatTabPage] {
+        var pages = pages
+        world.key.during = { [route] in
+            if let screen = route.screen { pages = route.show(screen, over: pages) }
+        }
+        await route.open(target)
+        if let screen = route.screen { pages = route.show(screen, over: pages) }
+        return pages
+    }
+
+    @Test(arguments: [nil, UnlockFailure.cancelled, .noPasscode])
+    func aTapForTheChatOnTheScreenKeepsIt(_ error: UnlockFailure?) async throws {
+        let model = try await write("half a text", in: "a")
+        let pages: [ChatTabPage] = [.computer, .computerChat(row("a"))]
+        // The phone was in the background.
+        computers.enteredBackground()
+        world.key.error = error
+        #expect(await tap(try target("c1", "a"), over: pages) == pages)
+        #expect(world.key.questions == 2)
+        #expect(computers.current?.access == (error == nil ? .open : error == .noPasscode ? .noPasscode : .locked))
+        #expect(model.draft == "half a text")
+        #expect(!model.isClosed)
+        // The tap has its answer, so a later unlock moves nothing.
+        #expect(route.screen == nil)
+    }
+
+    @Test func aTapForTheChatOnTheScreenOfAnOpenComputerKeepsIt() async throws {
+        _ = try await write("half a text", in: "a")
+        let pages: [ChatTabPage] = [.computer, .computerChat(row("a"))]
+        #expect(await tap(try target("c1", "a"), over: pages) == pages)
+        #expect(world.key.questions == 1)
+    }
+
+    @Test(arguments: [nil, UnlockFailure.cancelled])
+    func aTapForAnotherChatKeepsTheDraftOfThisOne(_ error: UnlockFailure?) async throws {
+        var model: ComputerChatModel<ChatTranscript>? = try await write("half a text", in: "a")
+        let files = FakeFiles()
+        files.mediaIDs = ["m1"]
+        model?.panels.context.draftFiles = files
+        computers.enteredBackground()
+        world.key.error = error
+        let pages = await tap(try target("c1", "b"), over: [.computer, .computerChat(row("a"))])
+        // The screen of the chat goes away with its model.
+        model = nil
+        if error == nil {
+            #expect(pages == [.computer, .computerChat(ComputerChat(id: "b", title: "", mark: nil))])
+        } else {
+            #expect(pages == [.computer])
+            world.key.error = nil
+            await computers.current?.open()
+        }
+        let again = try #require(computers.current?.makeChat(row("a"), hasConsent: true))
+        #expect(again.draft == "half a text")
+        #expect(again.panels.context.draftFiles?.mediaIDs == ["m1"])
+    }
+
+    @Test func aChatWithNothingUnsentStartsAgain() async throws {
+        let model = try await write("", in: "a")
+        _ = await tap(try target("c1", "b"), over: [.computer, .computerChat(row("a"))])
+        #expect(computers.current?.makeChat(row("a"), hasConsent: true) !== model)
+    }
+
+    @Test func aRemovedPairingForgetsTheDraft() async throws {
+        let model = try await write("half a text", in: "a")
+        _ = await tap(try target("c1", "b"), over: [.computer, .computerChat(row("a"))])
+        try #require(world.connections.last).state.continuation.yield(.stopped(.removed))
+        await eventually("the model is closed") { model.isClosed && model.draft.isEmpty }
+    }
+
+    @Test func theSameChatIDOnAnotherComputerIsAnotherChat() async throws {
+        _ = try await write("half a text", in: "a", of: "c2")
+        let pages = await tap(try target("c1", "a"), over: [.computer, .computerChat(row("a"))])
+        #expect(pages == [.computer, .computerChat(ComputerChat(id: "a", title: "", mark: nil))])
+    }
+
+    @Test func aRemovedPairingShowsTheComputerInPlaceOfTheChat() async throws {
+        let model = try await write("half a text", in: "a")
+        let pages: [ChatTabPage] = [.computer, .computerChat(row("a"))]
+        let gate = Gate()
+        computers.enteredBackground()
+        world.key.gates["c1"] = gate
+        let tap = Task { [route, target = try target()] in await route.open(target) }
+        await gate.isReached()
+        try #require(world.connections.last).state.continuation.yield(.stopped(.removed))
+        await eventually("removed") { computers.current?.needsPairing == true }
+        #expect(route.show(try #require(route.screen), over: pages) == [.computer])
+        gate.open()
+        await tap.value
+        withExtendedLifetime(model) {}
+    }
+}
+
+/// A chat that says nothing.
+@MainActor
+private final class SilentChatLink: ComputerChatLink {
+    let relay: any ComputerRelay = NoRelay()
+
+    func states() async -> AsyncStream<RelayState> { AsyncStream { _ in } }
+    func policies() async -> AsyncStream<ComputerPolicy> { AsyncStream { _ in } }
+    func contents() async -> AsyncThrowingStream<ComputerChatContent<ChatTranscript>, any Error> {
+        AsyncThrowingStream { _ in }
+    }
+    func reload() async -> Int { 1 }
+    func send(_ action: ComputerChatAction) async throws {}
+    func start() async {}
 }

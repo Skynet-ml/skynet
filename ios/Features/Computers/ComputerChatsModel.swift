@@ -24,6 +24,10 @@ final class ComputerChatsModel {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var isClosed = false
+    /// The last chat that opened. Its screen owns it.
+    @ObservationIgnored private weak var shown: ComputerChatModel<ChatTranscript>?
+    /// The chats that a push took from the screen before the person sent the draft.
+    @ObservationIgnored private var unsent: [String: ComputerChatModel<ChatTranscript>] = [:]
 
     init(computer: SavedComputer, services: ComputerServices) {
         self.computer = computer
@@ -68,9 +72,26 @@ final class ComputerChatsModel {
     /// Nothing when the computer is locked or closed.
     func makeChat(_ chat: ComputerChat, hasConsent: Bool) -> ComputerChatModel<ChatTranscript>? {
         guard access == .open, let link = link?.chat(chat.id) else { return nil }
-        return ComputerChatModel(
+        let model = unsent.removeValue(forKey: chat.id) ?? ComputerChatModel(
             computer: computer, chatID: chat.id, title: chat.title, link: link, unlock: services.unlock,
             hasConsent: hasConsent)
+        model.hasConsent = hasConsent
+        shown = model
+        return model
+    }
+
+    /// Keeps the draft, the files and the typed answers of the chat on the screen for the next time
+    /// that the person opens it. Call it before a push takes the chat from the screen.
+    func keepUnsent() {
+        guard let shown, shown.hasUnsent, !shown.isClosed, !needsPairing else { return }
+        shown.pause()
+        unsent[shown.chatID] = shown
+    }
+
+    /// The kept chats have the old connection, and this phone must not show their content any more.
+    private func forgetUnsent() {
+        for model in unsent.values { model.close() }
+        unsent = [:]
     }
 
     /// Opening a computer from the list asks again when the last answer is too old.
@@ -101,6 +122,7 @@ final class ComputerChatsModel {
     }
 
     private func disconnect() {
+        forgetUnsent()
         for task in tasks { task.cancel() }
         if let link {
             // The start can still run, and a start after the stop would connect again.
@@ -153,6 +175,7 @@ final class ComputerChatsModel {
         if state == .stopped(.removed) {
             // The keys have no use now, and this phone must not show the content any more.
             chats = nil
+            forgetUnsent()
             try? services.store.delete(computer.id)
         }
     }

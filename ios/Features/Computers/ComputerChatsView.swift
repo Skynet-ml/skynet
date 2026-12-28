@@ -36,7 +36,7 @@ struct ComputerChatsView: View {
             }
             if let chats = model.chats {
                 ForEach(chats) { chat in
-                    NavigationLink(value: chat) { ComputerChatRow(chat: chat) }
+                    NavigationLink(value: ChatTabPage.computerChat(chat)) { ComputerChatRow(chat: chat) }
                         .accessibilityIdentifier("computer-chat")
                 }
                 if chats.isEmpty { Text("mobile.computers.chats.empty") }

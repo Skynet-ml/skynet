@@ -17,7 +17,7 @@ struct ChatRoot: View {
     private let session: AppSession
     @State private var list: ChatListStore
     @State private var pages: ChatPages
-    @State private var path = NavigationPath()
+    @State private var path: [ChatTabPage] = []
     @State private var pairing: AddComputerModel?
     /// The push that opened the computer chat on the screen.
     @State private var openedPush: ComputerPushTarget?
@@ -50,7 +50,7 @@ struct ChatRoot: View {
             ChatListScreen(store: list, balance: session.balance, computers: session.computers) {
                 open(pages.chat($0.id))
             } onOpenComputer: {
-                path = NavigationPath([ComputerPage()])
+                path = [.computer]
             }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -60,29 +60,7 @@ struct ChatRoot: View {
                         .accessibilityIdentifier("new-chat")
                     }
                 }
-                .navigationDestination(for: ChatPageStore.self) { page in
-                    ChatPageView(page: page, session: session)
-                        // Another chat at the same place starts its own work.
-                        .id(page)
-                }
-                .navigationDestination(for: ComputerPage.self) { _ in
-                    if let computer = session.computers.current {
-                        ComputerChatsView(model: computer) {
-                            pairing = session.computers.makeAddModel(replacing: computer.computer.id)
-                        }
-                        // A push can put another computer at the same place.
-                        .id(ObjectIdentifier(computer))
-                    }
-                }
-                .navigationDestination(for: ComputerChat.self) { chat in
-                    if let computer = session.computers.current {
-                        ComputerChatScreen(
-                            computer: computer, chat: chat, consent: session.consent,
-                            push: openedPush?.chatID == chat.id ? openedPush : nil)
-                            // A push can put another chat at the same place.
-                            .id(ComputerChatPlace(computer: ObjectIdentifier(computer), chatID: chat.id))
-                    }
-                }
+                .navigationDestination(for: ChatTabPage.self) { screen($0) }
                 .sheet(item: $pairing, onDismiss: pairedAgain) { AddComputerView(model: $0) }
                 .closesForNewScreen(Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } }))
         }
@@ -108,39 +86,59 @@ struct ChatRoot: View {
         }
     }
 
+    @ViewBuilder private func screen(_ page: ChatTabPage) -> some View {
+        switch page {
+        case .chat(let page):
+            ChatPageView(page: page, session: session)
+                // Another chat at the same place starts its own work.
+                .id(page)
+        case .computer:
+            if let computer = session.computers.current {
+                ComputerChatsView(model: computer) {
+                    pairing = session.computers.makeAddModel(replacing: computer.computer.id)
+                }
+                // A push can put another computer at the same place.
+                .id(ObjectIdentifier(computer))
+            }
+        case .computerChat(let chat):
+            if let computer = session.computers.current {
+                ComputerChatScreen(
+                    computer: computer, chat: chat, consent: session.consent,
+                    push: openedPush?.chatID == chat.id ? openedPush : nil)
+                    // A push can put another chat at the same place.
+                    .id(ComputerChatPlace(computer: ObjectIdentifier(computer), chatID: chat.id))
+            }
+        }
+    }
+
     private func open(_ page: ChatPageStore) {
         session.computerPush.close()
-        path = NavigationPath([page])
+        path = [.chat(page)]
     }
 
     /// Shows what a tap on a push of a computer opens.
     private func show(_ screen: ComputerPushRoute.Screen?) {
-        switch screen {
-        case .chat(let target):
-            openedPush = target
-            path = NavigationPath([ComputerPage()])
-            path.append(session.computerPush.chat(target))
-            session.computerPush.close()
-        case .computer:
-            path = NavigationPath([ComputerPage()])
-        case .notPaired:
-            path = NavigationPath()
-            isNotPaired = true
-            session.computerPush.close()
-        case nil:
-            break
-        }
+        guard let screen else { return }
+        if case .chat(let target) = screen { openedPush = target }
+        if screen == .notPaired { isNotPaired = true }
+        path = session.computerPush.show(screen, over: path)
     }
 
     /// The saved pairing closed the old model of the computer.
     private func pairedAgain() {
-        if session.computers.current == nil { path = NavigationPath() }
+        if session.computers.current == nil { path = [] }
         Task { await session.computers.load() }
     }
 }
 
-/// The page of the computer that is open, `ComputersModel.current`.
-private struct ComputerPage: Hashable {}
+/// A page above the list of the Chat tab.
+enum ChatTabPage: Hashable {
+    case chat(ChatPageStore)
+    /// The computer that is open, `ComputersModel.current`.
+    case computer
+    /// A chat of that computer.
+    case computerChat(ComputerChat)
+}
 
 /// The identity of a computer chat on the screen.
 private struct ComputerChatPlace: Hashable {

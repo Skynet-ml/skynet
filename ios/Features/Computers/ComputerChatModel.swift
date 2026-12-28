@@ -128,6 +128,12 @@ final class ComputerChatModel<Transcript: Sendable> {
         obstacle == nil && !isWorking && !waitsForFiles && !text.isEmpty
     }
 
+    /// The person wrote, picked or attached something that is not on the computer.
+    var hasUnsent: Bool {
+        !text.isEmpty || !questionAnswers.isEmpty || waitsForFiles
+            || panels.context.draftFiles?.mediaIDs.isEmpty == false
+    }
+
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func obstacle(startsWork: Bool) -> ComputerChatObstacle? {
@@ -185,6 +191,9 @@ final class ComputerChatModel<Transcript: Sendable> {
         stopTasks()
         forget()
     }
+
+    /// Stops the updates and keeps the content. `open` starts them again.
+    func pause() { stopTasks() }
 
     private func stopTasks() {
         for task in tasks { task.cancel() }
