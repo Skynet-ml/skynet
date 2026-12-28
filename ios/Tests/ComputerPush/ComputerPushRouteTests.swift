@@ -11,7 +11,7 @@ struct ComputerPushRouteTests {
     let route: ComputerPushRoute
 
     init() {
-        world.store.saved = [World.studio, PairedComputer(id: "c2", name: "Laptop", keys: Data())]
+        world.store.saved = [World.studio, SavedComputer(id: "c2", name: "Laptop", keys: Data())]
         computers = ComputersModel(services: world.services)
         route = ComputerPushRoute(computers: computers)
     }
@@ -119,6 +119,15 @@ struct ComputerPushRouteTests {
         #expect(route.screen == .chat(second))
         #expect(computers.current?.computer.id == "c2")
         #expect(world.connections.count == 1)
+    }
+
+    @Test func theTitleComesFromTheListWhenItIsThere() async throws {
+        let target = try target()
+        await route.open(target)
+        #expect(route.chat(target) == ComputerChat(id: "a", title: "", mark: nil))
+        let listed = ComputerChat(id: "a", title: "Clean the build", mark: .needsYou)
+        try #require(world.connections.last).list.continuation.yield([listed])
+        await eventually("the list") { route.chat(target) == listed }
     }
 
     @Test func aTapInTheListEndsTheRoute() async throws {

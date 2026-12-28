@@ -85,6 +85,8 @@ targets:
         # The command key of remote control asks for Face ID.
         NSFaceIDUsageDescription: Skynet uses Face ID to approve commands on your computer.
         NSCameraUsageDescription: Skynet uses the camera to scan the pairing code on your computer.
+        # A silent push removes the notification of a request that has an answer.
+        UIBackgroundModes: [remote-notification]
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

@@ -21,6 +21,7 @@ final class AppSession {
     let inbox: InboxModel
     let pushSettings: PushSettingsModel
     @ObservationIgnored private(set) lazy var computers = makeComputers()
+    @ObservationIgnored private(set) lazy var computerPush = ComputerPushRoute(computers: computers)
     @ObservationIgnored private let environment: AppEnvironment
     /// A feature sets it to open another tab.
     var tab = Tab.runs

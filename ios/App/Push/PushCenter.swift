@@ -12,6 +12,8 @@ import SkynetCore
     private let registrar: DeviceRegistrar
     private weak var session: AppSession?
     private var pending = PendingPush()
+    /// The last tap wins, so only one of the two waits.
+    private var pendingComputer: (target: ComputerPushTarget, owner: String?)?
     private var visible: PushTarget?
     /// How many views of `visible` are on the screen.
     private var visibleViews = 0
@@ -119,13 +121,34 @@ import SkynetCore
         return target.showsBanner(visible: visible, owner: store.deviceOwner, account: session?.account)
     }
 
+    /// A push of a computer arrived while the app is in front. The computer sends none to a phone that follows the chat.
+    /// - Returns: Whether iOS shows it.
+    func arrived(_ target: ComputerPushTarget) -> Bool {
+        guard let session else { return false }
+        return store.deviceOwner == session.account.email
+    }
+
     /// The person tapped a push. Without a session the target waits for the sign-in.
     func tapped(_ target: PushTarget) {
+        pendingComputer = nil
         pending.tapped(target, owner: store.deviceOwner)
         openPending()
     }
 
+    func tapped(_ target: ComputerPushTarget) {
+        pending = PendingPush()
+        pendingComputer = (target, store.deviceOwner)
+        openPending()
+    }
+
     private func openPending() {
+        if let session, let (target, owner) = pendingComputer {
+            pendingComputer = nil
+            if owner == session.account.email { session.open(target) }
+            // As in `PendingPush`: without a known owner, the Inbox opens.
+            if owner == nil { session.open(.inbox) }
+            return
+        }
         guard let session, let target = pending.take(for: session.account) else { return }
         session.open(target)
     }
@@ -151,6 +174,13 @@ extension AppSession {
         case .chat(let id): openChat(id)
         case .inbox: tab = .inbox
         }
+    }
+
+    /// Opens the chat of a computer. The Chat tab shows what `computerPush` says, after Face ID.
+    func open(_ target: ComputerPushTarget) {
+        openedTargets += 1
+        tab = .chat
+        Task { await computerPush.open(target) }
     }
 
     /// Call after the server took a turn that the person sent. The first time, the app asks for notifications.

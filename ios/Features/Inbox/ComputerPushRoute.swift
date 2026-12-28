@@ -38,7 +38,12 @@ final class ComputerPushRoute {
         await chats?.open()
     }
 
-    /// Call it when the person leaves the screen.
+    /// The chat for the screen. A push has no title, so it comes from the list, or later from the computer.
+    func chat(_ target: ComputerPushTarget) -> ComputerChat {
+        chats?.chats?.first { $0.id == target.chatID } ?? ComputerChat(id: target.chatID, title: "", mark: nil)
+    }
+
+    /// Call it when the chat is on the screen, and when the person leaves before that.
     func close() {
         target = nil
         chats = nil
