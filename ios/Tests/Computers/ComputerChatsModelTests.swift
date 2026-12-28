@@ -90,8 +90,8 @@ struct ComputerChatsModelTests {
 
     @Test func aRefusedListCanBeLoadedAgain() async throws {
         let (model, connection) = try await world.openStudio()
-        connection.list.continuation.finish(throwing: RelayFailure.refused(code: "not_allowed"))
-        await eventually("refused") { model.failure == .refused(code: "not_allowed") }
+        connection.list.continuation.finish(throwing: RelayFailure.refused(code: "not_allowed", reason: ""))
+        await eventually("refused") { model.failure == .refused(code: "not_allowed", reason: "") }
         await model.retry()
         #expect(model.failure == nil)
         #expect(world.connections.count == 2)

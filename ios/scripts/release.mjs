@@ -294,7 +294,7 @@ async function upload(ipa, key, { appleId, bundleId, version, number }) {
       // Without the Apple ID, altool of Xcode 26 can pick another app whose bundle id starts with the same text.
       ...["--apple-id", appleId, "--bundle-id", bundleId],
       ...["--bundle-version", number, "--bundle-short-version-string", version],
-      ...["--apiKey", key.id, "--apiIssuer", key.issuer],
+      ...["--api-key", key.id, "--api-issuer", key.issuer],
     ],
     // altool finds the key file by its name in this folder.
     { env: { ...childEnv, API_PRIVATE_KEYS_DIR: path.dirname(key.file) } },

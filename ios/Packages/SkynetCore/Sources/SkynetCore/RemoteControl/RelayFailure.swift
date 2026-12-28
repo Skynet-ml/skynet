@@ -15,8 +15,10 @@ public enum RelayFailure: Error, Equatable, Sendable {
     case updateNeeded(Side)
     /// A key of the computer is not the paired key. Nothing may be sent.
     case keyChanged
-    /// The server or the computer refused one command, with this code.
-    case refused(code: String)
+    /// The server or the computer refused one command, with this code. The computer can add a reason.
+    case refused(code: String, reason: String = "")
+    /// The person did not unlock the key that signs this command. Nothing left the phone.
+    case locked
     /// The command left the phone and no answer came. The computer may have done the work.
     case answerLost
     /// A signature is wrong, or a batch is missing, repeated or out of order.
@@ -26,8 +28,20 @@ public enum RelayFailure: Error, Equatable, Sendable {
     /// The computer uses another session now.
     case sessionEnded
 
-    init(_ error: any Error) {
-        self = error as? RelayFailure ?? .unreachable
+    public init(_ error: any Error, reason: String = "") {
+        guard let error = error as? RemoteControlError else {
+            self = error as? RelayFailure ?? .unreachable
+            return
+        }
+        switch error {
+        case .removed: self = .removed
+        case .updatePhone: self = .updateNeeded(.phone)
+        case .updateComputer: self = .updateNeeded(.computer)
+        case .wrongComputer, .badKey: self = .keyChanged
+        case .eventsMissing, .badMessage, .badSignature, .malformed: self = .badEvent
+        case .expired, .closed, .sessionFull, .wrongSession: self = .sessionEnded
+        default: self = .refused(code: error.rawValue, reason: reason)
+        }
     }
 
     /// True when a new try cannot help until the person acts.
@@ -41,7 +55,7 @@ public enum RelayFailure: Error, Equatable, Sendable {
     /// True when the connection is good and only this command was refused.
     var isRefusal: Bool {
         switch self {
-        case .refused, .noConsent: true
+        case .refused, .noConsent, .locked: true
         default: false
         }
     }

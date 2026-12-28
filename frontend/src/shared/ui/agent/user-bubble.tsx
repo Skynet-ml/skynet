@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ChatText, Clock, type Icon, ListChecks } from "@/shared/ui/icons";
+import { ChatText, Clock, DeviceMobile, type Icon, ListChecks } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -62,6 +62,19 @@ function splitSent(content: string): SplitMessage {
   if (!split.pastes.length && !split.files.length && shouldAttachPaste(content))
     return { text: "", pastes: [content], files: [] };
   return split;
+}
+
+/** The line above a user message that a paired phone sent. */
+export function FromDevice({ name }: { name: string }) {
+  return (
+    <p className="mb-1 flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
+      <DeviceMobile className="size-3.5 shrink-0" aria-hidden="true" />
+      {/* The marks around the name keep its own direction in the middle of the text. */}
+      <span className="min-w-0 truncate">
+        {formatMsg("agent.phone.from", { name: `\u2068${name}\u2069` })}
+      </span>
+    </p>
+  );
 }
 
 interface UserBubbleProps {

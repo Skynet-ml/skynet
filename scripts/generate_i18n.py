@@ -17,6 +17,8 @@ app's name. This script emits:
 * ``backend/core/brand.py`` — ``APP_NAME`` for backend user-facing text.
 * ``backend/core/i18n_locales/he.json`` — in-package copy so wheel installs
   ship the catalog inside ``core`` without depending on the repo-root file.
+* ``desktop/src/main/generated/messages.json`` — the ``desktop.`` texts of each
+  locale, for the native menus of the desktop app.
 * ``ios/App/Generated/Localizable.xcstrings`` — the Apple String Catalog of the
   iOS app. Git ignores it, so ``--check`` renders it but compares no file.
 
@@ -81,6 +83,9 @@ MOBILE_KEY_PREFIX = "mobile."
 # The web catalog has every other ``mobile.`` key left out: the browser loads the
 # full catalog of its locale, and only the iOS app reads those keys.
 WEB_MOBILE_KEY_PREFIX = "mobile.nav."
+# Only the main process of the desktop app reads these keys, for its native texts.
+DESKTOP_KEY_PREFIX = "desktop."
+DESKTOP_JSON_OUT = ROOT / "desktop" / "src" / "main" / "generated" / "messages.json"
 # Every key under these prefixes ships in the iOS app. Add a prefix only when an
 # iOS screen reads it.
 IOS_KEY_PREFIXES = (MOBILE_KEY_PREFIX, "clipboard.", "errors.")
@@ -536,19 +541,19 @@ def _render_ui_json(catalogs: dict[str, dict[str, str]]) -> str:
 
 
 def _web_catalogs(catalogs: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    """Drop the keys that only the iOS app reads.
+    """Drop the keys that only the iOS app or the desktop app's main process reads.
 
     Args:
         catalogs: Per-locale catalogs from ``_load_ui_catalogs``.
 
     Returns:
-        The same catalogs without ``mobile.`` keys, except the web's own ``mobile.nav.``.
+        The same catalogs without ``desktop.`` and ``mobile.`` keys, except the web's own ``mobile.nav.``.
     """
     return {
         locale: {
             key: value
             for key, value in catalog.items()
-            if key.startswith(WEB_MOBILE_KEY_PREFIX) or not key.startswith(MOBILE_KEY_PREFIX)
+            if key.startswith(WEB_MOBILE_KEY_PREFIX) or not key.startswith((MOBILE_KEY_PREFIX, DESKTOP_KEY_PREFIX))
         }
         for locale, catalog in catalogs.items()
     }
@@ -593,6 +598,27 @@ def _resolve_down_chain(
     for tag in reversed(chain):
         merged.update(catalogs.get(tag, {}))
     return merged
+
+
+def _render_desktop_json(catalogs: dict[str, dict[str, str]], fallbacks: dict[str, str | None]) -> str:
+    """Build the texts of the desktop app's main process.
+
+    Args:
+        catalogs: Per-locale catalogs from ``_load_ui_catalogs``.
+        fallbacks: Locale to fallback mapping from ``_load_fallbacks``.
+
+    Returns:
+        A JSON object with every ``desktop.`` text of each locale, with the fallbacks filled in.
+    """
+    texts = {
+        locale: {
+            key: value
+            for key, value in _resolve_down_chain(locale, fallbacks, catalogs).items()
+            if key.startswith(DESKTOP_KEY_PREFIX)
+        }
+        for locale in fallbacks
+    }
+    return json.dumps(texts, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
 def _closing_brace(text: str, opening: int) -> int:
@@ -906,7 +932,9 @@ def main(argv: list[str] | None = None) -> int:
     ui_ts_content = _render_ui_ts(web_catalogs)
     ui_json_content = _render_ui_json(web_catalogs)
     terms = {BACKEND_BASE_LOCALE: catalog["terms"]} | {tag: o["terms"] for tag, o in overlays.items()}
-    xcstrings_content = _render_xcstrings(ui_catalogs, terms, _load_fallbacks())
+    fallbacks = _load_fallbacks()
+    xcstrings_content = _render_xcstrings(ui_catalogs, terms, fallbacks)
+    desktop_json_content = _render_desktop_json(ui_catalogs, fallbacks)
     effort_words_content = _render_effort_words(ui_catalogs)
     # Overlays ride along in the package so localized emails render from a
     # wheel or the backend-only Docker context, where the repo root is absent.
@@ -926,6 +954,7 @@ def main(argv: list[str] | None = None) -> int:
                 (UI_TS_OUT, ui_ts_content),
                 (UI_JSON_OUT, ui_json_content),
                 (EFFORT_WORDS_TS_OUT, effort_words_content),
+                (DESKTOP_JSON_OUT, desktop_json_content),
                 *((out, src.read_text(encoding="utf-8")) for out, src in overlay_copies),
             ]
         )
@@ -937,6 +966,7 @@ def main(argv: list[str] | None = None) -> int:
     _write(UI_TS_OUT, ui_ts_content)
     _write(UI_JSON_OUT, ui_json_content)
     _write(EFFORT_WORDS_TS_OUT, effort_words_content)
+    _write(DESKTOP_JSON_OUT, desktop_json_content)
     _write(XCSTRINGS_OUT, xcstrings_content)
     PY_CATALOG_OUT.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CATALOG_PATH, PY_CATALOG_OUT)

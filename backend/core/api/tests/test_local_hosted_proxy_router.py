@@ -110,6 +110,8 @@ def engine() -> Engine:
     """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
+    for table in ("remote_control_limits", "remote_control_folders", "remote_control_chats", "remote_control_phones"):
+        UserConnectorModel.metadata.tables[table].create(eng)
     return eng
 
 

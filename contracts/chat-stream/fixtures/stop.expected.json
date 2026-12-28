@@ -1,0 +1,57 @@
+{
+  "user_message": "Fix the test",
+  "stop_after": 8,
+  "transcript": {
+    "state": "stopped",
+    "conversation": {
+      "id": "c-stop",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "I found one ",
+        "thinking": [
+          {
+            "text": "I run the tests.",
+            "after_tools": 0
+          }
+        ],
+        "tools": [
+          {
+            "id": "f1",
+            "tool": "exec_command",
+            "status": "done",
+            "kind": "command",
+            "arguments": {
+              "cmd": "pytest -q"
+            },
+            "result": "1 failed"
+          },
+          {
+            "id": "f2",
+            "tool": "read_file",
+            "status": "error",
+            "arguments": {
+              "path": "add.py"
+            }
+          }
+        ],
+        "todos": {
+          "steps": [
+            {
+              "step": "Fix",
+              "status": "in_progress"
+            }
+          ],
+          "cut_short": true
+        }
+      }
+    ]
+  }
+}

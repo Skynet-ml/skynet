@@ -26,6 +26,8 @@ struct ComputerQuestionAnswers: Equatable {
 
     /// Nothing until each question has an answer.
     func complete(for question: ComputerChatQuestion) -> [String: [String]]? {
+        // The buttons of a confirmation are its only answers.
+        guard question.canBeAnswered, !question.isConfirmation else { return nil }
         var answers: [String: [String]] = [:]
         for item in question.items {
             let answer = answer(to: item)
@@ -36,6 +38,12 @@ struct ComputerQuestionAnswers: Equatable {
             }
         }
         return answers
+    }
+
+    /// All that the person typed.
+    var typedText: String {
+        typed.sorted { $0.key < $1.key }.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func answer(to item: ComputerChatQuestion.Item) -> [String] {
