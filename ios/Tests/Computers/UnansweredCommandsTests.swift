@@ -24,6 +24,7 @@ final class UnansweredCommandsTests {
     private let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private let world = World()
     private var time = Date.now
+    private var status = ComputerChatStatus(mode: .supervised, turnID: "t1")
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
@@ -82,7 +83,7 @@ final class UnansweredCommandsTests {
 
     /// The new content after a lost answer.
     private func snapshot(_ model: ComputerChatModel<[String]>, _ link: FakeChatLink) async {
-        link.write(["hello"], ComputerChatStatus(mode: .supervised, turnID: "t1"))
+        link.write(["hello"], status)
         await eventually("content") { model.obstacle == nil }
     }
 
@@ -311,6 +312,145 @@ final class UnansweredCommandsTests {
         #expect(model.canSendAgain(entry))
         await model.sendAgain(entry)
         #expect(link.commands.count == 1)
+        #expect(files.isEmpty)
+    }
+
+    enum Other: CaseIterable { case approval, refusal, stop }
+
+    private func send(_ other: Other, _ model: ComputerChatModel<[String]>) async {
+        switch other {
+        case .approval: await model.approve(ComputerChatModelTests.approval)
+        case .refusal: await model.deny(ComputerChatModelTests.approval)
+        case .stop: await model.stop()
+        }
+    }
+
+    @Test(arguments: Other.allCases, [false, true])
+    func aLostResultStaysUnknownWhenTheLostTextEnds(_ other: Other, _ isDone: Bool) async throws {
+        status.approvals = [ComputerChatModelTests.approval]
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        link.errors = [RelayFailure.answerLost, RelayFailure.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(!model.showsResultUnknown)
+        await snapshot(model, link)
+        await send(other, model)
+        #expect(link.sent.count == 2)
+        #expect(model.showsResultUnknown)
+        await snapshot(model, link)
+        if isDone {
+            link.ends = [.success(true)]
+            link.state.continuation.yield(.connected)
+            await eventually("done") { model.unanswered.isEmpty }
+        } else {
+            model.dismiss(try #require(model.unanswered.first))
+        }
+        #expect(model.showsResultUnknown)
+    }
+
+    @Test func aResultThatGetsLostBeforeTheTextStaysUnknown() async throws {
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        let gate = Gate()
+        link.sendGates = [gate]
+        link.errors = [RelayFailure.answerLost, RelayFailure.answerLost]
+        model.draft = "a"
+        async let sent: Void = model.sendDraft(.send)
+        await gate.isReached()
+        await model.stop()
+        #expect(model.showsResultUnknown)
+        gate.open()
+        await sent
+        #expect(model.unanswered.map(\.text) == ["a"])
+        #expect(model.showsResultUnknown)
+        model.dismiss(try #require(model.unanswered.first))
+        #expect(model.showsResultUnknown)
+    }
+
+    @Test(arguments: [
+        ("yesterday it failed", "yesterday it failed\nyes"), ("yes", "yes"), ("yes ", "yes "), ("no\nyes", "no\nyes"),
+    ])
+    func aRefusedTextComesBackWhenTheDraftDoesNotHaveIt(_ draft: String, _ expected: String) async throws {
+        try keep("yes")
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        model.draft = draft
+        link.ends = [.failure(.refused(code: "failed", reason: "turn_running"))]
+        link.state.continuation.yield(.connected)
+        await eventually("refused") { model.unanswered.isEmpty }
+        #expect(model.draft == expected)
+    }
+
+    /// The text goes out of the draft, but not what came back or what the person typed.
+    @Test(
+        arguments: [
+            ("a\nlater", "later"), ("a \nlater", "later"), ("a", ""), ("later", "later"), ("a\nc", "a\nc"),
+            ("a\nlater c", "a\nlater c"), ("a c\nlater", "a c\nlater"),
+        ], [false, true])
+    func aDoneTextLeavesTheDraftAfterATakeBack(_ drafts: (String, String), _ isSentAgain: Bool) async throws {
+        status.queue = [ComputerChatModelTests.queued]
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        link.errors = [RelayFailure.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        await snapshot(model, link)
+        await model.takeBack(ComputerChatModelTests.queued)
+        #expect(model.draft == "a\nlater")
+        model.draft = drafts.0
+        if isSentAgain {
+            await model.sendAgain(try #require(model.unanswered.first))
+            #expect(link.commands.count == 2)
+        } else {
+            link.ends = [.success(true)]
+            link.state.continuation.yield(.connected)
+            await eventually("done") { model.unanswered.isEmpty }
+        }
+        #expect(model.unanswered.isEmpty)
+        #expect(model.draft == drafts.1)
+    }
+
+    @Test(arguments: [false, true])
+    func aMessageWithOnlyFilesEndsAfterATakeBack(_ isRefused: Bool) async throws {
+        try keep("", mediaIDs: ["f1"])
+        status.queue = [ComputerChatModelTests.queued]
+        let link = FakeChatLink()
+        let draftFiles = FakeFiles()
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        model.panels.context.draftFiles = draftFiles
+        draftFiles.mediaIDs = ["f1"]
+        await model.takeBack(ComputerChatModelTests.queued)
+        link.ends = [isRefused ? .failure(.refused(code: "failed", reason: "turn_running")) : .success(true)]
+        link.state.continuation.yield(.connected)
+        await eventually("ended") { model.unanswered.isEmpty }
+        #expect(model.draft == "later")
+        #expect(draftFiles.mediaIDs == (isRefused ? ["f1"] : []))
+    }
+
+    @Test(arguments: [RelayFailure.unreachable, .refused(code: "busy", reason: "")])
+    func aTextThatFailsAfterThePersonLeftTheChatIsKept(_ failure: RelayFailure) async throws {
+        let first = FakeChatLink()
+        var model = await open(store(), link: first)
+        let gate = Gate()
+        first.sendGates = [gate]
+        first.errors = [failure]
+        model.draft = "a"
+        let left = model
+        async let sent: Void = left.sendDraft(.send)
+        await gate.isReached()
+        left.close()
+        gate.open()
+        await sent
+
+        let second = FakeChatLink()
+        model = await open(store(), link: second)
+        await eventually("asked") { second.asked.count == 1 }
+        #expect(second.commands.isEmpty)
+        await model.sendAgain(try #require(model.unanswered.first))
+        #expect(second.commands.map(\.id) == first.commands.map(\.id))
         #expect(files.isEmpty)
     }
 

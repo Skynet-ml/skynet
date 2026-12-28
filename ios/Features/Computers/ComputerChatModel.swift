@@ -152,8 +152,10 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// The draft is a text that the computer may have.
     private var unansweredDraft: UnansweredCommand? { unanswered.first(where: isDraft) }
 
-    private func isDraft(_ entry: UnansweredCommand) -> Bool {
-        entry.text == text && entry.mediaIDs == panels.context.draftFiles?.mediaIDs ?? []
+    private func isDraft(_ entry: UnansweredCommand) -> Bool { entry.text == text && hasSameFiles(entry) }
+
+    private func hasSameFiles(_ entry: UnansweredCommand) -> Bool {
+        entry.mediaIDs == panels.context.draftFiles?.mediaIDs ?? []
     }
 
     func canSendAgain(_ entry: UnansweredCommand) -> Bool {
@@ -279,12 +281,27 @@ final class ComputerChatModel<Transcript: Sendable> {
         if entry.id == lostTextID { isResultUnknown = false }
         if let failure {
             notice = .failed(failure)
-            if !draft.contains(entry.text) { returnToDraft(entry.text) }
-        } else if isDraft(entry) {
-            removeSentDraft(draft, mediaIDs: entry.mediaIDs)
+            let isThere = entry.text.isEmpty || isInDraft(entry.text) || draftRest(without: entry) != nil
+            if !isThere { returnToDraft(entry.text) }
+        } else if hasSameFiles(entry), let rest = draftRest(without: entry) {
+            draft = rest
+            panels.context.draftFiles?.remove(mediaIDs: entry.mediaIDs)
         }
         texts.remove(entry.id)
     }
+
+    /// The draft when the text of `entry` goes out of it: nothing, or the texts that came back after
+    /// it. It is nil when the person wrote something else.
+    private func draftRest(without entry: UnansweredCommand) -> String? {
+        if text == entry.text { return "" }
+        let rest = returnedTexts.filter { !$0.isEmpty && isInDraft($0) }.joined(separator: "\n")
+        let written = draft.dropLast(rest.count)
+        guard draft.hasSuffix(rest), written.isEmpty || written.hasSuffix("\n") else { return nil }
+        return written.trimmingCharacters(in: .whitespacesAndNewlines) == entry.text ? rest : nil
+    }
+
+    /// The draft has the text as whole lines, not as a part of a word.
+    private func isInDraft(_ text: String) -> Bool { "\n\(draft)\n".contains("\n\(text)\n") }
 
     /// The person gives up the text.
     func dismiss(_ entry: UnansweredCommand) {
@@ -295,8 +312,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Sends the same command with the same id, after the computer says that it does not know it.
     func sendAgain(_ entry: UnansweredCommand) async {
         guard canSendAgain(entry) else { return }
-        returnedTexts = []
-        let written = isDraft(entry) ? draft : nil
+        let isWritten = hasSameFiles(entry) && draftRest(without: entry) != nil
         isWorking = true
         await settle(entry)
         isWorking = false
@@ -304,7 +320,9 @@ final class ComputerChatModel<Transcript: Sendable> {
         guard isWaiting() else { return }
         let failure = await work(entry.action, again: entry, isValid: { isWaiting() && hasFiles(entry) })
         switch failure {
-        case nil: removeSentDraft(written, mediaIDs: entry.mediaIDs)
+        case nil:
+            if isWritten, let rest = draftRest(without: entry) { draft = rest }
+            panels.context.draftFiles?.remove(mediaIDs: entry.mediaIDs)
         // Only the state of the command says if the refusal is about the first try.
         case .refused: await settle(entry)
         default: break
@@ -648,9 +666,11 @@ final class ComputerChatModel<Transcript: Sendable> {
             return answer
         } catch {
             let isLost = error as? RelayFailure == .answerLost
-            if isLost { lostTextID = command.id }
-            // A failure of the second try says nothing about the first one.
-            if isLost || again != nil { texts.end(command.id) } else { texts.remove(command.id) }
+            // The result of a stop or a refusal can get lost while the text is on its way.
+            if isLost, !isResultUnknown { lostTextID = command.id }
+            // A failure of the second try says nothing about the first one. After the person left the
+            // chat, no draft has the text.
+            if isLost || again != nil || isClosed { texts.end(command.id) } else { texts.remove(command.id) }
             throw error
         }
     }
@@ -675,6 +695,7 @@ final class ComputerChatModel<Transcript: Sendable> {
             switch failure {
             case .answerLost:
                 isResultUnknown = true
+                if action.message == nil { lostTextID = nil }
                 ifLost()
                 await reload()
             case .noConsent:
