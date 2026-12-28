@@ -401,6 +401,23 @@ async def _handle(request: httpx.Request) -> httpx.Response:
     return await _runtime(request, box)
 
 
+async def _wait_for_call(method: str, suffix: str) -> None:
+    """Wait until the fake account gets a request.
+
+    A fixed sleep is not enough: on a busy machine the box can still wait for
+    its reservation thread, and a cancel then finds no request to clean up.
+
+    Args:
+        method: The HTTP method.
+        suffix: The end of the URL path.
+    """
+    for _ in range(500):
+        if CLOUD.calls(method, suffix):
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail(f"The fake account got no {method} {suffix} request.")
+
+
 @pytest.fixture(autouse=True)
 def fake_cloud(monkeypatch: pytest.MonkeyPatch) -> FakeCloud:
     """Serve every sbx call from a fresh fake account.
@@ -577,7 +594,7 @@ async def test_cancelled_create_deletes_the_sandbox_it_made() -> None:
     CLOUD.list_hides = 2
     env = SbxEnvironment(_spec())
     task = asyncio.ensure_future(env.start())
-    await asyncio.sleep(0.05)
+    await _wait_for_call("POST", "/v1/sandboxes")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -738,10 +755,12 @@ async def test_cancelled_exec_kills_the_command() -> None:
     async with SbxEnvironment(_spec()) as env:
         CLOUD.exec_hangs = True
         task = asyncio.ensure_future(env.exec("sleep 100"))
-        await asyncio.sleep(0.05)
+        # The output read proves that the box knows the process it must kill.
+        await _wait_for_call("GET", "/output")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert len(CLOUD.killed) == 1
         assert CLOUD.killed == list(CLOUD.processes)
 
 
@@ -1542,7 +1561,7 @@ async def test_cancelled_create_settles_the_sandbox_it_made() -> None:
     CLOUD.list_hides = 2
     env = _protected()
     task = asyncio.ensure_future(env.start())
-    await asyncio.sleep(0.05)
+    await _wait_for_call("POST", "/v1/sandboxes")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -1748,7 +1767,7 @@ async def _cancel_a_hanging_create(env: SbxEnvironment) -> asyncio.Future[None]:
     """
     CLOUD.create_hangs = True
     task = asyncio.ensure_future(env.start())
-    await asyncio.sleep(0.05)
+    await _wait_for_call("POST", "/v1/sandboxes")
     task.cancel()
     return task
 
