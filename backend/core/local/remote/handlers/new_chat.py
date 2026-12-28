@@ -253,6 +253,9 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
 
     Returns:
         The ids of the chat and its turn, or why there is no chat.
+
+    Raises:
+        Exception: The start failed, and the chat stayed or nobody can tell.
     """
     chat_id, turn_id = ids_for(username, phone_id, body["client_turn_id"])
     started = Result(Code.OK, {"chat_id": chat_id, "turn_id": turn_id})
@@ -290,6 +293,10 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
             return refused(reason, message)
         except Exception as error:
             logger.warning("A new chat of a phone failed (%s)", type(error).__name__)
+            # The chat can stay after an error. ``start_failed`` would let the phone start a second one, so the bridge
+            # answers ``error``, which is not a sure end. A read that fails here gives the same answer.
+            if await asyncio.to_thread(steps.is_stored, chat_id):
+                raise
             return refused(*_NOT_STARTED)
     return started
 

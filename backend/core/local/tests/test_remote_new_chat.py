@@ -1233,6 +1233,55 @@ async def test_a_failed_start_has_no_private_text(desk: Desk, error: Exception, 
     assert result.message
 
 
+@pytest.mark.parametrize("is_readable", [True, False])
+async def test_a_failed_start_that_can_have_a_chat_is_not_a_refusal(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, is_readable: bool
+) -> None:
+    """The phone learns that the end is not sure, and the same id then gives the chat that stayed."""
+    body = desk.computer.body()
+    chat_id, _ = new_chat.ids_for(USER, PHONE, body["client_turn_id"])
+    is_stored = new_chat.is_stored
+    is_down = False
+
+    async def store_and_fail(chat: NewChat) -> None:
+        """Store the chat and fail, as an outage after the commit does.
+
+        Args:
+            chat: The start.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        nonlocal is_down
+        desk.computer.chat("owner/any", "main", chat.chat_id)
+        is_down = not is_readable
+        raise RuntimeError("the start failed")
+
+    def read(*args: Any) -> bool:
+        """Read the chat when the database answers.
+
+        Args:
+            *args: The arguments of ``is_stored``.
+
+        Returns:
+            Whether the chat is there.
+
+        Raises:
+            ConnectionError: The database does not answer.
+        """
+        if is_down:
+            raise ConnectionError("the read failed")
+        return is_stored(*args)
+
+    monkeypatch.setattr(desk, "start", store_and_fail)
+    monkeypatch.setattr(new_chat, "is_stored", read)
+    with pytest.raises(RuntimeError if is_readable else ConnectionError):
+        await desk.run(body)
+    is_down = False
+    again = await desk.run(body)
+    assert (again.code, again.body["chat_id"]) == (Code.OK, chat_id)
+
+
 async def test_a_repository_is_cloned_first(desk: Desk) -> None:
     """The clone is there before the chat starts, and the chat names the repository."""
     desk.computer.approve_clones()
