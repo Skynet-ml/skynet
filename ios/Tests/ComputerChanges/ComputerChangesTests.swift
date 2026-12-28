@@ -16,6 +16,7 @@ private final class FakeComputer: ComputerChangesReading {
     var texts: [String: String] = [:]
     var cutPaths: Set<String> = []
     var error: ComputerChangesError?
+    var isKeyClosed = false
     /// The paths whose diff waits for `release`.
     var held: Set<String> = []
     /// Each list waits for `releaseList`, with the files of its start.
@@ -24,7 +25,7 @@ private final class FakeComputer: ComputerChangesReading {
     private(set) var diffRequests: [String] = []
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
 
-    func list() async throws -> ComputerChangeList {
+    func list(asks: Bool) async throws -> ComputerChangeList {
         let answer = ComputerChangeList(files: files, hidden: hidden, isCut: isCut)
         if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let error { throw error }
@@ -37,7 +38,8 @@ private final class FakeComputer: ComputerChangesReading {
 
     func releaseList(_ index: Int) { lists[index].resume() }
 
-    func diff(_ path: String) async throws -> ComputerFileDiff {
+    func diff(_ path: String, asks: Bool) async throws -> ComputerFileDiff {
+        if !asks, isKeyClosed { throw ComputerChangesError.keyClosed }
         diffRequests.append(path)
         let file = (files + unlisted).first { $0.path == path }
         if held.contains(path) { await withCheckedContinuation { waiting[path, default: []].append($0) } }
@@ -327,6 +329,23 @@ private func file(
         computer.unlisted = []
         await changes.load()
         #expect(changes.diff == nil && changes.diffFailure == .notFound)
+    }
+
+    @Test func aClosedKeyKeepsTheOpenDiffUntilAReadCanFollowIt() async {
+        computer.files = [file("a.py")]
+        computer.texts = ["a.py": "old", "b.py": "new"]
+        await changes.load()
+        await changes.open("a.py")
+
+        computer.isKeyClosed = true
+        computer.files = [ComputerChangedFile(path: "b.py", oldPath: "a.py", change: .renamed, added: 1, removed: 0)]
+        await changes.load(asks: false)
+        #expect(changes.list?.files.first?.path == "b.py")
+        #expect(changes.openPath == "a.py" && changes.diff?.text == "old" && changes.diffFailure == nil)
+
+        computer.isKeyClosed = false
+        await changes.load(asks: false)
+        #expect(changes.openPath == "b.py" && changes.diff?.text == "new")
     }
 
     @Test func offlineKeepsWhatIsOnTheScreen() async {

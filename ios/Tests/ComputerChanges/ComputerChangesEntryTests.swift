@@ -27,11 +27,24 @@ private actor FakeRelay: ComputerRelay {
     private var failure: RelayFailure?
     private var text: String?
 
+    private var holdsChanges = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    /// Each list of the changes waits for `release`.
+    func holdChanges() { holdsChanges = true }
+    func isHeld() -> Bool { !held.isEmpty }
+    func release() {
+        holdsChanges = false
+        for list in held { list.resume() }
+        held = []
+    }
+
     func fail(_ failure: RelayFailure?) { self.failure = failure }
     func answer(_ text: String) { self.text = text }
 
     func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data {
         sent.append(command.type)
+        if holdsChanges, command.type == .changesList { await withCheckedContinuation { held.append($0) } }
         if let failure { throw failure }
         return Data((text ?? Self.answers[command.type] ?? "").utf8)
     }
@@ -206,6 +219,53 @@ private actor FakeRelay: ComputerRelay {
         #expect((1...2).contains(sent.count { $0 == .tasksList }))
         #expect((1...2).contains(sent.count { $0 == .changesList }))
         #expect(sent.allSatisfy { $0 == .tasksList || $0 == .changesList })
+    }
+
+    @Test func aKeyThatClosesDuringABackgroundReadAsksForNoFaceID() async throws {
+        panels.update(connection: .connected)
+        let (entry, _) = try entries()
+        await entry.changes.load()
+        await entry.changes.open("new.py")
+        let diff = try #require(entry.changes.diff)
+        #expect(world.key.questions == 1)
+
+        await relay.holdChanges()
+        panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
+        while await !relay.isHeld() { await Task.yield() }
+        world.unlock.lock()
+        let row = FakeRelay.row.replacing(#""added_lines":2"#, with: #""added_lines":9"#)
+        await relay.answer(#"{"files":[\#(row)],"truncated":false}"#)
+        await relay.release()
+        await eventually("the new list shows") { entry.changes.list?.files.first?.added == 9 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(world.key.questions == 1)
+        #expect(await relay.sent.count { $0 == .changesDiff } == 1)
+        #expect(entry.changes.diff == diff && entry.changes.diffFailure == nil)
+    }
+
+    @Test func aBackgroundReadThatFindsTheKeyClosedKeepsTheList() async throws {
+        panels.update(connection: .connected)
+        let (entry, _) = try entries()
+        await entry.changes.load()
+        await relay.holdChanges()
+        panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
+        while await !relay.isHeld() { await Task.yield() }
+        await relay.fail(.locked)
+        await relay.release()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(entry.changes.list != nil && entry.changes.listFailure == nil)
+    }
+
+    @Test func aRunningTaskSaysThatNothingReadsItAfterTheKeyCloses() async throws {
+        panels.update(connection: .connected)
+        let entry = ComputerTasksEntry(context: panels.context, interval: .milliseconds(20))
+        await entry.tasks.load()
+        #expect(entry.badge == 1 && !entry.tasks.isPaused)
+        world.unlock.lock()
+        await eventually("the panel says it") { entry.tasks.isPaused }
+        #expect(entry.badge == 1 && world.key.questions == 1)
+        await entry.tasks.load()
+        #expect(!entry.tasks.isPaused && world.key.questions == 2)
     }
 
     @Test func aTaskThatEndsAfterItsTurnStopsToRun() async throws {

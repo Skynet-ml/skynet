@@ -26,7 +26,7 @@ final class ComputerChangesEntry: ComputerPanelEntry {
         guard changes.list != nil || changes.listFailure == .offline, context.connection == .connected,
             context.unlock.isOpen(context.computer.id)
         else { return }
-        await changes.load()
+        await changes.load(asks: false)
     }
 
     #if canImport(SwiftUI)
@@ -50,24 +50,24 @@ final class ComputerChangesEntry: ComputerPanelEntry {
 private struct ComputerChangesLink: ComputerChangesReading {
     let context: ComputerPanelContext
 
-    func list() async throws -> ComputerChangeList {
-        try await openKey()
-        let answer: ListAnswer = try await send(.changesList)
+    func list(asks: Bool) async throws -> ComputerChangeList {
+        try await openKey(asks: asks)
+        let answer: ListAnswer = try await send(.changesList, asks: asks)
         return ComputerChangeList(
             files: answer.files.filter { !$0.hidden }.map(\.file), hidden: answer.files.count { $0.hidden },
             isCut: answer.truncated)
     }
 
-    func diff(_ path: String) async throws -> ComputerFileDiff {
-        try await openKey()
-        let answer: DiffAnswer = try await send(.changesDiff, body: ["path": path])
+    func diff(_ path: String, asks: Bool) async throws -> ComputerFileDiff {
+        try await openKey(asks: asks)
+        let answer: DiffAnswer = try await send(.changesDiff, body: ["path": path], asks: asks)
         // The contract lets the computer leave out the row. The panel cannot show a diff without its counts.
         guard let file = answer.file?.file else { throw ComputerChangesError.refused("no_file") }
         return ComputerFileDiff(file: file, text: answer.diff, isCut: answer.truncated)
     }
 
     private func send<Answer: Decodable>(
-        _ type: RemoteCommandType, body: [String: String] = [:]
+        _ type: RemoteCommandType, body: [String: String] = [:], asks: Bool
     ) async throws -> Answer {
         do {
             let command = try RemoteCommand(type, chatID: context.chatID, body: body)
@@ -78,7 +78,7 @@ private struct ComputerChangesLink: ComputerChangesReading {
         } catch RelayFailure.refused(let code, _) {
             throw ComputerChangesError.refused(code)
         } catch RelayFailure.locked {
-            throw ComputerChangesError.locked(.cancelled)
+            throw asks ? ComputerChangesError.locked(.cancelled) : .keyClosed
         } catch is DecodingError {
             throw ComputerChangesError.refused("bad_answer")
         } catch {
@@ -86,8 +86,9 @@ private struct ComputerChangesLink: ComputerChangesReading {
         }
     }
 
-    private func openKey() async throws {
+    private func openKey(asks: Bool) async throws {
         guard context.connection == .connected else { throw ComputerChangesError.connectionLost }
+        guard asks || context.unlock.isOpen(context.computer.id) else { throw ComputerChangesError.keyClosed }
         do {
             try await context.unlock.unlock(context.computer.id)
         } catch {

@@ -67,10 +67,13 @@ enum ComputerChangesError: Error, Equatable {
     case refused(String)
     /// The person did not open the command key, so nothing was sent.
     case locked(UnlockFailure)
+    /// The key is closed, and this read may not ask the person. The phone keeps what it shows.
+    case keyClosed
 }
 
 /// Reads the changes of one chat from the computer. Each error is a `ComputerChangesError`.
+/// A read with `asks: false` never asks for Face ID. With a closed key it throws `keyClosed`.
 protocol ComputerChangesReading: Sendable {
-    func list() async throws -> ComputerChangeList
-    func diff(_ path: String) async throws -> ComputerFileDiff
+    func list(asks: Bool) async throws -> ComputerChangeList
+    func diff(_ path: String, asks: Bool) async throws -> ComputerFileDiff
 }

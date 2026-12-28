@@ -36,6 +36,8 @@ final class ComputerTasks {
     /// `nil` until the first list is here, after a refusal, and while the key is closed. Offline keeps the last list.
     private(set) var list: ComputerTaskList?
     private(set) var listFailure: ListFailure?
+    /// The key closed while a task ran, so nothing reads its end. The panel says so.
+    private(set) var isPaused = false
     /// The task that the person must confirm to stop.
     private(set) var toConfirm: ComputerTask?
     private(set) var stopping: Set<String> = []
@@ -73,6 +75,7 @@ final class ComputerTasks {
             guard request > answer else { return }
             answer = request
             self.list = list
+            isPaused = false
             showEnds()
             listFailure = nil
         } catch {
@@ -86,12 +89,18 @@ final class ComputerTasks {
             case .refused, nil: listFailure = .other
             }
             list = nil
+            isPaused = false
             toConfirm = nil
             return
         }
         if let id = toConfirm?.id, !canStop(id) { toConfirm = nil }
         // The row of an ended task shows its end. In each other case the person must still see the reason.
         stopFailures = stopFailures.filter { listed($0.key).map { $0.state == .running } ?? true }
+    }
+
+    /// Call this when the key is closed.
+    func pause() {
+        isPaused = runningCount > 0
     }
 
     /// Shows the confirmation. It stops nothing.

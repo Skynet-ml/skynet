@@ -19,7 +19,7 @@ final class ComputerChanges {
                 case .locked(let reason): .locked(reason)
                 case .refused("not_allowed"): .notAllowed
                 case .refused("not_found"): .notFound
-                case .refused, nil: .other
+                case .refused, .keyClosed, nil: .other
                 }
         }
     }
@@ -48,17 +48,20 @@ final class ComputerChanges {
     }
 
     /// Reads the list. Call it again when the chat changes a file. An open diff follows its file.
-    func load() async {
+    /// A load that the person did not start has `asks: false`, and it never asks for Face ID.
+    func load(asks: Bool = true) async {
         listRequest += 1
         let request = listRequest
         let known: ComputerChangedFile?
         do {
-            let list = try await reader.list()
+            let list = try await reader.list(asks: asks)
             guard request > listAnswer else { return }
             listAnswer = request
             known = self.list?.files.first { $0.path == openPath } ?? diff?.file
             self.list = list
             listFailure = nil
+        } catch ComputerChangesError.keyClosed {
+            return
         } catch {
             guard request > listAnswer else { return }
             listAnswer = request
@@ -70,7 +73,7 @@ final class ComputerChanges {
             }
             return
         }
-        await follow(known)
+        await follow(known, asks: asks)
     }
 
     func open(_ path: String) async {
@@ -99,15 +102,17 @@ final class ComputerChanges {
     }
 
     /// Brings the open diff to the state of a new list.
-    private func follow(_ known: ComputerChangedFile?) async {
+    private func follow(_ known: ComputerChangedFile?, asks: Bool) async {
         guard let openPath, let list else { return }
         if let file = list.files.first(where: { $0.path == openPath }) {
-            if file != diff?.file { await read(openPath) }
+            if file != diff?.file { await read(openPath, asks: asks) }
         } else if let known, let path = newPath(of: known, in: list) {
-            await open(path)
+            // An open diff stays until the new one is here, because the key can be closed.
+            if diff == nil { self.openPath = path }
+            await read(path, asks: asks)
         } else if list.isCut {
             // The file can be after the end of the list.
-            await read(openPath)
+            await read(openPath, asks: asks)
         } else {
             dropDiff(.notFound)
         }
@@ -127,19 +132,23 @@ final class ComputerChanges {
         diffAnswer = diffRequest
     }
 
-    private func read(_ path: String) async {
+    private func read(_ path: String, asks: Bool = true) async {
         diffRequest += 1
         let request = diffRequest
-        diffFailure = nil
+        if asks { diffFailure = nil }
         do {
-            let diff = try await reader.diff(path)
+            let diff = try await reader.diff(path, asks: asks)
             guard request > diffAnswer else { return }
             diffAnswer = request
+            openPath = path
             self.diff = diff
             diffFailure = nil
+        } catch ComputerChangesError.keyClosed {
+            return
         } catch {
             guard request > diffAnswer else { return }
             diffAnswer = request
+            openPath = path
             diffFailure = Failure(error)
             // The computer no longer shows this file, so the phone does not show it from memory.
             if diffFailure != .offline { diff = nil }

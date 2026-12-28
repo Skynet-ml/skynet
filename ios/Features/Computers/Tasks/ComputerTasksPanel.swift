@@ -37,6 +37,14 @@ struct ComputerTasksPanel: View {
                         .frame(minHeight: 44)
                 }
             }
+            if tasks.isPaused {
+                VStack(alignment: .leading) {
+                    Text("mobile.computers.locked.text")
+                    Button("mobile.computers.locked.unlock") { Task { await tasks.load() } }
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                }
+            }
             ForEach(tasks.unlistedTasks) { task in
                 VStack(alignment: .leading) {
                     ComputerTaskName(task: task).lineLimit(2)

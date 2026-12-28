@@ -37,7 +37,8 @@ final class ComputerTasksEntry: ComputerPanelEntry {
     func workChanged() { work.readAgain() }
 
     private func load() async {
-        guard context.connection == .connected, context.unlock.isOpen(context.computer.id) else { return }
+        guard context.connection == .connected else { return }
+        guard context.unlock.isOpen(context.computer.id) else { return tasks.pause() }
         await tasks.load()
     }
 
