@@ -1918,7 +1918,8 @@ class CodexChatSession:
                 detail,
                 params,
                 reason,
-                session_narrow=not widens,
+                # An MCP question with no tool name has the same key for each tool of its server.
+                session_narrow=not widens and (method != "mcpServer/elicitation/request" or all(mcp)),
                 mcp_server=mcp[0],
                 mcp_tool=mcp[1],
             )

@@ -146,6 +146,14 @@ _FAKE = textwrap.dedent(
                 mode="form", requestedSchema={"type": "object", "properties": {}, "required": []},
                 _meta={"codex_approval_kind": "mcp_tool_call", "tool_name": "list_runs", "persist": ["session"]})
             done()
+        elif scenario == "plain_elicitation":
+            form = {"type": "object", "properties": {}, "required": []}
+            for rpc_id, more in ((201, {}), (202, {"_meta": {"codex_approval_kind": "mcp_tool_call"}}),
+                                 (203, {"_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": ""}}),
+                                 (204, {"_meta": {"tool_name": "list_runs"}})):
+                ask(rpc_id, "mcpServer/elicitation/request", serverName="files", message="Are you sure?",
+                    mode="form", requestedSchema=form, **more)
+            done()
         elif scenario == "items":
             commentary = {"id": "m0", "type": "agentMessage", "text": "", "phase": "commentary"}
             note("item/started", item=commentary)
@@ -820,7 +828,24 @@ async def test_mcp_elicitation(tmp_path: Path, fake_codex: Path, decision: Appro
         await session.close()
     (approval,) = [event for event in events if isinstance(event, ApprovalRequested)]
     assert (approval.kind, approval.detail) == ("mcp_tool", "Allow list_runs?")
+    assert (approval.mcp_tool, approval.session_narrow) == ("list_runs", True)
     assert _answers(tmp_path) == {200: answer}
+
+
+async def test_an_mcp_question_with_no_tool_name_is_not_narrow(tmp_path: Path, fake_codex: Path) -> None:
+    """Two tools of a server can ask the same question, so an answer for the session would cover both.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "plain_elicitation"), ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    approvals = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert [(event.kind, event.session_narrow) for event in approvals] == [("mcp_tool", False)] * 4
 
 
 def test_elicitation_form_answers() -> None:
