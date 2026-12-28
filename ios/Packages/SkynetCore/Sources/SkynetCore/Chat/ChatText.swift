@@ -132,7 +132,7 @@ extension ChatNotice {
     /// The app's own words for a notice with no text; nil when it has none.
     public var textKey: String? {
         if limit != nil { return "\(prefix)end.provider" }
-        return kind == "compaction" ? "\(prefix)notice.compaction" : nil
+        return ["compaction", "session_restarted", "approval_ended"].contains(kind) ? "\(prefix)notice.\(kind)" : nil
     }
 }
 

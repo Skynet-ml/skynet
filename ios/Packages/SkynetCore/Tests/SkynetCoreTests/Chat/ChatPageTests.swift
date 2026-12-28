@@ -79,6 +79,9 @@ import Testing
 
     /// A newer server can store parts and forms that this version does not know.
     @Test func unknownPartsBreakNothing() throws {
+        let notice = { (kind: String) in
+            ChatJSON.object(["level": .string("info"), "kind": .string(kind), "message": .string("")])
+        }
         let page = try #require(
             ChatPage(
                 .object([
@@ -89,7 +92,9 @@ import Testing
                             1, "assistant", "Hi",
                             [
                                 "x_part": .array([]), "thinking": .string("?"), "todos": .array([]),
-                                "notices": .array([.integer(1)]),
+                                "notices": .array([
+                                    .integer(1), notice("x_new"), notice("session_restarted"),
+                                ]),
                                 "tool_calls": .array([
                                     .integer(1),
                                     .object([
@@ -102,6 +107,7 @@ import Testing
                 ])))
         #expect(page.messages.map(\.text) == ["Hi"])
         #expect(page.messages[0].tools.map(\.tool) == ["x_tool"])
+        #expect(page.messages[0].notices.map(\.kind) == ["session_restarted"])
         #expect(page.messages[0].tools[0].status == .done)
         #expect(page.messages[0].todos == nil)
         #expect(ChatPage(.array([])) == nil)

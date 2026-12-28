@@ -807,6 +807,10 @@ public final class ChatModel {
         let start = turnIndex
         let messages = Array(chat.messages[start...])
         var builder = ChatRowBuilder()
+        let place = older.count + start
+        for (index, change) in ChatModelChange.all(older + chat.messages) where index >= place {
+            builder.modelChanges[index - place] = change
+        }
         builder.memo = memo
         builder.approvals = Set(chat.approvals.map(\.id))
         builder.unknown = unknown.map { .init(name: $0.name, message: $0.message - start, afterTools: $0.afterTools) }
@@ -819,8 +823,10 @@ public final class ChatModel {
     private func allRows() -> (earlier: [ChatRow], turn: [ChatRow]) {
         let earlier = older + chat.messages[..<turnIndex]
         let names = keys.keys(older + chat.messages)
+        // The newest turn cannot change what comes before it.
+        let builder = ChatRowBuilder(modelChanges: ChatModelChange.all(earlier))
         return (
-            ChatRowBuilder().rows(earlier, keys: Array(names[..<earlier.count]), isNewest: false),
+            builder.rows(earlier, keys: Array(names[..<earlier.count]), isNewest: false),
             turnRows(Array(names[earlier.count...]))
         )
     }

@@ -108,7 +108,7 @@ public struct ChatTranscript: Sendable, Equatable {
             compacting = nil
             editReply { $0.notices.append(ChatNotice(level: "info", kind: "compaction")) }
         case let .notice(notice):
-            guard !notice.message.isEmpty || notice.limit != nil else { return }
+            guard !notice.message.isEmpty || notice.textKey != nil else { return }
             editReply { $0.notices.append(notice) }
         case let .steerApplied(ids, text, messageID):
             applySteer(ids, text, messageID)

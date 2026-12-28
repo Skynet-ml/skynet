@@ -34,7 +34,7 @@ from ....api.routers.agent_history import ConversationMessage
 from ....api.routers.generalist_agent import GeneralistAgentRequest
 from ....remote_control.protocol import MAX_PLAN_CHARACTERS
 from ....service_gateway.agents.attachment_sandbox import local_workspace
-from ....service_gateway.agents.cli_turn import _SESSION_ALLOWED
+from ....service_gateway.agents.cli_turn import _SESSION_ALLOWED, end_allowances
 from ...chat_providers.base import LEGACY_TRUST_MODES, ChatMode
 from ..requests import SessionReach
 from ..requests import session_reach as card_reach
@@ -454,9 +454,12 @@ class SessionControls:
             actions = self._allowed.pop(chat_id, set())
         folder = local_workspace(chat_id)
         for session, allowed in _SESSION_ALLOWED.items():
-            if actions and Path(json.loads(session)[0]).is_relative_to(folder):
+            state_file = json.loads(session)[0]
+            if actions and Path(state_file).is_relative_to(folder):
                 # A key starts with ``[provider, kind, title, detail]``, see ``_allow_key``.
-                allowed.difference_update([key for key in allowed if tuple(json.loads(key)[1:4]) in actions])
+                over = [key for key in allowed if tuple(json.loads(key)[1:4]) in actions]
+                allowed.difference_update(over)
+                end_allowances(state_file, over)
 
     @contextmanager
     def _answer(self, chat_id: str) -> Generator[None]:

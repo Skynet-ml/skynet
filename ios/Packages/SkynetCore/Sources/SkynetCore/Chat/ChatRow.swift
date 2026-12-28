@@ -7,6 +7,8 @@ public struct ChatRow: Sendable, Equatable, Identifiable {
         /// The messages before this place are condensed for the agent.
         case compaction(ChatCompaction)
         case user(ChatMessage)
+        /// The next message got its answer from another model.
+        case modelChange(ChatModelChange)
         case startSteps([ChatStartStep])
         case work(ChatWork)
         case plan(String)
@@ -23,6 +25,33 @@ public struct ChatRow: Sendable, Equatable, Identifiable {
     public let content: Content
     /// The stored message of an answer. Nil while only this phone knows the answer.
     public var messageID: Int?
+}
+
+/// The model of the message before, and of this message.
+public struct ChatModelChange: Sendable, Equatable {
+    public let from: String
+    public let to: String
+
+    /// The changes by the place of the user message that each one comes before. Only an answer names a model,
+    /// so a message with no answer yet changes nothing. A change on a hidden message waits for the next shown one.
+    static func all(_ messages: [ChatMessage]) -> [Int: ChatModelChange] {
+        var changes: [Int: ChatModelChange] = [:]
+        let turns = messages.indices.filter { messages[$0].role == .user }
+        // A page can begin with the reply of a cut turn.
+        var last = messages[..<(turns.first ?? 0)].last { $0.anyModel != nil }?.anyModel
+        var before: String?
+        for (turn, end) in zip(turns, turns.dropFirst() + [messages.count]) {
+            let model = messages[turn..<end].last { $0.anyModel != nil }?.anyModel
+            if let model {
+                if let last, last != model { before = before ?? last }
+                last = model
+            }
+            guard !messages[turn].isHidden, let from = before, let to = last else { continue }
+            if from != to { changes[turn] = ChatModelChange(from: from, to: to) }
+            before = nil
+        }
+        return changes
+    }
 }
 
 /// Why a turn has no whole answer.
@@ -188,6 +217,9 @@ extension ChatMessage {
             || text.hasPrefix("[The wizard went back to this screen for your request; I typed nothing.]")
     }
 
+    /// The model that the person chose, or the one that answered.
+    fileprivate var anyModel: String? { role == .user ? nil : model ?? servedModel }
+
     /// The server stores the model and the numbers of a turn only when it ends well.
     var isWhole: Bool { model != nil || stats != nil }
 }
@@ -263,6 +295,8 @@ struct ChatRowBuilder {
     var runningSince: Date?
     /// How the newest turn ended, when the client saw it.
     var ending: ChatEnding?
+    /// The model changes by the place of their message in `messages`.
+    var modelChanges: [Int: ChatModelChange] = [:]
     /// Keeps the work of the newest reply from one event to the next one.
     var memo: ChatWorkMemo?
 
@@ -279,6 +313,7 @@ struct ChatRowBuilder {
             }
             if let compaction = message.compaction { add("compaction", .compaction(compaction)) }
             if message.role == .user {
+                if let change = modelChanges[index] { add("model", .modelChange(change)) }
                 if !message.isHidden { add("user", .user(message)) }
             } else {
                 addReply(message, isRunning: isLast && runningSince != nil, at: index, add)

@@ -172,6 +172,20 @@ import Testing
         #expect(ChatStart([step("agent", "done"), step("traffic", "active")])?.hasFailed == true)
     }
 
+    /// The server sends its own notices with no text. A kind of a newer server stays out.
+    @Test func aNoticeWithNoTextHasTheWordsOfItsKind() throws {
+        var chat = ChatTranscript()
+        chat.startTurn("Hi")
+        for kind in ["session_restarted", "x_new", "approval_ended"] {
+            let data = #"{"level":"info","kind":"\#(kind)","message":"","retry_in_s":null}"#
+            chat.apply(try #require(ChatFrame(id: nil, event: "provider_notice", data: data)).event)
+        }
+        #expect(
+            chat.messages.flatMap(\.notices).map(\.textKey) == [
+                "mobile.chat.notice.session_restarted", "mobile.chat.notice.approval_ended",
+            ])
+    }
+
     @Test func aFailedTurnNamesItsReasonAndNoPrice() {
         #expect(ChatEnding.failed(code: "billing.insufficient_funds").textKey == "mobile.chat.end.balance")
         #expect(ChatEnding.failed(code: "x_new").textKey == "mobile.chat.end.failed")

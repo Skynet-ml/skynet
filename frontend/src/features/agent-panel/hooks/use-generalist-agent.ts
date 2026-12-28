@@ -94,6 +94,7 @@ import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation, type ConversationDetail } from "../lib/conversation-api";
 import { noteTools } from "../lib/known-tools";
+import { noticeWords } from "../lib/notice-words";
 import { rawExtras, rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   CHAT_DELETED,
@@ -1795,7 +1796,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onProviderNotice: (notice) => {
               if (ended()) return;
-              pushNotice(notice);
+              pushNotice({ ...notice, message: notice.message || noticeWords()[notice.kind] || "" });
             },
             onPromptSuggestions: (suggestions) => {
               if (ended()) return;
