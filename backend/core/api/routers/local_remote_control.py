@@ -144,7 +144,8 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
 
         Returns:
             Each limit, the folders, the chosen chats and the phones without their keys. Then the state of the
-            connection, and ``turn_running``, which the desktop app reads for its awake lock. A turn that waits for
+            connection, ``chat_settings`` with what the window shows in the chats that a phone changed, and
+            ``turn_running``, which the desktop app reads for its awake lock. A turn that waits for
             the person does not count.
         """
         limits = policy.read_limits(engine, username)
@@ -167,6 +168,7 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
             "connection": connection(username, limits.enabled),
             "other_account": hosted_link.was_other_account(username),
             "connected": bridge.connected() if bridge else [],
+            "chat_settings": bridge.phone_settings() if bridge else {},
             # The CLI of a stopped turn can still work after the stream of the turn ended.
             "turn_running": turn_runs(but_not=waiting) or any(turn.is_stopping() for turn in live_turns.all_running()),
         }

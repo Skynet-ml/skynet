@@ -48,7 +48,7 @@ export function usePhoneControlBridge(): PhoneControlBridge | null {
   return bridge;
 }
 
-const REMOTE_CONTROL_KEY = "local:remote-control";
+export const REMOTE_CONTROL_KEY = "local:remote-control";
 const POLL_MS = 5_000;
 
 /** Ask the person about a waiting change in the native dialog, and say why it did not happen. */

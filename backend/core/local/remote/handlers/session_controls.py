@@ -5,6 +5,10 @@ mode with each message, and nothing keeps them with the chat. ``SessionControls`
 keeps them, so that a change of the phone is valid for the next turn. A turn gets
 its settings as a value when it starts, so a change never reaches a running turn.
 
+The window reads the settings of the chats that a phone changed, and its message names
+the change that it shows. A message that does not name the last change has old values,
+so it does not undo that change.
+
 The bridge decodes each command and applies the mode rule for the running turn first.
 The methods block on the disk, so call them from a worker thread, with one exception:
 :meth:`SessionControls.turn_ended`.
@@ -18,6 +22,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -98,6 +103,9 @@ class ChatSettings:
     # Only the desktop window sets these two. A turn that a phone starts keeps them.
     ultrafast: bool = False
     account: str | None = None
+    # Names the last change that a phone made, 0 for none. It is a time, so that no value comes a second time
+    # after the settings were forgotten.
+    phone_change: int = 0
 
     def request_fields(self) -> dict[str, Any]:
         """Return the fields of ``GeneralistAgentRequest`` that these settings set.
@@ -232,6 +240,51 @@ class SessionControls:
             self._chats = {}
             self._path.unlink(missing_ok=True)
 
+    def phone_settings(self) -> dict[str, dict[str, Any]]:
+        """Return what the desktop window shows in the chats that a phone changed.
+
+        Returns:
+            The settings by chat. ``change`` is what the window sends back as ``seen_phone_change``.
+        """
+        with self._lock:
+            chats = self._chats
+        return {
+            chat_id: {
+                "change": kept.phone_change,
+                "model": kept.model,
+                "effort": kept.effort,
+                "fast": kept.fast,
+                "ultrafast": kept.ultrafast,
+                "mode": kept.mode.value,
+                "plan": kept.plan,
+            }
+            for chat_id, kept in chats.items()
+            if kept.phone_change
+        }
+
+    def desk_request(self, chat_id: str, request: GeneralistAgentRequest) -> GeneralistAgentRequest:
+        """Correct a message of a desktop window that did not show the last change of a phone.
+
+        Args:
+            chat_id: The chat.
+            request: The message.
+
+        Returns:
+            The message with the kept settings, and with the stricter access of both. The same message when no
+            phone changed the chat or the window showed the change, because its values are then the newest.
+        """
+        kept = self.settings(chat_id)
+        if not kept.phone_change or kept.phone_change == request.seen_phone_change:
+            return request
+        fields = kept.request_fields()
+        if kept.model == request.model:
+            # No phone picks an account, so the one of the window is not old.
+            fields["cli_account"] = request.cli_account
+        fields["trust_mode"] = min(kept.mode, ChatMode(request.trust_mode), key=_MODES.index).value
+        if request.interaction_mode == "plan":
+            fields["interaction_mode"] = "plan"
+        return request.model_copy(update=fields)
+
     def desk_message(self, chat_id: str, request: GeneralistAgentRequest) -> None:
         """Keep the settings of a message that the person sends in the desktop window.
 
@@ -243,6 +296,7 @@ class SessionControls:
             request: The message.
         """
         with self._lock:
+            request = self.desk_request(chat_id, request)
             new = replace(
                 self.settings(chat_id),
                 model=request.model,
@@ -281,7 +335,7 @@ class SessionControls:
             new = _changed(self.settings(chat_id), fields, models)
             if "mode" in fields:
                 _check_mode(new.mode, limits)
-            return self._save(chat_id, new)
+            return self._save(chat_id, new, by_phone=True)
 
     async def approve_plan(
         self,
@@ -453,7 +507,7 @@ class SessionControls:
                 old = self.settings(chat_id)
                 new = _changed(old, fields, models)
                 _check_mode(new.mode, limits)
-                return old, self._save(chat_id, new)
+                return old, self._save(chat_id, new, by_phone=True)
 
         old, new = await asyncio.to_thread(prepare)
         try:
@@ -462,16 +516,17 @@ class SessionControls:
             with self._lock:
                 # A change that came during the start is newer than both.
                 if self.settings(chat_id) == new:
-                    self._save(chat_id, replace(old, version=new.version))
+                    self._save(chat_id, replace(old, version=new.version), by_phone=True)
             raise
         return new
 
-    def _save(self, chat_id: str, new: ChatSettings) -> ChatSettings:
+    def _save(self, chat_id: str, new: ChatSettings, *, by_phone: bool = False) -> ChatSettings:
         """Store the settings of a chat when they changed. The caller holds the lock.
 
         Args:
             chat_id: The chat.
             new: The settings, with the version of the stored ones.
+            by_phone: Whether a phone made the change.
 
         Returns:
             The stored settings.
@@ -482,6 +537,9 @@ class SessionControls:
         if new == self.settings(chat_id):
             return new
         new = replace(new, version=new.version + 1)
+        if by_phone:
+            # Milliseconds, which are exact in JavaScript.
+            new = replace(new, phone_change=max(new.phone_change + 1, time.time_ns() // 1_000_000))
         chats = {**self._chats, chat_id: new}
         try:
             _write(self._path, {chat: asdict(settings) for chat, settings in chats.items()})

@@ -178,6 +178,26 @@ class Handler(GroupHandler):
         kept = self.controls.kept(chat_id)
         return _turn_settings(kept) if kept else None
 
+    def phone_settings(self) -> Mapping[str, Mapping[str, Any]]:
+        """Return the settings of the chats that a phone changed.
+
+        Returns:
+            The settings by chat.
+        """
+        return self.controls.phone_settings()
+
+    def desk_request(self, chat_id: str, request: Any) -> Any:
+        """Keep a change of a phone that the window did not show.
+
+        Args:
+            chat_id: The chat.
+            request: The ``GeneralistAgentRequest``.
+
+        Returns:
+            The message that the turn runs with.
+        """
+        return self.controls.desk_request(chat_id, request)
+
     def desk_message(self, chat_id: str, request: Any) -> None:
         """Let the newest message of the desk decide.
 

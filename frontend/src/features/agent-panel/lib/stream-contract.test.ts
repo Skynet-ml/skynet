@@ -30,6 +30,9 @@ const stubs: Record<string, string> = {
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => !globalThis.contractDetached; export const getRuntimeEnv = () => ({ apiUrl: '' });",
+  "./use-phone-chats":
+    "const none = { chats: new Map(), phoneOf: () => undefined, changePhone: () => false };" +
+    "export const usePhoneChats = () => none;",
   "@/shared/lib/api":
     "export const webPicked = () => false; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const getApiAuthAccount = () => 'user';" +

@@ -823,6 +823,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode: effectiveChatMode(savedMode, autoReview),
+    autoReview,
     workspace: setupChat ? null : draftWorkspace,
     environmentId: setupChat ? null : environment.draft,
     onToolEnd: handleToolEnd,
@@ -2055,7 +2056,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.
   const chatModes = availableChatModes(autoReview, hostCliChatModes(cliModel));
-  const trustMode = supportedChatMode(savedMode, chatModes);
+  const trustMode = supportedChatMode(agent.phoneMode ?? savedMode, chatModes);
   const hue = CHAT_MODE_HUE[trustMode];
   const cliCommandList = useCliCommands(
     cliProvider,
@@ -3363,7 +3364,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               </TooltipButton>
             )}
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
-            <ChatModeControl mode={trustMode} modes={chatModes} onChange={setTrustMode} />
+            <ChatModeControl mode={trustMode} modes={chatModes} onChange={agent.phoneMode ? agent.setPhoneMode : setTrustMode} />
             {modelMenuNode}
           </>
         }

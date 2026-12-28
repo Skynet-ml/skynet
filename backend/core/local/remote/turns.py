@@ -363,6 +363,8 @@ class LiveTurns:
         self.find_folder: Callable[[str], tuple[str, str]] | None = None
         self.name_card: Callable[[LiveTurn, dict[str, Any]], dict[str, Any]] | None = None
         self.desk_message: Callable[[str, Any], None] | None = None
+        # Corrects a message of the desk whose settings are older than a change of a phone. It may block.
+        self.desk_request: Callable[[str, Any], Any] | None = None
         # Stores what waits in a turn, for a restart of the app. It may block.
         self.keep_open: Callable[[LiveTurn], None] | None = None
         # Tells from memory whether a phone was not removed, also while phone control is off.
@@ -378,6 +380,20 @@ class LiveTurns:
             True while phone control is on.
         """
         return self._username == username
+
+    async def for_turn(self, username: str, request: Any) -> Any:
+        """Return the message that a turn of the desk runs with.
+
+        Args:
+            username: The local user.
+            request: The ``GeneralistAgentRequest`` of a person at the desk.
+
+        Returns:
+            The message, corrected when its settings are older than a change of a phone.
+        """
+        if self.desk_request is None or request.conversation_id is None or not self.is_on(username):
+            return request
+        return await asyncio.to_thread(self.desk_request, request.conversation_id, request)
 
     def set_user(self, username: str | None) -> None:
         """Turn the following on for a user, or off. A turn that runs already keeps its state.

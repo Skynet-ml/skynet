@@ -49,6 +49,7 @@ from .test_remote_bridge import (
     CHAT,
     World,
     answer_ids,
+    desk_answers,
     finish_turn,
     holding,
     put,
@@ -217,7 +218,9 @@ def test_settings_stay_after_a_restart(controls: SessionControls, tmp_path: Path
     controls.desk_message("other", _desk(trust_mode="yolo"))
     controls.change("chat", {"model": _CODEX.value, "fast": True, "mode": "auto"}, models=_MODELS, limits=_WIDEST)
     again = SessionControls(tmp_path / "controls.json")
-    assert again.settings("chat") == ChatSettings(_CODEX.value, None, True, ChatMode.AUTO, False, 1)
+    kept = again.settings("chat")
+    assert replace(kept, phone_change=0) == ChatSettings(_CODEX.value, None, True, ChatMode.AUTO, False, 1)
+    assert kept.phone_change > 0
     assert again.settings("other").mode is ChatMode.FULL_ACCESS
     (tmp_path / "controls.json").write_text('{"chat": {"mode": "everything"}}')
     assert SessionControls(tmp_path / "controls.json").settings("chat") == ChatSettings()
@@ -233,8 +236,109 @@ def test_the_newest_change_wins(controls: SessionControls) -> None:
     lowered = controls.change("chat", {"mode": "supervised"}, models=_MODELS, limits=_Limits())
     repeated = controls.change("chat", {"mode": "ask"}, models=_MODELS, limits=_Limits())
     assert (lowered.version, repeated) == (2, lowered)
-    controls.desk_message("chat", _desk(trust_mode="auto_accept_edits"))
+    controls.desk_message("chat", _desk(trust_mode="auto_accept_edits", seen_phone_change=lowered.phone_change))
     assert (controls.settings("chat").mode, controls.settings("chat").version) == ("auto_accept_edits", 3)
+
+
+def test_a_window_that_did_not_see_a_phone_change_does_not_undo_it(controls: SessionControls) -> None:
+    """A message with old values keeps the model of the phone, and its turn runs with it too.
+
+    Args:
+        controls: The controls.
+    """
+    old = _desk(trust_mode="auto", fast_mode=True, cli_account="codex-2")
+    controls.desk_message("chat", old)
+    controls.change("chat", {"model": _CLAUDE.value, "effort": "high"}, models=_MODELS, limits=_WIDEST)
+    changed = controls.settings("chat")
+    turn = controls.desk_request("chat", old)
+    assert (turn.model, turn.reasoning_effort, turn.fast_mode) == (_CLAUDE.value, "high", changed.fast)
+    assert (turn.user_message, turn.cli_account) == ("go", changed.account)
+    controls.desk_message("chat", old)
+    assert controls.settings("chat") == changed
+
+
+@pytest.mark.parametrize(
+    ("phone", "desk", "expected"),
+    [
+        ({"mode": "supervised"}, {"trust_mode": "full_access"}, ("supervised", "default")),
+        ({"plan": True}, {"trust_mode": "auto"}, ("auto", "plan")),
+        # The phone gave more, but the person at the desk sent a stricter value and never saw that.
+        ({"mode": "full_access"}, {"trust_mode": "supervised"}, ("supervised", "default")),
+        ({"mode": "supervised"}, {"trust_mode": "auto", "interaction_mode": "plan"}, ("supervised", "plan")),
+    ],
+)
+def test_an_old_message_of_the_desk_never_widens_the_access(
+    controls: SessionControls, phone: dict[str, Any], desk: dict[str, Any], expected: tuple[str, str]
+) -> None:
+    """Of an unseen change and an old message the stricter value counts, for the turn and for the next one.
+
+    Args:
+        controls: The controls.
+        phone: The change of the phone.
+        desk: The access fields of the desk message.
+        expected: The permission mode and the interaction mode of the turn.
+    """
+    controls.desk_message("chat", _desk(trust_mode="auto"))
+    controls.change("chat", phone, models=_MODELS, limits=_WIDEST)
+    turn = controls.desk_request("chat", _desk(**desk))
+    assert (turn.trust_mode, turn.interaction_mode) == expected
+    controls.desk_message("chat", _desk(**desk))
+    following = controls.settings("chat").request_fields()
+    assert (following["trust_mode"], following["interaction_mode"]) == expected
+
+
+def test_a_change_at_the_desk_after_the_phone_wins(controls: SessionControls) -> None:
+    """A window that shows the change of the phone sends real values, also when they are the old ones again.
+
+    Args:
+        controls: The controls.
+    """
+    controls.desk_message("chat", _desk(trust_mode="auto"))
+    lowered = controls.change("chat", {"mode": "supervised"}, models=_MODELS, limits=_WIDEST)
+    back = _desk(trust_mode="auto", seen_phone_change=lowered.phone_change)
+    assert controls.desk_request("chat", back) == back
+    controls.desk_message("chat", back)
+    assert controls.settings("chat").mode == "auto"
+    again = controls.change("chat", {"mode": "supervised"}, models=_MODELS, limits=_WIDEST)
+    assert again.phone_change > lowered.phone_change
+    controls.desk_message("chat", back)
+    assert controls.settings("chat").mode == "supervised"
+
+
+def test_a_change_after_phone_control_was_off_is_new_for_the_window(controls: SessionControls) -> None:
+    """The mark of a change is never used again, also when all settings were forgotten between.
+
+    Args:
+        controls: The controls.
+    """
+    first = controls.change("chat", {"mode": "auto"}, models=_MODELS, limits=_WIDEST)
+    controls.forget()
+    controls.change("chat", {"mode": "auto_accept_edits"}, models=_MODELS, limits=_WIDEST)
+    stale = _desk(trust_mode="full_access", seen_phone_change=first.phone_change)
+    assert controls.desk_request("chat", stale).trust_mode == "auto_accept_edits"
+
+
+def test_the_window_reads_only_the_chats_that_a_phone_changed(controls: SessionControls) -> None:
+    """The window gets the settings of such a chat, with the mark that its next message sends back.
+
+    Args:
+        controls: The controls.
+    """
+    controls.desk_message("desk", _desk())
+    controls.desk_message("chat", _desk(trust_mode="auto"))
+    assert controls.phone_settings() == {}
+    changed = controls.change("chat", {"mode": "supervised", "plan": True}, models=_MODELS, limits=_WIDEST)
+    assert controls.phone_settings() == {
+        "chat": {
+            "change": changed.phone_change,
+            "model": _CODEX.value,
+            "effort": None,
+            "fast": False,
+            "ultrafast": False,
+            "mode": "supervised",
+            "plan": True,
+        }
+    }
 
 
 @pytest.mark.parametrize(
@@ -560,8 +664,9 @@ def test_a_plan_that_does_not_start_changes_nothing(controls: SessionControls, c
     with pytest.raises(RuntimeError):
         asyncio.run(controls.approve_plan("chat", plan.id, "auto", read_plan=chat.plan, start=fail, **models))
     after = controls.settings("chat")
-    assert replace(after, version=before.version) == before
+    assert replace(after, version=before.version, phone_change=before.phone_change) == before
     assert after.version > before.version
+    assert after.phone_change > 0, "a window that saw the settings of the start reads the old ones again"
     with pytest.raises(RuntimeError):
         asyncio.run(
             controls.approve_plan("chat", plan.id, "auto", read_plan=chat.plan, start=change_and_fail, **models)
@@ -960,10 +1065,19 @@ async def test_the_phone_changes_what_the_next_turn_runs_with(computer: World) -
 
 
 async def test_the_desk_decides_again_with_its_next_message(computer: World) -> None:
-    """The newest of the desk and the phone wins, and nothing stays after phone control went off."""
+    """The newest real change of the desk and the phone wins, and nothing stays after phone control went off."""
     phone = await computer.phone()
     assert (await phone.ask("controls.effort", {"effort": "low"}, chat=CHAT))["code"] == "ok"
-    await computer.desk(reasoning_effort="high").task
+    await computer.desk(reasoning_effort="high", mode="auto").task
+    await _idle()
+    assert (await phone.ask("controls.read", chat=CHAT))["body"]["effort"] == "low", "the window sent an old value"
+    call, message = computer.calls[-1], computer.messages()[0]
+    assert (call["trust_mode"], call["cli_settings"].effort) == ("supervised", "low")
+    assert (message.router_metadata or {})["turn_settings"]["effort"] == "low"
+    _, state = await desk_answers(computer.app, "/local/remote-control", method="GET")
+    shown = state["chat_settings"][CHAT]
+    assert (shown["effort"], shown["mode"]) == ("low", "supervised")
+    await computer.desk(reasoning_effort="high", seen_phone_change=shown["change"]).task
     await _idle()
     assert (await phone.ask("controls.read", chat=CHAT))["body"]["effort"] == "high"
     assert (await phone.ask("controls.effort", {}, chat=CHAT))["code"] == "ok"
@@ -972,6 +1086,8 @@ async def test_the_desk_decides_again_with_its_next_message(computer: World) -> 
     assert handler.controls.kept(CHAT) is not None
     await computer.change(enabled=False)
     assert handler.controls.kept(CHAT) is None
+    _, state = await desk_answers(computer.app, "/local/remote-control", method="GET")
+    assert state["chat_settings"] == {}
 
 
 @pytest.mark.parametrize(

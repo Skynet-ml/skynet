@@ -502,6 +502,7 @@ class Bridge:
                 self._turns.find_folder = self._find_folder
                 self._turns.name_card = self._name_card
                 self._turns.desk_message = self._desk_message
+                self._turns.desk_request = self._desk_request
                 self._turns.keep_open = partial(keep_open, self._engine)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
@@ -874,6 +875,26 @@ class Bridge:
             The event.
         """
         return self.handlers["tasks"].name_card(turn, event)
+
+    def phone_settings(self) -> Mapping[str, Mapping[str, Any]]:
+        """Return the settings that the desktop window shows in the chats that a phone changed.
+
+        Returns:
+            The settings by chat.
+        """
+        return self.handlers["controls"].phone_settings()
+
+    def _desk_request(self, chat_id: str, request: Any) -> Any:
+        """Let the handler of the controls correct a message from the desk.
+
+        Args:
+            chat_id: The chat.
+            request: The message.
+
+        Returns:
+            The message that the turn runs with.
+        """
+        return self.handlers["controls"].desk_request(chat_id, request)
 
     def _desk_message(self, chat_id: str, request: Any) -> None:
         """Tell the handlers the settings of a message from the desk.
