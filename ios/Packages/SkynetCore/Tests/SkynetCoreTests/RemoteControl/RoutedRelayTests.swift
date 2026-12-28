@@ -194,7 +194,8 @@ struct RoutedRelayTests {
         await leaveTheQuestionOpen(relay)
         await relay.enterForeground()
         await eventually("refused") { await status(relay).problem == .localAccessRefused }
-        #expect(await status(relay).kind == .server)
+        // The active app opens the server stream again, so the route can be away for a moment.
+        await reaches(.server, relay)
         // The person allows it in Settings and comes back.
         await relay.leaveForeground()
         await relay.enterBackground()
