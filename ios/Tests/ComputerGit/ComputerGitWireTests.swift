@@ -168,8 +168,8 @@ final class FakeGitRelay: ComputerRelay {
         relay.failures[.gitCommit] = .refused(code: "failed", reason: "hook_failed")
         git.askToCommit(andPush: false)
         await git.confirm()
-        #expect(problems == [.hook] && relay.types.last == .gitReadPullRequest)
-        #expect(relay.types.count { $0 == .gitStatus } == 2)
+        #expect(problems == [.hook] && relay.types.suffix(3) == [.gitStatus, .gitReadPullRequest, .gitStatus])
+        #expect(relay.types.count { $0 == .gitStatus } == 4)
     }
 
     @Test func aLostAnswerIsNotSentAgain() async {
@@ -179,13 +179,24 @@ final class FakeGitRelay: ComputerRelay {
         git.askToCommit(andPush: true)
         await git.confirm()
         #expect(problems.first == .answerLost && relay.types.count { $0 == .gitCommit } == 1)
-        #expect(!relay.types.contains(.gitPush) && relay.types.count { $0 == .gitStatus } == 2)
+        #expect(!relay.types.contains(.gitPush) && relay.types.count { $0 == .gitStatus } == 4)
     }
 
     @Test func eachFailureHasItsProblem() {
         let failures: [(RelayFailure, ComputerGitProblem)] = [
             (.unreachable, .notSent), (.offline, .notSent), (.sessionEnded, .answerLost), (.locked, .notConfirmed),
             (.refused(code: "not_allowed"), .notAllowed),
+            (.refused(code: "not_allowed", reason: "busy"), .computerBusy),
+            // The computer stopped in the middle, and nobody knows how far it came.
+            (.refused(code: "failed", reason: "error"), .answerLost),
+            (.refused(code: "failed", reason: "cancelled"), .answerLost),
+            (.refused(code: "failed", reason: "github_cli_missing"), .noGitHubTool),
+            (.refused(code: "failed", reason: "branch_in_use"), .branchInUse),
+            (.refused(code: "failed", reason: "git_missing"), .noGit),
+            (.refused(code: "failed", reason: "git_too_old"), .noGit),
+            (.refused(code: "failed", reason: "bad_branch_name"), .badBranchName),
+            (.refused(code: "failed", reason: "bad_message"), .badText),
+            (.refused(code: "failed", reason: "too_large"), .tooLarge),
             (.refused(code: "failed", reason: "timed_out"), .answerLost),
             (.refused(code: "result_unknown"), .answerLost), (.refused(code: "in_progress"), .answerLost),
             (.refused(code: "failed", reason: "rejected"), .pullFirst),
@@ -193,6 +204,13 @@ final class FakeGitRelay: ComputerRelay {
             (.refused(code: "failed", reason: "a_new_reason"), .other), (.refused(code: "failed"), .other),
         ]
         for (failure, problem) in failures { #expect(ComputerGitProblem(ComputerGitError(failure)) == problem) }
+    }
+
+    @Test(arguments: ["error", "cancelled", "timed_out"])
+    func aReadThatStopsInTheMiddleSaysThatItDidNotWork(reason: String) async {
+        relay.failures[.gitStatus] = .refused(code: "failed", reason: reason)
+        await git.load()
+        #expect(git.statusProblem == .other)
     }
 
     @Test func noFolderSendsNothing() async {

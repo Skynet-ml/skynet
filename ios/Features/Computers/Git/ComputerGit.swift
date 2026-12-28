@@ -188,6 +188,15 @@ final class ComputerGit {
         do {
             let pullRequest = try await commands.pullRequest(of: branch)
             guard read == statusAnswer else { return }
+            // The computer answers for the branch that it is on, and the answer does not name that branch.
+            statusRead += 1
+            let check = statusRead
+            let now = try await commands.status()
+            guard check > statusAnswer else { return }
+            statusAnswer = check
+            let before = ComputerGitSeen(status)
+            show(now)
+            guard ComputerGitSeen(now).hasSameBranch(as: before) else { return await loadPullRequest(check) }
             self.pullRequest = pullRequest
             pullRequestProblem = nil
             // The text went into this pull request, or nobody can use it now.
@@ -200,10 +209,7 @@ final class ComputerGit {
 
     private func show(_ status: ComputerGitStatus) {
         let seen = ComputerGitSeen(status)
-        if let lastSeen,
-            seen.folderID != lastSeen.folderID || seen.branch != lastSeen.branch
-                || seen.remoteKey != lastSeen.remoteKey
-        {
+        if let lastSeen, !seen.hasSameBranch(as: lastSeen) {
             pullRequest = nil
             pullRequestProblem = nil
             pullRequestDraft = PullRequestDraft()
@@ -236,10 +242,9 @@ final class ComputerGit {
         return status?.ahead == 0 ? .nothingToPush : behindProblem
     }
 
-    var pullProblem: ComputerGitProblem? {
-        if let problem = writeProblem ?? remoteProblem { return problem }
-        return status?.behind == nil ? .notPushed : nil
-    }
+    /// The status knows only a remote branch with the same name. The branch can follow another one, so the
+    /// computer decides if there is something to pull from.
+    var pullProblem: ComputerGitProblem? { writeProblem ?? remoteProblem }
 
     var pullRequestBlock: ComputerGitProblem? {
         if let problem = directWriteProblem ?? remoteProblem { return problem }
@@ -277,7 +282,12 @@ final class ComputerGit {
 
     var canCommit: Bool {
         !isWriting && directWriteProblem == nil && (1...Self.mostFiles).contains(chosenFiles.count)
-            && !trimmed(message).isEmpty
+            && !trimmed(message).isEmpty && messageProblem == nil
+    }
+
+    /// Why the computer would refuse the message.
+    var messageProblem: ComputerGitProblem? {
+        ComputerGitText.problem(in: trimmed(message), limit: 20_000, tooLong: .longMessage)
     }
 
     var canCommitAndPush: Bool { canCommit && pushAfterCommitProblem == nil }
@@ -353,9 +363,16 @@ final class ComputerGit {
         set { pullRequestDraft.base = newValue }
     }
 
+    /// Why the computer would refuse the title or the text.
+    var pullRequestTextProblem: ComputerGitProblem? {
+        ComputerGitText.problem(in: trimmed(pullRequestDraft.title), limit: 256, tooLong: .longTitle, isOneLine: true)
+            ?? ComputerGitText.problem(in: trimmed(pullRequestDraft.text), limit: 60_000, tooLong: .longText)
+    }
+
     var canOpenPullRequest: Bool {
         !isWriting && pullRequestBlock == nil && pullRequest?.state != .open
-            && !trimmed(pullRequestDraft.title).isEmpty && ComputerGitBranchName.isValid(pullRequestBase)
+            && !trimmed(pullRequestDraft.title).isEmpty && pullRequestTextProblem == nil
+            && ComputerGitBranchName.isValid(pullRequestBase)
             && pullRequestBase != status?.branch
     }
 
@@ -450,6 +467,13 @@ final class ComputerGit {
     private func stopProblem(_ action: ComputerGitAction, _ seen: ComputerGitSeen) -> ComputerGitProblem? {
         if let writeProblem { return writeProblem }
         guard let status, ComputerGitSeen(status) == seen else { return .changed }
+        // A command that is too large must not ask for Face ID.
+        do {
+            // The id of the chat does not change the size of the body.
+            _ = try ComputerGitWire.command(action, seen: seen, chatID: "chat")
+        } catch {
+            return ComputerGitProblem(error)
+        }
         guard case .commit(_, let files) = action else { return nil }
         let isSame = files.allSatisfy { file in
             status.files.contains { $0.path == file.path && $0.hash == file.hash }

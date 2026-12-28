@@ -294,7 +294,7 @@ import Testing
         await git.load()
         computer.lostAnswers = [0]
         await commit(andPush: true)
-        #expect(computer.writes.count == 1 && computer.statusReads == 2)
+        #expect(computer.writes.count == 1 && computer.statusReads == 4)
         #expect(problems == [.answerLost, nil] && git.steps[1].state == .waiting)
         #expect(git.status?.commit == "commit-1" && git.status?.files == [])
         #expect(!git.canPushAgain && git.canPush)
@@ -339,7 +339,7 @@ import Testing
         #expect(problems == [.notConfirmed] && git.message == "Fix login")
         await commit()
         #expect(problems == [.noPasscode])
-        #expect(computer.writes.isEmpty && computer.statusReads == 1)
+        #expect(computer.writes.isEmpty && computer.statusReads == 2)
     }
 
     @Test func aQuestionThatIsClosedSendsNothing() async {
@@ -392,7 +392,7 @@ import Testing
         await git.load()
         computer.writeErrors[0] = ComputerGitError.refused(.notAllowed)
         await commit()
-        #expect(!git.isAllowed && problems == [.notAllowed] && computer.statusReads == 1)
+        #expect(!git.isAllowed && problems == [.notAllowed] && computer.statusReads == 2)
     }
 
     // MARK: - An agent that works
@@ -538,13 +538,14 @@ import Testing
         #expect(problems == [.noSignIn] && git.canPush && computer.writes.count == 1)
     }
 
-    @Test func pullsAndPushesOnlyWhenThereIsARemoteBranch() async {
+    @Test func pullsAndPushesOnlyWhenThereIsARemote() async {
         await git.load()
         #expect(git.pushProblem == .nothingToPush && git.canPull)
         computer.current.ahead = nil
         computer.current.behind = nil
         await git.load()
-        #expect(git.canPush && git.pullProblem == .notPushed)
+        // The branch can follow a remote branch with another name, and only the computer knows that.
+        #expect(git.canPush && git.canPull && git.pullRequestBlock == .notPushed)
         computer.current.remote = nil
         await git.load()
         git.message = "Fix"
@@ -806,6 +807,110 @@ import Testing
         computer.current.branch = "other"
         await git.load()
         #expect(git.pullRequestDraft == .init() && git.pullRequestBase == "main")
+    }
+
+    @Test func aRestartOfTheComputerKeepsThePullRequestDraft() async {
+        await git.load()
+        git.pullRequestDraft = .init(title: "Fix login", text: "Why", base: "release", isDraft: false)
+        let draft = git.pullRequestDraft
+        computer.restart()
+        await git.load()
+        #expect(git.pullRequestDraft == draft && git.status?.remoteKey == computer.current.remoteKey)
+        computer.restart()
+        computer.current.remote = "git@github.com:me/other.git"
+        await git.load()
+        #expect(git.pullRequestDraft == .init())
+    }
+
+    @Test func aRestartOfTheComputerStopsAnOpenQuestion() async {
+        await git.load()
+        git.message = "Fix"
+        git.askToCommit(andPush: false)
+        computer.restart()
+        await git.load()
+        await git.confirm()
+        #expect(problems == [.changed] && confirming.asked.isEmpty)
+    }
+
+    @Test func aBranchChangeBetweenTheReadsShowsThePullRequestOfTheNewBranch() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        let other = ComputerGitPullRequest.sample(title: "Other")
+        computer.onPullRequest = { [computer] in
+            computer.current.branch = "other"
+            computer.pullRequest = other
+        }
+        await git.load()
+        #expect(git.status?.branch == "other" && git.pullRequest == other && git.pullRequestDraft == .init())
+        #expect(computer.pullRequestReads == ["fix/login", "fix/login", "other"])
+    }
+
+    @Test func aBranchChangeBetweenTheReadsDoesNotShowItsPullRequestOnTheOldBranch() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        computer.onPullRequest = { [computer] in
+            computer.pullRequest = .sample(title: "Other")
+            computer.statusError = ComputerGitError.notSent
+        }
+        await git.load()
+        #expect(git.status?.branch == "fix/login" && git.pullRequest == nil && git.pullRequestProblem == .notSent)
+        #expect(git.pullRequestDraft.title == "Fix login")
+    }
+
+    @Test func aBusyComputerKeepsThePanelOpen() async {
+        await git.load()
+        computer.statusError = ComputerGitError(.refused(code: "not_allowed", reason: "busy"))
+        await git.load()
+        #expect(git.isAllowed && git.status != nil && git.statusProblem == .computerBusy)
+        computer.statusError = nil
+        await git.load()
+        #expect(git.statusProblem == nil && git.canPull)
+        computer.writeErrors[0] = ComputerGitError(.refused(code: "not_allowed", reason: "busy"))
+        git.askToPull()
+        await git.confirm()
+        #expect(problems == [.computerBusy] && git.isAllowed && git.canPull)
+    }
+
+    @Test(arguments: [
+        ("Fix\nlogin", "", ComputerGitProblem.badTitle), ("Fix\r\nlogin", "", .badTitle), ("Fix\tlogin", "", .badTitle),
+        ("Fix", "a\u{1B}b", .badText), ("Fix", "a\rb", .badText),
+        (String(repeating: "x", count: 257), "", .longTitle), ("Fix", String(repeating: "x", count: 60_001), .longText),
+        // One letter on the screen, and two characters for the computer.
+        (String(repeating: "e\u{301}", count: 129), "", .longTitle),
+    ])
+    func aPullRequestTextThatTheComputerRefusesAsksForNoFaceID(
+        title: String, text: String, problem: ComputerGitProblem
+    ) async {
+        await git.load()
+        git.pullRequestDraft.title = title
+        git.pullRequestDraft.text = text
+        #expect(git.pullRequestTextProblem == problem && !git.canOpenPullRequest)
+        git.askToOpenPullRequest()
+        #expect(git.question == nil)
+    }
+
+    @Test func takesTheLongestTextsOfTheComputer() async {
+        await git.load()
+        git.pullRequestDraft.title = "\n" + String(repeating: "x", count: 256) + "\n"
+        let half = String(repeating: "x", count: 29_999)
+        git.pullRequestDraft.text = half + "\r\n\t" + half
+        #expect(git.pullRequestTextProblem == nil && git.canOpenPullRequest)
+        git.message = String(repeating: "x", count: 20_000)
+        #expect(git.messageProblem == nil && git.canCommit)
+        git.message += "x"
+        #expect(git.messageProblem == .longMessage && !git.canCommit)
+        git.message = "a\u{0}b"
+        #expect(git.messageProblem == .badText && !git.canCommit)
+    }
+
+    @Test func aTextThatDoesNotFitInOneCommandAsksForNoFaceID() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix"
+        git.pullRequestDraft.text = String(repeating: "\u{1F600}", count: 60_000)
+        git.askToOpenPullRequest()
+        await git.confirm()
+        #expect(problems == [.tooLarge] && confirming.asked.isEmpty && computer.writes.isEmpty)
+        #expect(git.pullRequestDraft.title == "Fix")
     }
 
     @Test func theDraftOfAPullRequestThatIsThereIsGone() async {

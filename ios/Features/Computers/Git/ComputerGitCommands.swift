@@ -99,6 +99,11 @@ struct ComputerGitSeen: Equatable, Sendable {
         remote = status.remote
         remoteKey = status.remoteKey
     }
+
+    /// The remote key is new after each start of the computer app, so it does not count here.
+    func hasSameBranch(as other: ComputerGitSeen) -> Bool {
+        folderID == other.folderID && branch == other.branch && remote == other.remote
+    }
 }
 
 struct ComputerGitChosenFile: Hashable, Sendable {

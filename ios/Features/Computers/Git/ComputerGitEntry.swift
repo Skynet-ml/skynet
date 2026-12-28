@@ -107,6 +107,8 @@ private struct ComputerGitLink: ComputerGitCommanding {
         } catch ComputerGitError.answerLost {
             // A read changes nothing, so there is no work that can be done or not done.
             throw ComputerGitError.notSent
+        } catch ComputerGitError.refused(.answerLost) {
+            throw ComputerGitError.refused(.other)
         } catch is DecodingError {
             throw ComputerGitError.refused(.other)
         }

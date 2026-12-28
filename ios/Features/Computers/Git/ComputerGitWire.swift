@@ -164,7 +164,7 @@ enum ComputerGitWire {
             return try RemoteCommand(type, chatID: chatID, body: body)
         } catch {
             // The body is too large for one command.
-            throw ComputerGitError.refused(.other)
+            throw ComputerGitError.refused(.tooLarge)
         }
     }
 
@@ -195,6 +195,8 @@ extension ComputerGitError {
         switch failure {
         case .answerLost, .badEvent, .eventExpired, .sessionEnded: self = .answerLost
         case .locked: self = .locked(.cancelled)
+        // It says the same code when it has too many commands to do. Then the group stays on.
+        case .refused("not_allowed", "busy"): self = .refused(.computerBusy)
         case .refused("not_allowed", _): self = .refused(.notAllowed)
         // The computer stopped during the work, or it still works on the command.
         case .refused("result_unknown", _), .refused("in_progress", _): self = .answerLost

@@ -16,6 +16,8 @@ final class FakeGitComputer: ComputerGitCommanding {
     var statusError: (any Error)?
     var branchesError: (any Error)?
     var pullRequestError: (any Error)?
+    /// Runs before the computer answers for the pull request of the branch that it is on then.
+    var onPullRequest: (() -> Void)?
     var diffs: [String: ComputerGitDiff] = [:]
     var diffError: (any Error)?
     /// Runs when a diff is read.
@@ -45,6 +47,9 @@ final class FakeGitComputer: ComputerGitCommanding {
         return answer
     }
 
+    /// The computer app starts again: the folder is the same, and the key of its remote is new.
+    func restart() { current.remoteKey = "key-\(UUID().uuidString)" }
+
     func waitUntilStatusIsHeld() async {
         while heldStatus.isEmpty { await Task.yield() }
     }
@@ -69,6 +74,7 @@ final class FakeGitComputer: ComputerGitCommanding {
 
     func pullRequest(of branch: String) async throws -> ComputerGitPullRequest? {
         pullRequestReads.append(branch)
+        onPullRequest?()
         if let pullRequestError { throw pullRequestError }
         return pullRequest
     }

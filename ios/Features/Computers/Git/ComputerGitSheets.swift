@@ -14,8 +14,12 @@ struct ComputerGitCommitSheet: View {
             if git.needsNewBranch {
                 ComputerGitNewBranchSection(git: git, reason: "mobile.computer_git.new_branch.first")
             } else {
-                Section("mobile.computer_git.message") {
+                Section {
                     ComputerGitMessageField(title: "mobile.computer_git.message", text: $git.message)
+                } header: {
+                    Text("mobile.computer_git.message")
+                } footer: {
+                    if let problem = git.messageProblem { ComputerGitProblemText(problem: problem) }
                 }
                 Section {
                     Button("mobile.computer_git.action.commit") { git.askToCommit(andPush: false) }
@@ -139,6 +143,8 @@ struct ComputerGitPullRequestSheet: View {
                             title: "mobile.computer_git.pull_request.base", name: $git.pullRequestBase)
                     }
                     Toggle("mobile.computer_git.pull_request.draft", isOn: $git.pullRequestDraft.isDraft)
+                } footer: {
+                    if let problem = git.pullRequestTextProblem { ComputerGitProblemText(problem: problem) }
                 }
                 Section {
                     Button("mobile.computer_git.action.open_pull_request") { git.askToOpenPullRequest() }

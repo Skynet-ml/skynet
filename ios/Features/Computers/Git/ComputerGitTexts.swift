@@ -33,6 +33,17 @@ extension ComputerGitProblem {
         case .noRemote: "mobile.computer_git.problem.no_remote"
         case .notPushed: "mobile.computer_git.problem.not_pushed"
         case .nothingToPush: "mobile.computer_git.problem.nothing_to_push"
+        case .computerBusy: "mobile.computer_git.problem.computer_busy"
+        case .branchInUse: "mobile.computer_git.problem.branch_in_use"
+        case .badBranchName: "mobile.computer_git.problem.bad_branch_name"
+        case .noGitHubTool: "mobile.computer_git.problem.no_github_tool"
+        case .noGit: "mobile.computer_git.problem.no_git"
+        case .badTitle: "mobile.computer_git.problem.bad_title"
+        case .longTitle: "mobile.computer_git.problem.long_title"
+        case .longText: "mobile.computer_git.problem.long_text"
+        case .longMessage: "mobile.computer_git.problem.long_message"
+        case .badText: "mobile.computer_git.problem.bad_text"
+        case .tooLarge: "mobile.computer_git.problem.too_large"
         }
     }
 }

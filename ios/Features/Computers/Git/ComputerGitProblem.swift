@@ -23,6 +23,8 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
     /// Git on the computer has no name or no signing key.
     case notSetUp
     case busy
+    /// The computer has too many commands to do now. It did not start this one.
+    case computerBusy
     /// A merge or a rebase is not finished.
     case unfinished
     case fork
@@ -35,6 +37,19 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
     case noRemote
     case notPushed
     case nothingToPush
+    /// The branch is open in another folder of the repository.
+    case branchInUse
+    case badBranchName
+    case noGitHubTool
+    /// Git on the computer is missing or too old.
+    case noGit
+    case badTitle
+    case longTitle
+    case longText
+    case longMessage
+    case badText
+    /// The command does not fit in one message, or the computer refuses its size.
+    case tooLarge
 
     /// An error that the phone does not know can come after the work, so it is a lost answer.
     init(_ error: any Error) {
@@ -56,6 +71,8 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
             case "changed", "nothing_to_commit", "branch_not_found", "pull_request_exists": .changed
             // A push can reach the remote before Git runs out of time.
             case "timed_out": .answerLost
+            // The computer stopped in the middle of the work, and does not know how far it came.
+            case "error", "cancelled": .answerLost
             case "default_branch": .defaultBranch
             case "agent_works": .agentWorks
             case "not_signed_in": .noSignIn
@@ -63,6 +80,12 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
             case "not_on_github": .notOnGitHub
             case "private_file": .privateFile
             case "branch_exists": .branchExists
+            case "branch_in_use": .branchInUse
+            case "bad_branch_name": .badBranchName
+            case "github_cli_missing": .noGitHubTool
+            case "git_missing", "git_too_old": .noGit
+            case "bad_message": .badText
+            case "too_large": .tooLarge
             case "not_fast_forward": .notFastForward
             case "rejected": .pullFirst
             case "push_refused": .pushRefused

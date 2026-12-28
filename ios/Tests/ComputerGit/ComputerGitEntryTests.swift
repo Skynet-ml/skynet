@@ -45,7 +45,7 @@ import Testing
         await git.loadBranches()
         await git.showDiff(of: "a.py")
         #expect(world.key.questions == 2 && !git.isLocked)
-        #expect(relay.types == [.gitStatus, .gitReadPullRequest, .gitBranches, .gitDiff])
+        #expect(relay.types == [.gitStatus, .gitReadPullRequest, .gitStatus, .gitBranches, .gitDiff])
         #expect(git.status?.folderID == "f1" && git.branches == ["fix/login"])
         #expect(git.openDiff?.diff?.text == "+a")
     }
