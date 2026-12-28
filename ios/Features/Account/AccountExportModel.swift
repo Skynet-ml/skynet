@@ -9,18 +9,24 @@ final class AccountExportModel {
     private(set) var failure: RequestFailure?
 
     private let client: SignedInClient
+    private let pollInterval: Duration
     private var loads = AnswerOrder()
+    /// A retry after a lost connection continues the build. It does not start a new one.
+    private var hasStarted = false
 
-    init(client: SignedInClient) {
+    init(client: SignedInClient, pollInterval: Duration = .seconds(3)) {
         self.client = client
+        self.pollInterval = pollInterval
     }
 
     func load() async {
         let number = loads.start()
         failure = nil
         do {
-            let response = try await client.send(.accountExport)
-            guard response.status == 200 else { throw RequestFailure(response) }
+            try await build()
+            let link: AccountExportLink = try await answer(.linkAccountExport)
+            let response = try await client.download(link.url)
+            guard response.status == 200 else { throw RequestFailure.server }
             // The person can close the sheet while the file loads.
             guard !Task.isCancelled, loads.accepts(number) else { return }
             file = response.body
@@ -28,6 +34,32 @@ final class AccountExportModel {
         } catch {
             guard !Task.isCancelled, loads.accepts(number) else { return }
             failure = RequestFailure(thrown: error)
+            if failure != .offline { hasStarted = false }
         }
+    }
+
+    /// Returns when the server has the JSON file.
+    private func build() async throws {
+        var export: AccountExportStatus = try await answer(hasStarted ? .accountExportStatus : .startAccountExport)
+        hasStarted = true
+        while true {
+            if export.state == .building {
+                try await Task.sleep(for: pollInterval)
+                export = try await answer(.accountExportStatus)
+            } else if let format = export.format, format != "json" {
+                // Another device started this build before the phone asked for its own.
+                export = try await answer(.startAccountExport)
+            } else if export.state == .ready {
+                return
+            } else {
+                throw RequestFailure.server
+            }
+        }
+    }
+
+    private func answer<Answer: Decodable>(_ request: SessionRequest) async throws -> Answer {
+        let response = try await client.send(request)
+        guard (200..<300).contains(response.status) else { throw RequestFailure(response) }
+        return try JSONDecoder().decode(Answer.self, from: response.body)
     }
 }

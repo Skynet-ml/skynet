@@ -14,6 +14,7 @@ import re
 import secrets
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -442,6 +443,18 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
         ("POST", "/billing/byok/keys/{key_id}/verify"),
         ("DELETE", "/billing/byok/keys/{key_id}"),
     }
+
+
+def test_each_call_of_the_app_contract_is_open(full_app: FastAPI) -> None:
+    """A changed route fails here until ``PhoneContract.swift`` follows it. No other check compares the two."""
+    swift = Path(__file__).resolve().parents[4] / "ios/Packages/SkynetCore/Sources/SkynetCore/Session/PhoneContract.swift"
+    text = swift.read_text(encoding="utf-8")
+    calls = {("POST", path) for path in re.findall(r'post\("(/[^"?]+)', text)}
+    calls |= set(re.findall(r'method: "([A-Z]+)", path: "(/[^"?]+)', text))
+    assert len(calls) >= 10
+    assert calls <= {(method, path) for method, path, _ in _calls(full_app)}
+    signed_out = {call for call in calls if call[1].startswith("/desktop/link/")} | {("GET", "/mobile/config")}
+    assert calls - signed_out <= PHONE_ROUTES
 
 
 def test_phone_control_opens_only_the_list_and_the_removals(full_app: FastAPI) -> None:

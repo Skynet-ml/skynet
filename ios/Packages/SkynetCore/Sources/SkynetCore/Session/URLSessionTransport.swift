@@ -23,16 +23,25 @@ public struct URLSessionTransport: SessionTransport {
     }
 
     static func urlRequest(_ request: SessionRequest, baseURL: URL) throws -> URLRequest {
-        // The host of the result must stay the host of the app, because the request can hold a token.
-        guard request.path.hasPrefix("/"), let url = URL(string: baseURL.absoluteString + request.path),
-            url.host == baseURL.host
-        else { throw URLError(.badURL) }
+        let url = try url(of: request, baseURL: baseURL)
         var result = URLRequest(url: url, timeoutInterval: request.timeout)
         result.httpMethod = request.method
         result.httpBody = request.body
         if request.body != nil { result.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         for (name, value) in request.headers { result.setValue(value, forHTTPHeaderField: name) }
         return result
+    }
+
+    private static func url(of request: SessionRequest, baseURL: URL) throws -> URL {
+        if request.method == "GET", request.headers.isEmpty, request.body == nil,
+            let url = URL(string: request.path), url.scheme == "https", url.host != nil {
+            return url
+        }
+        // The host of the result must stay the host of the app, because the request can hold a token.
+        guard request.path.hasPrefix("/"), let url = URL(string: baseURL.absoluteString + request.path),
+            url.host == baseURL.host
+        else { throw URLError(.badURL) }
+        return url
     }
 }
 

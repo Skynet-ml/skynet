@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Loads the data of the account, then gives it to the share sheet.
 struct AccountExportView: View {
     @State var model: AccountExportModel
+    @State private var attempt = 0
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -15,7 +16,7 @@ struct AccountExportView: View {
                     title: Localized.text("mobile.account.export"), text: Localized.text("mobile.account.export_text"))
                 if let failure = model.failure {
                     StepFailure(textKey: failure.textKey)
-                    SkynetButton(Localized.text("mobile.common.retry")) { Task { await model.load() } }
+                    SkynetButton(Localized.text("mobile.common.retry")) { attempt += 1 }
                 } else if let file = model.file {
                     ShareLink(item: ExportFile(data: file), preview: SharePreview(ExportFile.name)) {
                         Text(verbatim: Localized.text("mobile.account.export_share"))
@@ -31,7 +32,7 @@ struct AccountExportView: View {
             .padding(SpacingTokens.lg)
         }
         .background(ColorTokens.background.color)
-        .task { await model.load() }
+        .task(id: attempt) { await model.load() }
     }
 }
 
