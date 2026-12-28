@@ -781,7 +781,7 @@ class SkynetCi:
     @function
     @check
     async def backend_providers_main(self) -> None:
-        """Run the sandbox tests with every provider extra except prime.
+        """Run the sandbox tests with the provider extras of PROVIDER_EXTRAS.
 
         The core shards install only the dev extra and have no Docker engine, so
         tests that import a provider SDK or build a real image skip there.

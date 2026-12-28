@@ -46,7 +46,7 @@ type ModuleTypes {
         )
         .withFunction(
           function("backend_providers_main", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run the sandbox tests with every provider extra except prime.\n\nThe core shards install only the dev extra and have no Docker engine, so\ntests that import a provider SDK or build a real image skip there.")
+            .withDescription("Run the sandbox tests with the provider extras of PROVIDER_EXTRAS.\n\nThe core shards install only the dev extra and have no Docker engine, so\ntests that import a provider SDK or build a real image skip there.")
             .withCheck
         )
         .withFunction(
