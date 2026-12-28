@@ -23,7 +23,7 @@ function stub(id: string, exports: Record<string, unknown>) {
 
 stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
-let search: (query?: { q: string }) => Promise<unknown[]> = () => Promise.resolve([]);
+let search: (query?: { q: string }) => Promise<unknown[] | null> = () => Promise.resolve([]);
 stub("@/features/agent-panel", {
   listConversations: (query?: { q: string }) => search(query),
   queueAgentPrompt: () => {},
@@ -218,12 +218,12 @@ void test("no matches shows only after the chats answer, and a failed answer say
     cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
-  let settleList: (rows: unknown[]) => void = () => {};
-  let failSearch: (error: Error) => void = () => {};
-  let settleSearch: (rows: unknown[]) => void = () => {};
+  // A failed read resolves to null, as `listConversations` does.
+  let settleList: (rows: unknown[] | null) => void = () => {};
+  let settleSearch: (rows: unknown[] | null) => void = () => {};
   search = (query) =>
-    new Promise((resolve, reject) => {
-      if (query) [settleSearch, failSearch] = [resolve, reject];
+    new Promise((resolve) => {
+      if (query) settleSearch = resolve;
       else settleList = resolve;
     });
   const { createRoot } = await import("react-dom/client");
@@ -252,7 +252,7 @@ void test("no matches shows only after the chats answer, and a failed answer say
     // The list answers first; the text search still runs.
     await React.act(async () => settleList([]));
     assert.ok(!container.textContent!.includes(none));
-    await React.act(async () => failSearch(new Error("offline")));
+    await React.act(async () => settleSearch(null));
     assert.ok(container.textContent!.includes(failed));
     assert.ok(!container.textContent!.includes(none));
     // Without a text only the list counts, and the list did answer.
@@ -263,6 +263,17 @@ void test("no matches shows only after the chats answer, and a failed answer say
     await pause();
     await React.act(async () => settleSearch([]));
     assert.ok(container.textContent!.includes(none));
+    // A failed list says so too, and does not count as an empty one.
+    await React.act(async () => root.render(React.createElement(GlobalSearch, { key: "again" })));
+    await React.act(async () => container.querySelector("button")!.click());
+    await React.act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="radio"]')]
+        .find((b) => b.textContent === messages["app.shell.search.scope.chats"])!
+        .click(),
+    );
+    await React.act(async () => settleList(null));
+    assert.ok(container.textContent!.includes(failed));
+    assert.ok(!container.textContent!.includes(none));
   } finally {
     await React.act(async () => root.unmount());
     window.close();

@@ -76,6 +76,7 @@ import {
 import { updateId } from "../lib/cli-update";
 import { providerUsage, type TokenReport } from "../lib/token-usage";
 import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
+import { EmptyUsageBones } from "./EmptyUsageBones";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
@@ -133,11 +134,17 @@ function QuotaRow({
 }
 
 /** The quota rows' first-read placeholder: bones in the rows' own grid, so the rows take their place with no jump. */
-function QuotaSkeleton({ cli }: { cli: string }) {
+function QuotaSkeleton({ cli }: { cli: CliProvider }) {
   const rows = useSkeletonRows(`usage:quota:${cli}`, 36, 2);
   return (
     <div role="status" className="flex flex-col gap-4">
       <span className="sr-only">{msg("localUsage.loading")}</span>
+      {rows === 0 && (
+        <EmptyUsageBones
+          title={msg("localUsage.noWindowsTitle")}
+          description={msg("localUsage.noWindows", { cli: cliLabel(cli) })}
+        />
+      )}
       {Array.from({ length: rows }, (_, row) => (
         <div
           key={row}
@@ -311,7 +318,8 @@ function CliQuota({
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   useRememberedCount(
     `usage:quota:${entry.cli}`,
-    opens && quota.status === "ok" ? windows.length + models.length : null,
+    // Credits with no limit still fill a row, so that answer is not the empty state.
+    opens && quota.status === "ok" ? windows.length + models.length || (credits ? 1 : 0) : null,
   );
   return (
     <div className="flex flex-col gap-4">
@@ -568,7 +576,11 @@ function TokenParts({
               loading={tokens.loading}
             />
           ) : (
-            <TokenUsageSkeleton label={msg("localUsage.tokens.loading")} models={models} />
+            <TokenUsageSkeleton
+              label={msg("localUsage.tokens.loading")}
+              name={name ?? providerName(provider)}
+              models={models}
+            />
           )}
           <WaitProgress
             floating

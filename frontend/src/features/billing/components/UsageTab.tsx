@@ -283,7 +283,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
               loading={loading}
             />
           ) : (
-            <TokenUsageSkeleton label={msg("share.loading")} models={models} />
+            <TokenUsageSkeleton label={msg("share.loading")} name={APP_NAME} models={models} />
           )}
           <WaitProgress floating wait={wait} label={msg("share.loading")} />
         </div>

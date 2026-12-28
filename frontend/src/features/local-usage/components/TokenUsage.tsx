@@ -46,6 +46,7 @@ import {
   formatUsd,
 } from "../lib/usage-format";
 import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
+import { EmptyUsageBones } from "./EmptyUsageBones";
 
 type Metric = "cost" | "tokens";
 
@@ -479,22 +480,24 @@ function ModelTable({
  * heights, so the page does not jump when the figures arrive. `models` is the number of model
  * rows; 0 stands for a period with no use, which shows only the empty state.
  */
-export function TokenUsageSkeleton({ label, models = 3 }: { label: string; models?: number }) {
+export function TokenUsageSkeleton({
+  label,
+  name,
+  models = 3,
+}: {
+  label: string;
+  /** The provider name in the text of the empty state. */
+  name: string;
+  models?: number;
+}) {
   if (models === 0)
     return (
       <div role="status">
         <span className="sr-only">{label}</span>
-        <div aria-hidden="true" className="flex flex-col items-center gap-3 py-16">
-          <Skeleton width={48} height={48} borderRadius={16} containerClassName="flex" />
-          <div className="flex flex-col items-center gap-1">
-            <div className="flex h-6 items-center">
-              <Skeleton width={160} height={16} />
-            </div>
-            <div className="flex h-5 items-center">
-              <Skeleton width={240} height={14} />
-            </div>
-          </div>
-        </div>
+        <EmptyUsageBones
+          title={msg("localUsage.empty")}
+          description={msg("localUsage.emptyBody", { cli: name })}
+        />
       </div>
     );
   return (

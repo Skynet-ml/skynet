@@ -284,10 +284,7 @@ export function GlobalSearch() {
       .then((rows) => {
         if (controller.signal.aborted) return;
         if (rows) setChats(rows);
-        setListFailed(false);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setListFailed(true);
+        setListFailed(!rows);
       })
       .finally(() => {
         if (!controller.signal.aborted) setListLoading(false);
@@ -313,9 +310,7 @@ export function GlobalSearch() {
         .then((rows) => {
           if (controller.signal.aborted) return;
           if (rows) setServerChats(rows);
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setSearchFailed(true);
+          setSearchFailed(!rows);
         })
         .finally(() => {
           if (!controller.signal.aborted) setSearchLoading(false);

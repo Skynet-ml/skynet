@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import { ApiError } from "@/shared/lib/api";
+import { rememberLayout, resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
@@ -247,6 +248,23 @@ void describe("RepoPicker in a DOM", () => {
       assert.doesNotMatch(text, /Private|Public/);
     } finally {
       await unmount();
+    }
+  });
+
+  void it("draws the empty box as a bone when the last list was empty", async () => {
+    setClientLocale("en");
+    rememberLayout("submit:repos:gitlab", 0);
+    const { createRoot } = await import("react-dom/client");
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      // The list request starts in this render and answers after it.
+      React.act(() => root.render(<RepoPicker value="" onPick={() => {}} host="gitlab" />));
+      const box = container.querySelector('[role="status"] .border-dashed');
+      assert.equal(box?.textContent, buildActiveCatalog("en")["submit.blackbox.repo.repos_empty"]);
+    } finally {
+      await React.act(async () => root.unmount());
+      resetLayoutHintsForTests();
     }
   });
 

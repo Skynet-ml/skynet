@@ -15,7 +15,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Bone } from "@/shared/ui/skeleton";
+import { Bone, TextBone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import {
@@ -67,15 +67,21 @@ function McpServerList({
     return (
       <>
         <SkeletonStatus label={msg("share.loading")}>
-          <div className="max-h-64 overflow-hidden py-1 ps-7">
-            {Array.from({ length: bones }, (_, i) => (
-              <div key={i} className="flex min-h-11 items-center gap-3 pe-1 lg:min-h-9">
-                <Bone className="size-5" />
-                <Bone className="h-3.5 w-28" />
-                <Bone className="ms-auto h-5 w-9 rounded-full" />
-              </div>
-            ))}
-          </div>
+          {bones === 0 ? (
+            <p className="py-3 text-xs">
+              <TextBone>{msg("submit.v2.run_cli.setup.servers_empty")}</TextBone>
+            </p>
+          ) : (
+            <div className="max-h-64 overflow-hidden py-1 ps-7">
+              {Array.from({ length: bones }, (_, i) => (
+                <div key={i} className="flex min-h-11 items-center gap-3 pe-1 lg:min-h-9">
+                  <Bone className="size-5" />
+                  <Bone className="h-3.5 w-28" />
+                  <Bone className="ms-auto h-5 w-9 rounded-full" />
+                </div>
+              ))}
+            </div>
+          )}
         </SkeletonStatus>
         <WaitProgress className="py-2" wait={wait} label={msg("share.loading")} />
       </>

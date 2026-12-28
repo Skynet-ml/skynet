@@ -939,6 +939,23 @@ void describe("the progress of a token read", () => {
     });
   }
 
+  void it("draws the bones of the empty states when the last visit had no limits and no models", async () => {
+    await inDom(async ({ show, container }) => {
+      const keys = ["usage:quota:claude", "usage:models:claude"];
+      for (const key of keys) rememberLayout(key, 0);
+      await show({ report: null, loading: true, tokens: tokens({ report: null, loading: true }) });
+      const bones = [...container.querySelectorAll('[aria-hidden="true"].py-16')];
+      assert.deepEqual(
+        bones.map((each) => [...each.querySelectorAll("p")].map((line) => line.textContent)),
+        [
+          ["localUsage.noWindowsTitle", "localUsage.noWindows"],
+          ["localUsage.empty", "localUsage.emptyBody"],
+        ],
+      );
+      for (const each of bones) assert.ok(each.querySelector("p.max-w-xs"));
+    });
+  });
+
   const Probe = () => {
     const { report: held, loading, failed, wait, setDays } = useCliTokenUsage();
     const percent = wait?.fraction == null ? "-" : wait.fraction * 100;

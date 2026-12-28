@@ -256,11 +256,17 @@ export function SlackConnectionSection({
                   rowClassName="gap-2 p-2"
                   icon={16}
                 />
-                <WaitProgress
-                  wait={channelsWait}
-                  label={msg("notifications.slack.channels_loading")}
-                  className="px-2 py-1.5"
-                />
+                {channelsWait ? (
+                  <WaitProgress
+                    wait={channelsWait}
+                    label={msg("notifications.slack.channels_loading")}
+                    className="px-2 py-1.5"
+                  />
+                ) : (
+                  <div className="px-2 py-1.5 text-xs">
+                    <TextBone>{msg("notifications.slack.invite_hint")}</TextBone>
+                  </div>
+                )}
               </>
             )}
             {channelsError && (

@@ -22,7 +22,7 @@ import { ChatCenteredDots, Lightning, ShieldCheck } from "@/shared/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
-import { Bone, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
@@ -191,6 +191,18 @@ function ToolText({ tool }: { tool: McpTool }) {
 /** The tool list while it loads: a totals bar and bones in the shape of a tool row. */
 function ToolsSkeleton({ layoutKey, wait }: { layoutKey: string; wait: Wait | null }) {
   const rows = useSkeletonRows(layoutKey, 48, 3);
+  // The server had no tools the last time, so its bone is the one line that it showed.
+  if (rows === 0) {
+    return (
+      <div className="relative mt-2 border-t border-border/50 pt-2 text-xs">
+        <span role="status" className="sr-only">
+          {msg("share.loading")}
+        </span>
+        <WaitProgress floating wait={wait} label={msg("share.loading")} />
+        <TextBone>{msg("connectors.mcp.tools_empty")}</TextBone>
+      </div>
+    );
+  }
   return (
     <div className="relative mt-2 border-t border-border/50 pt-2.5">
       <span role="status" className="sr-only">

@@ -6,7 +6,7 @@ import { ArrowSquareOut, GithubLogo, PencilSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SearchField } from "@/shared/ui/search-field";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -155,6 +155,16 @@ function RepoLink({
 function RepoRowsSkeleton({ layoutKey }: { layoutKey: string }) {
   // The list scrolls past six rows, so more bones are never seen.
   const rows = Math.min(useSkeletonRows(layoutKey, 48, 3), 6);
+  // The list was empty the last time, so its bone is the box that it showed.
+  if (rows === 0) {
+    return (
+      <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
+        <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm">
+          <TextBone>{msg("submit.blackbox.repo.repos_empty")}</TextBone>
+        </div>
+      </SkeletonStatus>
+    );
+  }
   return (
     <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
       <div className="flex max-h-80 flex-col gap-1.5 overflow-hidden rounded-xl">

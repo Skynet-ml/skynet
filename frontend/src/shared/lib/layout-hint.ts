@@ -64,7 +64,7 @@ export function useLayoutHint<T>(key: string | undefined): T | undefined {
 /**
  * A remembered count clamped to what one screen of the real list can show,
  * or `fallback` when nothing is remembered. A remembered 0 stays 0: the
- * screen's empty state has no rows either.
+ * skeleton then draws the bones of the screen's empty state, if it shows one.
  */
 export function hintedCount(hint: unknown, fallback: number, max = Infinity): number {
   return typeof hint === "number" && Number.isFinite(hint) && hint >= 0
