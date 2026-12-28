@@ -11,13 +11,23 @@ import {
   usePhoneControlBridge,
   useRemoteControl,
 } from "@/shared/hooks/use-remote-control";
-import { disconnectRemotePhone, setRemoteChat, type RemoteControlState } from "@/shared/lib/api";
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import {
+  disconnectRemotePhone,
+  endRemoteTerminal,
+  getRemoteTerminals,
+  setRemoteChat,
+  type RemoteControlState,
+} from "@/shared/lib/api";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { DeviceMobile } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+
+const TERMINALS_KEY = "local:remote-terminals";
+const TERMINALS_POLL_MS = 5_000;
 
 /** One line about a phone, with the button that ends what it does. */
 function PhoneLine({
@@ -53,8 +63,8 @@ function PhoneLine({
 }
 
 /**
- * Show in the chat header that phone control is on, which phones are connected, and whether this
- * chat is on the phone. It shows nothing while phone control is off and in a web browser.
+ * Show in the chat header that phone control is on, which phones are connected or have a terminal
+ * open, and whether this chat is on the phone. It shows nothing while phone control is off and in a web browser.
  *
  * Args:
  *   conversationId: The saved chat's key; null before the chat is saved.
@@ -84,9 +94,32 @@ function Status({
           onAction={() => void change(() => disconnectRemotePhone(phone_id))}
         />
       ))}
+      {state.terminal && <PhoneTerminals change={change} />}
       <ChatOnPhone state={state} busy={busy} change={change} conversationId={conversationId} />
     </>
   );
+}
+
+/** One line for each terminal that a phone has open. A terminal stays open while its phone is away. */
+function PhoneTerminals({ change }: Pick<ReturnType<typeof useRemoteControl>, "change">) {
+  const { data: terminals, reload } = useCachedResource(TERMINALS_KEY, getRemoteTerminals);
+  React.useEffect(() => {
+    const timer = setInterval(() => {
+      prefetchResource(TERMINALS_KEY, getRemoteTerminals).catch(() => undefined);
+    }, TERMINALS_POLL_MS);
+    return () => clearInterval(timer);
+  }, []);
+  // A new read drops an older one that still runs, so an ended terminal does not come back.
+  const end = (id: string) => change(() => endRemoteTerminal(id).finally(reload));
+  return terminals?.map(({ id, phone_name }) => (
+    <PhoneLine
+      key={id}
+      text={msg("agent.phone.terminal_open", { name: isolateName(phone_name) })}
+      action={msg("agent.phone.end_terminal")}
+      actionLabel={msg("agent.phone.end_terminal_aria", { name: isolateName(phone_name) })}
+      onAction={() => void end(id)}
+    />
+  ));
 }
 
 /** The phone icon of the header. For a chat of this computer it is the "Not on the phone" switch. */
