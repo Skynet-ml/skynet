@@ -288,11 +288,12 @@ struct ComputerNewChatStartTests {
     }
 
     /// Loses the answer, and ends the connection while the phone does not know the result.
-    private func loseConnection() async {
+    private func loseConnection(isLocked: Bool = false) async {
         await world.ready()
         let send = await loseAnswer()
         await link.results.finish(0, .success(.unknown))
         await send.value
+        if isLocked { world.world.services.unlock.lock() }
         link.stream.continuation.finish()
         await eventually("the connection is gone") { model.report == nil }
     }
@@ -510,6 +511,39 @@ struct ComputerNewChatStartTests {
         #expect(!model.canSend && model.failure == .unreachable)
         await model.retry()
         #expect(world.links.count == 2 && model.connection == .connecting)
+    }
+
+    @Test func anotherTryAfterTheKeyLockedAsksForFaceID() async {
+        await world.ready()
+        link.emit(.stopped(.unreachable))
+        await eventually("the connection stops") { model.connection == .stopped(.unreachable) }
+        world.world.services.unlock.lock()
+        key.error = .cancelled
+        await model.retry()
+        #expect(key.questions == 2 && world.links.count == 1)
+        #expect(model.access == .locked && model.obstacle == .locked && model.text == " Fix it ")
+        key.error = nil
+        await model.openComputer()
+        #expect(model.access == .open && world.links.count == 2 && model.connection == .connecting)
+    }
+
+    @Test func anotherTryWithTheOpenKeyDoesNotAsk() async {
+        await world.ready()
+        link.emit(.stopped(.unreachable))
+        await eventually("the connection stops") { model.connection == .stopped(.unreachable) }
+        await model.retry()
+        #expect(key.questions == 1 && world.links.count == 2)
+    }
+
+    /// The app closes each computer when the phone locks.
+    @Test func aLockedPhoneShowsTheLock() async {
+        await loseConnection(isLocked: true)
+        #expect(model.access == .locked && model.obstacle == .locked)
+        await model.openComputer()
+        #expect(key.questions == 2 && world.links.count == 2)
+        link.emit(.connected)
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await eventually("the chat is known") { model.started?.chatID == "chat1" }
     }
 
     // MARK: Close

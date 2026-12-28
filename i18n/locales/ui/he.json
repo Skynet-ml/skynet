@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "ענף",
   "mobile.computer_new_chat.branch.choose": "צריך לבחור ענף.",
   "mobile.computer_new_chat.model.choose": "צריך לבחור מודל.",
+  "mobile.computer_new_chat.models_incomplete": "המחשב עדיין לא מציג את הבחירה האחרונה. אפשר לחכות או לבחור מודל אחר.",
   "mobile.computer_new_chat.account": "חשבון",
   "mobile.computer_new_chat.account.choose": "צריך לבחור חשבון.",
   "mobile.computer_new_chat.mode.choose": "צריך לבחור מצב הרשאות.",

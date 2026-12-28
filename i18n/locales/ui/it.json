@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "Branch",
   "mobile.computer_new_chat.branch.choose": "Scegli un branch.",
   "mobile.computer_new_chat.model.choose": "Scegli un modello.",
+  "mobile.computer_new_chat.models_incomplete": "Il computer non mostra ancora la tua ultima scelta. Attendi o scegli un altro modello.",
   "mobile.computer_new_chat.account": "Account",
   "mobile.computer_new_chat.account.choose": "Scegli un account.",
   "mobile.computer_new_chat.mode.choose": "Scegli una modalità di autorizzazione.",

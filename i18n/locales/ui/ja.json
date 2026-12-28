@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "ブランチ",
   "mobile.computer_new_chat.branch.choose": "ブランチを選択してください。",
   "mobile.computer_new_chat.model.choose": "モデルを選択してください。",
+  "mobile.computer_new_chat.models_incomplete": "前回の選択がコンピュータにまだ表示されていません。しばらく待つか、別のモデルを選択してください。",
   "mobile.computer_new_chat.account": "アカウント",
   "mobile.computer_new_chat.account.choose": "アカウントを選択してください。",
   "mobile.computer_new_chat.mode.choose": "権限モードを選択してください。",

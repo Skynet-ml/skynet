@@ -80,6 +80,8 @@ struct ComputerNewChatReport: Equatable, Sendable {
     var defaultMode = ComputerChatMode.supervised
     /// Nothing when the computer has no default. The person then chooses, because each model has its payer.
     var defaultModel: String?
+    /// No while the computer still misses a list. Only then can a model be absent and not gone.
+    var hasAllModels = true
 }
 
 /// Why a model is gray.

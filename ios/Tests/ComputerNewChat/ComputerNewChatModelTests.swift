@@ -221,6 +221,82 @@ struct ComputerNewChatModelTests {
         #expect(model.target == .folder("f2") && model.settings?.model == "credit/one" && model.gone.isEmpty)
     }
 
+    // MARK: A list that is not complete
+
+    /// Everything of the remembered choice that a list without all models can miss.
+    private static let remembered = ComputerNewChatSettings(
+        model: "codex/big", accountID: "a2", effort: "high", isFast: true, isPlanning: true, mode: .supervised)
+
+    enum Missing: CaseIterable {
+        case model, block, account, options
+
+        func remove(from report: inout ComputerNewChatReport) {
+            switch self {
+            case .model: report.models.removeFirst()
+            case .block: report.clis[0].isSignedIn = .no
+            case .account: report.accounts.removeLast()
+            case .options:
+                report.models[0].efforts = []
+                report.models[0].hasFastAnswers = false
+            }
+        }
+    }
+
+    /// Another payer is the default here, so a wrong fallback would change who pays.
+    @Test(arguments: Missing.allCases)
+    func aListThatIsNotCompleteKeepsTheLastChoice(_ missing: Missing) async throws {
+        world.memory.saved["c1/folder:f1"] = Self.remembered
+        var report = ComputerNewChatReport.full
+        report.hasAllModels = false
+        report.defaultModel = "credit/one"
+        missing.remove(from: &report)
+        await world.ready(report)
+        #expect(model.settings == Self.remembered && model.gone.isEmpty)
+        try #require(model.obstacle == .modelsIncomplete && !model.canSend)
+        await model.send()
+        #expect(world.link.starts.inputs.isEmpty)
+
+        await world.update { $0 = .full }
+        #expect(model.settings == Self.remembered && model.gone.isEmpty && model.canSend)
+    }
+
+    @Test func aCompleteListSaysThatTheModelIsGone() async {
+        world.memory.saved["c1/folder:f1"] = Self.remembered
+        var report = ComputerNewChatReport.full
+        report.models.removeFirst()
+        report.defaultModel = "credit/one"
+        report.hasAllModels = false
+        await world.ready(report)
+        #expect(model.settings == Self.remembered)
+        await world.update { $0.hasAllModels = true }
+        #expect(model.settings?.model == "credit/one" && model.gone.contains(.model))
+    }
+
+    @Test func aChoiceInTheSheetStaysToo() async {
+        await world.ready()
+        model.choose(account: "a2")
+        await world.update {
+            $0.hasAllModels = false
+            $0.models.removeFirst()
+            $0.defaultModel = "claude/one"
+        }
+        #expect(model.settings?.model == "codex/big" && model.settings?.accountID == "a2" && !model.canSend)
+    }
+
+    @Test func thePersonCanChooseFromAListThatIsNotComplete() async {
+        world.memory.saved["c1/folder:f1"] = Self.remembered
+        var report = ComputerNewChatReport.full
+        report.hasAllModels = false
+        report.models.removeFirst()
+        report.models.append(.init(id: "codex/small", name: "Small", payer: .cli("codex")))
+        await world.ready(report)
+        model.choose(model: "codex/small")
+        // The account is here, so the same plan pays.
+        #expect(model.settings?.accountID == "a2" && model.gone == [.effort, .fast, .plan] && model.canSend)
+        model.choose(model: "credit/one")
+        #expect(model.settings?.model == "credit/one" && model.settings?.accountID == nil && model.canSend)
+    }
+
     // MARK: Model, account and modes
 
     @Test func aModelThatCannotRunCannotBeChosen() async {

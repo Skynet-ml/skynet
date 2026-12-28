@@ -92,7 +92,9 @@ final class NewChatWorld {
         world.add("c4", "Tower")
         model = ComputerNewChatModel(
             computers: ComputersModel(services: world.services), hasConsent: hasConsent,
-            language: "he", timeZone: "Asia/Jerusalem", connect: { _ in make.links() })
+            language: "he", timeZone: "Asia/Jerusalem",
+            // As in the app: a locked key gives no connection.
+            connect: { [services = world.services] in services.unlock.isOpen($0.id) ? make.links() : nil })
         make.links = { [unowned self] in
             let link = FakeNewChatLink()
             links.append(link)

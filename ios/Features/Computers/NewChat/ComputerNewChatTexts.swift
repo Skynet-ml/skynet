@@ -4,6 +4,8 @@ import SkynetCore
 enum ComputerNewChatObstacle: Equatable {
     case locked, notConnected, notLoaded, noConsent, noFolders, noText
     case missing(ComputerNewChatPart)
+    /// The computer did not list all its models yet, so nobody knows if the last choice is still there.
+    case modelsIncomplete
     /// The answer to a start got lost, and the phone cannot ask now.
     case startUnknown
 }
@@ -55,6 +57,7 @@ extension ComputerNewChatObstacle {
         case .missing(.model): "mobile.computer_new_chat.model.choose"
         case .missing(.mode): "mobile.computer_new_chat.mode.choose"
         case .missing: "mobile.computer_new_chat.folder.choose"
+        case .modelsIncomplete: "mobile.computer_new_chat.models_incomplete"
         case .locked, .notConnected, .notLoaded, .noText: nil
         }
     }

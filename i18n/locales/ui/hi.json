@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "ब्रांच",
   "mobile.computer_new_chat.branch.choose": "कोई ब्रांच चुनें।",
   "mobile.computer_new_chat.model.choose": "कोई मॉडल चुनें।",
+  "mobile.computer_new_chat.models_incomplete": "आपका कंप्यूटर अभी आपकी पिछली पसंद नहीं दिखा रहा है। इंतज़ार करें या कोई दूसरा मॉडल चुनें।",
   "mobile.computer_new_chat.account": "खाता",
   "mobile.computer_new_chat.account.choose": "कोई खाता चुनें।",
   "mobile.computer_new_chat.mode.choose": "कोई अनुमति मोड चुनें।",

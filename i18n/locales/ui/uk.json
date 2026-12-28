@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "Гілка",
   "mobile.computer_new_chat.branch.choose": "Виберіть гілку.",
   "mobile.computer_new_chat.model.choose": "Виберіть модель.",
+  "mobile.computer_new_chat.models_incomplete": "Комп’ютер ще не показує ваш останній вибір. Зачекайте або виберіть іншу модель.",
   "mobile.computer_new_chat.account": "Обліковий запис",
   "mobile.computer_new_chat.account.choose": "Виберіть обліковий запис.",
   "mobile.computer_new_chat.mode.choose": "Виберіть режим дозволів.",

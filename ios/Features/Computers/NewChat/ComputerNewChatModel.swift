@@ -117,7 +117,7 @@ final class ComputerNewChatModel {
 
     /// Asks for Face ID or the passcode, then connects.
     func openComputer() async {
-        guard case .computer(let id) = place, access != .open, !isAsking, canChange else { return }
+        guard case .computer(let id) = place, access != .open, !isAsking, !isClosed else { return }
         isAsking = true
         let visit = visit
         var failure: (any Error)?
@@ -135,7 +135,11 @@ final class ComputerNewChatModel {
     /// Tries again at once.
     func retry() async {
         switch connection {
-        case .stopped: follow()
+        case .stopped:
+            // The key locks after some minutes, and there is no connection without it.
+            guard isLocked else { return follow() }
+            access = .locked
+            await openComputer()
         case .connected: await load()
         case .connecting, .waiting: await link?.retry()
         }
@@ -185,6 +189,7 @@ final class ComputerNewChatModel {
         guard let link = connect(computer) else {
             self.link = nil
             connection = .stopped(.unreachable)
+            if isLocked { access = .locked }
             return
         }
         self.link = link
@@ -223,6 +228,7 @@ final class ComputerNewChatModel {
     private func end() {
         if case .stopped = connection { return }
         connection = .stopped(.unreachable)
+        if isLocked { access = .locked }
         forget()
         giveUpAsking()
     }
@@ -233,6 +239,12 @@ final class ComputerNewChatModel {
         // The old connection must not act on a new pairing.
         if isPaired, let computer { try? computers.services.store.delete(computer.id) }
         Task { [computers] in await computers.load() }
+    }
+
+    /// The key of the computer needs Face ID again.
+    private var isLocked: Bool {
+        guard case .computer(let id) = place else { return false }
+        return !computers.services.unlock.isOpen(id)
     }
 
     /// The pairing of the link is still there.
@@ -275,7 +287,16 @@ final class ComputerNewChatModel {
             settings = nil
             gone = [.folder]
         } else {
-            settle(settings)
+            restore(settings)
+        }
+    }
+
+    /// Takes the choices from before. A list that is not complete changes none of them.
+    private func restore(_ wanted: ComputerNewChatSettings?) {
+        if let wanted, report?.isUnsure(of: wanted) == true {
+            settings = wanted
+        } else {
+            settle(wanted)
         }
     }
 
@@ -311,15 +332,19 @@ final class ComputerNewChatModel {
         self.target = target
         problem = nil
         gone = []
-        settle(computers.services.newChatMemory.settings(computerID: computerID, key: target.memoryKey))
+        restore(computers.services.newChatMemory.settings(computerID: computerID, key: target.memoryKey))
     }
 
     func choose(model id: String) {
         guard canChange, var wanted = settings, let report, let model = report.model(id),
             report.block(of: model) == nil
         else { return }
-        // An account belongs to one CLI.
-        if report.model(wanted.model)?.payer != model.payer { wanted.accountID = nil }
+        // An account belongs to one CLI. The list can miss the model before.
+        if report.model(wanted.model)?.payer != model.payer,
+            !report.accounts(of: model).contains(where: { $0.id == wanted.accountID })
+        {
+            wanted.accountID = nil
+        }
         wanted.model = id
         problem = nil
         gone.subtract([.model, .account, .effort, .fast, .plan, .mode])
@@ -390,6 +415,7 @@ final class ComputerNewChatModel {
         if !hasConsent { return .noConsent }
         guard let target, let settings else { return report.hasNoPlace ? .noFolders : .missing(.folder) }
         if case .repository(_, branch: nil) = target { return .missing(.branch) }
+        if report.isUnsure(of: settings) { return .modelsIncomplete }
         guard let model else { return .missing(.model) }
         if settings.accountID == nil, !report.accounts(of: model).isEmpty { return .missing(.account) }
         if settings.mode == nil { return .missing(.mode) }

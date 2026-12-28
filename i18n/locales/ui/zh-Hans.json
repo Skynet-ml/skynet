@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "分支",
   "mobile.computer_new_chat.branch.choose": "请选择分支。",
   "mobile.computer_new_chat.model.choose": "请选择模型。",
+  "mobile.computer_new_chat.models_incomplete": "电脑尚未显示你上次的选择。请稍候，或选择其他模型。",
   "mobile.computer_new_chat.account": "账户",
   "mobile.computer_new_chat.account.choose": "请选择账户。",
   "mobile.computer_new_chat.mode.choose": "请选择权限模式。",

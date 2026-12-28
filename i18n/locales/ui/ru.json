@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "Ветка",
   "mobile.computer_new_chat.branch.choose": "Выберите ветку.",
   "mobile.computer_new_chat.model.choose": "Выберите модель.",
+  "mobile.computer_new_chat.models_incomplete": "Компьютер пока не показывает ваш последний выбор. Подождите или выберите другую модель.",
   "mobile.computer_new_chat.account": "Аккаунт",
   "mobile.computer_new_chat.account.choose": "Выберите аккаунт.",
   "mobile.computer_new_chat.mode.choose": "Выберите режим разрешений.",

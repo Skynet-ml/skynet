@@ -81,6 +81,12 @@ extension ComputerNewChatReport {
         return (settings, gone)
     }
 
+    /// No list says yet that these choices are there. The phone keeps them then, because a default can have
+    /// another payer.
+    func isUnsure(of settings: ComputerNewChatSettings) -> Bool {
+        !hasAllModels && !settle(settings).gone.isDisjoint(with: [.model, .account, .effort, .fast, .plan])
+    }
+
     private func usableModel(_ id: String?) -> Model? {
         guard let model = model(id), block(of: model) == nil else { return nil }
         return model

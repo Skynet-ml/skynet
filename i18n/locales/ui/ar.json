@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "الفرع",
   "mobile.computer_new_chat.branch.choose": "اختر فرعًا.",
   "mobile.computer_new_chat.model.choose": "اختر نموذجًا.",
+  "mobile.computer_new_chat.models_incomplete": "لا يعرض الكمبيوتر اختيارك الأخير بعد. انتظر أو اختر نموذجًا آخر.",
   "mobile.computer_new_chat.account": "الحساب",
   "mobile.computer_new_chat.account.choose": "اختر حسابًا.",
   "mobile.computer_new_chat.mode.choose": "اختر وضع الأذونات.",

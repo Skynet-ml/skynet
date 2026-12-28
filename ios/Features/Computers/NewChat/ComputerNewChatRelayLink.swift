@@ -48,7 +48,7 @@ final class ComputerNewChatRelayLink: ComputerNewChatLink {
         let chat_id: String
     }
 
-    /// The most reads while the computer still looks for its models.
+    /// The most reads in a row by itself while the computer misses models. Then the person can ask again.
     private static let maxLoads = 10
 
     private let client: any ComputerNewChatRelay
@@ -56,6 +56,7 @@ final class ComputerNewChatRelayLink: ComputerNewChatLink {
     private let times: Times
     private let (changes, change) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var loads = 0
+    private var nextLoad: Task<Void, Never>?
 
     init(client: any ComputerNewChatRelay, starts: ComputerNewChatStarts, times: Times = Times()) {
         self.client = client
@@ -88,12 +89,16 @@ final class ComputerNewChatRelayLink: ComputerNewChatLink {
         guard let wire = try? JSONDecoder().decode(ComputerNewChatWire.self, from: answer) else {
             throw RelayFailure.badEvent
         }
-        if wire.models_state == "loading", loads < Self.maxLoads {
+        nextLoad?.cancel()
+        // Also "unknown" ends when the computer lists its models.
+        if wire.models_state != "ready", loads < Self.maxLoads {
             loads += 1
-            Task { [change, times] in
-                try? await Task.sleep(for: times.pause)
+            nextLoad = Task { [change, times] in
+                guard (try? await Task.sleep(for: times.pause)) != nil else { return }
                 change.yield()
             }
+        } else {
+            loads = 0
         }
         return wire.report
     }
@@ -217,7 +222,7 @@ struct ComputerNewChatWire: Decodable {
             },
             highestMode: ComputerChatMode(name: limits.highestMode) ?? .supervised,
             defaultMode: default_permission_mode.flatMap(ComputerChatMode.init(name:)) ?? .supervised,
-            defaultModel: default_model)
+            defaultModel: default_model, hasAllModels: models_state == "ready")
     }
 
     private static func pause(_ account: Account) -> ComputerNewChatReport.Pause? {

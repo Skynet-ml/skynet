@@ -100,7 +100,7 @@ struct ComputerNewChatRelayLinkTests {
         #expect(report.keys.map(\.works) == [.no])
         #expect(report.folders.map(\.name) == ["Site"])
         #expect(report.repositories.first?.defaultBranch == nil)
-        #expect(report.highestMode == .auto && report.defaultMode == .supervised)
+        #expect(report.highestMode == .auto && report.defaultMode == .supervised && report.hasAllModels)
     }
 
     @Test func aReportThatCannotBeReadIsAFailure() async {
@@ -109,11 +109,28 @@ struct ComputerNewChatRelayLinkTests {
         }
     }
 
-    @Test func aReportWithoutItsModelsAsksForAnotherRead() async throws {
-        let link = link(FakeNewChatRelay([.success(Self.report.replacing("STATE", with: "loading"))]))
+    @Test(arguments: ["loading", "unknown"])
+    func aReportWithoutItsModelsAsksForAnotherRead(_ state: String) async throws {
+        let link = link(FakeNewChatRelay([.success(Self.report.replacing("STATE", with: state))]))
         var events = await link.events().makeAsyncIterator()
-        _ = try await link.report()
+        #expect(try await link.report().hasAllModels == false)
         #expect(await events.next() == .reportChanged)
+    }
+
+    /// The reads by itself end, and a read that the person asks for starts them again.
+    @Test func theReadsByItselfHaveALimit() async throws {
+        let relay = FakeNewChatRelay([.success(Self.report.replacing("STATE", with: "loading"))])
+        let link = link(relay)
+        let events = await link.events()
+        let reads = Task { for await event in events where event == .reportChanged { _ = try? await link.report() } }
+        for round in 1...2 {
+            _ = try await link.report()
+            let most = round * 11
+            for _ in 0..<500 where await relay.count() < most { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(await relay.count() == most)
+        }
+        reads.cancel()
     }
 
     @Test func aChangeOfTheLimitsAsksForAnotherRead() async throws {

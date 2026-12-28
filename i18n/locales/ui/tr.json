@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "Dal",
   "mobile.computer_new_chat.branch.choose": "Bir dal seçin.",
   "mobile.computer_new_chat.model.choose": "Bir model seçin.",
+  "mobile.computer_new_chat.models_incomplete": "Bilgisayarınız son seçiminizi henüz göstermiyor. Bekleyin veya başka bir model seçin.",
   "mobile.computer_new_chat.account": "Hesap",
   "mobile.computer_new_chat.account.choose": "Bir hesap seçin.",
   "mobile.computer_new_chat.mode.choose": "Bir izin modu seçin.",

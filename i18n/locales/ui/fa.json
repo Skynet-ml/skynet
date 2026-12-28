@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "شاخه",
   "mobile.computer_new_chat.branch.choose": "یک شاخه انتخاب کنید.",
   "mobile.computer_new_chat.model.choose": "یک مدل انتخاب کنید.",
+  "mobile.computer_new_chat.models_incomplete": "رایانه هنوز آخرین انتخاب شما را نشان نمی‌دهد. صبر کنید یا مدل دیگری انتخاب کنید.",
   "mobile.computer_new_chat.account": "حساب",
   "mobile.computer_new_chat.account.choose": "یک حساب انتخاب کنید.",
   "mobile.computer_new_chat.mode.choose": "یک حالت مجوز انتخاب کنید.",

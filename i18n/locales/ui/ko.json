@@ -6766,6 +6766,7 @@
   "mobile.computer_new_chat.branch": "브랜치",
   "mobile.computer_new_chat.branch.choose": "브랜치를 선택하세요.",
   "mobile.computer_new_chat.model.choose": "모델을 선택하세요.",
+  "mobile.computer_new_chat.models_incomplete": "컴퓨터에 마지막 선택이 아직 표시되지 않습니다. 기다리거나 다른 모델을 선택하세요.",
   "mobile.computer_new_chat.account": "계정",
   "mobile.computer_new_chat.account.choose": "계정을 선택하세요.",
   "mobile.computer_new_chat.mode.choose": "권한 모드를 선택하세요.",
