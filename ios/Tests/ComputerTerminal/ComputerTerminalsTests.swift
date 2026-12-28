@@ -83,6 +83,17 @@ import UIKit
         #expect(terminals.running == nil)
     }
 
+    @Test func anEndAfterALostStartKeepsTheTerminalOnTheScreen() async {
+        computer.fail(ComputerTerminalError.answerLost, isStart)
+        await terminals.start(in: folder)
+        await terminals.endCurrent()
+        #expect(terminals.current?.state == .failed(.answerLost))
+        // The list shows if the shell runs.
+        computer.terminals = [.init(id: "t1", folderName: "app")]
+        await terminals.leaveCurrent()
+        #expect(terminals.current == nil && terminals.running?.count == 1)
+    }
+
     @Test func aLockDuringFaceIDReadsNothing() async {
         confirming.onConfirm = { [terminals] in terminals.phoneLocked() }
         await terminals.load()

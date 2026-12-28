@@ -864,6 +864,14 @@ import Testing
         #expect(terminal.state == (error == .notSent ? .ended(.endedOnPhone) : .failed(.answerLost)))
     }
 
+    /// The question "End?" can be open while the answer gets lost.
+    @Test func anEndAfterALostStartDoesNotSayThatItEnded() async {
+        computer.fail(ComputerTerminalError.answerLost, isStart)
+        await terminal.open()
+        await terminal.end()
+        #expect(terminal.state == .failed(.answerLost) && !terminal.isEnding && computer.commands.count == 1)
+    }
+
     @Test func anEndDuringFaceIDStartsNothing() async {
         confirming.onConfirm = { [terminal] in await terminal.end() }
         await terminal.open()

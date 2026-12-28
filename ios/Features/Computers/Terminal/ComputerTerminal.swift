@@ -117,7 +117,10 @@ final class ComputerTerminal: Identifiable {
     var canType: Bool { state == .running && lock == nil && !isEnding }
 
     /// False when a new try could start a second terminal. The list then shows if the first one runs.
-    var canOpen: Bool { !isOpening && !isEnded && !(info == nil && state == .failed(.answerLost)) }
+    var canOpen: Bool { !isOpening && !isEnded && !isStartLost }
+
+    /// The shell can run, but the phone does not have its id.
+    private var isStartLost: Bool { info == nil && state == .failed(.answerLost) }
 
     // MARK: - Open and lock
 
@@ -252,7 +255,8 @@ final class ComputerTerminal: Identifiable {
                 if !ComputerTerminalProblem(error).isCertain { return }
             }
         }
-        guard !isEnded else { return }
+        // The question of the person can be open while the answer of the start gets lost.
+        guard !isEnded, !isStartLost else { return }
         guard let info else { return finish(.endedOnPhone) }
         let visit = visit
         do {
