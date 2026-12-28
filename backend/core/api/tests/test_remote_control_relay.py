@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -2416,7 +2416,8 @@ async def test_the_client_of_the_computer_works_with_this_relay(home: Home, monk
     # Turned off at the server, so only the proof of the key opens the stream.
     await client.turn_off()
 
-    async with contextlib.aclosing(client.frames()) as frames, asyncio.timeout(30):
+    source = cast("AsyncGenerator[Any, None]", client.frames())
+    async with contextlib.aclosing(source) as frames, asyncio.timeout(30):
 
         async def next_frame() -> Any:
             """Return the next frame that is no presence."""

@@ -339,7 +339,10 @@ class Bridge:
         except Exception as error:
             # The app must start without it. The person turns phone control off and on again.
             logger.warning("Phone control did not start (%s)", type(error).__name__)
-        await self._apply()
+        try:
+            await self._apply()
+        except Exception as error:
+            logger.warning("Phone control did not go on (%s)", type(error).__name__)
 
     async def stop(self) -> None:
         """Close each connection when the app stops. The limits and the phones stay."""
