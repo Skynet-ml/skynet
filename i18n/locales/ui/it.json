@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "Più account",
   "cli_accounts.number": "Account {n}",
   "cli_accounts.order_hint": "Trascina per impostare l’ordine. L’account in alto viene usato per primo, fino al suo limite.",
+  "cli_accounts.opencode_first": "Le esecuzioni e le schede del terminale usano sempre {name}.",
   "cli_accounts.paused": "In pausa",
   "cli_accounts.add": "Aggiungi account",
   "cli_accounts.duplicate": "Un altro account in questo elenco ha già effettuato l'accesso come {name}.",

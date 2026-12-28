@@ -27,7 +27,8 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from core.local import cli_commands
+from core.config import settings
+from core.local import cli_commands, cli_settings
 from core.local.chat_providers import acp, acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
@@ -67,6 +68,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -343,6 +345,12 @@ for line in sys.stdin:
             chunk("agent_message_chunk", "done")
             # Copilot holds the prompt open while an attached async shell runs; the idle ends the turn.
             event("assistant.idle", {})
+        elif text.startswith("fail "):
+            failure = json.loads(text[5:])
+            for data in failure.get("events", []):
+                send({"method": "github.com/copilot/sessionEvent",
+                      "params": {"sessionId": "s1", "type": "session.error", "data": data}})
+            send({"id": rpc_id, "error": failure["error"]})
         elif text == "vibe-limit":
             send({"method": "_session/retrying", "params": {"sessionId": "s1", "category": "rate_limited",
                                                             "detail": "backing off"}})
@@ -1485,15 +1493,24 @@ async def test_devin_quirks(agent: Path, tmp_path: Path) -> None:
     assert acp_registry.devin_answerable_options(options) == [options[1]]
 
 
-async def test_kimi_failed_turn_from_session_log(agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("saved", [False, True])
+async def test_kimi_failed_turn_from_session_log(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: bool
+) -> None:
     """Kimi Code's ``end_turn`` becomes an error when its session log records a failed turn.
 
     Args:
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
         monkeypatch: Sets ``KIMI_CODE_HOME`` for the test.
+        saved: Whether the variable is in the user's settings of the CLI, not in the app's environment.
     """
-    monkeypatch.setenv("KIMI_CODE_HOME", str(tmp_path / "kimi"))
+    if saved:
+        monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+        monkeypatch.delenv("KIMI_CODE_HOME", raising=False)
+        cli_settings.save_settings("acp:kimi-code", {"env": {"KIMI_CODE_HOME": str(tmp_path / "kimi")}})
+    else:
+        monkeypatch.setenv("KIMI_CODE_HOME", str(tmp_path / "kimi"))
     archive = _fake_agent_archive(tmp_path, agent)
     catalog, _ = _catalog(tmp_path, _registry([_binary_agent("kimi-code", archive)]), archive)
     await catalog.refresh()
@@ -2213,3 +2230,62 @@ async def test_antigravity_keeps_the_commands_of_a_model_listing(
     await antigravity.PROVIDER.list_models()
     assert [row["name"] for row in (await cli_commands.listing(antigravity.PROVIDER, None, {}))[0]] == ["goal"]
     assert _requests(tmp_path, "session/prompt") == []
+
+
+_LONG_LIMIT = "The monthly usage limit has been reached"
+_QUOTA = {"errorType": "quota", "message": "x"}
+
+
+@pytest.mark.parametrize(
+    ("factory", "failure", "limited"),
+    [
+        (kiro.PROVIDER, {"error": {"code": -32000, "message": _LONG_LIMIT}}, True),
+        (kiro.PROVIDER, {"error": {"code": -32603, "message": "Internal error", "data": _LONG_LIMIT}}, True),
+        (kiro.PROVIDER, {"error": {"code": -32000, "message": "Too many requests have been sent recently"}}, False),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "QUOTA_EXHAUSTED"}}, True),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "Individual quota reached."}}, True),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "RATE_LIMIT_EXCEEDED"}}, False),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "MODEL_CAPACITY_EXHAUSTED"}}, False),
+        (copilot.PROVIDER, {"events": [_QUOTA], "error": {"code": -32603, "message": "x"}}, True),
+        (
+            copilot.PROVIDER,
+            {"events": [{"errorCode": "free_quota_exceeded"}], "error": {"code": -32603, "message": "x"}},
+            True,
+        ),
+        (
+            copilot.PROVIDER,
+            {
+                "events": [{"errorType": "rate_limit", "errorCode": "user_weekly_rate_limited"}, {"errorCode": {}}],
+                "error": {"code": -32603, "message": "x"},
+            },
+            False,
+        ),
+        (copilot.PROVIDER, {"error": {"code": -32603, "message": "quota"}}, False),
+    ],
+)
+async def test_only_the_agents_own_words_for_a_used_up_plan_are_a_usage_limit(
+    agent: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    factory: AcpProviderFactory,
+    failure: dict[str, Any],
+    limited: bool,
+) -> None:
+    """The limit comes before the end of the turn; a short rate limit and another error give none.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: The patcher.
+        factory: The CLI's factory.
+        failure: The raw events and the error of the prompt.
+        limited: Whether the plan is used up.
+    """
+    monkeypatch.setattr(acp, "find_cli", lambda _name: str(agent))
+    provider = factory.create()
+    try:
+        events = await _turn(provider, _config(tmp_path, env=_fake_env()), "fail " + json.dumps(failure))
+    finally:
+        await provider.close()
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached()] * limited
+    assert events[-1].stop_reason == "error"

@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "多个账户",
   "cli_accounts.number": "账户 {n}",
   "cli_accounts.order_hint": "拖动以设置顺序。优先使用最上方的账户，直到达到其限额。",
+  "cli_accounts.opencode_first": "运行和终端标签页始终使用{name}。",
   "cli_accounts.paused": "已暂停",
   "cli_accounts.add": "添加账户",
   "cli_accounts.duplicate": "这里已有另一个账户以 {name} 登录。",

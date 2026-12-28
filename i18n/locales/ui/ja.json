@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "複数のアカウント",
   "cli_accounts.number": "アカウント {n}",
   "cli_accounts.order_hint": "ドラッグして順序を設定します。一番上のアカウントが上限に達するまで最初に使われます。",
+  "cli_accounts.opencode_first": "実行とターミナルのタブでは、常に{name}が使われます。",
   "cli_accounts.paused": "一時停止中",
   "cli_accounts.add": "アカウントを追加",
   "cli_accounts.duplicate": "ここにある別のアカウントが、すでに {name} でサインインしています。",

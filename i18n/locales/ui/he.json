@@ -305,6 +305,7 @@
   "cli_accounts.title": "כמה חשבונות",
   "cli_accounts.number": "חשבון {n}",
   "cli_accounts.order_hint": "גוררים כדי לקבוע את הסדר. החשבון העליון בשימוש ראשון, עד שהוא מגיע למגבלה.",
+  "cli_accounts.opencode_first": "הרצות וכרטיסיות טרמינל משתמשות תמיד ב{name}.",
   "cli_accounts.paused": "מושהה",
   "cli_accounts.add": "הוספת חשבון",
   "cli_accounts.duplicate": "כבר יש כאן חשבון אחר שמחובר בתור {name}.",

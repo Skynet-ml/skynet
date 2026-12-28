@@ -2162,6 +2162,7 @@ export type MessageKey =
   | "cli_accounts.menu.switch"
   | "cli_accounts.menu.unreadable"
   | "cli_accounts.number"
+  | "cli_accounts.opencode_first"
   | "cli_accounts.order_hint"
   | "cli_accounts.paused"
   | "cli_accounts.status_unknown"

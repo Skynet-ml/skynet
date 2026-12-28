@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "حسابات متعددة",
   "cli_accounts.number": "الحساب {n}",
   "cli_accounts.order_hint": "اسحب لتحديد الترتيب. يُستخدم الحساب العلوي أولاً حتى يبلغ حدّه.",
+  "cli_accounts.opencode_first": "تستخدم عمليات التشغيل وعلامات تبويب الطرفية {name} دائمًا.",
   "cli_accounts.paused": "متوقف مؤقتًا",
   "cli_accounts.add": "إضافة حساب",
   "cli_accounts.duplicate": "يوجد هنا حساب آخر مسجّل الدخول بالفعل باسم {name}.",

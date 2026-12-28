@@ -489,6 +489,35 @@ def test_codex_forgets_an_email_only_on_an_answer_without_one(
     assert cli_accounts.find("codex-cli", work).email == email
 
 
+def test_codex_saves_the_id_that_its_sessions_name(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The id stays without a new answer, and another sign-in without an id clears it."""
+    work = cli_accounts.add("codex-cli").id
+    result: dict[str, Any] = {}
+    monkeypatch.setattr(cli_quota, "_host_codex_requests", lambda *_args: {2: {"result": result}})
+    saved = []
+    for email, routing in (
+        ("a@example.com", {"chatgptAccountId": "chatgpt-1"}),
+        ("a@example.com", None),
+        ("b@example.com", None),
+        ("b@example.com", {"chatgptAccountId": "chatgpt-2"}),
+        ("c@example.com", {"chatgptAccountId": 3}),
+    ):
+        result.clear()
+        result.update(account={"email": email}, workspaceRouting=routing)
+        cli_quota.keep_codex_email(cli_accounts.find("codex-cli", work))
+        saved.append(cli_accounts.find("codex-cli", work).vendor_id)
+    assert saved == ["chatgpt-1", "chatgpt-1", "", "chatgpt-2", ""]
+
+
+def test_an_id_from_before_a_new_sign_in_is_not_saved(calls: Path) -> None:
+    """The id of the earlier sign-in would give its use to the new one."""
+    work = cli_accounts.add("codex-cli").id
+    before = cli_accounts.sign_in_generation("codex-cli", work)
+    cli_accounts.login_changed("codex-cli", work)
+    cli_accounts.keep_vendor_id("codex-cli", work, "chatgpt-1", before)
+    assert cli_accounts.find("codex-cli", work).vendor_id == ""
+
+
 def test_a_codex_that_is_not_installed_keeps_the_saved_email(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """There is nobody to ask, so nothing changes."""
     work = cli_accounts.add("codex-cli").id

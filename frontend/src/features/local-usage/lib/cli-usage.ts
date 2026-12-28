@@ -134,6 +134,8 @@ export interface ProviderUsageEntry {
   id: string;
   name: string;
   usage_key: string | null;
+  /** Every account of the CLI in the user's order; empty when it can have only one. */
+  accounts?: Array<Pick<CliAccountUsage, "id" | "name">>;
   needs_access: boolean;
   quota: ProviderQuota;
 }

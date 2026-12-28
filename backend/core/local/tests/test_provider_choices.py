@@ -267,7 +267,7 @@ async def test_the_codex_models_are_the_chats_accounts(monkeypatch: pytest.Monke
     monkeypatch.setattr(codex.PROVIDER, "available", lambda: True)
     monkeypatch.setattr(codex.PROVIDER, "list_models", listed)
     monkeypatch.setattr(codex.PROVIDER, "list_account_models", listed)
-    values = [row["value"] for row in await registry.host_cli_models("work")]
+    values = [row["value"] for row in await registry.host_cli_models({"codex-cli": "work"})]
     assert "codex-cli/work" in values
     assert "codex-cli/default" in [row["value"] for row in await registry.host_cli_models()]
 

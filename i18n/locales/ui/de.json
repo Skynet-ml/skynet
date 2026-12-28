@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "Mehrere Konten",
   "cli_accounts.number": "Konto {n}",
   "cli_accounts.order_hint": "Ziehen, um die Reihenfolge festzulegen. Das oberste Konto wird zuerst genutzt, bis sein Limit erreicht ist.",
+  "cli_accounts.opencode_first": "Läufe und Terminal-Tabs verwenden immer {name}.",
   "cli_accounts.paused": "Pausiert",
   "cli_accounts.add": "Konto hinzufügen",
   "cli_accounts.duplicate": "Ein anderes Konto hier ist bereits als {name} angemeldet.",

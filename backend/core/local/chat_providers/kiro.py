@@ -98,6 +98,8 @@ class KiroChatProvider(AcpChatProvider):
     provider_id = "kiro"
     binary = "kiro-cli"
     model_option_arrives_late = True
+    # Its short rate limit says "Too many requests have been sent recently", and the plan's limit has no reset time.
+    limit_texts = ("The monthly usage limit has been reached",)
     _wanted_model = ""
 
     def supported_modes(self) -> tuple[ChatMode, ...]:

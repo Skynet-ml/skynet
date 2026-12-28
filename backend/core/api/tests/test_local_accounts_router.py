@@ -79,18 +79,22 @@ def test_the_routes_are_404_outside_the_mac_app(client: TestClient, monkeypatch:
 
 
 def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_path: Path) -> None:
-    """The answer has the accounts of both CLIs and the ones that the chat uses."""
+    """The answer has the accounts of every CLI and the ones that the chat uses."""
     work = _add(client)
     cli_accounts.keep_email("codex-cli", work, "work@example.com")
     cli_accounts.remember("codex-cli", work, local_workspace("mine"))
     response = client.get(_URL, params={"chat": "mine"})
+    first = {"id": "first", "name": "", "default": True, "paused": False, "limited": False}
     assert response.json() == {
         "accounts": {
-            "claude-code": [{"id": "first", "name": "", "default": True, "paused": False, "limited": False}],
+            "claude-code": [first],
             "codex-cli": [
-                {"id": "first", "name": "", "default": True, "paused": False, "limited": False},
+                first,
                 {"id": work, "name": "work@example.com", "default": False, "paused": False, "limited": False},
             ],
+            "pi": [first],
+            "opencode": [first],
+            "fx": [first],
         },
         "chat": {"codex-cli": work},
         "chat_unreadable": [],
@@ -173,5 +177,5 @@ def test_the_list_names_the_clis_whose_choice_is_unreadable(client: TestClient) 
     chat.mkdir(parents=True)
     (chat / cli_accounts.CHOICE_FILE).write_text("[]")
     body = client.get(_URL, params={"chat": "mine"}).json()
-    assert (body["chat"], sorted(body["chat_unreadable"])) == ({}, ["claude-code", "codex-cli"])
+    assert (body["chat"], sorted(body["chat_unreadable"])) == ({}, sorted(cli_accounts.VENDORS))
     assert [row["id"] for row in body["accounts"]["codex-cli"]] == ["first", work]

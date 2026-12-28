@@ -136,7 +136,7 @@ def chat_sign_in(provider_id: str) -> bool | None:
         if mac_signed_in(cli_accounts.folder_env(provider_id, account_id)):
             return True
         return account_id == FIRST and bool(claude_login_token(cli_accounts.settings))
-    return _codex_signed_in(account_id)
+    return _codex_signed_in(account_id) if provider_id == "codex-cli" else None
 
 
 def _codex_signed_in(account_id: str) -> bool:

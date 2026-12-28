@@ -9,7 +9,7 @@ here is a fake: no key, account or network.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -263,11 +263,11 @@ async def test_the_local_menu_lists_the_host_clis_first_then_the_keys_then_manag
     """
     _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
 
-    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """List two signed-in CLI models, one with no effort control.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Returns:
             The rows.
@@ -319,11 +319,11 @@ async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
     release = asyncio.Event()
     calls: list[int] = []
 
-    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """List one CLI model after the test releases the listing.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Returns:
             The rows.
@@ -363,11 +363,11 @@ async def test_a_failed_background_listing_keeps_the_cache_and_never_reaches_the
     """
     _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
 
-    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """Fail as a broken CLI would.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Raises:
             RuntimeError: Always.
@@ -390,11 +390,14 @@ async def test_a_failed_background_listing_keeps_the_cache_and_never_reaches_the
 async def test_a_chats_account_list_leaves_the_default_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the default account's rows are kept for the next turn starts."""
 
-    async def models(account: str | None) -> list[dict[str, Any]]:
+    async def models(accounts: Mapping[str, str] | None) -> list[dict[str, Any]]:
         """Name the row after the account."""
-        return [{"id": account or "default"}]
+        return [{"id": (accounts or {}).get("codex-cli", "default")}]
 
     monkeypatch.setattr(local_model_menu.registry, "host_cli_models", models)
     await local_model_menu._list_host_clis()
-    assert await local_model_menu._list_host_clis("work") == [{"id": "work"}]
+    assert await local_model_menu._list_host_clis({"codex-cli": "work"}) == [{"id": "work"}]
     assert local_model_menu._last_cli_rows == [{"id": "default"}]
+    # A chat that names the default account gets the same rows, so they are kept too.
+    assert await local_model_menu._list_host_clis({"codex-cli": "first"}) == [{"id": "first"}]
+    assert local_model_menu._last_cli_rows == [{"id": "first"}]

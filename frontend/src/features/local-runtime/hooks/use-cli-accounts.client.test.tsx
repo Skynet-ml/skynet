@@ -190,7 +190,7 @@ void test("a list that does not load is an error with a retry, not a guessed acc
   assert.equal(m.seen().failed, true);
   assert.equal(m.seen().account, null);
   // A chat that moves now does not know its accounts.
-  assert.deepEqual(m.seen().carried, { "claude-code": "", "codex-cli": "" });
+  assert.deepEqual(m.seen().carried, { "claude-code": "", "codex-cli": "", pi: "", opencode: "", fx: "" });
   answer = () => json({ accounts: two, chat: { "claude-code": "work" } } satisfies CliAccounts);
   await act(async () => m.seen().reload());
   await flush();
@@ -290,6 +290,32 @@ void test("another account lists only its own CLI, and a late full answer keeps 
   assert.deepEqual(m.shown(), rows);
   assert.equal(modelCalls.length, 2);
   await m.unmount();
+});
+
+void test("another Pi, OpenCode or fx account asks for its own models", async () => {
+  models = async (account, only) => json({ models: cliModels(account, only) });
+  const m = await menu();
+  await flush();
+  const seen = globalThis.fetch;
+  let asked: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), "http://api.test");
+    if (url.pathname === "/local/host-cli/models") asked.push(url.searchParams.toString());
+    return seen(input, init);
+  };
+  try {
+    for (const cli of ["pi", "opencode", "fx"]) {
+      await m.account("");
+      await flush();
+      asked = [];
+      await m.account(`${cli}_account=work`);
+      await flush();
+      assert.deepEqual(asked, [`${cli}_account=work&provider=${cli}`]);
+    }
+  } finally {
+    globalThis.fetch = seen;
+    await m.unmount();
+  }
 });
 
 void test("a turn never resolves its pick against the old account's models", async () => {

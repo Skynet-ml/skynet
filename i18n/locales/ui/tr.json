@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "Birden çok hesap",
   "cli_accounts.number": "Hesap {n}",
   "cli_accounts.order_hint": "Sırayı belirlemek için sürükleyin. En üstteki hesap, sınırına ulaşana kadar önce kullanılır.",
+  "cli_accounts.opencode_first": "Çalıştırmalar ve terminal sekmeleri her zaman şu hesabı kullanır: {name}.",
   "cli_accounts.paused": "Duraklatıldı",
   "cli_accounts.add": "Hesap ekle",
   "cli_accounts.duplicate": "Buradaki başka bir hesapta zaten {name} olarak oturum açılmış.",

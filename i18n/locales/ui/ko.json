@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "여러 계정",
   "cli_accounts.number": "계정 {n}",
   "cli_accounts.order_hint": "드래그하여 순서를 정하세요. 맨 위 계정이 한도에 도달할 때까지 먼저 사용됩니다.",
+  "cli_accounts.opencode_first": "실행과 터미널 탭에는 항상 {name}이(가) 사용됩니다.",
   "cli_accounts.paused": "일시 중지됨",
   "cli_accounts.add": "계정 추가",
   "cli_accounts.duplicate": "여기 있는 다른 계정이 이미 {name}(으)로 로그인되어 있습니다.",
