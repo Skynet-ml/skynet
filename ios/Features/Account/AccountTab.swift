@@ -41,6 +41,7 @@ struct AccountTab: View {
                     LegalLinks()
                     SkynetListRow(Localized.text("mobile.licenses.title"), icon: .scroll) { sheet = .licenses }
                     Divider()
+                    GitHubDisconnectRow(session: session)
                     AIConsentRow(model: session.consent) { sheet = .consent }
                     SkynetListRow(Localized.text("mobile.account.export"), icon: .downloadSimple) { sheet = .export }
                     SkynetListRow(Localized.text("mobile.account.sign_out"), icon: .signOut) { asksSignOut = true }

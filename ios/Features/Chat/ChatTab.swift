@@ -13,7 +13,7 @@ struct ChatTab: View {
     }
 }
 
-private struct ChatRoot: View {
+struct ChatRoot: View {
     private let session: AppSession
     @State private var list: ChatListStore
     @State private var pages: ChatPages
@@ -29,12 +29,10 @@ private struct ChatRoot: View {
         self.session = session
         _list = State(
             initialValue: ChatListStore(ChatListModel(client: ChatHistoryClient(host: host, sender: connection))))
-        _pages = State(initialValue: ChatPages(
-            host: host, connection: connection, keys: session.keys, consent: session.consent,
-            onTurnAccepted: { [weak session] in session?.chatTurnStarted() }))
+        _pages = State(initialValue: ChatPages.of(session))
     }
 
-    private static func connection(
+    static func connection(
         _ session: AppSession, _ host: URL
     ) -> any ChatRequestSender & EventStreamConnection {
         #if DEVELOPMENT
@@ -60,6 +58,7 @@ private struct ChatRoot: View {
                         .id(page)
                 }
         }
+        .environment(\.setupConnection, session.setupConnection)
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
             list.model.networkChanged(isOnline: !isOffline)
         }
@@ -71,7 +70,7 @@ private struct ChatRoot: View {
 }
 
 /// One chat: its transcript, with the composer below it.
-private struct ChatPageView: View {
+struct ChatPageView: View {
     let page: ChatPageStore
     let session: AppSession
     @Environment(Connectivity.self) private var connectivity

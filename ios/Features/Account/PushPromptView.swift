@@ -3,11 +3,13 @@ import SwiftUI
 
 extension View {
     /// Shows the sentence over this view when `model` asks for it. Set it one time, on the shell.
-    func pushPrompt(_ model: PushPromptModel) -> some View {
+    ///
+    /// - Parameter isHeld: Another cover is open. iOS shows no sheet below it, so the sentence waits.
+    func pushPrompt(_ model: PushPromptModel, isHeld: Bool) -> some View {
         skynetSheet(
             Localized.text("mobile.push.title"),
             isPresented: Binding(
-                get: { model.isShown },
+                get: { model.isShown && !isHeld },
                 set: { isShown in if !isShown { Task { await model.closed() } } }
             )
         ) {

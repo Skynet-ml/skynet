@@ -59,7 +59,7 @@ struct RootView: View {
                 TabsView(session: session, signOut: model.signOut)
                     // A new sign-in starts with new screens.
                     .id(session.account)
-                    .pushPrompt(model.push.prompt)
+                    .pushPrompt(model.push.prompt, isHeld: session.isRunSetupOpen)
                     .closesCovers(session.openedTargets)
             }
         }

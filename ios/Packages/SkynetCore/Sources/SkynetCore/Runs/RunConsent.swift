@@ -13,6 +13,22 @@ enum RunControlOutcome {
     case failed(RunFailure)
 }
 
+/// Does work that the person allowed. When the server still refuses it because the consent is missing, the person
+/// reads the question again, and the work repeats one time.
+///
+/// - Returns: `nil` when the server refused the work and the person then did not allow it.
+@MainActor
+func repeatAfterConsent<Value: Sendable>(
+    _ consent: RunConsent?, _ work: @MainActor () async throws -> Value
+) async throws -> Value? {
+    do {
+        return try await work()
+    } catch where RunSetupFailure(error).isConsentMissing {
+        guard let consent else { throw error }
+        return await consent(true) ? try await work() : nil
+    }
+}
+
 extension RunsClient {
     /// Sends a control. A resume starts AI work, so it needs the consent first. When the server still refuses it
     /// because the consent is missing, the person reads the question again, and the resume repeats one time.

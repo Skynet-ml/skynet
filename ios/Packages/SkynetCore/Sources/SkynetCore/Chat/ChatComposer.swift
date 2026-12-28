@@ -41,6 +41,8 @@ public final class ChatComposer {
         /// Nobody knows whether the message arrived. The draft is still here. For a send, the same message can go
         /// again, and the server runs it once.
         case notConfirmed
+        /// The setup of a setup chat could not be read, so the message did not leave the phone. The draft is here.
+        case notSent(ChatFailure)
         case emptyBalance
         /// The chat has newer messages, which are on the screen now. Read them and send again.
         case newerMessages
@@ -107,6 +109,9 @@ public final class ChatComposer {
         didSet { if state != oldValue { onChange?(state) } }
     }
     public var onChange: ((State) -> Void)?
+    /// Gives the setup of a setup chat, just before each message that starts a turn. When it throws, the message
+    /// does not go: without the setup, the agent would work as if nothing was set.
+    public var setup: (@MainActor (ChatModel.State) async throws -> [String: ChatJSON]?)?
     /// The server took a turn that the person sent. Not for a message into a running turn.
     public var onTurnAccepted: (() -> Void)?
     /// Asks whether the person allows the work of the AI, before each request that starts it or goes on with it.
@@ -421,6 +426,7 @@ public final class ChatComposer {
         let draft = clearsDraft ? state.text : nil
         var options = Options(
             model: state.model, effort: state.effort, trustMode: state.trustMode, place: state.place)
+        let setup = setup
         let message = withCards(text, files)
         let mediaIDs = last?.media.compactMap(\.id) ?? files.compactMap(\.stored?.id)
         let chatID = chat.state.conversationID
@@ -434,7 +440,8 @@ public final class ChatComposer {
                 message: message, mediaIDs: mediaIDs, conversationID: chatID, place: place,
                 replacesLast: last != nil, after: chat.newestMessageID)
         sent.draft = draft
-        if sent.canHaveArrived, !sent.keyFailed {
+        let isRepeat = sent.canHaveArrived && !sent.keyFailed
+        if isRepeat {
             // The server knows the message by its id, so a repeat must have the payer of the first send.
             if sent.model?.keyProvider != options.model?.keyProvider {
                 // Nobody but the person changes who pays. The pick shows the payer first, and the next tap sends.
@@ -448,6 +455,17 @@ public final class ChatComposer {
             // `action` says why.
             return true
         }
+        // Read also for a repeat. When the first send arrived, the server gives its turn and does not read this one.
+        // When it did not, no turn saw the setup of that time, and the setup can be newer now.
+        let wizardState: [String: ChatJSON]?
+        do {
+            wizardState = try await setup?(chat.state)
+        } catch {
+            state.notice = sent.canHaveArrived ? .notConfirmed : .notSent(ChatFailure(error))
+            return true
+        }
+        // The key can fail during the wait.
+        if !isRepeat, keyReason(options.model) != nil { return true }
         (sent.model, sent.effort, sent.keyFailed) = (options.model, options.effort, false)
         unsent.removeAll { !$0.canHaveArrived || $0.turnID == sent.turnID }
         unsent.append(sent)
@@ -465,7 +483,7 @@ public final class ChatComposer {
         defer { payerOnItsWay = nil }
         do {
             let turnID = try await chat.send(
-                row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options)))
+                row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options, wizardState)))
             accept(sent, turnID: turnID)
         } catch {
             let failure = ChatFailure(error)
@@ -527,7 +545,9 @@ public final class ChatComposer {
         chatChanged()
     }
 
-    private func request(_ sent: Unsent, _ media: [ChatToolMedia], _ options: Options) -> ChatTurnRequest {
+    private func request(
+        _ sent: Unsent, _ media: [ChatToolMedia], _ options: Options, _ wizardState: [String: ChatJSON]?
+    ) -> ChatTurnRequest {
         var mediaCards: [String: String] = [:]
         for file in media { if let id = file.id, let card = file.card { mediaCards[id] = card } }
         return ChatTurnRequest(
@@ -535,7 +555,8 @@ public final class ChatComposer {
             steerKey: sent.steerKey, model: options.model?.id, reasoningEffort: options.effort,
             trustMode: options.trustMode.rawValue, allowedTools: allowedTools, locale: locale(), timeZone: timeZone(),
             mediaIDs: sent.mediaIDs, mediaCards: mediaCards, modelParts: sent.message.parts,
-            seenMessageID: chat.newestMessageID, place: options.place, replacesLast: sent.replacesLast)
+            seenMessageID: chat.newestMessageID, place: options.place, replacesLast: sent.replacesLast,
+            wizardState: wizardState)
     }
 
     /// Each document gets a card in the text, which names its path in the chat's workspace, as on the web.

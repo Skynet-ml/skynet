@@ -24,6 +24,8 @@ final class AppSession {
     var tab = Tab.runs
     /// Counts the screens that notifications opened. Each one closes the sheets that would cover it.
     var openedTargets = 0
+    /// The run setup covers the tabs. A sheet of the tabs cannot open until it is gone.
+    var isRunSetupOpen = false
 
     var account: SessionAccount { client.account }
 
