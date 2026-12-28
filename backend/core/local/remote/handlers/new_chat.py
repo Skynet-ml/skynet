@@ -267,6 +267,9 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
             choice = await asyncio.to_thread(_choose, body, steps)
             if choice.repository is not None and not await asyncio.to_thread(_has_clone, choice.repository):
                 await _clone(choice, steps)
+            # Another start can make the clone at the same time, on its own branch.
+            if not await asyncio.to_thread(capabilities.is_on_branch, choice):
+                raise ChoiceError("branch_not_found")
             steps.tell("start")
             await steps.start(
                 NewChat(

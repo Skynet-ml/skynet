@@ -467,6 +467,21 @@ def _repositories(engine: Engine, limits: Limits) -> list[Repository]:
     return sorted(found, key=lambda repository: repository.name.lower())[:_MAX_REPOSITORIES]
 
 
+def is_on_branch(choice: Choice) -> bool:
+    """Tell whether the clone of a new chat is on the branch that the phone chose.
+
+    Args:
+        choice: The choice.
+
+    Returns:
+        False only for a clone on another branch or on no branch.
+    """
+    if choice.repository is None:
+        return True
+    clone = existing_clone(settings.local_state_dir, choice.repository)
+    return clone is None or _branch(clone) == choice.branch
+
+
 def _branch(clone: Path) -> str | None:
     """Read the branch that a clone is on, with no git command.
 

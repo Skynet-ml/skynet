@@ -1321,6 +1321,27 @@ async def test_a_chat_in_a_present_clone_has_no_clone_step(desk: Desk) -> None:
     assert (desk.steps, desk.cloned) == (["start"], [])
 
 
+@pytest.mark.parametrize("ends", ["before_the_look", "during_the_wait"])
+async def test_a_clone_of_another_start_on_another_branch_is_refused(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """Two starts can choose two branches of a repository with no clone. The second one gets the clone of the first."""
+    desk.computer.approve_clones()
+    desk.computer.chat("owner/later", "dev")
+    desk.computer.chat("owner/later", "main", "chat-2")
+    row = desk.computer.report()["repositories"][0]
+
+    def other_start(*_: object) -> bool:
+        """End the clone of the other start, on its branch."""
+        desk.computer.clone("owner/later", "ref: refs/heads/dev\n")
+        return ends == "before_the_look"
+
+    monkeypatch.setattr(new_chat, "_has_clone", other_start)
+    body = desk.computer.body(folder_id=None, repository={"repository_id": row["repository_id"], "branch": "main"})
+    result = await desk.run(body)
+    assert (result.code, result.reason, desk.started) == (Code.FAILED, "branch_not_found", [])
+
+
 async def test_a_clone_folder_that_a_link_took_over_starts_no_chat(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     """The look at the clone is the careful one of ``clones.py``, and it does not run on the event loop."""
     desk.computer.approve_clones()
