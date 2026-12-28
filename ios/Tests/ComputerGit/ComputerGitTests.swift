@@ -603,7 +603,7 @@ import Testing
         computer.writeErrors[0] = ComputerGitError(.refused(code: "failed", reason: "pull_request_failed"))
         git.askToOpenPullRequest()
         await git.confirm()
-        #expect(problems.map { $0?.textKey } == ["mobile.computer_git.problem.pull_request_refused"])
+        #expect(problems.map { $0?.textKey } == ["mobile.computer_git.problem.pull_request_not_confirmed"])
         #expect(git.pullRequestDraft.title == "Fix login")
     }
 
