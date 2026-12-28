@@ -26,6 +26,7 @@ Route = tuple[str, str]
 
 _EVENTS = "an event stream"
 _CHAT_EVENTS = "an event stream; contracts/chat-stream has its schema"
+_RELAY_EVENTS = "an event stream; contracts/remote-control/relay.md has its events"
 _BYTES = "the bytes of a file"
 
 # The phone routes with no generated type, each with its reason. A route that gets a typed answer must leave.
@@ -36,6 +37,8 @@ UNTYPED_ROUTES: dict[Route, str] = {
     ("GET", "/optimizations/stream"): _EVENTS,
     ("GET", "/optimizations/{optimization_id}/stream"): _EVENTS,
     ("GET", "/optimizations/{optimization_id}/logs/stream"): _EVENTS,
+    ("GET", "/remote-control/computers/{computer_id}/events"): _RELAY_EVENTS,
+    ("GET", "/remote-control/pairing"): _RELAY_EVENTS,
     ("GET", "/agent/media/{media_id}"): _BYTES,
     ("GET", "/models/logos/{slug}"): _BYTES,
     ("GET", "/optimizations/{optimization_id}/usage"): "a free object with no response model",
@@ -102,13 +105,14 @@ def has_typed_answer(operation: dict[str, Any] | None) -> bool:
         operation: The route's operation, or ``None`` when the full document leaves it out.
 
     Returns:
-        False also for a free object: a generated type for it would say nothing.
+        False also for a free object and an event stream: a generated type for it would say nothing.
     """
     if operation is None:
         return False
-    schemas = [
-        content.get("schema", {}) for a in _answers(operation).values() for content in a.get("content", {}).values()
-    ]
+    contents = [item for answer in _answers(operation).values() for item in answer.get("content", {}).items()]
+    if any(media_type == "text/event-stream" for media_type, _ in contents):
+        return False
+    schemas = [content.get("schema", {}) for _, content in contents]
     return all(schema and schema.get("additionalProperties") is not True for schema in schemas)
 
 

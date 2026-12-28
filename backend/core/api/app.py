@@ -76,6 +76,7 @@ from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..remote_control.relay import close_streams
 from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
 from ..service_gateway.agents.chat_box_hold import phone_balance_text
@@ -627,6 +628,8 @@ def _graceful_shutdown_handler(
         _frame: Unused; the original handler runs later, outside this frame.
     """
     lose_turns()
+    # Uvicorn waits for open answers before it stops, and these streams have no end of their own.
+    close_streams()
     logger.info("SIGTERM received, stopping worker gracefully")
     chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
     then = partial(original_handler, signum, None) if chained else None

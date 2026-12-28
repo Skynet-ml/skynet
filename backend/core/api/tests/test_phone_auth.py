@@ -140,6 +140,8 @@ _NO_MODEL_WORK = frozenset(
         ("POST", "/billing/byok/keys"),
         ("POST", "/billing/byok/keys/{key_id}/verify"),
         ("DELETE", "/billing/byok/keys/{key_id}"),
+        # Stop and deny must work without the consent, and the route is the same. The relay asks for it by command type.
+        ("POST", "/remote-control/computers/{computer_id}/commands"),
         # Ends a pairing.
         ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
@@ -457,12 +459,16 @@ def test_each_call_of_the_app_contract_is_open(full_app: FastAPI) -> None:
     assert calls - signed_out <= PHONE_ROUTES
 
 
-def test_phone_control_opens_only_the_list_and_the_removals(full_app: FastAPI) -> None:
+def test_phone_control_opens_only_the_list_the_relay_and_the_removals(full_app: FastAPI) -> None:
     """The routes of the computer and of the web stay closed to a phone, and its scopes hold no ``remote`` (SKY-1736)."""
     served = {(method, path) for method, path, _ in _calls(full_app) if path.startswith("/remote-control/")}
-    assert len(served) == 11
+    assert len(served) == 18
     assert served & PHONE_ROUTES == {
         ("GET", "/remote-control/computers"),
+        # The relay (SKY-1700). The same paths with the other method belong to the computer.
+        ("GET", "/remote-control/pairing"),
+        ("GET", "/remote-control/computers/{computer_id}/events"),
+        ("POST", "/remote-control/computers/{computer_id}/commands"),
         ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
     }

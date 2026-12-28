@@ -137,6 +137,10 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/remote-control/computers"),
         ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
+        # The relay (SKY-1700): pair, read the answers of a computer and send it commands.
+        ("GET", "/remote-control/pairing"),
+        ("GET", "/remote-control/computers/{computer_id}/events"),
+        ("POST", "/remote-control/computers/{computer_id}/commands"),
     }
 )
 

@@ -2709,5 +2709,13 @@
   {
    "wizard_state": {}
   }
+ ],
+ "POST /remote-control/computers/{computer_id}/commands": [
+  {
+   "sent": 2
+  },
+  {
+   "sent": 0
+  }
  ]
 }

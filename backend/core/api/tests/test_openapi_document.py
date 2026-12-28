@@ -118,3 +118,27 @@ async def test_the_paged_read_of_a_chat_adds_only_optional_parts(app_client) -> 
     detail = document["components"]["schemas"]["ConversationDetail"]
     assert {"has_more", "open_from"} <= detail["properties"].keys()
     assert not {"has_more", "open_from"} & set(detail["required"])
+
+
+def test_the_relay_routes_describe_their_streams_and_batches(app_client) -> None:
+    """The relay reads its bodies itself and streams, so its routes must name both forms (SKY-1700).
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    paths = app_client[0].app.openapi()["paths"]
+    for path in ("commands", "events"):
+        route = paths[f"/remote-control/computers/{{computer_id}}/{path}"]
+        assert list(route["get"]["responses"]["200"]["content"]) == ["text/event-stream"]
+        assert "Last-Event-ID" in {parameter["name"] for parameter in route["get"]["parameters"]}
+        assert route["post"]["requestBody"]["content"]["application/json"]["schema"]["required"] == ["messages"]
+    batches = {
+        path: paths[f"/remote-control/computers/{{computer_id}}/{path}"]["post"]["requestBody"]["content"][
+            "application/json"
+        ]["schema"]["properties"]["messages"]
+        for path in ("commands", "events")
+    }
+    # An empty batch of a computer is its heartbeat. A phone has no use for one, and the server refuses it.
+    assert batches["commands"]["minItems"] == 1
+    assert "minItems" not in batches["events"]
+    assert list(paths["/remote-control/pairing"]["get"]["responses"]["200"]["content"]) == ["text/event-stream"]
