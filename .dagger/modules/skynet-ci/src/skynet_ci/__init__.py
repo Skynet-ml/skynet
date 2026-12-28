@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from dagger import check, function, object_type
 from dagger_clients.core import (
@@ -127,10 +127,12 @@ assert set(ENGINES) == {'gepa', 'best_of_n', 'autoresearch', 'shinka_evolve'}
 print('pip-path image imports OK')
 """
 # The image must hold node itself and not download it at first use. Dagger has
-# no `--network none`, so the script moves to an empty network namespace.
+# no `--network none`, so the script moves to an empty network namespace. Then
+# it continues as the user of the image, who must be able to run node.
 PIP_IMAGE_NODE = """
 import os, shutil, subprocess
 os.unshare(os.CLONE_NEWNET)
+os.setuid(1001)
 assert subprocess.check_output(['node', '--version'], text=True).strip() == 'v22.22.0'
 assert shutil.which('claude') is None
 """
@@ -206,12 +208,19 @@ class SkynetCi:
         """
         return cls(source=ws.directory("/", exclude=SOURCE_EXCLUDE))
 
-    def _backend(self) -> Container:
+    def _backend(self, extras: Sequence[str] = ()) -> Container:
         """Return a Python 3.12 container with the backend synced by uv.
 
         The lock files go in first, so a source-only change reuses the
         dependency layer.
+
+        Args:
+            extras: The extras to install beside dev.
+
+        Returns:
+            The container, with the source in /src.
         """
+        flags = [flag for extra in ("dev", *extras) for flag in ("--extra", extra)]
         backend = self.source.directory("backend")
         return (
             core()
@@ -267,8 +276,7 @@ class SkynetCi:
                 [
                     "uv",
                     "sync",
-                    "--extra",
-                    "dev",
+                    *flags,
                     "--frozen",
                     "--no-install-project",
                     "--compile-bytecode",
@@ -277,7 +285,7 @@ class SkynetCi:
             # Python loads this file at each start.
             .with_new_file(f"{SITE_PACKAGES}/skynet-ci-gc.pth", GC_THRESHOLDS)
             .with_directory("/src", self.source)
-            .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
+            .with_exec(["uv", "sync", *flags, "--frozen"])
             .with_exec(["bash", "-c", WARM_BYTECODE])
         )
 
@@ -348,14 +356,20 @@ class SkynetCi:
             )
         return installed.with_directory("/src", self.source)
 
-    def _backend_with_ci_user(self) -> Container:
+    def _backend_with_ci_user(self, extras: Sequence[str] = ()) -> Container:
         """Return the backend container with a user that is not root and owns the source.
 
         The GitHub runner is not root. Some isolation tests skip as root,
         because directory modes do not bind root.
+
+        Args:
+            extras: The extras to install beside dev.
+
+        Returns:
+            The container, still with root as its user.
         """
         return (
-            self._backend()
+            self._backend(extras)
             .with_exec(["useradd", "--create-home", "--uid", "1001", "ci"])
             .with_exec(["chown", "-R", "ci:ci", "/src"])
         )
@@ -700,20 +714,8 @@ class SkynetCi:
         Returns:
             The container that runs the tests.
         """
-        flags = [flag for extra in extras for flag in ("--extra", extra)]
         return (
-            self._backend_with_ci_user()
-            .with_exec(
-                [
-                    "uv",
-                    "sync",
-                    "--frozen",
-                    "--compile-bytecode",
-                    "--extra",
-                    "dev",
-                    *flags,
-                ]
-            )
+            self._backend_with_ci_user(extras)
             .with_user("ci")
             .with_env_variable("HOME", "/home/ci")
             .with_env_variable("APP_TEST_STRICT_SKIPS", "core")
