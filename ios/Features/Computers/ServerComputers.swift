@@ -275,6 +275,9 @@ private final class RelayChatLink: ComputerChatLink {
 
     func reload() async -> Int { await session.reload() }
     func send(_ action: ComputerChatAction) async throws -> Data? { try await session.send(action) }
+    func waitForLostTakeBack(_ action: ComputerChatAction) async throws {
+        try await session.waitForLostTakeBack(action)
+    }
     // The person is back on the screen, or wants a new try, and the open stream can be dead.
     func start() async { await client.start(isNewNetwork: true) }
 }

@@ -288,7 +288,8 @@ struct ComputerChatModelTests {
         }
         #expect(link.sent == [.takeBack(messageID: "m1")])
         await write(model) { $0.queue = [] }
-        #expect(model.draft == "edited")
+        if isLost { link.takeBackEnd.continuation.yield(nil) }
+        await eventually("text") { model.draft == "edited" }
     }
 
     /// The draft cannot hold the files of the message, so a take-back would lose them.
@@ -302,29 +303,56 @@ struct ComputerChatModelTests {
         #expect(model.draft.isEmpty)
     }
 
-    @Test(arguments: [true, false])
-    func aLostTakeBackLosesNoText(_ isGone: Bool) async {
+    /// The late command takes the message out after a snapshot that still has it.
+    @Test func aLostTakeBackThatTheComputerDidReturnsTheText() async {
         let model = await open()
         link.errors = [RelayFailure.answerLost]
         await model.takeBack(Self.queued)
-        #expect(model.draft.isEmpty)
-        await write(model) { if isGone { $0.queue = [] } }
-        #expect(model.draft == (isGone ? "later" : ""))
+        await write(model) { $0.queue = [ComputerChatQueuedMessage(id: "m1", text: "edited")] }
         await write(model) { $0.queue = [] }
-        #expect(model.draft == (isGone ? "later" : ""))
+        #expect(model.draft.isEmpty)
+        link.takeBackEnd.continuation.yield(nil)
+        await eventually("text") { model.draft == "edited" }
+        #expect(link.sent.count == 1)
     }
 
-    @Test func aSnapshotBeforeItsNumberStillReturnsTheText() async {
+    /// A message also leaves the queue when its turn starts.
+    @Test func aLostTakeBackOfAMessageThatTheAgentReadReturnsNoText() async {
         let model = await open()
-        let gate = Gate()
-        link.reloadGates = [gate]
         link.errors = [RelayFailure.answerLost]
-        let taking = Task { await model.takeBack(Self.queued) }
-        await gate.isReached()
+        await model.takeBack(Self.queued)
         await write(model) { $0.queue = [] }
-        gate.open()
-        await taking.value
-        #expect(model.draft == "later")
+        link.takeBackEnd.continuation.yield(.refused(code: "failed", reason: "already_started"))
+        await eventually("notice") { model.notice == .alreadyRead }
+        #expect(model.draft.isEmpty)
+    }
+
+    /// The computer stopped in the middle, so it never knows the end.
+    @Test(arguments: [true, false])
+    func aTakeBackWithNoKnownEndLosesNoText(_ isGone: Bool) async {
+        let model = await open()
+        link.errors = [RelayFailure.answerLost, RelayFailure.answerLost]
+        await model.takeBack(Self.queued)
+        await write(model) { if isGone { $0.queue = [] } }
+        link.takeBackEnd.continuation.yield(.answerLost)
+        if isGone {
+            await eventually("text") { model.draft == "later" }
+        } else {
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(model.draft.isEmpty)
+        }
+    }
+
+    @Test func aRemovedPhoneDoesNotReturnATakenBackText() async {
+        let model = await open()
+        link.errors = [RelayFailure.answerLost]
+        await model.takeBack(Self.queued)
+        await eventually("waits") { link.takeBackWaits == 1 }
+        link.state.continuation.yield(.stopped(.removed))
+        await eventually("removed") { model.transcript == nil }
+        link.takeBackEnd.continuation.yield(nil)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(model.draft.isEmpty)
     }
 
     @Test func aMessageThatTheAgentReadStaysThere() async {
@@ -485,6 +513,32 @@ struct ComputerChatModelTests {
         link.errors = [RelayFailure.refused(code: "already_answered", reason: "")]
         await model.answer(Self.question, ["1": ["C"]])
         #expect(model.draft == "C")
+        await write(model) { $0.questions = [] }
+        #expect(model.draft == "C")
+    }
+
+    @Test(arguments: [RelayFailure.answerLost, .unreachable])
+    func aTypedAnswerThatGotLostIsInTheDraft(_ failure: RelayFailure) async {
+        let model = await open()
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "C"
+        model.setAnswers(answers, to: Self.question)
+        link.errors = [failure]
+        await beforeTheAnswer({ await model.answer(Self.question, ["1": ["C"]]) }) {
+            await write(model) { $0.questions = [] }
+        }
+        #expect(model.draft == "C")
+    }
+
+    @Test func aTypedAnswerThatGotLostStaysWithItsQuestion() async {
+        let model = await open()
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "C"
+        model.setAnswers(answers, to: Self.question)
+        link.errors = [RelayFailure.answerLost]
+        await model.answer(Self.question, ["1": ["C"]])
+        #expect(model.answers(to: Self.question).typed["1"] == "C")
+        #expect(model.draft.isEmpty)
         await write(model) { $0.questions = [] }
         #expect(model.draft == "C")
     }

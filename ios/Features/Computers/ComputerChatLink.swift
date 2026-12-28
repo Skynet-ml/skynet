@@ -18,6 +18,8 @@ protocol ComputerChatLink<Transcript> {
     func reload() async -> Int
     /// Gives the answer of the computer, or nothing when only the state of the command is known.
     func send(_ action: ComputerChatAction) async throws -> Data?
+    /// After `.answerLost`, returns when the computer says that it did the take-back.
+    func waitForLostTakeBack(_ action: ComputerChatAction) async throws
     /// Connects, or tries again at once.
     func start() async
 }

@@ -74,8 +74,9 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// The reloads that have no number yet.
     private var reloads = 0
     private var load = 0
-    /// A message with a lost answer to "take back".
-    @ObservationIgnored private var maybeTakenBack: ComputerChatQueuedMessage?
+    /// The messages with a lost answer to "take back", with their newest text.
+    @ObservationIgnored private var maybeTakenBack: [String: ComputerChatQueuedMessage] = [:]
+    @ObservationIgnored private var takeBackTasks: [Task<Void, Never>] = []
 
     init(
         computer: SavedComputer, chatID: String, title: String, link: any ComputerChatLink<Transcript>,
@@ -93,7 +94,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     }
 
     deinit {
-        for task in tasks { task.cancel() }
+        for task in tasks + takeBackTasks { task.cancel() }
     }
 
     // MARK: State
@@ -246,7 +247,9 @@ final class ComputerChatModel<Transcript: Sendable> {
         status = nil
         notice = nil
         isResultUnknown = false
-        maybeTakenBack = nil
+        maybeTakenBack = [:]
+        for task in takeBackTasks { task.cancel() }
+        takeBackTasks = []
         answeredHere = []
         questionAnswers = [:]
         panels.update(status: nil)
@@ -261,15 +264,40 @@ final class ComputerChatModel<Transcript: Sendable> {
         status = content.status
         panels.update(status: content.status)
         onContent?(content.transcript, content.status)
+        for message in content.status.queue where maybeTakenBack[message.id] != nil {
+            maybeTakenBack[message.id] = message
+        }
         if let old { explainRequests(old, content.status) }
-        checkTakenBack()
     }
 
-    /// After a lost answer to "take back", the text can be in no other place on this phone.
-    private func checkTakenBack() {
-        guard isCurrent, let status, let message = maybeTakenBack else { return }
-        maybeTakenBack = nil
-        if !status.queue.contains(where: { $0.id == message.id }) { returnToDraft(message.text) }
+    /// After a lost answer to "take back", the text can be in no other place on this phone. A message
+    /// also leaves the queue when the agent reads it, so only the computer can say what happened.
+    private func followTakeBack(_ message: ComputerChatQueuedMessage) {
+        maybeTakenBack[message.id] = message
+        takeBackTasks.append(Task { [weak self, link] in
+            var failure: RelayFailure?
+            do {
+                try await link.waitForLostTakeBack(.takeBack(messageID: message.id))
+            } catch {
+                failure = error as? RelayFailure ?? .unreachable
+            }
+            guard !Task.isCancelled else { return }
+            self?.endTakeBack(message.id, failure)
+        })
+    }
+
+    private func endTakeBack(_ id: String, _ failure: RelayFailure?) {
+        switch failure {
+        case nil: break
+        // The computer stopped during the work and will never know. A text that is two times on the
+        // screen is better than a lost one.
+        case .answerLost where queued(id) == nil: break
+        case .refused(_, "already_started"):
+            notice = .alreadyRead
+            return
+        default: return
+        }
+        if let message = maybeTakenBack.removeValue(forKey: id) { returnToDraft(message.text) }
     }
 
     /// Says why a request changed or went away without an answer of this phone.
@@ -355,7 +383,7 @@ final class ComputerChatModel<Transcript: Sendable> {
         let failure = await work(
             .takeBack(messageID: message.id), isValid: { canTakeBack(queued(message.id) ?? message) },
             beforeSend: { known = queued(message.id) ?? message }, ifDone: { answer = $0 },
-            ifLost: { maybeTakenBack = queued(message.id) ?? known })
+            ifLost: { followTakeBack(queued(message.id) ?? known) })
         switch failure {
         case nil where !isClosed:
             let taken = answer.flatMap { try? JSONDecoder().decode(TakenBackMessage.self, from: $0) }
@@ -441,6 +469,9 @@ final class ComputerChatModel<Transcript: Sendable> {
             // Another device was first, the time is over, or the request changed.
             notice = status?.answeredBy[id].map { .answered(device: $0) } ?? .requestClosed
             Task { await self.reload() }
+        } else if status?.waitingIDs.contains(id) != true {
+            // The question went away before the answer got lost, so no later content returns the text.
+            keepTypedAnswer(id)
         }
     }
 
@@ -524,6 +555,5 @@ final class ComputerChatModel<Transcript: Sendable> {
         let number = await link.reload()
         reloads -= 1
         awaitedLoad = max(awaitedLoad, number)
-        checkTakenBack()
     }
 }

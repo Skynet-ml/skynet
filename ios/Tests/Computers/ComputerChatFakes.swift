@@ -27,6 +27,9 @@ final class FakeChatLink: ComputerChatLink {
     var errors: [any Error] = []
     /// The answer of the computer to each command.
     var answer: Data?
+    /// How a take-back with a lost answer ended. Nothing is a success.
+    let takeBackEnd = AsyncStream<RelayFailure?>.makeStream()
+    private(set) var takeBackWaits = 0
     /// Holds the answers of the next commands, and the numbers of the next reloads.
     var sendGates: [Gate] = []
     var reloadGates: [Gate] = []
@@ -51,6 +54,14 @@ final class FakeChatLink: ComputerChatLink {
         if !sendGates.isEmpty { _ = try await sendGates.removeFirst().wait() }
         if !errors.isEmpty { throw errors.removeFirst() }
         return answer
+    }
+    func waitForLostTakeBack(_ action: ComputerChatAction) async throws {
+        takeBackWaits += 1
+        for await failure in takeBackEnd.stream {
+            if let failure { throw failure }
+            return
+        }
+        throw CancellationError()
     }
     func start() async { starts += 1 }
 

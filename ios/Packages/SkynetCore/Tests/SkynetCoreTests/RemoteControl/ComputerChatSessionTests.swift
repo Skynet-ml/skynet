@@ -29,8 +29,11 @@ private struct TextEncoder: ComputerChatEncoding {
     }
 
     func command(for action: ComputerChatAction) throws -> RemoteCommand {
-        guard case .send(let text) = action else { return try RemoteCommand(.chatsCompact, chatID: topic) }
-        return try RemoteCommand(.chatsSend, chatID: topic, body: ["text": text.text])
+        switch action {
+        case .send(let text): try RemoteCommand(.chatsSend, chatID: topic, body: ["text": text.text])
+        case .takeBack(let id): try RemoteCommand(.chatsTakeBack, chatID: topic, body: ["queued_message_id": id])
+        default: try RemoteCommand(.chatsCompact, chatID: topic)
+        }
     }
 }
 
@@ -75,7 +78,7 @@ struct ComputerChatSessionTests {
             route: relay, clock: RelayManualClock(), random: { 0 },
             makeSession: { [relay] in relay.makeSession() })
         session = ComputerChatSession(relay: client, encoder: TextEncoder(), reducer: TextReducer(),
-            statusDelays: [.zero, .milliseconds(200), .milliseconds(200)])
+            statusDelays: [.zero, .milliseconds(200), .milliseconds(200)], lostCommandLife: .milliseconds(1500))
     }
 
     private var follows: [String] {
@@ -241,21 +244,27 @@ struct ComputerChatSessionTests {
         #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
     }
 
-    /// The answer of the send is lost, and the computer says `status` when the phone asks.
-    private func sendWithLostAnswer(status: String) async throws {
+    /// The answer of the command is lost, and the computer says `status` when the phone asks.
+    private func sendWithLostAnswer(
+        _ action: ComputerChatAction = .send(ComputerChatText("hello")), status: String?, then next: String? = nil
+    ) async throws {
         let reader = await open()
         await eventually("snapshot") { reader.texts == [] }
         relay.losesAnswers = true
         relay.status = status
-        let sending = Task { try await session.send(.send(ComputerChatText("hello"))) }
-        await eventually("sent") { relay.commands.contains { $0.type == .chatsSend } }
+        let sending = Task { try await session.send(action) }
+        await eventually("sent") { relay.commands.contains { $0.type == .chatsSend || $0.type == .chatsTakeBack } }
         relay.restartComputer()
+        if let next {
+            // More questions than the waits for a computer that does not answer.
+            await eventually("asked") { relay.commands.filter { $0.type == .commandStatus }.count > 4 }
+            relay.status = next
+        }
         try await sending.value
     }
 
-    @Test(arguments: [#"{"state":"done","code":"ok"}"#, #"{"state":"running"}"#])
-    func aLostAnswerIsFoundWithTheStatusOfTheCommand(_ status: String) async throws {
-        try await sendWithLostAnswer(status: status)
+    @Test func aLostAnswerIsFoundWithTheStatusOfTheCommand() async throws {
+        try await sendWithLostAnswer(status: Self.done)
         #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
         let sent = try #require(relay.commands.first { $0.type == .chatsSend })
         let asked = try #require(relay.commands.last { $0.type == .commandStatus })
@@ -271,6 +280,53 @@ struct ComputerChatSessionTests {
     func theStatusSaysWhyACommandDidNotWork(_ status: String, _ failure: RelayFailure) async {
         await #expect(throws: failure) { try await sendWithLostAnswer(status: status) }
         #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
+    }
+
+    private static let done = #"{"state":"done","code":"ok"}"#
+    private static let running = #"{"state":"running"}"#
+    private static let started = #"{"state":"refused","code":"failed","reason":"already_started"}"#
+    private static let takeBack = ComputerChatAction.takeBack(messageID: "m1")
+
+    @Test func aCommandThatRunsWaitsForItsEnd() async throws {
+        try await sendWithLostAnswer(status: Self.running, then: Self.done)
+    }
+
+    /// The command waited for another one, and then the chat had a new turn.
+    @Test func aCommandThatRunsCanStillBeRefused() async {
+        await #expect(throws: RelayFailure.refused(code: "failed", reason: "turn_running")) {
+            try await sendWithLostAnswer(
+                status: Self.running, then: #"{"state":"refused","code":"failed","reason":"turn_running"}"#)
+        }
+    }
+
+    @Test(arguments: [
+        (done, nil), (started, .refused(code: "failed", reason: "already_started")),
+        (#"{"state":"done","code":"result_unknown"}"#, .answerLost),
+    ] as [(String, RelayFailure?)])
+    func theEndOfALostTakeBackIsFoundLater(_ status: String, _ failure: RelayFailure?) async {
+        await #expect(throws: RelayFailure.answerLost) {
+            try await sendWithLostAnswer(Self.takeBack, status: #"{"state":"not_known"}"#)
+        }
+        relay.status = status
+        await #expect(result(of: Self.takeBack) == failure)
+        #expect(relay.commands.filter { $0.type == .chatsTakeBack }.count == 1)
+    }
+
+    /// A route can bring the command late, so the first "not known" is not the end.
+    @Test func aTakeBackThatNeverArrivedEndsAfterItsTime() async {
+        let start = ContinuousClock.now
+        await #expect(throws: RelayFailure.answerLost) {
+            try await sendWithLostAnswer(Self.takeBack, status: #"{"state":"not_known"}"#)
+        }
+        await #expect(result(of: Self.takeBack) == .unreachable)
+        #expect(ContinuousClock.now - start >= .milliseconds(1500))
+    }
+
+    private func result(of action: ComputerChatAction) async -> RelayFailure? {
+        do {
+            try await session.waitForLostTakeBack(action)
+            return nil
+        } catch { return RelayFailure(error) }
     }
 
     @Test func aStoppedReaderEndsTheFollow() async {

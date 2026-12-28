@@ -50,22 +50,34 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
 
     private struct Gap: Error {}
 
+    private struct LostTakeBack {
+        let action: ComputerChatAction
+        let command: RemoteCommand
+        let time: ContinuousClock.Instant
+    }
+
     private let relay: any ComputerRelay
     private let encoder: any ComputerChatEncoding
     private let statusDelays: [Duration]
+    private let lostCommandLife: Duration
     private var reducer: Reducer
     private var load = 0
     /// Gaps with no good event between them.
     private var gaps = 0
     private var runner: Task<Void, Never>?
     private var reader: Task<Void, any Error>?
+    /// The take-backs with an unknown end, and when their answer got lost.
+    private var lostTakeBacks: [LostTakeBack] = []
 
-    /// - Parameter statusDelays: The waits before each question about a command with no answer. The
-    ///   connection needs some seconds to come back.
+    /// - Parameters:
+    ///   - statusDelays: The waits before each question about a command with no answer. The connection
+    ///     needs some seconds to come back.
+    ///   - lostCommandLife: How long after a lost answer a route can still bring the command.
     public init(
         relay: any ComputerRelay, encoder: any ComputerChatEncoding, reducer: Reducer,
-        statusDelays: [Duration] = [.zero, .seconds(2), .seconds(5)]
+        statusDelays: [Duration] = [.zero, .seconds(2), .seconds(5)], lostCommandLife: Duration = .seconds(65)
     ) {
+        self.lostCommandLife = lostCommandLife
         self.statusDelays = statusDelays
         self.relay = relay
         self.encoder = encoder
@@ -95,8 +107,9 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
         return load
     }
 
-    /// Sends one time. When the answer is lost, it asks the computer what became of the command. After
-    /// `.answerLost` nobody knows, and the computer may have done the work.
+    /// Sends one time. When the answer is lost, it asks the computer what became of the command, and
+    /// waits while the command runs. After `.answerLost` nobody knows, and the computer may have done the
+    /// work.
     /// - Returns: What the computer answered. Nothing when only the state of the command is known.
     @discardableResult
     public func send(_ action: ComputerChatAction) async throws -> Data? {
@@ -104,30 +117,67 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
         do {
             return try await relay.send(command, timeout: .seconds(60))
         } catch RelayFailure.answerLost {
-            try await confirm(command)
+            let time = ContinuousClock.now
+            do {
+                try await confirm(command)
+            } catch RelayFailure.answerLost {
+                if case .takeBack = action {
+                    lostTakeBacks.append(LostTakeBack(action: action, command: command, time: time))
+                }
+                throw RelayFailure.answerLost
+            }
             return nil
+        }
+    }
+
+    /// Asks about a take-back after `.answerLost`, until its end is known. It returns when the computer
+    /// did it, and never sends it again.
+    /// - Throws: `.answerLost` when the computer itself does not know the end. `.unreachable` when the
+    ///   computer never got the command.
+    public func waitForLostTakeBack(_ action: ComputerChatAction) async throws {
+        guard let index = lostTakeBacks.firstIndex(where: { $0.action == action }) else {
+            throw RelayFailure.answerLost
+        }
+        let lost = lostTakeBacks.remove(at: index)
+        while true {
+            try await Task.sleep(for: statusDelays.last ?? .seconds(5))
+            // The computer must say "not known" after the end of the command, not before it.
+            let isOver = ContinuousClock.now - lost.time >= lostCommandLife
+            guard let status = await self.status(of: lost.command) else { continue }
+            switch status.state {
+            case .running: continue
+            case .notKnown: if isOver { throw RelayFailure.unreachable }
+            case .done, .refused: return try check(status)
+            }
         }
     }
 
     private func confirm(_ command: RemoteCommand) async throws {
         for delay in statusDelays {
             try? await Task.sleep(for: delay)
-            guard let answer = try? await relay.send(.status(of: command), timeout: .seconds(10)),
-                let status = try? JSONDecoder().decode(RemoteCommandStatus.self, from: answer)
-            else { continue }
-            switch status.state {
-            // The chat shows how it ends.
-            case .running: return
-            // It can still arrive.
-            case .notKnown: continue
-            case .done, .refused:
-                if status.code == "ok" { return }
-                let error = status.code.flatMap(RemoteControlError.init(rawValue:)) ?? .failed
-                if error == .resultUnknown { throw RelayFailure.answerLost }
-                throw RelayFailure(error, reason: status.reason ?? "")
+            var status = await self.status(of: command)
+            // The computer can still refuse a command that runs, for example after a wait for another one.
+            while status?.state == .running {
+                guard (try? await Task.sleep(for: statusDelays.last ?? .seconds(5))) != nil else { break }
+                status = await self.status(of: command)
             }
+            // A command that is not known can still arrive.
+            if let status, status.state == .done || status.state == .refused { return try check(status) }
         }
         throw RelayFailure.answerLost
+    }
+
+    private func status(of command: RemoteCommand) async -> RemoteCommandStatus? {
+        guard let answer = try? await relay.send(.status(of: command), timeout: .seconds(10)) else { return nil }
+        return try? JSONDecoder().decode(RemoteCommandStatus.self, from: answer)
+    }
+
+    /// Throws when a command that ended did not work.
+    private func check(_ status: RemoteCommandStatus) throws {
+        if status.code == "ok" { return }
+        let error = status.code.flatMap(RemoteControlError.init(rawValue:)) ?? .failed
+        if error == .resultUnknown { throw RelayFailure.answerLost }
+        throw RelayFailure(error, reason: status.reason ?? "")
     }
 
     private func close() {
