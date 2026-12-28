@@ -692,7 +692,8 @@ def test_approval_hash_covers_everything_that_the_person_reads() -> None:
     """Each changed field gives another hash, and no field is left out."""
     vector = VECTORS["approval"]
     assert vector["hash"] == approval_hash(APPROVAL)
-    not_in_the_hash = {"turn_id", "call_id", "complete"}
+    # The computer works out ``session_reach`` again when it applies the answer, so the hash does not bind it.
+    not_in_the_hash = {"turn_id", "call_id", "complete", "session_reach"}
     assert approval_hash({name: value for name, value in APPROVAL.items() if name != "subagent"}) != vector["hash"]
     assert {case["field"] for case in vector["changed"]} == set(protocol.APPROVAL["properties"]) - not_in_the_hash
     assert len({case["hash"] for case in vector["changed"]} | {vector["hash"]}) == 1 + len(vector["changed"])
