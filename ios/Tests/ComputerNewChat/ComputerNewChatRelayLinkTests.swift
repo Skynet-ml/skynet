@@ -234,6 +234,33 @@ struct ComputerNewChatRelayLinkTests {
         #expect(await relay.count() == 0)
     }
 
+    /// The computer says "not known" to the new pairing, also when the chat started for the old one.
+    @Test func aNewPairingDoesNotAskForAStartOfTheOldOne() async throws {
+        let world = World()
+        world.store.saved = [World.studio]
+        let computers = ComputersModel(services: world.services)
+        try await world.unlock.unlock("c1")
+        _ = computers.newChat(on: World.studio)
+        let starts = try #require(world.connections.first?.newChatStarts)
+        let old = ComputerNewChatRelayLink(
+            client: FakeNewChatRelay([.failure(.answerLost)]), starts: starts, times: Self.quick)
+        await #expect(throws: RelayFailure.answerLost) { try await old.start(request()) }
+        computers.unfinishedStarts["c1"] = .init(
+            computerID: "c1", request: request(), payer: .cli("codex"), settings: .init(model: "codex/big"),
+            key: "folder:f1")
+
+        let add = computers.makeAddModel(replacing: "c1")
+        add.typeCode()
+        let pairing = Task { await add.submit("code") }
+        world.pairing.allow(SavedComputer(id: "c1", name: "Studio", keys: Data([9])))
+        await pairing.value
+        let relay = FakeNewChatRelay([.success(#"{"state":"not_known"}"#)])
+        let new = ComputerNewChatRelayLink(
+            client: relay, starts: starts, times: .init(pause: .zero, lifetime: .zero, patience: .zero))
+        #expect(try await new.result(of: "turn1") == .unknown)
+        #expect(await relay.count() == 0)
+    }
+
     // MARK: The connection of the computer
 
     @Test func theSheetUsesTheOneConnectionOfTheComputer() async throws {

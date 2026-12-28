@@ -5,7 +5,8 @@ import SkynetCore
 /// The "New chat" sheet: the place, and for a computer its choices and the start.
 ///
 /// After a lost answer it sends nothing to that computer until the computer says what became of the
-/// start, also after another place or a new connection.
+/// start, also after another place, a new connection or a new sheet. When the computer does not know it either,
+/// a new sheet says so and lets the person decide.
 @MainActor
 @Observable
 final class ComputerNewChatModel {
@@ -67,10 +68,17 @@ final class ComputerNewChatModel {
     @ObservationIgnored private var read = 0
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private(set) var isClosed = false
+    /// The computer whose page is below the sheet.
+    @ObservationIgnored private var home: String?
     /// The id of the next start on each computer. It changes only after a chat started with it.
     @ObservationIgnored private var turnIDs: [String: String] = [:]
-    /// The start with a lost answer on each computer.
-    private var lost: [String: Start] = [:]
+    /// The starts of an earlier sheet that the computer does not know. The person read that, and can send.
+    private var unsure: Set<String> = []
+    /// The start with no known result on each computer. It outlives the sheet, because the draft does too.
+    private var lost: [String: Start] {
+        get { computers.unfinishedStarts }
+        set { computers.unfinishedStarts = newValue }
+    }
 
     init(
         computers: ComputersModel, hasConsent: Bool, language: String,
@@ -106,6 +114,7 @@ final class ComputerNewChatModel {
     /// Starts on the computer whose page is open. It can be offline, and the list is not here yet.
     func start(on computerID: String) async {
         guard place == .cloud, canChange else { return }
+        home = computerID
         await show(.computer(computerID))
     }
 
@@ -145,14 +154,17 @@ final class ComputerNewChatModel {
         }
     }
 
-    /// Ends the use of this model, for example when the sheet closes or at sign-out. A chat that
-    /// starts later appears in the list of its computer.
+    /// Ends the use of this model, for example when the sheet closes or at sign-out. The next sheet asks what
+    /// became of a start on its way.
     func close() {
         isClosed = true
         leave()
-        lost = [:]
         text = ""
         sending = .no
+        // The sheet can open another computer, but the page below it must not change.
+        if started == nil, let home, let current = computers.current, current.computer.id != home {
+            computers.select(home)
+        }
     }
 
     /// Forgets everything of the computer.
@@ -409,7 +421,11 @@ final class ComputerNewChatModel {
     /// Why the person cannot start a chat on the computer now.
     var obstacle: ComputerNewChatObstacle? {
         if access != .open { return .locked }
-        if sending == .no, case .computer(let id) = place, lost[id] != nil { return .startUnknown }
+        if sending == .no, case .computer(let id) = place, let start = lost[id],
+            !unsure.contains(start.request.clientTurnID)
+        {
+            return .startUnknown
+        }
         if connection != .connected { return .notConnected }
         guard let report, loadFailure == nil else { return .notLoaded }
         if !hasConsent { return .noConsent }
@@ -457,11 +473,15 @@ final class ComputerNewChatModel {
             problem = .changed
             return
         }
+        let earlier = lost[start.computerID]
+        lost[start.computerID] = start
         do {
             let chatID = try await link.start(start.request)
             guard visit == self.visit else { return }
             finish(start, chatID: chatID)
         } catch {
+            // Also after the end of the sheet, a sure "no" needs no question later.
+            if !Self.isLostAnswer(error), lost[start.computerID] == start { lost[start.computerID] = earlier }
             guard visit == self.visit else { return }
             await explain(error, of: start)
         }
@@ -485,21 +505,35 @@ final class ComputerNewChatModel {
         case .started(let chatID): finish(start, chatID: chatID)
         case .notStarted:
             lost[id] = nil
+            turnIDs[id] = start.request.clientTurnID
             sending = .no
             problem = .notStarted
         case .refused(let code):
             lost[id] = nil
             await refused(start, code: code)
+        case .unknown where turnIDs[id] != start.request.clientTurnID:
+            // It is from an earlier sheet. Without a way on, no chat could start here until the app ends.
+            unsure.insert(start.request.clientTurnID)
+            sending = .no
+            problem = .startUnknown
         case .unknown, nil:
-            sending = .unknown
+            // The start of an earlier sheet can end with a sure "no" during the question.
+            sending = lost[id] == nil ? .no : .unknown
             if case .stopped = connection { giveUpAsking() }
+        }
+    }
+
+    /// The computer can have the start.
+    private static func isLostAnswer(_ error: any Error) -> Bool {
+        switch error as? RelayFailure {
+        case .answerLost, .badEvent, .eventExpired, .sessionEnded, nil: true
+        case .some: false
         }
     }
 
     private func explain(_ error: any Error, of start: Start) async {
         switch error as? RelayFailure {
-        case .answerLost, .badEvent, .eventExpired, .sessionEnded, nil:
-            lost[start.computerID] = start
+        case _ where Self.isLostAnswer(error), nil:
             sending = .unknown
             await askAgain()
         case .noConsent:
@@ -548,7 +582,7 @@ final class ComputerNewChatModel {
     }
 
     /// A start as the person saw it.
-    private struct Start: Equatable {
+    struct Start: Equatable {
         let computerID: String
         let request: ComputerNewChatRequest
         let payer: ComputerNewChatReport.Payer
@@ -566,8 +600,14 @@ final class ComputerNewChatModel {
         case .repository(let id, let branch?): place = .repository(id, branch: branch)
         case .repository(_, nil): return nil
         }
-        let turnID = turnIDs[computerID] ?? UUID().uuidString.lowercased()
-        turnIDs[computerID] = turnID
+        let turnID: String
+        if let earlier = lost[computerID]?.request, earlier.text == trimmedText {
+            // The computer makes one chat of an id. So the same text again opens the earlier chat, if there is one.
+            turnID = earlier.clientTurnID
+        } else {
+            turnID = turnIDs[computerID] ?? UUID().uuidString.lowercased()
+            turnIDs[computerID] = turnID
+        }
         return Start(
             computerID: computerID,
             request: ComputerNewChatRequest(

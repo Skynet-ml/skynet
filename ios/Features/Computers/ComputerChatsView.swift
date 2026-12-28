@@ -26,7 +26,8 @@ struct ComputerChatsView: View {
                     .accessibilityIdentifier("new-computer-chat")
             }
         }
-        .task { await model.open() }
+        // The "New chat" sheet can replace the model of this page.
+        .task(id: ObjectIdentifier(model)) { await model.open() }
     }
 
     private var list: some View {

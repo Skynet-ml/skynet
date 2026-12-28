@@ -26,6 +26,9 @@ final class ComputersModel {
     /// The computer that is open now.
     private(set) var current: ComputerChatsModel?
 
+    /// The starts of new chats with no known result, by computer. They are only in memory.
+    var unfinishedStarts: [String: ComputerNewChatModel.Start] = [:]
+
     @ObservationIgnored let services: ComputerServices
     @ObservationIgnored private let newChatStarts = ComputerNewChatStarts()
     /// Loads can overlap. The number of the newest load that started, and of the one on the screen.
@@ -92,7 +95,10 @@ final class ComputersModel {
         let model = AddComputerModel(services: services, replacing: computerID)
         // The old connection must not act on the new pairing.
         model.willSave = { [weak self] id in
-            if let self, current?.computer.id == id { closeCurrent() }
+            guard let self else { return }
+            if current?.computer.id == id { closeCurrent() }
+            // The computer does not tell a new pairing about the commands of the old one.
+            if let start = unfinishedStarts[id] { newChatStarts.forget(start.request.clientTurnID) }
         }
         adding = model
         return model
@@ -142,6 +148,7 @@ final class ComputersModel {
         rows = nil
         loadFailure = nil
         removeFailure = nil
+        unfinishedStarts = [:]
         try services.store.deleteAll()
     }
 

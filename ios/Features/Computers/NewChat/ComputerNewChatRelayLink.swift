@@ -11,6 +11,9 @@ final class ComputerNewChatStarts {
     }
 
     fileprivate(set) var commands: [String: Command] = [:]
+
+    /// Nobody can ask about this start any more.
+    func forget(_ clientTurnID: String) { commands[clientTurnID] = nil }
 }
 
 /// What the "New chat" sheet needs of the connection. `RelayClient` is the real one.

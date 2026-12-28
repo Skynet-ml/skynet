@@ -73,7 +73,7 @@ final class NewChatWorld {
     let world = World()
     var memory: FakeNewChatMemory { world.newChatMemory }
     var links: [FakeNewChatLink] = []
-    let model: ComputerNewChatModel
+    private(set) var model: ComputerNewChatModel
     private let make: Maker
 
     /// The model needs the closure before `self` exists.
@@ -103,6 +103,19 @@ final class NewChatWorld {
     }
 
     var link: FakeNewChatLink { links.last! }
+
+    /// Closes the sheet and opens it again on the page of `c1`, as the person does. The draft stays.
+    func reopen(text: String = " Fix it ") async {
+        model.close()
+        model = ComputerNewChatModel(
+            computers: model.computers, hasConsent: true, language: "he", timeZone: "Asia/Jerusalem",
+            connect: { [services = world.services, make] in services.unlock.isOpen($0.id) ? make.links() : nil })
+        model.text = text
+        await model.start(on: "c1")
+        link.emit(.connected)
+        await link.reports.finish(0, .success(.full))
+        await eventually("the report is here") { model.report != nil }
+    }
 
     /// Opens the computer, and answers with the report.
     func open(_ report: ComputerNewChatReport = .full, on id: String = "c1") async {

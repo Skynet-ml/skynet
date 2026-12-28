@@ -581,4 +581,102 @@ struct ComputerNewChatStartTests {
         await load.value
         #expect(model.report == nil && model.loadFailure == nil)
     }
+
+    // MARK: A new sheet after a start with no result
+
+    /// Closes the sheet during the start, and opens a new one. It asks for the first start.
+    private func reopenDuringTheStart(text: String = " Fix it ") async -> Task<Void, Never> {
+        await world.ready()
+        let send = Task { await model.send() }
+        await eventually("the start is on its way") { link.starts.inputs.count == 1 }
+        await world.reopen(text: text)
+        await eventually("the new sheet asks") { link.results.inputs.count == 1 }
+        #expect(link.results.inputs == [world.links[0].starts.inputs[0].clientTurnID])
+        return send
+    }
+
+    @Test func aNewSheetOpensTheChatOfTheStartOnItsWay() async {
+        let first = await reopenDuringTheStart()
+        #expect(!model.canSend)
+        await model.send()
+        #expect(link.starts.inputs.isEmpty)
+        await world.links[0].starts.finish(0, .success("chat1"))
+        await first.value
+        #expect(!model.canSend)
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await eventually("the chat is known") { model.started?.chatID == "chat1" }
+        #expect(link.starts.inputs.isEmpty)
+    }
+
+    @Test func aNewSheetAsksAfterALostAnswer() async {
+        await world.ready()
+        let first = await loseAnswer()
+        await world.reopen()
+        await world.links[0].results.finish(0, .success(.unknown))
+        await first.value
+        #expect(!model.canSend)
+        await link.results.finish(0, .success(.notStarted))
+        await eventually("the start is open again") { model.problem == .notStarted }
+        model.choose(folder: "f1")
+        await send(.success("chat1"))
+        #expect(link.starts.inputs.map(\.clientTurnID) == [world.links[0].starts.inputs[0].clientTurnID])
+    }
+
+    @Test func aNewSheetKeepsAnotherText() async {
+        let first = await reopenDuringTheStart(text: "Another text")
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await eventually("the phone says so") { model.problem == .startedBefore }
+        #expect(model.started == nil && model.text == "Another text")
+        await world.links[0].starts.finish(0, .success("chat1"))
+        await first.value
+    }
+
+    /// The first start did not leave the phone, so there is nothing to ask for.
+    @Test func aSureNoAfterTheCloseFreesTheNextSheet() async {
+        let first = await reopenDuringTheStart()
+        await world.links[0].starts.finish(0, .failure(RelayFailure.offline))
+        await first.value
+        await link.results.finish(0, .failure(RelayFailure.offline))
+        await eventually("the question ends") { model.canChange }
+        model.choose(folder: "f1")
+        #expect(model.canSend)
+    }
+
+    /// The computer stopped during the start, so it never knows. The person reads that before a send.
+    @Test(arguments: [true, false])
+    func aNewSheetLetsThePersonDecide(isSameText: Bool) async {
+        let first = await reopenDuringTheStart(text: isSameText ? " Fix it " : "Another text")
+        await link.results.finish(0, .success(.unknown))
+        await eventually("the phone says so") { model.problem == .startUnknown }
+        model.choose(folder: "f1")
+        await send(.success("chat2"))
+        // With the same id the computer makes no second chat.
+        let isSameID = link.starts.inputs[0].clientTurnID == world.links[0].starts.inputs[0].clientTurnID
+        #expect(isSameID == isSameText && model.started?.chatID == "chat2")
+        await world.links[0].starts.finish(0, .failure(RelayFailure.answerLost))
+        await first.value
+        #expect(model.computers.unfinishedStarts.isEmpty)
+    }
+
+    @Test func aSignOutForgetsTheStart() async throws {
+        await world.ready()
+        let first = Task { await model.send() }
+        await eventually("the start is on its way") { link.starts.inputs.count == 1 }
+        #expect(model.computers.unfinishedStarts.count == 1)
+        model.close()
+        try model.computers.signOut()
+        await link.starts.finish(0, .failure(RelayFailure.answerLost))
+        await first.value
+        #expect(model.computers.unfinishedStarts.isEmpty)
+    }
+
+    /// The sheet can open another computer. The page below it still shows the first one.
+    @Test func theCloseBringsBackTheComputerOfThePage() async {
+        let computers = model.computers
+        computers.select("c1")
+        await model.start(on: "c1")
+        computers.select("c4")
+        model.close()
+        #expect(computers.current?.computer.id == "c1")
+    }
 }
