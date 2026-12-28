@@ -700,7 +700,8 @@ async def test_a_take_back_of_a_removed_phone_renews_no_file(world: World, files
         raise policy.LimitError("phone")
 
     [message] = queue_of(world).messages
-    queues = world.bridge.handlers["chats"].queues
+    chats: Any = world.bridge.handlers["chats"]
+    queues = chats.queues
     with pytest.raises(policy.LimitError):
         await queues.change(CHAT, lambda queue: queue.without(waiting), refuse, [message.media[0][0]])
     assert queue_of(world).find(waiting)
@@ -883,7 +884,13 @@ async def test_a_file_that_is_not_allowed_at_the_end_does_not_stay(
     await on_thread(world.bridge.limits_changed)
     deleted: list[str] = []
     real = files._delete
-    files._delete = lambda media_id: (real(media_id), deleted.append(media_id))
+
+    def delete(media_id: str) -> None:
+        """Delete the file and note its id."""
+        real(media_id)
+        deleted.append(media_id)
+
+    files._delete = delete
     slow_store.go_on.set()
 
     await until(lambda: deleted)
