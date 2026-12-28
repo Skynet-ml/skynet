@@ -100,9 +100,10 @@ export class HostedLinkClient {
     return res.status === 503 ? "unreachable" : "failed";
   }
 
-  async start(provider?: SignInProvider): Promise<StartResult> {
+  /** `remote` also asks for the approval of phone control. A normal sign-in never sends it. */
+  async start(provider?: SignInProvider, remote = false): Promise<StartResult> {
     // The consent page opens in the default browser and hands the result back through skynet://.
-    const res = await this.call("POST", "/local/hosted-link/start", { provider: provider ?? null });
+    const res = await this.call("POST", "/local/hosted-link/start", { provider: provider ?? null, ...(remote && { remote }) });
     const body = (await res.json().catch(() => ({}))) as { authorize_url?: string; code?: string; detail?: string };
     if (res.ok && body.authorize_url?.startsWith("https://")) return { ok: true, url: body.authorize_url };
     if (res.status === 503 || body.code === "hosted_link.not_configured") {

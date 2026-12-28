@@ -142,13 +142,25 @@ def test_message_without_an_apple_format_is_rejected(he: str, en: str, reason: s
 
 
 def test_keys_split_between_web_and_ios() -> None:
-    """The web keeps ``mobile.nav.``; iOS takes only the listed prefixes."""
-    catalogs = {"he": {"mobile.nav.home": "a", "mobile.x": "b", "errors.x": "c", "agent.x": "d"}}
+    """The web keeps ``mobile.nav.``; iOS takes only the listed prefixes, and the desktop app its own one."""
+    catalogs = {"he": {"mobile.nav.home": "a", "mobile.x": "b", "errors.x": "c", "agent.x": "d", "desktop.x": "e"}}
 
     rendered = json.loads(i18n._render_xcstrings(catalogs, {}, {"he": None}))
 
     assert sorted(rendered["strings"]) == ["errors.x", "mobile.nav.home", "mobile.x"]
     assert sorted(i18n._web_catalogs(catalogs)["he"]) == ["agent.x", "errors.x", "mobile.nav.home"]
+
+
+def test_the_desktop_app_gets_its_texts_in_every_locale() -> None:
+    """A locale with no text of its own takes the one of its fallback."""
+    catalogs = {"he": {"desktop.x": "א", "agent.x": "d"}, "en": {"desktop.x": "a"}, "fr": {}}
+
+    assert json.loads(i18n._render_desktop_json(catalogs, FALLBACKS)) == {
+        "he": {"desktop.x": "א"},
+        "en": {"desktop.x": "a"},
+        "fr": {"desktop.x": "a"},
+        "fr-CA": {"desktop.x": "a"},
+    }
 
 
 def test_every_web_locale_ships_in_the_app() -> None:

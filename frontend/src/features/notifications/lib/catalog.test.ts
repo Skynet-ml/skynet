@@ -59,6 +59,8 @@ test("run events can be edited on the live channels only", () => {
     assert.equal(cellEditable(event, "inbox"), true);
     assert.equal(cellEditable(event, "email"), true);
     assert.equal(cellEditable(event, "chrome"), true);
+    assert.equal(cellEditable(event, "ios"), false);
+    assert.equal(cellEditable(event, "ios", false, null, true), true);
     assert.equal(cellEditable(event, "slack"), false);
     assert.equal(cellEditable(event, "slack", true), true);
   }
@@ -114,6 +116,40 @@ test("a share line names who shared and the kind of share", () => {
     itemLine(item({ event_type: "shared", facts: { actor: "dana", kind: "role" } }), fmt),
     { key: "notifications.item.shared_role", params: { actor: "dana" } },
   );
+});
+
+test("a paired phone is a notice by name, with no switch in the grid", () => {
+  assert.deepEqual(itemLine(item({ event_type: "phone_paired", facts: { phone: "Ada's phone" } }), fmt), {
+    key: "notifications.item.phone_paired",
+    params: { phone: "Ada's phone" },
+  });
+  assert.equal((EVENT_TYPES as readonly string[]).includes("phone_paired"), false);
+});
+
+test("a chat line has fixed wording, whatever the item carries", () => {
+  for (const event_type of ["approval_needed", "question", "answer_ready"] as const) {
+    const line = itemLine(item({ event_type, title: "secret", facts: { detail: "secret" } }), fmt);
+    assert.deepEqual(line, { key: `notifications.item.${event_type}`, params: {} });
+  }
+});
+
+test("a type from a newer server gets a plain line and not an error", () => {
+  const event_type = "from_the_future" as NotificationItem["event_type"];
+  assert.deepEqual(itemLine(item({ event_type }), fmt), {
+    key: "notifications.bell.label",
+    params: {},
+  });
+});
+
+test("a chat event has every hosted channel and no macOS cell", () => {
+  for (const event of ["approval_needed", "question", "answer_ready"] as const) {
+    assert.deepEqual(
+      LOCAL_CHANNELS.filter((c) => cellExists(event, c)),
+      CHANNELS,
+    );
+    assert.equal(cellEditable(event, "macos", false, localState()), false);
+    assert.equal(cellEditable(event, "ios", false, localState(), true), true);
+  }
 });
 
 test("news uses its headline as written", () => {
@@ -244,4 +280,27 @@ test("a grid on the Mac's own side locks Slack and says why", () => {
     "notifications.slack.local_grid",
   ]);
   assert.deepEqual(channelHeaderTip("email", ready, localState(), true), ["notifications.channel.email"]);
+});
+
+test("the iPhone column is off, and says why, until the server can send to a phone", () => {
+  for (const local of [null, localState()]) {
+    assert.equal(cellEditable("finished", "ios", true, local, false), false);
+    assert.equal(cellShownOn(true, "ios", local, false), false);
+    assert.deepEqual(channelHeaderTip("ios", true, local, false, false), [
+      "notifications.ios.unavailable",
+    ]);
+    assert.equal(cellEditable("finished", "ios", false, local, true), true);
+    assert.equal(cellShownOn(true, "ios", local, true), true);
+    assert.equal(cellShownOn(false, "ios", local, true), false);
+    assert.deepEqual(channelHeaderTip("ios", false, local, false, true), [
+      "notifications.channel.ios",
+    ]);
+  }
+  assert.equal(cellEditable("product_news", "ios", true, null, true), false);
+});
+
+test("a grid on the Mac's own side names the reason for the iPhone", () => {
+  assert.deepEqual(channelHeaderTip("ios", false, localState(), true, false), [
+    "notifications.ios.local_grid",
+  ]);
 });

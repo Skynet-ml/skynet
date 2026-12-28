@@ -1,0 +1,146 @@
+{
+  "ar": {
+    "desktop.tray.open": "فتح {term.appName}",
+    "desktop.tray.quit": "إنهاء {term.appName}",
+    "desktop.tray.status": "التحكم من الهاتف قيد التشغيل، لذا يعمل {term.appName} بلا نافذة",
+    "desktop.tray.waiting": "التحكم من الهاتف في انتظار موافقتك. يعمل {term.appName} بلا نافذة"
+  },
+  "de": {
+    "desktop.tray.open": "{term.appName} öffnen",
+    "desktop.tray.quit": "{term.appName} beenden",
+    "desktop.tray.status": "Die Steuerung per Telefon ist an, daher läuft {term.appName} ohne Fenster",
+    "desktop.tray.waiting": "Die Steuerung per Telefon wartet auf Ihre Genehmigung. {term.appName} läuft ohne Fenster"
+  },
+  "de-AT": {
+    "desktop.tray.open": "{term.appName} öffnen",
+    "desktop.tray.quit": "{term.appName} beenden",
+    "desktop.tray.status": "Die Steuerung per Telefon ist an, daher läuft {term.appName} ohne Fenster",
+    "desktop.tray.waiting": "Die Steuerung per Telefon wartet auf Ihre Genehmigung. {term.appName} läuft ohne Fenster"
+  },
+  "en": {
+    "desktop.tray.open": "Open {term.appName}",
+    "desktop.tray.quit": "Quit {term.appName}",
+    "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window",
+    "desktop.tray.waiting": "Phone control waits for your approval. {term.appName} runs with no window"
+  },
+  "en-GB": {
+    "desktop.tray.open": "Open {term.appName}",
+    "desktop.tray.quit": "Quit {term.appName}",
+    "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window",
+    "desktop.tray.waiting": "Phone control waits for your approval. {term.appName} runs with no window"
+  },
+  "en-IN": {
+    "desktop.tray.open": "Open {term.appName}",
+    "desktop.tray.quit": "Quit {term.appName}",
+    "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window",
+    "desktop.tray.waiting": "Phone control waits for your approval. {term.appName} runs with no window"
+  },
+  "es": {
+    "desktop.tray.open": "Abrir {term.appName}",
+    "desktop.tray.quit": "Salir de {term.appName}",
+    "desktop.tray.status": "El control desde el teléfono está activado, así que {term.appName} funciona sin ventana",
+    "desktop.tray.waiting": "El control desde el teléfono espera tu aprobación. {term.appName} funciona sin ventana"
+  },
+  "es-419": {
+    "desktop.tray.open": "Abrir {term.appName}",
+    "desktop.tray.quit": "Salir de {term.appName}",
+    "desktop.tray.status": "El control desde el teléfono está activado, así que {term.appName} funciona sin ventana",
+    "desktop.tray.waiting": "El control desde el teléfono espera tu aprobación. {term.appName} funciona sin ventana"
+  },
+  "fa": {
+    "desktop.tray.open": "باز کردن {term.appName}",
+    "desktop.tray.quit": "خروج از {term.appName}",
+    "desktop.tray.status": "کنترل از تلفن روشن است، پس {term.appName} بدون پنجره اجرا می‌شود",
+    "desktop.tray.waiting": "کنترل از تلفن منتظر تأیید شماست. {term.appName} بدون پنجره اجرا می‌شود"
+  },
+  "fr": {
+    "desktop.tray.open": "Ouvrir {term.appName}",
+    "desktop.tray.quit": "Quitter {term.appName}",
+    "desktop.tray.status": "Le contrôle par téléphone est activé, donc {term.appName} fonctionne sans fenêtre",
+    "desktop.tray.waiting": "Le contrôle par téléphone attend votre approbation. {term.appName} fonctionne sans fenêtre"
+  },
+  "fr-CA": {
+    "desktop.tray.open": "Ouvrir {term.appName}",
+    "desktop.tray.quit": "Quitter {term.appName}",
+    "desktop.tray.status": "Le contrôle par téléphone est activé, donc {term.appName} fonctionne sans fenêtre",
+    "desktop.tray.waiting": "Le contrôle par téléphone attend votre approbation. {term.appName} fonctionne sans fenêtre"
+  },
+  "he": {
+    "desktop.tray.open": "פתיחת {term.appName}",
+    "desktop.tray.quit": "יציאה מ־{term.appName}",
+    "desktop.tray.status": "השליטה מהטלפון פועלת, ולכן {term.appName} פועל בלי חלון",
+    "desktop.tray.waiting": "השליטה מהטלפון ממתינה לאישור שלכם. {term.appName} פועל בלי חלון"
+  },
+  "hi": {
+    "desktop.tray.open": "{term.appName} खोलें",
+    "desktop.tray.quit": "{term.appName} बंद करें",
+    "desktop.tray.status": "फ़ोन से नियंत्रण चालू है, इसलिए {term.appName} बिना विंडो के चल रहा है",
+    "desktop.tray.waiting": "फ़ोन से नियंत्रण को आपकी मंज़ूरी का इंतज़ार है। {term.appName} बिना विंडो के चल रहा है"
+  },
+  "it": {
+    "desktop.tray.open": "Apri {term.appName}",
+    "desktop.tray.quit": "Esci da {term.appName}",
+    "desktop.tray.status": "Il controllo dal telefono è attivo, quindi {term.appName} funziona senza finestra",
+    "desktop.tray.waiting": "Il controllo dal telefono attende la tua approvazione. {term.appName} funziona senza finestra"
+  },
+  "ja": {
+    "desktop.tray.open": "{term.appName} を開く",
+    "desktop.tray.quit": "{term.appName} を終了",
+    "desktop.tray.status": "スマートフォンからの操作がオンのため、{term.appName} はウィンドウなしで動作しています",
+    "desktop.tray.waiting": "スマートフォンからの操作は承認待ちです。{term.appName} はウィンドウなしで動作しています"
+  },
+  "ko": {
+    "desktop.tray.open": "{term.appName} 열기",
+    "desktop.tray.quit": "{term.appName} 종료",
+    "desktop.tray.status": "휴대폰 제어가 켜져 있어 {term.appName}이 창 없이 실행 중입니다",
+    "desktop.tray.waiting": "휴대폰 제어가 승인을 기다리고 있습니다. {term.appName}이 창 없이 실행 중입니다"
+  },
+  "pt": {
+    "desktop.tray.open": "Abrir o {term.appName}",
+    "desktop.tray.quit": "Sair do {term.appName}",
+    "desktop.tray.status": "O controlo pelo telemóvel está ativado, por isso o {term.appName} funciona sem janela",
+    "desktop.tray.waiting": "O controlo pelo telemóvel aguarda a sua aprovação. O {term.appName} funciona sem janela"
+  },
+  "pt-BR": {
+    "desktop.tray.open": "Abrir o {term.appName}",
+    "desktop.tray.quit": "Sair do {term.appName}",
+    "desktop.tray.status": "O controlo pelo telemóvel está ativado, por isso o {term.appName} funciona sem janela",
+    "desktop.tray.waiting": "O controlo pelo telemóvel aguarda a sua aprovação. O {term.appName} funciona sem janela"
+  },
+  "pt-PT": {
+    "desktop.tray.open": "Abrir o {term.appName}",
+    "desktop.tray.quit": "Sair do {term.appName}",
+    "desktop.tray.status": "O controlo pelo telemóvel está ativado, por isso o {term.appName} funciona sem janela",
+    "desktop.tray.waiting": "O controlo pelo telemóvel aguarda a sua aprovação. O {term.appName} funciona sem janela"
+  },
+  "ru": {
+    "desktop.tray.open": "Открыть {term.appName}",
+    "desktop.tray.quit": "Завершить {term.appName}",
+    "desktop.tray.status": "Управление с телефона включено, поэтому {term.appName} работает без окна",
+    "desktop.tray.waiting": "Управление с телефона ожидает вашего одобрения. {term.appName} работает без окна"
+  },
+  "tr": {
+    "desktop.tray.open": "{term.appName}’i aç",
+    "desktop.tray.quit": "{term.appName}’ten çık",
+    "desktop.tray.status": "Telefondan kontrol açık, bu yüzden {term.appName} penceresiz çalışıyor",
+    "desktop.tray.waiting": "Telefondan kontrol onayınızı bekliyor. {term.appName} penceresiz çalışıyor"
+  },
+  "uk": {
+    "desktop.tray.open": "Відкрити {term.appName}",
+    "desktop.tray.quit": "Вийти зі {term.appName}",
+    "desktop.tray.status": "Керування з телефону ввімкнено, тому {term.appName} працює без вікна",
+    "desktop.tray.waiting": "Керування з телефону очікує на ваше схвалення. {term.appName} працює без вікна"
+  },
+  "yue": {
+    "desktop.tray.open": "打開 {term.appName}",
+    "desktop.tray.quit": "結束 {term.appName}",
+    "desktop.tray.status": "手機控制已開啟，所以 {term.appName} 喺冇視窗嘅情況下運行",
+    "desktop.tray.waiting": "手機控制等緊你批准。{term.appName} 喺冇視窗嘅情況下運行"
+  },
+  "zh-Hans": {
+    "desktop.tray.open": "打开 {term.appName}",
+    "desktop.tray.quit": "退出 {term.appName}",
+    "desktop.tray.status": "手机控制已开启，{term.appName} 在无窗口状态下运行",
+    "desktop.tray.waiting": "手机控制正在等待你的批准。{term.appName} 在无窗口状态下运行"
+  }
+}

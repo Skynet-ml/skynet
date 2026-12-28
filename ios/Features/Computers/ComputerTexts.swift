@@ -14,6 +14,7 @@ extension RelayFailure {
         case .updateNeeded(.computer): "mobile.computers.error.update_computer"
         case .keyChanged: "mobile.computers.error.key_changed"
         case .refused: "mobile.computers.error.refused"
+        case .locked: "mobile.computers.error.locked"
         case .answerLost: "mobile.computers.error.answer_lost"
         case .badEvent: "mobile.computers.error.bad_event"
         }
@@ -27,6 +28,8 @@ extension PairingFailure {
         case .expired: "mobile.computers.pair.expired"
         case .usedCode: "mobile.computers.pair.used_code"
         case .wrongCode: "mobile.computers.pair.wrong_code"
+        case .digitsDiffer: "mobile.computers.pair.digits_differ"
+        case .noPasscode: "mobile.computers.locked.no_passcode"
         case .notSaved: "mobile.computers.pair.not_saved"
         case .relay(.limit): "mobile.computers.pair.limit"
         case .relay(let failure): failure.textKey

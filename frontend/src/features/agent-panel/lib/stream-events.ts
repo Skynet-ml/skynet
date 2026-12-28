@@ -21,6 +21,26 @@ import type {
   ContextRowReport,
 } from "@/shared/ui/agent/context-usage";
 
+// The turn that ran when each chat was last read, by the chat's key.
+const runningTurns = new Map<string, string>();
+
+/** Note the turn that a chat's saved copy names as running; null when none runs. */
+export function noteRunningTurn(chat: string, turnId: string | null): void {
+  if (turnId) runningTurns.set(chat, turnId);
+  else runningTurns.delete(chat);
+}
+
+/** The turn that ran when the chat was last read, or null. */
+export function runningTurn(chat: string): string | null {
+  return runningTurns.get(chat) ?? null;
+}
+
+/** Read an SSE id `<log_id>:<n>` of a turn that writes a log, or null. */
+export function parseEventId(id: string | undefined): { log: string; n: number } | null {
+  const [, log, n] = /^([0-9a-f]{16}):(\d{1,12})$/.exec(id ?? "") ?? [];
+  return log && n ? { log, n: Number(n) } : null;
+}
+
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
   return typeof value === "object" && value !== null && (value as { denied?: unknown }).denied === true;
@@ -426,6 +446,7 @@ export function dispatchGeneralistEvent(
         ...(data.scope === "conversation" ? { scope: "conversation" as const } : {}),
         ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
         ...(data.auto_review_denied === true ? { auto_review_denied: true } : {}),
+        ...(text(data.answered_by) ? { answered_by: text(data.answered_by) } : {}),
       });
       break;
     case "approval_expired": {
@@ -458,7 +479,10 @@ export function dispatchGeneralistEvent(
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      const answeredBy = text(data.answered_by);
+      if (requestId && answeredBy)
+        handlers.onUserInputResolved?.(requestId, data.expired === true, answeredBy);
+      else if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
       break;
     }
     case "user_input_undelivered": {
@@ -532,6 +556,7 @@ export function dispatchGeneralistEvent(
         text: String(data.text ?? ""),
         modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
+        ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
       });
       break;
     case "conversation_meta":
@@ -539,7 +564,9 @@ export function dispatchGeneralistEvent(
         conversation_id: String(data.conversation_id ?? ""),
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
+        ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
+        ...(typeof data.turn_id === "string" ? { turn_id: data.turn_id } : {}),
         ...savedTimes(data),
       });
       break;

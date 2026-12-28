@@ -88,6 +88,8 @@ locals {
     FRONTEND_URL                  = local.site_url
     LITELLM_PROXY_URL             = local.litellm_url
     DB_PGBOUNCER_TRANSACTION_MODE = "false"
+    # Bundle id of the iPhone app that signs in to this environment (SKY-1737).
+    APNS_TOPIC = var.environment == "production" ? "com.skynetml.ios" : "com.skynetml.ios.staging"
   }
 
   container_env = {
@@ -111,6 +113,8 @@ locals {
       USER_IMAGES_REPOSITORY_PREFIX_URI = local.user_images_prefix_uri
       # The Mac app update feed (SKY-1303).
       DESKTOP_RELEASES_BUCKET = aws_s3_bucket.desktop_releases.id
+      # Oldest iPhone app version that can start, as MAJOR.MINOR.PATCH (SKY-1741); empty refuses no version.
+      MOBILE_MIN_APP_VERSION = ""
     })
     worker = merge(local.app_common_env, {
       APP_SERVICE_NAME                  = "worker"

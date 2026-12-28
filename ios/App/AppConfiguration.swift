@@ -24,3 +24,8 @@ struct AppConfiguration: Equatable, Sendable {
         urlScheme = scheme
     }
 }
+
+extension Bundle {
+    /// The version that a person sees, such as 1.2.0.
+    var shortVersion: String { infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
+}

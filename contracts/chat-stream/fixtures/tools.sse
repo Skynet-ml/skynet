@@ -1,0 +1,102 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-tools", "title": "Fix the test", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: start_steps
+data: {"steps": [{"id": "repository", "state": "done"}, {"id": "setup", "state": "active", "saved_copy": true}, {"id": "sandbox", "state": "waiting"}, {"id": "agent", "state": "waiting"}]}
+
+id: 3
+event: start_steps
+data: {"steps": [{"id": "repository", "state": "done"}, {"id": "setup", "state": "done", "saved_copy": true}, {"id": "sandbox", "state": "done"}, {"id": "agent", "state": "done"}]}
+
+: keep-alive
+
+id: 4
+event: message_patch
+data: {"chunk": "I look at the files."}
+
+id: 5
+event: message_reset
+data: {}
+
+id: 6
+event: tool_pending_clear
+data: {}
+
+id: 7
+event: tool_pending
+data: {"index": 0, "tool": "exec_command"}
+
+id: 8
+event: tool_start
+data: {"id": "b1", "tool": "exec_command", "reason": "Run the tests", "arguments": {"cmd": "pytest -q"}, "kind": "command"}
+
+id: 9
+event: tool_output
+data: {"id": "b1", "chunk": "1 failed\n"}
+
+id: 10
+event: tool_output
+data: {"id": "b1", "chunk": "2 passed\n", "skipped": true}
+
+id: 11
+event: tool_end
+data: {"id": "b1", "tool": "exec_command", "status": "ok", "result": "1 failed, 2 passed", "exit_code": 1}
+
+id: 12
+event: tool_pending_clear
+data: {}
+
+id: 13
+event: tool_pending
+data: {"index": 0, "tool": "create_artifact"}
+
+id: 14
+event: tool_args_patch
+data: {"index": 0, "tool": "create_artifact", "chunk": "# Repo"}
+
+id: 15
+event: tool_args_patch
+data: {"index": 0, "tool": "create_artifact", "chunk": "rt\n"}
+
+id: 16
+event: tool_pending
+data: {"index": 1, "tool": "read_file"}
+
+id: 17
+event: tool_start
+data: {"id": "b2", "tool": "create_artifact", "reason": "", "arguments": {"title": "Report", "content": "# Report\nAll good."}}
+
+id: 18
+event: tool_end
+data: {"id": "b2", "tool": "create_artifact", "status": "ok", "result": {"artifact_id": "art-1", "version": 1}}
+
+id: 19
+event: tool_pending_clear
+data: {}
+
+id: 20
+event: tool_start
+data: {"id": "b3", "tool": "edit", "reason": "", "arguments": {"path": "add.py"}, "kind": "file_change"}
+
+id: 21
+event: tool_end
+data: {"id": "b3", "tool": "edit", "status": "ok", "result": "ok", "changes": [{"path": "add.py", "change": "modify", "diff": "-1\n+2\n"}, {"path": "b/new.py", "change": "move", "diff": "", "old_path": "a/old.py"}]}
+
+id: 22
+event: tool_start
+data: {"id": "b4", "tool": "view_image", "reason": "", "arguments": {"path": "shot"}}
+
+id: 23
+event: tool_end
+data: {"id": "b4", "tool": "view_image", "status": "error", "result": "no file", "media": [{"kind": "image", "problem": "unreadable"}]}
+
+id: 24
+event: message_patch
+data: {"chunk": "The test passes now."}
+
+id: 25
+event: done
+data: {"assistant_message": "The test passes now.", "model": "acme/large", "served_model": null, "stats": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": null, "own_key_usd": null, "cost_partial": false, "reply_output_tokens": 80, "cents": 0.4, "duration_ms": 4200, "ttft_ms": 600, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}, "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:05+00:00"}
+

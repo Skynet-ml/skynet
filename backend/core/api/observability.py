@@ -53,6 +53,7 @@ from ..constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
 )
 from ..notifications import notify_job_completed
+from ..remote_control.registry import purge_old_audit
 from ..sandbox import sync_bridge
 from ..sandbox.providers.vercel import VercelEnvironment
 from ..service_gateway.agents.chat_box_hold import settle_lost_holds
@@ -811,7 +812,7 @@ class StagedDatasetSweeper:
             self._thread.join(timeout=2.0)
 
     def sweep_once(self) -> int:
-        """Acquire the leader-election lock, run one staged-dataset TTL pass and delete old vendor token counts.
+        """Acquire the leader-election lock, run one staged-dataset TTL pass, and delete old token counts and audit rows.
 
         Returns:
             The number of staged rows deleted by the sweep, or ``0`` if this
@@ -823,6 +824,7 @@ class StagedDatasetSweeper:
             try:
                 purged = purge_expired_staged_datasets(self._engine, max_age_seconds=self._ttl_seconds)
                 purge_old_counts(self._engine)
+                purge_old_audit(self._engine)
                 return purged
             except Exception:
                 logger.warning("Staged dataset sweep failed", exc_info=True)
@@ -837,6 +839,7 @@ class StagedDatasetSweeper:
                     return 0
             purged = purge_expired_staged_datasets(self._engine, max_age_seconds=self._ttl_seconds)
             purge_old_counts(self._engine)
+            purge_old_audit(self._engine)
             return purged
         except Exception:
             logger.warning("Staged dataset sweep failed", exc_info=True)

@@ -1,0 +1,504 @@
+{
+  "keys": [
+    "job_name",
+    "job_description",
+    "is_private",
+    "task_objective",
+    "task_background",
+    "repository",
+    "repo_branch",
+    "data_mode",
+    "input_fields",
+    "expected_field",
+    "split_fractions",
+    "shuffle",
+    "optimizer_choice",
+    "model_config",
+    "reflection_model_config",
+    "max_cost_cents",
+    "run_code",
+    "metric_code",
+    "ascent_toml",
+    "workspace_files",
+    "workspace_deleted",
+    "workspace_base",
+    "staged_dataset_id"
+  ],
+  "notSavedByServer": [
+    "input_fields",
+    "expected_field",
+    "staged_dataset_id"
+  ],
+  "refusedInPhoneChat": [
+    "repo_created_by_skynet"
+  ],
+  "cases": [
+    {
+      "name": "the text fields, the choices and the limit",
+      "patch": {
+        "job_name": "Run",
+        "job_description": "",
+        "is_private": false,
+        "task_objective": "Goal",
+        "task_background": "Why",
+        "data_mode": "pairs",
+        "split_fractions": {
+          "train": 1,
+          "val": 0,
+          "test": 0
+        },
+        "shuffle": false,
+        "optimizer_choice": "gepa",
+        "max_cost_cents": null,
+        "run_code": "R = 1",
+        "metric_code": "M = 2"
+      },
+      "result": {
+        "task": {
+          "objective": "Goal",
+          "background": "Why",
+          "repo": {
+            "repository": "example/site",
+            "branch": "",
+            "commit": "",
+            "editablePaths": [
+              "."
+            ],
+            "setupCommand": ""
+          }
+        },
+        "inputs": {
+          "mode": "pairs",
+          "cases": [],
+          "stagedDatasetId": null,
+          "sourceDatasetId": null,
+          "datasetLabel": null,
+          "columns": [],
+          "sampleRows": [],
+          "rowCount": 0,
+          "inputFields": [],
+          "expectedField": null,
+          "split": {
+            "train": 1,
+            "val": 0,
+            "test": 0
+          },
+          "shuffle": false,
+          "rationale": ""
+        },
+        "optimizer": {
+          "choice": "gepa",
+          "taskModel": {
+            "name": "openai/gpt-small",
+            "token_source": "managed"
+          },
+          "reflectionModel": {
+            "name": "openai/gpt-large",
+            "token_source": "managed"
+          },
+          "followsDefaults": {
+            "taskModel": true,
+            "reflectionModel": false
+          },
+          "extraReflectionModels": [],
+          "budget": {
+            "max_scorer_runs": null,
+            "max_iterations": null
+          },
+          "maxCostCents": null,
+          "budgetUncapped": false,
+          "proposer": {
+            "max_candidates_per_iter": 3,
+            "ralph": true
+          },
+          "shinka": null,
+          "sandboxProvider": null
+        },
+        "workspace": {
+          "runCode": "R = 1",
+          "metricCode": "M = 2",
+          "metricModel": null,
+          "files": {},
+          "metricTimeoutSeconds": 60
+        },
+        "meta": {
+          "name": "Run",
+          "description": "",
+          "isPrivate": false,
+          "tokenSource": "managed"
+        }
+      }
+    },
+    {
+      "name": "new models stop following the defaults",
+      "patch": {
+        "model_config": {
+          "name": "a/task"
+        },
+        "reflection_model_config": {
+          "name": "a/reflect",
+          "token_source": "byok",
+          "byok_provider": "openai"
+        }
+      },
+      "result": {
+        "optimizer": {
+          "choice": "auto",
+          "taskModel": {
+            "name": "a/task",
+            "token_source": "managed"
+          },
+          "reflectionModel": {
+            "name": "a/reflect",
+            "token_source": "byok",
+            "byok_provider": "openai"
+          },
+          "followsDefaults": {
+            "taskModel": false,
+            "reflectionModel": false
+          },
+          "extraReflectionModels": [],
+          "budget": {
+            "max_scorer_runs": null,
+            "max_iterations": null
+          },
+          "maxCostCents": null,
+          "budgetUncapped": false,
+          "proposer": {
+            "max_candidates_per_iter": 3,
+            "ralph": true
+          },
+          "shinka": null,
+          "sandboxProvider": null
+        }
+      }
+    },
+    {
+      "name": "a new repository and branch drop the old files",
+      "state": {
+        "task": {
+          "repo": {
+            "repository": "example/site",
+            "branch": "old",
+            "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "editablePaths": [
+              "."
+            ],
+            "setupCommand": "",
+            "createdBySkynet": true
+          }
+        },
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "deleted": [
+            "old.py"
+          ]
+        }
+      },
+      "patch": {
+        "repo_branch": "dev",
+        "repository": "example/other"
+      },
+      "result": {
+        "task": {
+          "objective": " Make the build faster. ",
+          "background": "",
+          "repo": {
+            "repository": "example/other",
+            "branch": "dev",
+            "commit": "",
+            "editablePaths": [
+              "."
+            ],
+            "setupCommand": "",
+            "createdBySkynet": false
+          }
+        },
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "files": {},
+          "metricTimeoutSeconds": 60
+        }
+      }
+    },
+    {
+      "name": "a new repository with no draft files",
+      "state": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {},
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "patch": {
+        "repository": "example/other"
+      },
+      "result": {
+        "task": {
+          "objective": " Make the build faster. ",
+          "background": "",
+          "repo": {
+            "repository": "example/other",
+            "branch": "",
+            "commit": "",
+            "editablePaths": [
+              "."
+            ],
+            "setupCommand": ""
+          }
+        }
+      }
+    },
+    {
+      "name": "the same repository and branch change nothing",
+      "state": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "patch": {
+        "repository": "example/site",
+        "repo_branch": ""
+      },
+      "result": {}
+    },
+    {
+      "name": "a new branch drops the pinned commit",
+      "state": {
+        "task": {
+          "repo": {
+            "repository": "example/site",
+            "branch": "",
+            "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "editablePaths": [
+              "."
+            ],
+            "setupCommand": ""
+          }
+        },
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "patch": {
+        "repo_branch": ""
+      },
+      "result": {
+        "task": {
+          "objective": " Make the build faster. ",
+          "background": "",
+          "repo": {
+            "repository": "example/site",
+            "branch": "",
+            "commit": "",
+            "editablePaths": [
+              "."
+            ],
+            "setupCommand": ""
+          }
+        },
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "files": {},
+          "metricTimeoutSeconds": 60
+        }
+      }
+    },
+    {
+      "name": "written files leave the deleted list",
+      "state": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "deleted": [
+            "b.py",
+            "ascent.toml",
+            "c.py"
+          ]
+        }
+      },
+      "patch": {
+        "workspace_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "workspace_files": {
+          "b.py": "B = 1",
+          "metric.py": "M = 3"
+        },
+        "ascent_toml": "version = 1\n"
+      },
+      "result": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 3",
+          "metricModel": null,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1",
+            "b.py": "B = 1",
+            "ascent.toml": "version = 1\n"
+          },
+          "metricTimeoutSeconds": 60,
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "deleted": [
+            "c.py"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a deleted draft file leaves the files",
+      "state": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "patch": {
+        "workspace_deleted": [
+          "notes.md",
+          "old.py"
+        ],
+        "workspace_base": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "result": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "files": {
+            "src/a.py": "A = 1"
+          },
+          "metricTimeoutSeconds": 60,
+          "filesBase": "cccccccccccccccccccccccccccccccccccccccc",
+          "deleted": [
+            "notes.md",
+            "old.py"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a write and a delete in one patch",
+      "state": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "patch": {
+        "workspace_files": {
+          "new.py": "N = 1"
+        },
+        "workspace_deleted": [
+          "notes.md",
+          "src/a.py"
+        ],
+        "workspace_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "result": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "files": {
+            "new.py": "N = 1"
+          },
+          "metricTimeoutSeconds": 60,
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "deleted": [
+            "notes.md",
+            "src/a.py"
+          ]
+        }
+      }
+    },
+    {
+      "name": "the last deleted file comes back",
+      "state": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "metricTimeoutSeconds": 60,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "deleted": [
+            "old.py"
+          ]
+        }
+      },
+      "patch": {
+        "workspace_deleted": [],
+        "workspace_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "result": {
+        "workspace": {
+          "runCode": "",
+          "metricCode": "M = 1\n",
+          "metricModel": null,
+          "files": {
+            "notes.md": "n",
+            "src/a.py": "A = 1"
+          },
+          "metricTimeoutSeconds": 60,
+          "filesBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "deleted": []
+        }
+      }
+    }
+  ]
+}

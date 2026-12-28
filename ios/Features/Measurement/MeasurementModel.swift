@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import QuartzCore
 import SkynetCore
+import SkynetUI
 import UIKit
 import os
 
@@ -10,7 +11,9 @@ import os
 final class MeasurementModel: Identifiable {
     let messages: [MeasurementFixture.Message]
     let displayRate: Int
-    private(set) var streamedText: String
+    private(set) var streamed: MarkdownDocument
+    /// Grows with each part of the text, so the list can follow it.
+    private(set) var streamedParts = 0
     private(set) var isRunning = false
     private(set) var failure: String?
 
@@ -34,7 +37,7 @@ final class MeasurementModel: Identifiable {
         let fixture = MeasurementFixture()
         messages = fixture.messages
         answer = fixture.answer
-        streamedText = fixture.answer
+        streamed = MarkdownDocument(fixture.answer)
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         displayRate = scenes.first?.screen.maximumFramesPerSecond ?? 60
     }
@@ -81,10 +84,12 @@ final class MeasurementModel: Identifiable {
         let request = URLRequest(url: AppConfiguration.current.apiBaseURL)
         var availableAfterFirst = 0
         for replay in 1...MeasurementLimits.replays {
-            streamedText = ""
+            streamed = MarkdownDocument()
             for try await event in try await connection.open(request) {
-                streamedText += try JSONDecoder().decode(ReplayConnection.Patch.self, from: Data(event.data.utf8)).chunk
+                streamed.append(try JSONDecoder().decode(ReplayConnection.Patch.self, from: Data(event.data.utf8)).chunk)
+                streamedParts += 1
             }
+            streamed.finish()
             try await Task.sleep(for: .seconds(1))
             if replay == 1 { availableAfterFirst = os_proc_available_memory() }
         }
