@@ -352,6 +352,13 @@ final class ComputerChatModel<Transcript: Sendable> {
         await answer(question.id, with: .answer(question, answers)) { $0.questions.contains(question) }
     }
 
+    func accept(_ question: ComputerChatQuestion) async { await answer(question, question.acceptance) }
+
+    /// Ends the question without an answer. For a confirmation, this declines it.
+    func skip(_ question: ComputerChatQuestion) async {
+        await answer(question.id, with: .skip(question)) { $0.questions.contains(question) }
+    }
+
     func stop() async {
         guard canStop, !isStopping, let status, let turnID = status.turnID else { return }
         notice = nil

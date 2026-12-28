@@ -26,6 +26,8 @@ struct ComputerQuestionAnswers: Equatable {
 
     /// Nothing until each question has an answer.
     func complete(for question: ComputerChatQuestion) -> [String: [String]]? {
+        // The buttons of a confirmation are its only answers.
+        guard question.canBeAnswered, !question.isConfirmation else { return nil }
         var answers: [String: [String]] = [:]
         for item in question.items {
             let answer = answer(to: item)

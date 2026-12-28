@@ -64,13 +64,28 @@ public struct ComputerChatEncoder: ComputerChatEncoding {
         case .deny(let approval):
             try RemoteCommand(.chatsDeny, chatID: topic, turnID: approval.turnID, callID: approval.id)
         case .answer(let question, let values):
-            try RemoteCommand(
-                .chatsAnswer, chatID: topic, turnID: question.turnID, callID: question.id,
-                body: Answers(
-                    answers: question.items.compactMap { item in
-                        values[item.id].map { .init(question_id: item.id, values: $0) }
-                    }, skipped: false))
+            try answer(question, values)
+        case .skip(let question):
+            try skip(question)
         }
+    }
+
+    private func answer(_ question: ComputerChatQuestion, _ values: [String: [String]]) throws -> RemoteCommand {
+        guard question.canBeAnswered else { throw RemoteControlError.tooLargeToShow }
+        guard !question.isConfirmation || values == question.acceptance else { throw RemoteControlError.requestChanged }
+        return try RemoteCommand(
+            .chatsAnswer, chatID: topic, turnID: question.turnID, callID: question.id,
+            body: Answers(
+                answers: question.items.compactMap { item in
+                    values[item.id].map { .init(question_id: item.id, values: $0) }
+                }, skipped: false))
+    }
+
+    private func skip(_ question: ComputerChatQuestion) throws -> RemoteCommand {
+        guard question.isSkippable else { throw RemoteControlError.requestChanged }
+        return try RemoteCommand(
+            .chatsAnswer, chatID: topic, turnID: question.turnID, callID: question.id,
+            body: Answers(answers: [], skipped: true))
     }
 
     private func approve(_ approval: ComputerChatApproval) throws -> RemoteCommand {
@@ -105,13 +120,14 @@ public struct ComputerChatReducer: ComputerChatReducing {
         struct Item: Decodable {
             struct Option: Decodable { let label, description: String }
 
-            let question_id, question: String
+            let question_id, question, header, link: String
             let options: [Option]
-            let multi_select, optional: Bool
+            let multi_select, optional, skippable, confirm: Bool
         }
 
         let turn_id, call_id: String
         let questions: [Item]
+        let subagent: RemoteSubagent?
     }
 
     /// The events of the turn that runs, from its start.
@@ -219,8 +235,10 @@ public struct ComputerChatReducer: ComputerChatReducing {
                 .init(
                     id: item.question_id, text: item.question,
                     options: item.options.map { .init(label: $0.label, details: $0.description) },
-                    allowsSeveral: item.multi_select, isOptional: item.optional)
-            })
+                    allowsSeveral: item.multi_select, isOptional: item.optional, header: item.header, link: item.link,
+                    isSkippable: item.skippable, isConfirmation: item.confirm)
+            },
+            subagent: question.subagent.map { $0.name.isEmpty ? $0.id : $0.name })
     }
 
     private static func queue(_ queue: RemoteQueue) -> [ComputerChatQueuedMessage] {

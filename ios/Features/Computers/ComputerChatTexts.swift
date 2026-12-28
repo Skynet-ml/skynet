@@ -1,3 +1,4 @@
+import Foundation
 import SkynetCore
 
 // Keys of the text catalog for a computer chat.
@@ -43,6 +44,16 @@ extension ComputerChatNotice {
 
 extension ComputerChatApproval.Kind {
     var textKey: String { "mobile.computer_chat.approval.kind.\(rawValue)" }
+}
+
+extension ComputerChatQuestion.Item {
+    /// The page that the link opens. Nothing when a part of the link is hidden or it is not a web page.
+    var page: URL? {
+        guard !ComputerText.hasMarks(link), let url = URL(string: link), url.scheme?.lowercased() == "https",
+            url.host()?.isEmpty == false
+        else { return nil }
+        return url
+    }
 }
 
 extension ComputerChatApproval {

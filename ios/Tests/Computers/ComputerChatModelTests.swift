@@ -102,6 +102,20 @@ struct ComputerChatModelTests {
         #expect(link.sent.isEmpty)
         await model.resumeQueue()
         #expect(link.sent == [.resumeQueue])
+        #expect(world.key.questions == 1)
+    }
+
+    @Test func aConfirmationIsAcceptedOrDeclined() async {
+        func confirmation(_ id: String) -> ComputerChatQuestion {
+            ComputerChatQuestion(
+                id: id, turnID: "t1",
+                items: [.init(id: "$action", text: "Sign in", options: [], isSkippable: true, isConfirmation: true)])
+        }
+        let model = await open { $0.questions = [confirmation("q1"), confirmation("q2")] }
+        await model.accept(confirmation("q1"))
+        await model.skip(confirmation("q2"))
+        #expect(link.sent == [.answer(confirmation("q1"), ["$action": ["accept"]]), .skip(confirmation("q2"))])
+        #expect(model.answeredHere.isSuperset(of: ["q1", "q2"]))
     }
 
     @Test func anEmptyDraftIsNotSent() async {
@@ -671,6 +685,22 @@ struct ComputerChatModelTests {
 }
 
 struct ComputerQuestionAnswersTests {
+    @Test func aTextIsNoAnswerToAConfirmation() {
+        let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [], isConfirmation: true)
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "yes"
+        #expect(answers.complete(for: ComputerChatQuestion(id: "q", turnID: "t", items: [item])) == nil)
+    }
+
+    @Test(arguments: [
+        ("https://example.com/a?b=1", true), ("http://example.com", false), ("javascript:alert(1)", false),
+        ("https:///a", false), ("https://example.com/\u{202E}a", false), ("", false),
+    ])
+    func onlyAWebPageThatShowsCompletelyOpens(link: String, opens: Bool) {
+        let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [], link: link)
+        #expect((item.page != nil) == opens)
+    }
+
     @Test func oneOptionOrOneText() {
         let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [.init(label: "A"), .init(label: "B")])
         let question = ComputerChatQuestion(id: "q", turnID: "t", items: [item])

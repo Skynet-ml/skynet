@@ -128,15 +128,27 @@ public struct ComputerChatQuestion: Identifiable, Equatable, Sendable {
         public let options: [Option]
         public let allowsSeveral: Bool
         public let isOptional: Bool
+        /// Such as the server that asks. Empty for none.
+        public let header: String
+        /// The page that the person must visit before they accept. Empty for none.
+        public let link: String
+        public let isSkippable: Bool
+        /// The person accepts or declines. No option and no text answers it.
+        public let isConfirmation: Bool
 
         public init(
-            id: String, text: String, options: [Option], allowsSeveral: Bool = false, isOptional: Bool = false
+            id: String, text: String, options: [Option], allowsSeveral: Bool = false, isOptional: Bool = false,
+            header: String = "", link: String = "", isSkippable: Bool = false, isConfirmation: Bool = false
         ) {
             self.id = id
             self.text = text
             self.options = options
             self.allowsSeveral = allowsSeveral
             self.isOptional = isOptional
+            self.header = header
+            self.link = link
+            self.isSkippable = isSkippable
+            self.isConfirmation = isConfirmation
         }
     }
 
@@ -144,12 +156,28 @@ public struct ComputerChatQuestion: Identifiable, Equatable, Sendable {
     public let id: String
     public let turnID: String
     public let items: [Item]
+    /// The name of the subagent that asks.
+    public let subagent: String?
 
-    public init(id: String, turnID: String, items: [Item]) {
+    public init(id: String, turnID: String, items: [Item], subagent: String? = nil) {
         self.id = id
         self.turnID = turnID
         self.items = items
+        self.subagent = subagent
     }
+
+    /// The person can end the question without an answer. For a confirmation, this declines it.
+    public var isSkippable: Bool { items.contains(where: \.isSkippable) }
+    public var isConfirmation: Bool { items.contains(where: \.isConfirmation) }
+    /// False when only the computer can take the answer: an item has nothing to read, or a
+    /// confirmation has options or other questions next to it.
+    public var canBeAnswered: Bool {
+        !items.isEmpty && Set(items.map(\.id)).count == items.count
+            && !items.contains { $0.text.isEmpty && $0.header.isEmpty }
+            && (!isConfirmation || items.count == 1 && items[0].options.isEmpty)
+    }
+    /// The answer that accepts a confirmation.
+    public var acceptance: [String: [String]] { items.first.map { [$0.id: ["accept"]] } ?? [:] }
 }
 
 public struct ComputerChatQueuedMessage: Identifiable, Equatable, Sendable {
@@ -228,4 +256,5 @@ public enum ComputerChatAction: Equatable, Sendable {
     case deny(ComputerChatApproval)
     /// Gives the picked labels or the typed text for each question id.
     case answer(ComputerChatQuestion, [String: [String]])
+    case skip(ComputerChatQuestion)
 }

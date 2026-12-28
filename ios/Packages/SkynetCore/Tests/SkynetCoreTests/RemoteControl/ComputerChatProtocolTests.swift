@@ -171,6 +171,50 @@ struct ComputerChatProtocolTests {
                 == ["answers": [["question_id": "1", "values": ["yes"]]], "skipped": false])
     }
 
+    private func confirmation(others: String = "") throws -> ComputerChatQuestion {
+        var reducer = try loaded()
+        try apply(
+            #"{"type":"chat.question","question":{"turn_id":"t1","call_id":"q1","questions":[{"question_id":"$action","#
+                + #""question":"Sign in","header":"Mail","options":[],"multi_select":false,"optional":false,"#
+                + #""skippable":true,"confirm":true,"link":"https://example.com/a"}\#(others)],"#
+                + #""subagent":{"id":"s1","name":"Helper"}}}"#, to: &reducer)
+        return try #require(reducer.status.questions.first)
+    }
+
+    @Test func aQuestionHasItsLinkAndWhoAsks() throws {
+        let question = try confirmation()
+        let item = try #require(question.items.first)
+        #expect(item.header == "Mail" && item.link == "https://example.com/a")
+        #expect(item.isConfirmation && item.isSkippable)
+        #expect(question.subagent == "Helper")
+    }
+
+    @Test func aConfirmationTakesOnlyAnAcceptOrADecline() throws {
+        let question = try confirmation()
+        #expect(
+            try body(encoder.command(for: .answer(question, question.acceptance)))
+                == ["answers": [["question_id": "$action", "values": ["accept"]]], "skipped": false])
+        #expect(try body(encoder.command(for: .skip(question))) == ["answers": [], "skipped": true])
+        #expect(throws: RemoteControlError.self) {
+            try encoder.command(for: .answer(question, ["$action": ["yes"]]))
+        }
+    }
+
+    @Test func aQuestionThatThePhoneCannotShowGetsNoAnswer() throws {
+        let other =
+            #",{"question_id":"1","question":"Which?","header":"","options":[],"multi_select":false,"#
+            + #""optional":false,"skippable":false,"confirm":false,"link":""}"#
+        let question = try confirmation(others: other)
+        #expect(throws: RemoteControlError.tooLargeToShow) {
+            try encoder.command(for: .answer(question, question.acceptance))
+        }
+    }
+
+    @Test func aQuestionThatMustHaveAnAnswerIsNotSkipped() {
+        let question = ComputerChatQuestion(id: "q1", turnID: "t1", items: [.init(id: "1", text: "A?", options: [])])
+        #expect(throws: RemoteControlError.self) { try encoder.command(for: .skip(question)) }
+    }
+
     @Test func aRequestWithMissingTextCannotBeApproved() throws {
         var reducer = try loaded()
         try apply(#"{"type":"chat.approval","approval":\#(Self.approval("a1", complete: false))}"#, to: &reducer)
