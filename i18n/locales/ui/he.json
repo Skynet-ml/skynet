@@ -300,7 +300,7 @@
   "agent.compact.tokens": "{change} טוקנים",
   "agent.compact.nothing": "השיחה הזו קצרה מדי לדחיסה.",
   "agent.cli.rollback_unavailable": "הספק הזה לא תומך בהחזרה של היסטוריית השיחה. פתחו שיחה חדשה במקום.",
-  "agent.cli.account_paused": "חשבון {cli} ‏“{name}” מושהה. אפשר לבחור חשבון אחר בתפריט המודלים, או לחדש אותו בהגדרות.",
+  "agent.cli.account_paused": "חשבון {cli} ‏“{name}” מושהה. אפשר לבחור חשבון אחר בתפריט המודלים, או להעביר את החשבון הזה לראש הרשימה בהגדרות כדי לחדש אותו.",
   "agent.cli.account_removed": "חשבון {cli} של השיחה הזו הוסר. צריך לבחור חשבון אחר בתפריט המודלים.",
   "cli_accounts.title": "כמה חשבונות",
   "cli_accounts.number": "חשבון {n}",

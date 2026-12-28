@@ -1891,7 +1891,7 @@
   "agent.compact.tokens": "{change} 个 token",
   "agent.compact.nothing": "此对话太短，无需压缩。",
   "agent.cli.rollback_unavailable": "此提供方不支持回退对话历史。请改为新建对话。",
-  "agent.cli.account_paused": "{cli} 账户“{name}”已暂停。请在模型菜单中选择其他账户，或在设置中恢复此账户。",
+  "agent.cli.account_paused": "{cli} 账户“{name}”已暂停。请在模型菜单中选择其他账户，或在设置中将此账户移到列表顶部以恢复使用。",
   "agent.cli.account_removed": "此对话的 {cli} 账户已移除。请在模型菜单中选择其他账户。",
   "cli_accounts.title": "多个账户",
   "cli_accounts.number": "账户 {n}",

@@ -1891,7 +1891,7 @@
   "agent.compact.tokens": "{change} token",
   "agent.compact.nothing": "Questa chat è troppo breve per condensarla.",
   "agent.cli.rollback_unavailable": "Questo provider non supporta il ripristino della cronologia della conversazione. Avvia invece una nuova chat.",
-  "agent.cli.account_paused": "L'account {cli} “{name}” è in pausa. Scegli un altro account nel menu dei modelli o riprendi questo nelle impostazioni.",
+  "agent.cli.account_paused": "L'account {cli} “{name}” è in pausa. Scegli un altro account nel menu dei modelli o sposta questo in cima all'elenco nelle impostazioni per riprenderlo.",
   "agent.cli.account_removed": "L'account {cli} di questa chat è stato rimosso. Scegli un altro account nel menu dei modelli.",
   "cli_accounts.title": "Più account",
   "cli_accounts.number": "Account {n}",
