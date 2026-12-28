@@ -54,62 +54,6 @@ export const FadeIn = React.memo(function FadeIn({
   );
 });
 
-export const StaggerContainer = React.memo(function StaggerContainer({
-  children,
-  className,
-  staggerDelay = 0.08,
-}: {
-  children: React.ReactNode;
-  className?: string;
-  staggerDelay?: number;
-}) {
-  const shouldReduceMotion = useReducedMotion();
-  return (
-    <motion.div
-      initial={shouldReduceMotion ? false : "hidden"}
-      whileInView={shouldReduceMotion ? undefined : "visible"}
-      viewport={{ once: true, margin: "-40px" }}
-      variants={{
-        hidden: {},
-        visible: { transition: { staggerChildren: staggerDelay } },
-      }}
-      className={className}
-    >
-      {children}
-    </motion.div>
-  );
-});
-
-export const StaggerItem = React.memo(function StaggerItem({
-  children,
-  className,
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
-  const shouldReduceMotion = useReducedMotion();
-  return (
-    <motion.div
-      variants={
-        shouldReduceMotion
-          ? undefined
-          : {
-              hidden: { opacity: 0, y: 20, scale: 0.97 },
-              visible: {
-                opacity: 1,
-                y: 0,
-                scale: 1,
-                transition: { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] },
-              },
-            }
-      }
-      className={className}
-    >
-      {children}
-    </motion.div>
-  );
-});
-
 export function TiltCard({
   children,
   className,

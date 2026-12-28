@@ -164,11 +164,19 @@ export function ExploreView() {
     }
   }, [isTrulyEmpty, status, query.size, sessionUser]);
 
-  // The archive total only decides the empty state, so the results never wait for it.
+  // The archive total only decides the empty state, so results never wait for it.
   const bones = status === "loading";
+  const emptyStatePending =
+    isPublicCorpus &&
+    corpusLoading &&
+    corpusTotal === 0 &&
+    !response.loading &&
+    !response.error &&
+    !response.isActive &&
+    response.results.length === 0;
   const wait = useWait({
     key: "explore-results",
-    active: response.loading,
+    active: response.loading || emptyStatePending,
     // A second query or page can start while the first still loads.
     subject: JSON.stringify(query),
     failed: response.error !== null,
@@ -177,7 +185,7 @@ export function ExploreView() {
   const viewRef = React.useRef<HTMLDivElement>(null);
   useListEntrance(
     viewRef,
-    bones || (response.loading && response.results.length === 0),
+    bones || emptyStatePending || (response.loading && response.results.length === 0),
     "#explore-results > li",
   );
 
@@ -278,6 +286,7 @@ export function ExploreView() {
           <ListPane
             query={query}
             response={response}
+            emptyStatePending={emptyStatePending}
             waitProgress={waitProgress}
             activeIndex={activeIndex}
             onRetry={retry}
@@ -308,6 +317,7 @@ function rememberResults(layout: ExploreResultsLayout & { corpus: string }, sess
 function ListPane({
   query,
   response,
+  emptyStatePending,
   waitProgress,
   activeIndex,
   onRetry,
@@ -321,6 +331,7 @@ function ListPane({
 }: {
   query: ReturnType<typeof useSemanticSearch>["query"];
   response: ReturnType<typeof useSemanticSearch>["response"];
+  emptyStatePending: boolean;
   waitProgress: React.ReactNode;
   activeIndex: number;
   onRetry: () => void;
@@ -381,7 +392,7 @@ function ListPane({
     );
   }
 
-  if (response.loading && response.results.length === 0) {
+  if (emptyStatePending || (response.loading && response.results.length === 0)) {
     return (
       <div className="relative" aria-busy="true">
         <ResultsPaneSkeleton layout={remembered} />
