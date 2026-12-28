@@ -41,6 +41,8 @@ export interface StartStep {
   savedCopy?: boolean;
   /** Why the step failed; a setup script's output. */
   problem?: string;
+  /** When this device saw the step begin (`Date.now()`); a replayed or saved step has none. */
+  startedAt?: number;
 }
 
 export interface AgentMessage {

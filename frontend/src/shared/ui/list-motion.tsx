@@ -341,9 +341,9 @@ export function MovableRow({
 }
 
 /**
- * The entrance of a list that replaces its skeleton: the rows rise 4px and fade in,
- * 30ms apart. It plays one time, on the first load. A sort, a filter, a new page or a
- * reload shows at once. Do not use it inside a block that already fades in.
+ * The entrance of a list that replaces its skeleton: the rows fade in where their bones
+ * stood, 30ms apart. It plays one time, on the first load. A sort, a filter, a new page
+ * or a reload shows at once. Do not use it inside a block that already fades in.
  *
  * Args:
  *   ref: The element that holds the rows.
@@ -370,10 +370,7 @@ export function useListEntrance(
     if (!first || reduce) return;
     shown?.forEach((row, i) =>
       row.animate?.(
-        [
-          { opacity: 0, transform: "translateY(4px)" },
-          { opacity: 1, transform: "none" },
-        ],
+        [{ opacity: 0 }, { opacity: 1 }],
         {
           duration: ENTER_MS,
           delay: Math.min(i, MAX_STEPS) * STEP_MS,

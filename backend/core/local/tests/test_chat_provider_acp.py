@@ -871,6 +871,29 @@ async def test_missing_binary_completes_turn_with_error(tmp_path: Path) -> None:
     assert events[-1].stop_reason == "error"
 
 
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    provider = _PLAIN.create()
+    sent = asyncio.Event()
+
+    async def send(_message: dict[str, Any]) -> None:
+        """Record that the request went out."""
+        sent.set()
+
+    monkeypatch.setattr(provider, "_send", send)
+    request = asyncio.create_task(provider._request("initialize", {}))
+    await sent.wait()
+    (waiter,) = provider._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+
 @pytest.mark.parametrize(
     ("factory", "caps", "method"),
     [

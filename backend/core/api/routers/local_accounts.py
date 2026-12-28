@@ -1,4 +1,4 @@
-"""Serve the accounts of Claude Code and Codex on this Mac. [INTERNAL]
+"""Serve the accounts of the CLIs that can have several on this Mac. [INTERNAL]
 
 The ``/local/host-cli/accounts`` routes list, add, order, check and sign out the
 accounts that :mod:`core.local.cli_accounts` keeps. They exist only in local mode and stay out

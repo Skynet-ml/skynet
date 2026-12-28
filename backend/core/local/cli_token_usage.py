@@ -41,7 +41,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -1255,6 +1255,71 @@ def _read_antigravity_db(path: Path) -> _FileScan:
     return scan
 
 
+# Pricing and summing the records of a transcript takes about as long as parsing this share of its bytes.
+_SUM_SHARE = 0.1
+# Records between two progress updates, so the count costs nothing next to the pricing.
+_PROGRESS_STEP = 2000
+
+
+@dataclass
+class _ReadProgress:
+    """How much of one :func:`read_token_usage` call is done, counted in transcript bytes."""
+
+    started: float
+    # The first pass only adds up the sizes: it walks the same files and reads none.
+    planning: bool = True
+    unread: int = 0
+    held: int = 0
+    read: int = 0
+    summed: float = 0.0
+
+    def count(self, size: int, new: int) -> None:
+        """Count one file, in the plan or as read.
+
+        Args:
+            size: The size of the file.
+            new: The bytes that no earlier read parsed.
+        """
+        if self.planning:
+            self.held += size
+            self.unread += new
+        else:
+            self.read = min(self.unread, self.read + new)
+
+    def track(self, records: Iterable[UsageRecord], total: int, share: float) -> Iterator[UsageRecord]:
+        """Pass records through and count them as summed.
+
+        Args:
+            records: The records.
+            total: How many records the whole step has.
+            share: The share of the summing that this step takes.
+
+        Yields:
+            The same records.
+        """
+        for index, record in enumerate(records, 1):
+            yield record
+            if index % _PROGRESS_STEP == 0:
+                self.summed = min(1.0, self.summed + share * _PROGRESS_STEP / total)
+
+    def to_dict(self) -> dict[str, int]:
+        """Return the progress as the API document.
+
+        Returns:
+            ``done`` and ``total`` on one scale, and ``elapsed_ms``. ``total`` is 0 until the plan is ready.
+        """
+        sums = self.held * _SUM_SHARE
+        return {
+            "done": 0 if self.planning else int(self.read + sums * self.summed),
+            "total": 0 if self.planning else int(self.unread + sums),
+            "elapsed_ms": int((time.monotonic() - self.started) * 1000),
+        }
+
+
+# The reads that a page watches, by the id that the page gave them.
+_watched: dict[str, _ReadProgress] = {}
+# The watched read that holds ``_cache_lock``.
+_reading: _ReadProgress | None = None
 _cache_lock = threading.Lock()
 # Entries are never changed in place after they are stored, so a saver may pickle a shallow copy.
 _file_cache: dict[str, tuple[tuple[Any, ...], _FileScan, _JsonlCursor | None]] = {}
@@ -1269,12 +1334,13 @@ _REPORTS_KEPT = 16
 _report_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
 
 
-def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileScan]) -> _FileScan:
+def _cached_scan(path: Path, stamp: tuple[Any, ...], size: int, read: Callable[[], _FileScan]) -> _FileScan:
     """Return a file's parsed records, reparsing only when its stamp changed.
 
     Args:
         path: The file.
         stamp: Its size and modification time (and anything else that changes the result).
+        size: Its size, for the progress of a watched read.
         read: Parses the file.
 
     Returns:
@@ -1283,9 +1349,15 @@ def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileSca
     global _disk_dirty_bytes
     key = str(path)
     held = _file_cache.get(key)
-    if held is not None and held[0] == stamp:
+    current = held is not None and held[0] == stamp
+    if _reading is not None and _reading.planning:
+        _reading.count(size, 0 if current else size)
+        return _FileScan([])
+    if held is not None and current:
         return held[1]
     scan = read()
+    if _reading is not None:
+        _reading.count(size, size)
     # A permission change or a released lock leaves the stamp as it was, so a failed read is tried again.
     if not scan.failed:
         _file_cache[key] = (stamp, scan, None)
@@ -1293,6 +1365,18 @@ def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileSca
         # byte threshold) writes it to disk.
         _disk_dirty_bytes += 1
     return scan
+
+
+def _stamped_size(stamps: Iterable[tuple[int, int] | None]) -> int:
+    """Add up the size of a database and its log.
+
+    Args:
+        stamps: The ``(size, modification time)`` of each file, or ``None`` for a missing one.
+
+    Returns:
+        The bytes.
+    """
+    return sum(stamp[0] for stamp in stamps if stamp)
 
 
 def reset_cache() -> None:
@@ -1696,15 +1780,23 @@ def _jsonl_scan(
     key = str(path)
     stamp = (stat.st_size, stat.st_mtime_ns)
     held = _file_cache.get(key)
-    if held is not None and held[0] == stamp:
+    current = held is not None and held[0] == stamp
+    # A transcript that only grew is read from where the last read stopped.
+    unread = 0 if current else max(1, stat.st_size - (held[0][0] if held else 0))
+    if _reading is not None and _reading.planning:
+        _reading.count(stat.st_size, unread)
+        return _FileScan([])
+    if held is not None and current:
         return held[1]
     codex = provider == "codex"
     fresh = _codex_initial_state if codex else dict
     scan, cursor = _read_jsonl(path, stat, markers, parse, fresh, codex, held[2] if held else None)
+    if _reading is not None:
+        _reading.count(stat.st_size, unread)
     if scan.failed:
         return scan
     _file_cache[key] = (stamp, scan, cursor)
-    _disk_dirty_bytes += max(1, stat.st_size - (held[0][0] if held else 0))
+    _disk_dirty_bytes += unread
     return scan
 
 
@@ -1770,18 +1862,19 @@ def _scan_claude_account(env: Mapping[str, str], home: Path, since_ms: int, acco
         The account's scan.
     """
     own = env.get("CLAUDE_CONFIG_DIR")
-    signed_in = {FIRST: _claude_owner((_expand(own, home) if own else home) / ".claude.json")}
     try:
-        listed = cli_accounts("claude-code")
+        listed = [row.id for row in cli_accounts("claude-code")]
     except AccountError:
         # The first account still counts.
         logger.warning("CLI accounts could not be read for the usage panel")
-        listed = []
-    for row in listed:
-        if row.id == FIRST:
+        listed = [FIRST]
+    signed_in = {}
+    for listed_id in listed:
+        if listed_id == FIRST:
+            signed_in[FIRST] = _claude_owner((_expand(own, home) if own else home) / ".claude.json")
             continue
         try:
-            signed_in[row.id] = _claude_owner(account_folder("claude-code", row.id) / ".claude.json")
+            signed_in[listed_id] = _claude_owner(account_folder("claude-code", listed_id) / ".claude.json")
         except AccountError:
             # A folder that is gone holds no use, and the other accounts still count.
             logger.warning("The folder of a CLI account could not be read for the usage panel")
@@ -1805,11 +1898,12 @@ def _scan_listed_account(provider: str, env: Mapping[str, str], home: Path, sinc
     Returns:
         The account's scan.
     """
-    signed_in = {FIRST: ""}
     try:
-        signed_in |= {row.id: row.vendor_id for row in cli_accounts(_ACCOUNT_PROVIDERS[provider])}
+        signed_in = {row.id: row.vendor_id for row in cli_accounts(_ACCOUNT_PROVIDERS[provider])}
     except AccountError:
+        # The first account still counts.
         logger.warning("CLI accounts could not be read for the usage panel")
+        signed_in = {FIRST: ""}
     return _scan_owned(provider, env, home, since_ms, account, signed_in)
 
 
@@ -2016,7 +2110,9 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int, account: s
                     stamps.append((stat.st_size, stat.st_mtime_ns))
                 except OSError:
                     stamps.append(None)
-            scan = _cached_scan(path, (*stamps, db_since), lambda path=path: _read_opencode_db(path, db_since))
+            scan = _cached_scan(
+                path, (*stamps, db_since), _stamped_size(stamps), lambda path=path: _read_opencode_db(path, db_since)
+            )
             if not scan.failed:
                 source.stamps.append((str(path), (*stamps, db_since)))
             source.files += 1
@@ -2047,7 +2143,7 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int, account: s
                     return _FileScan([], 1)
                 return _FileScan([record] if record else [])
 
-            scan = _cached_scan(path, (stat.st_size, stat.st_mtime_ns), read)
+            scan = _cached_scan(path, (stat.st_size, stat.st_mtime_ns), stat.st_size, read)
             if not scan.failed:
                 source.stamps.append((str(path), (stat.st_size, stat.st_mtime_ns)))
             source.files += 1
@@ -2092,7 +2188,9 @@ def _scan_antigravity(home: Path, since_ms: int) -> _SourceScan:
             newest = max((stamp[1] for stamp in stamps if stamp), default=0) // 1_000_000
             if not stamps[0] or newest < since_ms:
                 continue
-            scan = _cached_scan(path, tuple(stamps), lambda path=path: _read_antigravity_db(path))
+            scan = _cached_scan(
+                path, tuple(stamps), _stamped_size(stamps), lambda path=path: _read_antigravity_db(path)
+            )
             if not scan.failed:
                 source.stamps.append((str(path), tuple(stamps)))
             source.files += 1
@@ -2286,6 +2384,7 @@ def aggregate(
     time_zone: str,
     now_ms: int,
     span: tuple[date, date] | None = None,
+    progress: _ReadProgress | None = None,
 ) -> dict[str, Any]:
     """Price records and sum them into buckets.
 
@@ -2301,6 +2400,7 @@ def aggregate(
         time_zone: An IANA zone name.
         now_ms: The current time.
         span: The first and last day of a picked range, or ``None`` for a period.
+        progress: The progress of a watched read.
 
     Returns:
         The window fields, the sorted ``buckets`` list, and the distinct
@@ -2364,8 +2464,10 @@ def aggregate(
             bucket = buckets[key] = _Bucket(*key)
         bucket.add(record, priced)
 
+    sources = list(sources)
+    total = sum(len(source.records) for source in sources)
     for source in sources:
-        for record in source.records:
+        for record in source.records if progress is None else progress.track(source.records, total, 0.5):
             if record.dedupe_key is None:
                 key = bucket_of(record)
                 if key is not None:
@@ -2378,9 +2480,11 @@ def aggregate(
             elif held[0] is not None:
                 # A first copy outside the window only claims its key, so its merged counts are never used.
                 held[1] = _merge(record.provider, held[1], record)
-    for key, record in keyed.values():
+    for index, (key, record) in enumerate(keyed.values(), 1):
         if key is not None:
             add(key, record)
+        if progress is not None and index % _PROGRESS_STEP == 0:
+            progress.summed = 0.5 + 0.5 * index / len(keyed)
     ordered = sorted(buckets.values(), key=lambda b: (b.day, b.hour_start or "", b.provider, b.model))
     # A session spans buckets, so the page cannot sum the bucket counts; it gets each provider's own.
     sessions: dict[str, set[str]] = {}
@@ -2493,6 +2597,7 @@ def _aggregate_once(
     time_zone: str,
     now_ms: int,
     span: tuple[date, date] | None,
+    progress: _ReadProgress | None,
 ) -> dict[str, Any]:
     """Return :func:`aggregate`'s report, reusing it while its inputs are the same.
 
@@ -2508,6 +2613,7 @@ def _aggregate_once(
         time_zone: An IANA zone name.
         now_ms: The current time.
         span: The first and last day of a picked range, or ``None`` for a period.
+        progress: The progress of a watched read.
 
     Returns:
         A new report dict. A reused hourly report keeps its first ``since`` and ``until``.
@@ -2522,7 +2628,9 @@ def _aggregate_once(
     with _cache_lock:
         held = _report_cache.get(key)
     if held is None:
-        held = aggregate(scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span)
+        held = aggregate(
+            scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span, progress=progress
+        )
         with _cache_lock:
             while len(_report_cache) >= _REPORTS_KEPT:
                 del _report_cache[next(iter(_report_cache))]
@@ -2541,6 +2649,7 @@ def read_token_usage(
     now_ms: int | None = None,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
+    read_id: str | None = None,
 ) -> dict[str, Any]:
     """Read, price and sum the local CLIs' token use for a period or a picked range.
 
@@ -2553,6 +2662,7 @@ def read_token_usage(
         now_ms: The current time; tests pin it.
         env: The environment variables; defaults to ``os.environ``.
         home: The home folder; defaults to ``Path.home()``.
+        read_id: The caller's id for this read, to follow it with :func:`read_progress`.
 
     Returns:
         The window, ``buckets``, a ``sources`` entry per CLI, and the ``pricing`` status.
@@ -2561,6 +2671,7 @@ def read_token_usage(
         ValueError: When ``days`` is not one of :data:`ALLOWED_DAYS`, or ``span``
             is reversed or longer than :data:`MAX_SPAN_DAYS`.
     """
+    global _reading
     if span is not None:
         days = (span[1] - span[0]).days + 1
         if not 1 <= days <= MAX_SPAN_DAYS:
@@ -2585,9 +2696,14 @@ def read_token_usage(
         window_start = int(datetime.combine(first, datetime.min.time(), UTC).timestamp() * 1000)
     since_ms = window_start - _MTIME_SLACK_MS
     disk = Path(state_dir) / _DISK_CACHE if state_dir else None
-    with _cache_lock:
-        _use_disk_cache(disk, now)
-        scans = [
+
+    def scan_all() -> list[_SourceScan]:
+        """Scan every provider of the report.
+
+        Returns:
+            The provider scans.
+        """
+        return [
             _scan_listed_account(provider, own_env.get(provider, environ), user_home, since_ms, account[1])
             if account is not None and provider in ("codex", "pi", "opencode")
             else _scan_opencode(own_env[provider], user_home, since_ms)
@@ -2601,9 +2717,32 @@ def read_token_usage(
             )
             for provider in (PROVIDERS if account is None else (account[0],))
         ]
-        _schedule_save(disk, now)
-    table = pricing.rate_table(state_dir)
-    report = _aggregate_once(scans, table, days=days, time_zone=time_zone, now_ms=now, span=span)
+
+    progress = None
+    if read_id is not None:
+        progress = _watched[read_id] = _ReadProgress(time.monotonic())
+    try:
+        with _cache_lock:
+            _use_disk_cache(disk, now)
+            _reading = progress
+            try:
+                if progress is not None:
+                    # The wait for another read is over, and the rate of this one counts from here.
+                    progress.started = time.monotonic()
+                    scan_all()
+                    progress.planning = False
+                scans = scan_all()
+            finally:
+                _reading = None
+            _schedule_save(disk, now)
+        if progress is not None:
+            # A file that went away after the plan leaves a gap.
+            progress.read = progress.unread
+        table = pricing.rate_table(state_dir)
+        report = _aggregate_once(scans, table, days=days, time_zone=time_zone, now_ms=now, span=span, progress=progress)
+    finally:
+        if read_id is not None:
+            _watched.pop(read_id, None)
     report["sources"] = [
         {
             "provider": scan.provider,
@@ -2619,3 +2758,16 @@ def read_token_usage(
         "known_models": len(table.rates),
     }
     return report
+
+
+def read_progress(read_id: str) -> dict[str, int] | None:
+    """Return how far a running :func:`read_token_usage` call is.
+
+    Args:
+        read_id: The id that the caller gave the read.
+
+    Returns:
+        The progress, or ``None`` when no read with the id runs.
+    """
+    progress = _watched.get(read_id)
+    return None if progress is None else progress.to_dict()

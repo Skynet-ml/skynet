@@ -56,7 +56,7 @@ from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_account_quotas, read_cli_quotas, use_cli_reset
-from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_token_usage
+from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_progress, read_token_usage
 from ...local.cli_usage import local_cli_usage
 from ...service_gateway.agents.cli_turn import CliTurnSettings, prewarm_host_cli
 from ...service_gateway.agents.generalist import chat_mode_of
@@ -201,6 +201,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         until: Annotated[date | None, Query()] = None,
         cli: Annotated[Literal["claude", "codex", "pi", "opencode"] | None, Query()] = None,
         account: Annotated[str | None, Query(max_length=64)] = None,
+        read: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dict[str, Any]:
         """Report each local CLI's tokens and cost from its own transcripts.
 
@@ -212,6 +213,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             until: The last day of a picked range.
             cli: The CLI of ``account``.
             account: Report only this account of ``cli``. Without both, the report has every CLI and account.
+            read: The page's id for this read, to follow it with the progress route.
 
         Returns:
             The document from :func:`read_token_usage`.
@@ -225,10 +227,28 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         if since is None and until is None:
             if days not in ALLOWED_DAYS:
                 raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
-            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only)
+            return read_token_usage(days, tz, state_dir=settings.local_state_dir, account=only, read_id=read)
         if since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
             raise HTTPException(status_code=422, detail=f"since and until must span 1 to {MAX_SPAN_DAYS} days")
-        return read_token_usage(days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only)
+        return read_token_usage(
+            days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only, read_id=read
+        )
+
+    @router.get("/local/cli-usage/tokens/progress", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_token_usage_progress(
+        user: AuthenticatedUserDep, read: Annotated[str, Query(max_length=64)]
+    ) -> dict[str, int] | None:
+        """Report how far a running token usage read is.
+
+        Args:
+            user: The signed-in local user.
+            read: The id that the page gave the read.
+
+        Returns:
+            The document from :func:`read_progress`, or ``None`` when no such read runs.
+        """
+        del user
+        return read_progress(read)
 
     @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

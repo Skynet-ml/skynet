@@ -1074,7 +1074,9 @@ def test_swarm_pass_gives_the_same_step_log_on_two_shards(monkeypatch: pytest.Mo
     assert single["digest"] == sharded["digest"]
     for figures in (single, sharded):
         assert figures["commits"] == figures["steps_stored"] == 100
-        assert figures["steady_seconds"] > 0
+        # On a busy machine, one agent can finish before the last agent's first step, so a small pass can have
+        # no steady part. The rate is 0 then.
+        assert (figures["commits_per_second"] > 0) == (figures["steady_seconds"] > 0)
         assert (
             0 <= figures["commit_call_ms"]["p50"] <= figures["commit_call_ms"]["p99"] <= figures["step_wait_ms"]["p99"]
         )

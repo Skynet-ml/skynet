@@ -74,6 +74,8 @@ import {
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { webPicked } from "@/shared/lib/api";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -789,6 +791,16 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     view.sort,
   ]);
 
+  const groupBones =
+    shapeHint?.heading === "group" && (Boolean(store.swapping) || rows.length === 0);
+  const side = webPicked() ? "hosted" : "local";
+  const wait = useWait({
+    key: `chat-list:${side}`,
+    subject: side,
+    active: store.swapping || (store.loading && rows.length === 0),
+    failed: store.loadFailed,
+  });
+
   const list = (items: ChatRow[], flat: boolean) => (
     <ConversationList
       conversations={items}
@@ -967,8 +979,12 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
               <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
             ) : (
               // The first heading sits as far from the mode switch as in the Optimizations list,
-              // and the date labels start on the line of the rows.
-              <div className="pt-2 [&_div.uppercase]:ps-2.5">{list(rows, false)}</div>
+              // and the date labels start on the line of the rows. The bones of group headings bring
+              // that space themselves, as the loaded groups do.
+              <div className={cn("relative", !groupBones && "pt-2", "[&_div.uppercase]:ps-2.5")}>
+                {list(rows, false)}
+                <WaitProgress wait={wait} label={msg("sidebar.chats.loading")} floating />
+              </div>
             )}
             <SharedChats active={active} onNavigate={onNavigate} />
           </div>
@@ -980,7 +996,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       <SchedulesDialog
         open={listing}
         onOpenChange={setListing}
-        source={webPicked() ? "hosted" : "local"}
+        source={side}
         onOpenChat={pick}
       />
       <ConfirmDialog

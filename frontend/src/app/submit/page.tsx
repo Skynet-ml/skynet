@@ -2,10 +2,11 @@
 
 import { Suspense } from "react";
 import { SubmitEntry } from "@/features/submit";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 export default function SubmitPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState fullPage />}>
       <SubmitEntry />
     </Suspense>
   );

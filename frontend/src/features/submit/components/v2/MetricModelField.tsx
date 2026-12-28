@@ -15,7 +15,11 @@ import { runCliId } from "@/shared/lib/cli-providers";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 import { Code, Cpu, Plug } from "@/shared/ui/icons";
+import { cn } from "@/shared/lib/utils";
 import { ModelChip } from "@/shared/ui/model-chip";
+import { Bone } from "@/shared/ui/skeleton";
+import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const DEFAULT = "same";
 const BYOK = "byok";
@@ -36,9 +40,21 @@ export function MetricModelField() {
   const clis = useRunClis(shown);
   const catalog = useModelCatalog(runSource);
   const [editing, setEditing] = React.useState(false);
-  if (!shown || clis.status === "loading") return null;
+  if (!shown) return null;
 
   const label = msg("submit.v2.run_cli.metric.label");
+  if (clis.status === "loading") {
+    return (
+      <div className="space-y-2 px-4 pb-5 sm:px-6">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label={label} htmlFor="v2-metric-cli">
+            <Bone className={cn("w-full rounded-xl", TOUCH_FIELD)} />
+            <WaitProgress wait={clis.wait} label={msg("cli_models.loading")} />
+          </Field>
+        </div>
+      </div>
+    );
+  }
   // Only a metric that names no model leaves the choice to the run.
   const open = metricModelIsOpen(metricCode);
   const apiModel = open && !metricCli ? metricModel : null;

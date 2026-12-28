@@ -9,6 +9,7 @@ import {
   getByokModelCatalog,
   cachedByokCatalog,
   getHostedByokModelCatalog,
+  getHostedModelCatalog,
   cachedHostedByokCatalog,
 } from "@/shared/lib/model-catalog";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
@@ -146,20 +147,52 @@ export function ModelConfigModal({
   const [byokCatalog, setByokCatalog] = React.useState<ModelCatalogResponse | null>(
     remote ? cachedHostedByokCatalog() : cachedByokCatalog(),
   );
+  const [byokFailed, setByokFailed] = React.useState(false);
   const byokModels = byokCatalog?.models ?? null;
   React.useEffect(() => {
     if (!open || nameOnly) return;
     let cancelled = false;
+    setByokFailed(false);
     (remote ? getHostedByokModelCatalog() : getByokModelCatalog())
       .then((c) => {
         if (!cancelled) setByokCatalog(c);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setByokFailed(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [open, nameOnly, remote, byokProviderKey]);
-  const detectionModels = mode === "byok" ? (byokModels ?? undefined) : catalogModels;
+  // The parent can retry the web catalog in silence or give up on it. Ask here too, so an
+  // answer or a failure of this ask ends the spinner.
+  const [hostedModels, setHostedModels] = React.useState<CatalogModel[]>();
+  const [hostedFailed, setHostedFailed] = React.useState(false);
+  const creditCatalog = catalogModels ?? (remote ? hostedModels : undefined);
+  const hostedMissing = remote && creditCatalog === undefined;
+  React.useEffect(() => {
+    if (!open || !hostedMissing) return;
+    let cancelled = false;
+    setHostedFailed(false);
+    getHostedModelCatalog()
+      .then((c) => {
+        if (!cancelled) setHostedModels(c.models);
+      })
+      .catch(() => {
+        if (!cancelled) setHostedFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, hostedMissing]);
+  const byokMissing = !nameOnly && byokCatalog === null;
+  const pickerLists =
+    (byokMissing && byokFailed) || (hostedMissing && hostedFailed)
+      ? "failed"
+      : byokMissing || hostedMissing || (!remote && !nameOnly && keysLoading)
+        ? "loading"
+        : "ready";
+  const detectionModels = mode === "byok" ? (byokModels ?? undefined) : creditCatalog;
   // The Mac lists no Skynet credits, so with no usable key its picker is empty
   // and only the Manage keys button leads on. The key list is empty until its
   // request settles, so a loading list says nothing yet.
@@ -351,11 +384,12 @@ export function ModelConfigModal({
               selectedSource={nameOnly ? undefined : mode}
               // Remote runs on the web account, so it lists the hosted catalogs
               // (SKY-340). The local backend runs no managed models.
-              creditModels={remote ? (catalogModels ?? []) : localMode ? [] : undefined}
+              creditModels={remote ? (creditCatalog ?? []) : localMode ? [] : undefined}
               byokCatalog={nameOnly ? undefined : byokCatalog}
               // The hosted catalog already scopes to the web account's keys,
               // which this computer's key list does not hold.
               byokProviders={remote ? undefined : byokProviders}
+              listStatus={pickerLists}
               noneLabel={noneLabel}
               placeholder={msg("auto.features.submit.components.modelconfigmodal.literal.3")}
             />

@@ -12,6 +12,7 @@ import {
   FIRST_ACCOUNT,
 } from "@/features/local-runtime";
 import { useSettingsActions } from "@/features/settings";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -41,7 +42,13 @@ import { RangePicker } from "@/shared/ui/range-picker";
 // module that imports the local-usage feature.
 import Skeleton from "react-loading-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
-import { postCliReset, postProviderAllow, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import {
+  postCliReset,
+  postProviderAllow,
+  quotaStartedAt,
+  useLocalCliUsage,
+} from "../hooks/use-local-cli-usage";
 import {
   CLI_QUOTA_WINDOWS,
   RESET_RESULT_KEYS,
@@ -69,6 +76,7 @@ import {
 import { updateId } from "../lib/cli-update";
 import { providerUsage, type TokenReport } from "../lib/token-usage";
 import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
+import { EmptyUsageBones } from "./EmptyUsageBones";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
@@ -126,22 +134,33 @@ function QuotaRow({
 }
 
 /** The quota rows' first-read placeholder: bones in the rows' own grid, so the rows take their place with no jump. */
-function QuotaSkeleton({ cli }: { cli: string }) {
-  const rows = useSkeletonRows(`usage:quota:${cli}`, 34, 2);
+function QuotaSkeleton({ cli }: { cli: CliProvider }) {
+  const rows = useSkeletonRows(`usage:quota:${cli}`, 36, 2);
   return (
     <div role="status" className="flex flex-col gap-4">
       <span className="sr-only">{msg("localUsage.loading")}</span>
+      {rows === 0 && (
+        <EmptyUsageBones
+          title={msg("localUsage.noWindowsTitle")}
+          description={msg("localUsage.noWindows", { cli: cliLabel(cli) })}
+        />
+      )}
       {Array.from({ length: rows }, (_, row) => (
         <div
           key={row}
           aria-hidden="true"
           className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4 gap-y-1"
         >
-          <div className="flex min-w-0 flex-col gap-1">
-            <Skeleton width="70%" height={14} />
-            <Skeleton width="50%" height={12} />
+          {/* The line boxes of the name (text-sm) and the reset time (text-xs). */}
+          <div className="min-w-0">
+            <div className="flex h-5 items-center">
+              <Skeleton width={96} height={14} />
+            </div>
+            <div className="flex h-4 items-center">
+              <Skeleton width={72} height={12} />
+            </div>
           </div>
-          <Skeleton height={6} borderRadius={999} />
+          <Skeleton height={6} borderRadius={999} containerClassName="flex h-1.5" />
           <Skeleton width={56} height={14} />
         </div>
       ))}
@@ -281,10 +300,13 @@ function CodexCredits({
 function CliQuota({
   entry,
   locale,
+  opens,
   onCodexReset,
 }: {
   entry: CliUsageEntry;
   locale: string;
+  /** The next visit starts on this account, so its rows give the next bones. */
+  opens: boolean;
   onCodexReset?: () => Promise<CliResetOutcome>;
 }) {
   const name = cliLabel(entry.cli);
@@ -296,7 +318,8 @@ function CliQuota({
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   useRememberedCount(
     `usage:quota:${entry.cli}`,
-    quota.status === "ok" ? windows.length + models.length : null,
+    // Credits with no limit still fill a row, so that answer is not the empty state.
+    opens && quota.status === "ok" ? windows.length + models.length || (credits ? 1 : 0) : null,
   );
   return (
     <div className="flex flex-col gap-4">
@@ -470,7 +493,11 @@ export interface TokenUsageState {
   report: TokenReport | null;
   loading: boolean;
   failed: boolean;
+  /** The progress of a read that takes long. */
+  wait?: Wait | null;
   days: UsagePeriod | "custom";
+  /** The period of the report on screen, which can be older than `days`. */
+  reportDays: UsagePeriod | "custom" | null;
   customFrom: string | null;
   customTo: string | null;
   onDays: (days: UsagePeriod) => void;
@@ -482,62 +509,85 @@ function TokenParts({
   provider,
   name,
   tokens,
-  periodReady,
   locale,
+  firstAccount,
 }: {
   provider: string;
   /** The added provider's own name; absent uses the token report's name for `provider`. */
   name?: string;
   tokens: TokenUsageState;
-  /** The first report is in, so the period can change. */
-  periodReady: boolean;
   locale: string;
+  /** The next visit starts on this account. */
+  firstAccount: boolean;
 }) {
   const { report } = tokens;
   const malformed = (report?.sources ?? [])
     .filter((item) => item.provider === provider)
     .reduce((sum, item) => sum + item.malformed_records, 0);
-  // An empty box would still add the column gap.
-  if (!report && !tokens.loading && !tokens.failed) return null;
+  const usage = report && providerUsage(report, provider);
+  const layoutKey = `usage:models:${provider}`;
+  // A new visit starts on the stored period, and a custom range is not stored.
+  const opens =
+    firstAccount && tokens.reportDays === tokens.days && tokens.days !== "custom";
+  useRememberedCount(
+    layoutKey,
+    report && !tokens.loading && opens ? (usage?.models.length ?? 0) : null,
+  );
+  const models = useSkeletonRows(layoutKey, 37, 3);
+  // An empty box would still add the column gap. A half-set range keeps its picker, so the user can end it.
+  if (!report && !tokens.loading && !tokens.failed && tokens.days !== "custom") return null;
   return (
     <div className="flex flex-col gap-4" data-usage-tokens={provider}>
-      {/* The range filter waits for the first report, so it does not show over an empty part. */}
-      {periodReady && (
-        <RangePicker
-          range={tokens.days === "custom" ? "custom" : String(tokens.days)}
-          customFrom={tokens.customFrom}
-          customTo={tokens.customTo}
-          // The picker shows `today - days` as the first day. A period of N days starts N - 1 days
-          // back (today included); the past 24 hours start yesterday.
-          presets={USAGE_PERIODS.map((days) => ({
-            value: String(days),
-            label: msg(`localUsage.period.${days}`),
-            days: days === 1 ? 1 : days - 1,
-          }))}
-          maxSpanDays={MAX_SPAN_DAYS}
-          onPreset={(value) => tokens.onDays(Number(value) as UsagePeriod)}
-          onCustom={tokens.onCustom}
-        />
+      <RangePicker
+        range={tokens.days === "custom" ? "custom" : String(tokens.days)}
+        customFrom={tokens.customFrom}
+        customTo={tokens.customTo}
+        // The picker shows `today - days` as the first day. A period of N days starts N - 1 days
+        // back (today included); the past 24 hours start yesterday.
+        presets={USAGE_PERIODS.map((days) => ({
+          value: String(days),
+          label: msg(`localUsage.period.${days}`),
+          days: days === 1 ? 1 : days - 1,
+        }))}
+        maxSpanDays={MAX_SPAN_DAYS}
+        onPreset={(value) => tokens.onDays(Number(value) as UsagePeriod)}
+        onCustom={tokens.onCustom}
+      />
+      {tokens.failed && !tokens.loading && (
+        <InlineErrorRow message={msg("localUsage.tokens.loadFailed")} />
       )}
-      {tokens.failed && <InlineErrorRow message={msg("localUsage.tokens.loadFailed")} />}
       {report?.pricing.status === "unavailable" && (
         <p className="text-xs text-muted-foreground">{msg("localUsage.pricesOffline")}</p>
       )}
-      {!report && tokens.loading && <TokenUsageSkeleton label={msg("localUsage.tokens.loading")} />}
       {malformed > 0 && (
         <p className="text-xs text-muted-foreground">
           {msg("localUsage.malformed", { count: malformed })}
         </p>
       )}
-      {report && (
-        <TokenUsageBlocks
-          usage={providerUsage(report, provider)}
-          report={report}
-          color={providerColor(provider)}
-          name={name ?? providerName(provider)}
-          locale={locale}
-          loading={tokens.loading}
-        />
+      {(report || tokens.loading) && (
+        <div className="relative">
+          {report ? (
+            <TokenUsageBlocks
+              usage={usage}
+              report={report}
+              color={providerColor(provider)}
+              name={name ?? providerName(provider)}
+              locale={locale}
+              loading={tokens.loading}
+            />
+          ) : (
+            <TokenUsageSkeleton
+              label={msg("localUsage.tokens.loading")}
+              name={name ?? providerName(provider)}
+              models={models}
+            />
+          )}
+          <WaitProgress
+            floating
+            wait={tokens.wait ?? null}
+            label={msg("localUsage.tokens.loading")}
+          />
+        </div>
       )}
     </div>
   );
@@ -550,6 +600,7 @@ function TokenParts({
 export function LocalCliUsageView({
   report,
   loading,
+  fresh = true,
   failed,
   tokens,
   defaultCli = "claude",
@@ -559,6 +610,8 @@ export function LocalCliUsageView({
 }: {
   report: CliUsageReport | null;
   loading: boolean;
+  /** A read of this mount answered. The stored report before it has no emails and plans. */
+  fresh?: boolean;
   failed: boolean;
   /** The local cost and token report; absent shows only the limits. */
   tokens?: TokenUsageState;
@@ -594,6 +647,7 @@ export function LocalCliUsageView({
   const accounts = allAccounts(entry, added);
   const choices = accountChoices(accounts);
   const current = choices.find((item) => item.id === picked[shown]) ?? choices[0]!;
+  const firstAccount = current.id === choices[0]!.id;
   const shownEntry = entry && current.quota ? { ...entry, quota: current.quota } : undefined;
   const account = current.quota?.status === "reconnect" ? null : current.quota?.account;
   const usageKey = cli ?? added?.usage_key;
@@ -601,11 +655,26 @@ export function LocalCliUsageView({
     usageKey && accounts.length > 1 ? { cli: usageKey, id: current.id } : null,
     tokens,
   );
+  const quotaStart = cli ? quotaStartedAt(cli, current.id) : undefined;
+  const quotaWait = useWait({
+    key: `usage:quota:${cli}`,
+    subject: current.id,
+    startedAt: quotaStart,
+    active: cli !== null && (report ? current.quota?.status === "loading" : loading),
+    // Only an answer with limits tells how long a read takes, and only when its start is known.
+    failed: current.quota?.status !== "ok" || quotaStart === undefined,
+  });
+  // The first answer of a mount can still carry the stored limits, which have no account.
+  const accountPending = current.quota
+    ? current.quota.status === "loading" ||
+      (current.quota.status === "ok" &&
+        !account &&
+        ((!fresh && !failed) || current.quota.refreshing === true))
+    : loading;
   // A failed read has no account, but the app can know the email from an earlier one.
   const email = account?.email || current.name;
   const accountValue = (value: string | null | undefined, dir: "ltr" | "auto") => {
-    if (current.quota ? current.quota.status === "loading" && !value : loading)
-      return { value: <Skeleton width={96} height={14} /> };
+    if (accountPending && !value) return { value: <Skeleton width={96} height={14} /> };
     return value ? { value, dir, truncate: true } : { value: msg("localUsage.valueUnknown") };
   };
   return (
@@ -674,41 +743,46 @@ export function LocalCliUsageView({
       </div>
       <div className="flex flex-col gap-4">
         {cli && (
-          <motion.div
-            layout={reduce ? false : "size"}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden"
-          >
-            {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
-            {!report && loading && <QuotaSkeleton cli={cli} />}
-            {/* Each body fades in on its own; an exit animation would hold the next body back. */}
-            {shownEntry && (
-              <div
-                key={`usage-${shownEntry.cli}-${current.id}`}
-                className="animate-in fade-in duration-150 motion-reduce:animate-none"
-              >
-                {shownEntry.quota.status === "reconnect" ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-                      {msg("localUsage.signedOut", { cli: cliLabel(cli) })}
-                    </p>
-                    {onOpenCli && (
-                      <Button size="sm" variant="outline" onClick={() => onOpenCli(cli)}>
-                        {msg("localUsage.openCliSettings")}
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  <CliQuota
-                    entry={shownEntry}
-                    locale={locale}
-                    // The reset works on the CLI's own account only.
-                    onCodexReset={current.id === FIRST_ACCOUNT ? onCodexReset : undefined}
-                  />
-                )}
-              </div>
-            )}
-          </motion.div>
+          <div className="relative">
+            <motion.div
+              layout={reduce ? false : "size"}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
+              {!report && loading && <QuotaSkeleton cli={cli} />}
+              {/* Each body fades in on its own; an exit animation would hold the next body back. */}
+              {shownEntry && (
+                <div
+                  key={`usage-${shownEntry.cli}-${current.id}`}
+                  className="animate-in fade-in duration-150 motion-reduce:animate-none"
+                >
+                  {shownEntry.quota.status === "reconnect" ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+                        {msg("localUsage.signedOut", { cli: cliLabel(cli) })}
+                      </p>
+                      {onOpenCli && (
+                        <Button size="sm" variant="outline" onClick={() => onOpenCli(cli)}>
+                          {msg("localUsage.openCliSettings")}
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    <CliQuota
+                      entry={shownEntry}
+                      locale={locale}
+                      opens={firstAccount}
+                      // The reset works on the CLI's own account only.
+                      onCodexReset={current.id === FIRST_ACCOUNT ? onCodexReset : undefined}
+                    />
+                  )}
+                </div>
+              )}
+            </motion.div>
+            {/* Outside the box above, which clips. */}
+            <WaitProgress floating wait={quotaWait} label={msg("localUsage.loading")} />
+          </div>
         )}
         {/* The limits of an added provider come from the sign-in of its first account. */}
         {added && current.id === FIRST_ACCOUNT && (
@@ -724,8 +798,8 @@ export function LocalCliUsageView({
             provider={added ? (added.usage_key ?? added.id) : shown}
             name={added?.name}
             tokens={usageKey && accounts.length > 1 ? { ...tokens, ...accountTokens } : tokens}
-            periodReady={tokens.report !== null}
             locale={locale}
+            firstAccount={firstAccount}
           />
         )}
       </div>
@@ -735,7 +809,7 @@ export function LocalCliUsageView({
 
 /** How much of the local CLI subscriptions the user used. Renders nothing outside local mode. */
 export function LocalCliUsagePanel() {
-  const { report, loading, failed, reload } = useLocalCliUsage();
+  const { report, loading, fresh, failed, reload } = useLocalCliUsage();
   const tokenUsage = useCliTokenUsage();
   const { openTo } = useSettingsActions();
   if (!isLocalMode()) return null;
@@ -756,13 +830,16 @@ export function LocalCliUsagePanel() {
         report: tokenUsage.report,
         loading: tokenUsage.loading,
         failed: tokenUsage.failed,
+        wait: tokenUsage.wait,
         days: tokenUsage.days,
+        reportDays: tokenUsage.reportDays,
         customFrom: tokenUsage.customFrom,
         customTo: tokenUsage.customTo,
         onDays: tokenUsage.setDays,
         onCustom: tokenUsage.setCustom,
       }}
       loading={loading}
+      fresh={fresh}
       failed={failed}
       onCodexReset={onCodexReset}
       onAllowUsage={onAllowUsage}

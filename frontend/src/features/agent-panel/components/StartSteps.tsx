@@ -1,11 +1,13 @@
 "use client";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { IconSwap } from "@/shared/ui/icon-swap";
 import type { StartStep, StartStepState } from "@/shared/ui/agent";
 import { CheckCircle, MinusCircle, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const STATE_KEYS = {
   waiting: "agent.cli.todo_status.pending",
@@ -57,6 +59,20 @@ function StepMark({ state }: { state: StartStepState | "stopped" }) {
   return <IconSwap id={state}>{stepGlyph(state)}</IconSwap>;
 }
 
+/** A setup script or a cold sandbox can take minutes, so the step at work shows its time. */
+function StepWait({ step, state }: { step: StartStep; state: StartStepState | "stopped" }) {
+  // `savedCopy` comes only with the end of the step, so a key with it never gets an estimate.
+  const variant = step.fresh ? ":fresh" : "";
+  const wait = useWait({
+    key: `chat-start:${step.id}${variant}`,
+    active: state === "active",
+    startedAt: step.startedAt ?? null,
+    // A chat can open in the middle of a step, and then nobody here saw the whole time.
+    failed: step.startedAt === undefined || state !== "done",
+  });
+  return <WaitProgress wait={wait} label={msg("agent.start_steps.title")} className="py-1" />;
+}
+
 /**
  * How the chat's sandbox starts, step by step, above the answer.
  *
@@ -98,6 +114,7 @@ export function StartSteps({
                 {stepText(step)}
                 <span className="sr-only"> ({msg(STATE_KEYS[state])})</span>
               </span>
+              <StepWait step={step} state={state} />
               {step.problem && (
                 <pre
                   dir="auto"

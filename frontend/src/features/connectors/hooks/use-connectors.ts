@@ -31,6 +31,8 @@ export interface UseConnectorsResult {
   byProvider: (provider: ConnectorProvider) => ConnectorStatus | null;
   loading: boolean;
   error: boolean;
+  /** The number of the current read; it goes up each time the list loads again. */
+  request: number;
   /** Replace the list from a mutation response (save/remove echo the full list). */
   setConnectors: (connectors: ConnectorStatus[]) => void;
   refetch: () => void;
@@ -87,7 +89,16 @@ export function useConnectors(enabled = true): UseConnectorsResult {
     [connectors],
   );
 
-  return { connectors, huggingFace, byProvider, loading, error, setConnectors, refetch };
+  return {
+    connectors,
+    huggingFace,
+    byProvider,
+    loading,
+    error,
+    request: nonce,
+    setConnectors,
+    refetch,
+  };
 }
 
 /** Loading/error/data shape returned by {@link useMcpConnections}. */
@@ -95,6 +106,8 @@ export interface UseMcpConnectionsResult {
   connections: McpConnection[];
   loading: boolean;
   error: boolean;
+  /** The number of the current read; it goes up each time the list loads again. */
+  request: number;
   /** The Mac could not read its hosted account, so `connections` can miss servers of the account. */
   hostedFailed: boolean;
   /** Replace one connection from a mutation answer, or drop it when `next` is null. */
@@ -214,5 +227,5 @@ export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
     });
   }, []);
 
-  return { connections, loading, error, hostedFailed, replace, refetch };
+  return { connections, loading, error, request: nonce, hostedFailed, replace, refetch };
 }

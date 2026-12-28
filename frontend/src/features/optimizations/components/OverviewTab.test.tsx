@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -173,6 +174,39 @@ void describe("finished-run Overview fixtures", () => {
   void it("formats scores raw", () => {
     const html = render(overviewFixture("oa-gepa"));
     assert.ok(html.includes(">0.42<") && html.includes(">0.78<"), "raw black-box scores");
+  });
+});
+
+void describe("while the result still loads", () => {
+  // No result and no lane event: nothing says yet which stages the run went through.
+  const base = overviewFixture("oa-gepa");
+  const job = { ...base.job, progress_events: [], blackbox_result: null } as Fixture["job"];
+  const draw = (payloadPending: boolean) =>
+    renderToStaticMarkup(
+      <TooltipProvider>
+        <OverviewTab
+          job={job}
+          isActive={false}
+          scorePoints={[]}
+          payloadPending={payloadPending}
+          payloadWait={
+            payloadPending ? { elapsedMs: 3000, fraction: 0.5, secondsLeft: 3, late: false } : null
+          }
+        />
+      </TooltipProvider>,
+    );
+
+  void it("draws bones in place of a guessed pipeline", () => {
+    assert.ok(draw(true).includes('role="status"'));
+    assert.ok(!draw(true).includes("data-stage-tracker"));
+    assert.ok(draw(false).includes("data-stage-tracker"));
+  });
+
+  void it("shows the long wait over the bones, outside the region that speaks", () => {
+    const page = new JSDOM(draw(true)).window.document;
+    assert.equal(page.querySelectorAll("[role=progressbar]").length, 1);
+    assert.ok(!page.querySelector("[role=status] [role=progressbar]"));
+    assert.ok(!draw(false).includes("progressbar"));
   });
 });
 

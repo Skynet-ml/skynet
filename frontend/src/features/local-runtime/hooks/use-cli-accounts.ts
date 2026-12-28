@@ -14,7 +14,6 @@ import {
   type ChatAccount,
   type CliAccount,
   type CliAccounts,
-  FIRST_ACCOUNT,
   listAccountsOf,
   noteSignIn,
   tellAccountsChanged,

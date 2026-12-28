@@ -23,7 +23,7 @@ function stub(id: string, exports: Record<string, unknown>) {
 
 stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
-let search: (query?: { q: string }) => Promise<unknown[]> = () => Promise.resolve([]);
+let search: (query?: { q: string }) => Promise<unknown[] | null> = () => Promise.resolve([]);
 stub("@/features/agent-panel", {
   listConversations: (query?: { q: string }) => search(query),
   queueAgentPrompt: () => {},
@@ -199,6 +199,130 @@ void test("a new text scrolls the results to the top, a late chat answer does no
     );
     assert.equal(container.querySelectorAll('[role="option"]').length, before + 1);
     assert.deepEqual(scrolls, [0]);
+  } finally {
+    await React.act(async () => root.unmount());
+    window.close();
+  }
+});
+
+void test("no matches shows only after the chats answer, and a failed answer says so", async () => {
+  const { window } = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollTo = () => {};
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  // A failed read resolves to null, as `listConversations` does.
+  let settleList: (rows: unknown[] | null) => void = () => {};
+  let settleSearch: (rows: unknown[] | null) => void = () => {};
+  search = (query) =>
+    new Promise((resolve) => {
+      if (query) settleSearch = resolve;
+      else settleList = resolve;
+    });
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const type = (value: string) =>
+    React.act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  const pause = () => React.act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+  const none = messages["app.shell.search.no_matches"]!;
+  const failed = messages["sidebar.chats.load_failed"]!;
+  try {
+    await React.act(async () => root.render(React.createElement(GlobalSearch)));
+    await React.act(async () => container.querySelector("button")!.click());
+    await React.act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="radio"]')]
+        .find((b) => b.textContent === messages["app.shell.search.scope.chats"])!
+        .click(),
+    );
+    await type("zzz");
+    await pause();
+    // The list answers first; the text search still runs.
+    await React.act(async () => settleList([]));
+    assert.ok(!container.textContent!.includes(none));
+    await React.act(async () => settleSearch(null));
+    assert.ok(container.textContent!.includes(failed));
+    assert.ok(!container.textContent!.includes(none));
+    // Without a text only the list counts, and the list did answer.
+    await type("");
+    assert.ok(!container.textContent!.includes(failed));
+    assert.ok(container.textContent!.includes(none));
+    await type("zzzz");
+    await pause();
+    await React.act(async () => settleSearch([]));
+    assert.ok(container.textContent!.includes(none));
+    // A failed list says so too, and does not count as an empty one.
+    await React.act(async () => root.render(React.createElement(GlobalSearch, { key: "again" })));
+    await React.act(async () => container.querySelector("button")!.click());
+    await React.act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="radio"]')]
+        .find((b) => b.textContent === messages["app.shell.search.scope.chats"])!
+        .click(),
+    );
+    await React.act(async () => settleList(null));
+    assert.ok(container.textContent!.includes(failed));
+    assert.ok(!container.textContent!.includes(none));
+  } finally {
+    await React.act(async () => root.unmount());
+    window.close();
+  }
+});
+
+void test("typing during a slow chat list keeps the wait of the list", async (t) => {
+  const { window } = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+  });
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollTo = () => {};
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  search = () => new Promise(() => {});
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const pass = (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+  const progress = () => container.querySelectorAll('[role="progressbar"]').length;
+  try {
+    await React.act(async () => root.render(React.createElement(GlobalSearch)));
+    await React.act(async () => container.querySelector("button")!.click());
+    await pass(1500);
+    assert.equal(progress(), 1);
+    await React.act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "zzz",
+      );
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    assert.equal(progress(), 1, "the wait of the list goes on");
   } finally {
     await React.act(async () => root.unmount());
     window.close();

@@ -20,6 +20,8 @@ import {
   setResource,
   useCachedResource,
 } from "@/shared/hooks/use-cached-resource";
+import type { Wait } from "@/shared/hooks/use-wait";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
@@ -52,7 +54,11 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { LoadingArea } from "@/shared/ui/loading-area";
+import { LocalRowsSkeleton } from "./LocalRowsSkeleton";
 import { SkillsSync, skipText, useSkillsSync, type SkillsSyncControl } from "./SkillsSync";
 
 export const SKILLS = "local:installed-skills";
@@ -76,12 +82,17 @@ const filesKey = (id: string) => `local:skill:${id}`;
 const fileKey = (id: string, path: string, raw: boolean) =>
   `local:skill:${id}:${path}${raw ? ":raw" : ""}`;
 
+const readSkills = timedRead(SKILLS, getInstalledSkills);
+const readFiles = (id: string) => timedRead(filesKey(id), () => getInstalledSkillFiles(id));
+const readFile = (id: string, path: string, raw: boolean) =>
+  timedRead(fileKey(id, path, raw), () => getInstalledSkillFile(id, path, raw));
+
 const useSkillFile = (id: string, path: string, raw: boolean) =>
-  useCachedResource(fileKey(id, path, raw), () => getInstalledSkillFile(id, path, raw));
+  useCachedResource(fileKey(id, path, raw), readFile(id, path, raw));
 
 /** Read the skills of this Mac before the tab opens. */
 export function prefetchInstalledSkills(): void {
-  prefetchResource(SKILLS, getInstalledSkills).catch(() => undefined);
+  prefetchResource(SKILLS, readSkills).catch(() => undefined);
 }
 
 const readAhead = new Set<string>();
@@ -90,11 +101,11 @@ const readAhead = new Set<string>();
 export function prefetchSkill(id: string): void {
   if (readAhead.has(id)) return;
   readAhead.add(id);
-  prefetchResource(filesKey(id), () => getInstalledSkillFiles(id))
+  prefetchResource(filesKey(id), readFiles(id))
     .then(([main]) =>
       main === undefined
         ? undefined
-        : prefetchResource(fileKey(id, main, false), () => getInstalledSkillFile(id, main, false)),
+        : prefetchResource(fileKey(id, main, false), readFile(id, main, false)),
     )
     .catch(() => readAhead.delete(id));
 }
@@ -129,12 +140,15 @@ export function SyncButton({
   name,
   state,
   note,
+  comparing,
   disabled,
   onToggle,
 }: {
   name: string;
   state: SyncState;
   note?: string;
+  /** The read before the question runs for this button. */
+  comparing: boolean;
   disabled: boolean;
   onToggle: (on: boolean) => void;
 }) {
@@ -160,7 +174,7 @@ export function SyncButton({
       aria-pressed={state !== "off"}
       onClick={() => onToggle(state === "off")}
     >
-      <CloudArrowUp className="size-4" />
+      {comparing ? <Spinner size="sm" /> : <CloudArrowUp className="size-4" />}
     </IconAction>
   );
 }
@@ -195,9 +209,24 @@ function FileIconImage({ path }: { path: string }) {
   );
 }
 
+function FileSpinner({ wait }: { wait: Wait | null }) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-10">
+      <Spinner />
+      <WaitProgress wait={wait} label={msg("share.loading")} />
+    </div>
+  );
+}
+
 /** The text of one file: Markdown rendered unless `raw`, everything else as code. */
 function SkillFile({ id, path, raw }: { id: string; path: string; raw: boolean }) {
   const { data: latest, failed, loading, reload } = useSkillFile(id, path, raw);
+  const wait = useFirstLoadWait(
+    fileKey(id, path, raw),
+    latest === undefined && !failed,
+    failed,
+    "installed-skill-file",
+  );
   // A long file takes time to render, so it renders after the view opens and does not stop its motion.
   const data = React.useDeferredValue(latest);
   const ready = React.useDeferredValue(true, false);
@@ -211,9 +240,7 @@ function SkillFile({ id, path, raw }: { id: string; path: string; raw: boolean }
         }
       />
     ) : (
-      <div className="flex justify-center py-10">
-        <Spinner />
-      </div>
+      <FileSpinner wait={wait} />
     );
   }
   if (!ready) return null;
@@ -253,8 +280,12 @@ export function SkillView({
   skill: PluginSkill & { path?: string };
   onBack: () => void;
 }) {
-  const { data: files, failed } = useCachedResource(filesKey(skill.id), () =>
-    getInstalledSkillFiles(skill.id),
+  const { data: files, failed } = useCachedResource(filesKey(skill.id), readFiles(skill.id));
+  const wait = useFirstLoadWait(
+    filesKey(skill.id),
+    !files && !failed,
+    failed,
+    "installed-skill-files",
   );
   const main = files?.[0] ?? "SKILL.md";
   const [picked, setPicked] = React.useState<string | null>(null);
@@ -372,9 +403,7 @@ export function SkillView({
           {files || failed ? (
             <SkillFile id={skill.id} path={file} raw={raw} />
           ) : (
-            <div className="flex justify-center py-10">
-              <Spinner />
-            </div>
+            <FileSpinner wait={wait} />
           )}
         </div>
       </div>
@@ -479,7 +508,10 @@ export function LocalSkills() {
 
 /** Every skill of the CLIs on this Mac, with the CLIs that have it. A click opens the skill. */
 function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
-  const { data, failed, loading, reload } = useCachedResource(SKILLS, getInstalledSkills);
+  const { data, failed, loading, reload } = useCachedResource(SKILLS, readSkills);
+  const wait = useFirstLoadWait(SKILLS, !data && !failed, failed);
+  const bones = useSkeletonRows(SKILLS, 68, 4);
+  useRememberedCount(SKILLS, data ? data.length : null);
   const [query, setQuery] = React.useState("");
   const [skill, setSkill] = React.useState<InstalledSkill | null>(null);
   const [open, setOpen] = React.useState(false);
@@ -560,9 +592,9 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
         />
       )}
       {!data && !failed && (
-        <div className="flex justify-center py-6">
-          <Spinner />
-        </div>
+        <LoadingArea wait={wait}>
+          <LocalRowsSkeleton rows={bones} empty={msg("settings.skills.empty")} />
+        </LoadingArea>
       )}
       {data?.length === 0 && (
         <p className="py-4 text-center text-sm text-muted-foreground">
@@ -600,6 +632,7 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
                       <SyncButton
                         name={entry.name}
                         {...skillSync(sync.data, folder)}
+                        comparing={sync.isComparing("skill", folder)}
                         disabled={sync.busy}
                         onToggle={(on) => sync.toggle({ kind: "skill", name: folder }, on)}
                       />

@@ -923,6 +923,8 @@ def test_a_list_page_reads_each_json_blob_once_and_only_for_its_own_rows(
         with store.engine.connect() as conn:
             if not index_plan:
                 conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
+            # The first run on a new connection also reads about 40 catalog pages, and the pool can give one here.
+            conn.exec_driver_sql(statement, parameters).all()
             [[[plan]]] = conn.exec_driver_sql(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}", parameters).all()
             return plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
 

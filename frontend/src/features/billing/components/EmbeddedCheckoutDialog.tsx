@@ -7,6 +7,8 @@ import { msg } from "@/shared/lib/messages";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 
 // loadStripe injects Stripe.js once; one promise per key keeps a reopened dialog from loading it again.
 const stripeByKey = new Map<string, Promise<Stripe | null>>();
@@ -59,6 +61,7 @@ export function EmbeddedCheckoutDialog({
   }, [onClose]);
   const slot = React.useRef<HTMLDivElement>(null);
   const [ready, setReady] = React.useState(false);
+  const wait = useWait({ key: "checkout-form", active: !ready });
   // The form is mounted here, not with react-stripe-js, because its provider does not catch a failed
   // load or a refused session (a key in the wrong mode, an expired secret). Both close with a toast.
   React.useEffect(() => {
@@ -120,7 +123,16 @@ export function EmbeddedCheckoutDialog({
       >
         <DialogTitleRow title={msg("billing.action.add_funds")} />
         <div className="relative min-h-[24rem]">
-          {!ready && <LoadingState className="absolute inset-0 py-0" />}
+          {!ready && (
+            <>
+              <LoadingState className="absolute inset-0 py-0" />
+              <WaitProgress
+                wait={wait}
+                label={msg("billing.checkout.loading")}
+                className="absolute inset-x-0 bottom-[25%] mx-auto"
+              />
+            </>
+          )}
           <div ref={slot} data-testid="embedded-checkout" />
         </div>
       </DialogContent>

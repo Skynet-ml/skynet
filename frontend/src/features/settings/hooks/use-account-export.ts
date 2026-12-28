@@ -33,6 +33,8 @@ function downloadInFrame(url: string) {
 export function useAccountExport(signedOut: boolean) {
   const [status, setStatus] = React.useState<AccountExportStatus | null>(null);
   const [busy, setBusy] = React.useState(false);
+  // A build that the first read finds began at a time that this view does not know.
+  const [started, setStarted] = React.useState(false);
 
   const download = React.useCallback(async () => {
     setBusy(true);
@@ -51,7 +53,9 @@ export function useAccountExport(signedOut: boolean) {
   const start = React.useCallback(async (format: AccountExportFormat) => {
     setBusy(true);
     try {
-      setStatus(await startAccountExport(format));
+      const next = await startAccountExport(format);
+      setStatus(next);
+      setStarted(true);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.privacy.export.error")));
     } finally {
@@ -95,5 +99,5 @@ export function useAccountExport(signedOut: boolean) {
     };
   }, [building, download]);
 
-  return { status, busy, start, download };
+  return { status, busy, started, start, download };
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { ProgressBar } from "@/shared/ui/progress-bar";
@@ -7,6 +8,7 @@ import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { EmptyCardSkeleton } from "./EmptyCardSkeleton";
 import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { AnalyticsSection } from "./AnalyticsSection";
 import {
@@ -86,7 +88,7 @@ function ShareBarsBone({ rows }: { rows: number }) {
       {Array.from({ length: rows }).map((_, i) => (
         <BarRowBone
           key={i}
-          rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0"
+          rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0 any-pointer-coarse:min-h-[44px]"
           lineClass="flex items-center justify-between gap-3 text-[0.8125rem]"
         />
       ))}
@@ -150,28 +152,34 @@ function placeholderJobs(count: number): DashboardAnalyticsJob[] {
  * real ones, ghosted), and a revisit draws exactly the blocks and row counts
  * the tab last rendered, so nothing moves when the data lands.
  */
-export function AnalyticsTabSkeleton() {
+export function AnalyticsTabSkeleton({
+  toolbar,
+}: {
+  /** The tab's own live controls, when filters are on: they stay usable during the wait. */
+  toolbar?: ReactNode;
+}) {
   const shape = useLayoutHint<AnalyticsShape>(ANALYTICS_LAYOUT_KEY) ?? COLD_SHAPE;
-  if (shape.empty === "no-data") return null;
+  if (shape.empty === "no-data" && !toolbar) {
+    return (
+      <div aria-hidden="true">
+        <EmptyCardSkeleton
+          title={msg("auto.features.dashboard.components.analyticsempty.literal.1")}
+          description={msg("dashboard.analytics.empty_body")}
+        />
+      </div>
+    );
+  }
 
-  const toolbar = (
-    <div className="flex flex-col gap-3">
+  const rangeGhost = (
+    <div className="flex flex-col gap-3" aria-hidden="true">
       <Ghost>
         <RangeControl value="all" onPreset={noop} onCustom={noop} />
       </Ghost>
     </div>
   );
-  if (shape.empty === "no-results") {
-    return (
-      <div className="space-y-6" aria-hidden="true">
-        {toolbar}
-      </div>
-    );
-  }
-
   return (
-    <div className="space-y-6" aria-hidden="true">
-      {toolbar}
+    <div className="space-y-6">
+      {toolbar ?? rangeGhost}
 
       {shape.truncated && (
         <Ghost>
@@ -179,7 +187,7 @@ export function AnalyticsTabSkeleton() {
         </Ghost>
       )}
 
-      <div>
+      <div aria-hidden="true">
         <div className="pointer-events-none space-y-6">
           {shape.kpis && (
             <div className={KPI_PANEL_CLASS}>
@@ -196,74 +204,60 @@ export function AnalyticsTabSkeleton() {
             </div>
           )}
 
-          <div>
-            <AnalyticsSection title={<SectionTitle />} className="@container border-border/60">
-              <div className="grid gap-6 @min-[48rem]:grid-cols-2">
-                <ChartPanel height={240} />
-                <ChartPanel height={240} />
-              </div>
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection title={<SectionTitle />} className="@container border-border/60">
+            <div className="grid gap-6 @min-[48rem]:grid-cols-2">
+              <ChartPanel height={240} />
+              <ChartPanel height={240} />
+            </div>
+          </AnalyticsSection>
 
-          <div>
-            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <Skeleton
-                height={heightWithLegend(220)}
-                borderRadius={10}
-                containerClassName="block leading-none"
-              />
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+            <Skeleton
+              height={heightWithLegend(220)}
+              borderRadius={10}
+              containerClassName="block leading-none"
+            />
+          </AnalyticsSection>
 
           {shape.optimizers > 0 && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <Ghost>
-                  <OptimizerTable rows={placeholderOptimizers(shape.optimizers)} onSelect={noop} />
-                </Ghost>
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <Ghost>
+                <OptimizerTable rows={placeholderOptimizers(shape.optimizers)} onSelect={noop} />
+              </Ghost>
+            </AnalyticsSection>
           )}
 
-          <div>
-            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <BarColumn rows={shape.status} />
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+            <BarColumn rows={shape.status} />
+          </AnalyticsSection>
 
           {shape.models > 0 && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <div className="space-y-3">
-                  {Array.from({ length: shape.models }).map((_, i) => (
-                    <BarRowBone
-                      key={i}
-                      rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0"
-                      barClass="ms-6 w-auto"
-                      lineClass="flex items-center justify-between gap-2 text-sm"
-                    />
-                  ))}
-                </div>
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <div className="space-y-3" dir="ltr">
+                {Array.from({ length: shape.models }).map((_, i) => (
+                  <BarRowBone
+                    key={i}
+                    rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0 any-pointer-coarse:min-h-[44px]"
+                    barClass="ms-6 w-auto"
+                    lineClass="flex items-center justify-between gap-2 ps-6 text-sm"
+                  />
+                ))}
+              </div>
+            </AnalyticsSection>
           )}
 
           {shape.leaders > 0 && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <Ghost>
-                  <Leaderboard jobs={placeholderJobs(shape.leaders)} onOpenJob={noop} />
-                </Ghost>
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <Ghost>
+                <Leaderboard jobs={placeholderJobs(shape.leaders)} onOpenJob={noop} />
+              </Ghost>
+            </AnalyticsSection>
           )}
 
           {shape.sharing && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <Skeleton height={260} borderRadius={10} containerClassName="block leading-none" />
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <Skeleton height={260} borderRadius={10} containerClassName="block leading-none" />
+            </AnalyticsSection>
           )}
         </div>
       </div>

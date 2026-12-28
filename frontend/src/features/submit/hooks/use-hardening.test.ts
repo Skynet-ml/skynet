@@ -667,5 +667,87 @@ if (!process.env.JITI_ALIAS) {
       assert.equal(sent.length, 1);
       assert.match(sent[0]!.url, /\/hardening\/jobs\/job-7\/stop$/);
     });
+
+    void it("times a status only when the reads saw its start and its end", async () => {
+      const { mock } = await import("node:test");
+      const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
+      Object.assign(globalThis, {
+        window: dom.window,
+        document: dom.window.document,
+        sessionStorage: dom.window.sessionStorage,
+        IS_REACT_ACT_ENVIRONMENT: true,
+      });
+      let poll: () => void = () => {};
+      Object.assign(dom.window, {
+        setTimeout: (run: () => void) => {
+          poll = run;
+          return 1;
+        },
+        clearTimeout: () => {},
+      });
+      (globalThis as { __hardeningWizard?: unknown }).__hardeningWizard = {
+        state: {
+          task: { repo: null },
+          workspace: { metricCode: metric, metricModel: null, metricTimeoutSeconds: 60 },
+          optimizer: {
+            choice: "gepa",
+            taskModel: null,
+            reflectionModel: null,
+            extraReflectionModels: [],
+            proposer: {},
+          },
+        },
+        ensureBudget: async () => ({ id: "budget-1" }),
+        patchWorkspace: () => {},
+      };
+      let now = 100_000;
+      const clock = mock.method(Date, "now", () => now);
+      let status = "preflight";
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ...job, status }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      let current: ReturnType<typeof useHardening> | null = null;
+      const Probe = () => {
+        current = useHardening(true);
+        return null;
+      };
+      const root = createRoot(document.getElementById("root")!);
+      const read = async (next: string, ms: number) => {
+        status = next;
+        now += ms;
+        await React.act(async () => {
+          poll();
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        });
+        assert.equal(current!.job?.status, next);
+        return [current!.since, current!.timed];
+      };
+      try {
+        await React.act(async () => {
+          root.render(React.createElement(Probe));
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        });
+        // The first read found the job at work, so its start is unknown.
+        assert.deepEqual([current!.since, current!.timed], [null, false]);
+        assert.deepEqual(await read("running", 4000), [104_000, false]);
+        // A read that brings no change keeps the start.
+        assert.deepEqual(await read("running", 4000), [104_000, false]);
+        assert.deepEqual(await read("waiting_review", 4000), [112_000, true]);
+        await React.act(async () => {
+          status = "running";
+          await current!.verdict("e1", true);
+        });
+        assert.deepEqual([current!.since, current!.timed], [112_000, true]);
+        // A long gap hides when the status changed.
+        assert.deepEqual(await read("waiting_fix", 60_000), [null, false]);
+      } finally {
+        await React.act(async () => root.unmount());
+        clock.mock.restore();
+        globalThis.fetch = realFetch;
+      }
+    });
   });
 }

@@ -20,10 +20,13 @@ import { msg, formatMsg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { useListEntrance } from "@/shared/ui/list-motion";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
+import { cn } from "@/shared/lib/utils";
 import { usePublicDashboard } from "../hooks/use-public-dashboard";
 import { useFacetOptions } from "../hooks/use-facet-options";
 import { FACET_LIMIT, FACET_LIMIT_MAX, FACET_LIMIT_STEP } from "../lib/facet-options";
-import { useSemanticSearch } from "../hooks/use-semantic-search";
+import { DEFAULT_SIZE, useSemanticSearch } from "../hooks/use-semantic-search";
 import { useRecentQueries } from "../hooks/use-recent-queries";
 import { usePopularQueries } from "../hooks/use-popular-queries";
 import { useResultKeyboardNav } from "../hooks/use-result-keyboard-nav";
@@ -35,6 +38,7 @@ import { ResultsToolbar } from "./ResultsToolbar";
 import {
   exploreLayoutKey,
   ResultsPaneSkeleton,
+  emptyExploreLayout,
   type ExploreResultsLayout,
 } from "./ResultsSkeleton";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
@@ -154,23 +158,62 @@ export function ExploreView() {
   // empty — we still want the corpus toggle visible so the user can pivot
   // to "Mine" without first creating a public job.
   const isTrulyEmpty = isPublicCorpus && !corpusLoading && !corpusError && corpusTotal === 0;
+  React.useEffect(() => {
+    if (isTrulyEmpty && status !== "loading") {
+      rememberResults(emptyExploreLayout("public", query.size), sessionUser);
+    }
+  }, [isTrulyEmpty, status, query.size, sessionUser]);
 
-  const bones = status === "loading" || (isPublicCorpus && corpusLoading && points.length === 0);
+  // The archive total only decides the empty state, so results never wait for it.
+  const bones = status === "loading";
+  const emptyStatePending =
+    isPublicCorpus &&
+    corpusLoading &&
+    corpusTotal === 0 &&
+    !response.loading &&
+    !response.error &&
+    !response.isActive &&
+    response.results.length === 0;
+  const wait = useWait({
+    key: "explore-results",
+    active: response.loading || emptyStatePending,
+    // A second query or page can start while the first still loads.
+    subject: JSON.stringify(query),
+    failed: response.error !== null,
+  });
+  const waitProgress = <WaitProgress wait={wait} label={msg("explore.loading")} floating />;
   const viewRef = React.useRef<HTMLDivElement>(null);
   useListEntrance(
     viewRef,
-    bones || (response.loading && response.results.length === 0),
+    bones || emptyStatePending || (response.loading && response.results.length === 0),
     "#explore-results > li",
+  );
+
+  const filterSummary = (
+    <FilterSummary
+      models={query.models}
+      optimizers={query.optimizers}
+      dateFrom={query.dateFrom}
+      dateTo={query.dateTo}
+      onOpen={() => onDrawerOpenChange(true)}
+      onClearAll={actions.clearFilters}
+    />
   );
 
   // Until the session resolves we don't yet know the default corpus (mine when
   // signed in, public when anonymous); show the skeleton rather than briefly
   // mounting the wrong tab and flashing its results.
   if (bones) {
-    return <ExploreSkeleton />;
+    return (
+      <div className="relative" aria-busy="true">
+        <ExploreSkeleton filterSummary={filterSummary} />
+        {waitProgress}
+      </div>
+    );
   }
 
   const panelProps = {
+    corpus: query.corpus,
     open: drawerOpen,
     onOpenChange: onDrawerOpenChange,
     openField,
@@ -180,6 +223,7 @@ export function ExploreView() {
     options: facetOptions.options,
     total: facetOptions.total,
     loading: facetOptions.loading,
+    wait: facetOptions.wait,
     canShowMore,
     onShowMore,
     selectedModels: query.models,
@@ -226,14 +270,7 @@ export function ExploreView() {
             onClearRecent={clearRecent}
             suggestions={isPublicCorpus ? popularSearches : []}
           />
-          <FilterSummary
-            models={query.models}
-            optimizers={query.optimizers}
-            dateFrom={query.dateFrom}
-            dateTo={query.dateTo}
-            onOpen={() => onDrawerOpenChange(true)}
-            onClearAll={actions.clearFilters}
-          />
+          {filterSummary}
         </div>
 
         {isTrulyEmpty ? (
@@ -249,6 +286,8 @@ export function ExploreView() {
           <ListPane
             query={query}
             response={response}
+            emptyStatePending={emptyStatePending}
+            waitProgress={waitProgress}
             activeIndex={activeIndex}
             onRetry={retry}
             onSetPage={actions.setPage}
@@ -267,9 +306,19 @@ export function ExploreView() {
   );
 }
 
+/** Keep a page's layout for the next skeleton of its corpus, and of the view when it opens there. */
+function rememberResults(layout: ExploreResultsLayout & { corpus: string }, sessionUser: string) {
+  rememberLayout(exploreLayoutKey(layout.corpus), layout);
+  if (layout.corpus === (sessionUser ? "mine" : "public")) {
+    rememberLayout(exploreLayoutKey("last"), layout);
+  }
+}
+
 function ListPane({
   query,
   response,
+  emptyStatePending,
+  waitProgress,
   activeIndex,
   onRetry,
   onSetPage,
@@ -282,6 +331,8 @@ function ListPane({
 }: {
   query: ReturnType<typeof useSemanticSearch>["query"];
   response: ReturnType<typeof useSemanticSearch>["response"];
+  emptyStatePending: boolean;
+  waitProgress: React.ReactNode;
   activeIndex: number;
   onRetry: () => void;
   onSetPage: ReturnType<typeof useSemanticSearch>["actions"]["setPage"];
@@ -292,27 +343,44 @@ function ListPane({
   hasFilters: boolean;
   sessionUser: string;
 }) {
-  const layoutKey = exploreLayoutKey(query.corpus);
-  const remembered = useLayoutHint<ExploreResultsLayout>(layoutKey);
+  const remembered = useLayoutHint<ExploreResultsLayout>(exploreLayoutKey(query.corpus));
   const listRef = React.useRef<HTMLDivElement>(null);
   const shown = !response.loading && !response.error ? response.results : null;
+  // No runs at all; an empty page behind filters says nothing about the next visit.
+  const noRuns =
+    shown?.length === 0 && response.total === 0 && !response.isActive && sessionUser.length > 0;
+  React.useEffect(() => {
+    if (noRuns) rememberResults(emptyExploreLayout(query.corpus, query.size), sessionUser);
+  }, [noRuns, query.corpus, query.size, sessionUser]);
   React.useEffect(() => {
     const list = listRef.current;
-    if (!shown || !list) return;
+    // A new visit starts on page 1 with no filters and the default order and size.
+    const opens = query.page === 1 && query.sort === "recent" && query.size === DEFAULT_SIZE;
+    if (!shown || !list || !opens || response.isActive) return;
     const lines = (el: Element | null) =>
       el ? Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)) : 0;
-    const layout: ExploreResultsLayout = {
-      rows: [...list.querySelectorAll("#explore-results > li")].map((li) => [
-        lines(li.querySelector("h3")),
-        lines(li.querySelector("p")),
-      ]),
-      page: query.page,
-      size: query.size,
-      total: response.total,
-    };
-    rememberLayout(layoutKey, layout);
-    rememberLayout(exploreLayoutKey("last"), layout);
-  }, [shown, layoutKey, query.page, query.size, response.total]);
+    rememberResults(
+      {
+        rows: [...list.querySelectorAll("#explore-results > li")].map((li) => [
+          lines(li.querySelector("h3")),
+          lines(li.querySelector("p")),
+        ]),
+        size: query.size,
+        total: response.total,
+        corpus: query.corpus,
+      },
+      sessionUser,
+    );
+  }, [
+    shown,
+    query.corpus,
+    query.page,
+    query.size,
+    query.sort,
+    response.total,
+    response.isActive,
+    sessionUser,
+  ]);
 
   if (response.error) {
     return (
@@ -324,8 +392,13 @@ function ListPane({
     );
   }
 
-  if (response.loading && response.results.length === 0) {
-    return <ResultsPaneSkeleton layout={remembered} />;
+  if (emptyStatePending || (response.loading && response.results.length === 0)) {
+    return (
+      <div className="relative" aria-busy="true">
+        <ResultsPaneSkeleton layout={remembered} />
+        {waitProgress}
+      </div>
+    );
   }
 
   if (!response.loading && response.results.length === 0) {
@@ -398,20 +471,30 @@ function ListPane({
         onSortChange={onSetSort}
         hasQuery={query.text.trim().length > 0}
       />
-      <div ref={listRef} className="border-t border-border/55">
-        <ResultsList
-          results={response.results}
-          highlight={query.text}
-          searchType={response.searchType}
-          activeIndex={activeIndex}
-          onResultOpen={onResultOpen}
-        />
+      <div className="relative" aria-busy={response.loading}>
+        {response.loading && waitProgress}
+        <div
+          ref={listRef}
+          className={cn(
+            "border-t border-border/55 transition-opacity duration-200",
+            response.loading && "opacity-50",
+          )}
+        >
+          <ResultsList
+            results={response.results}
+            highlight={query.text}
+            searchType={response.searchType}
+            activeIndex={activeIndex}
+            onResultOpen={onResultOpen}
+          />
+        </div>
       </div>
       <Pagination
         page={query.page}
         size={query.size}
         total={response.total}
         onPageChange={onSetPage}
+        busy={response.loading}
       />
     </div>
   );

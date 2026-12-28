@@ -19,6 +19,8 @@ import {
   Trophy,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -389,7 +391,10 @@ export function BestVersionTab({
   const browse = repository && !!optimizationId;
   const [repoPath, setRepoPath] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<{ path: string; text: string } | null>(null);
-  const [archiving, setArchiving] = useState(false);
+  // The version in the download, because the user can select another one during it.
+  const [archiving, setArchiving] = useState<number | null>(null);
+  const [archiveFailed, setArchiveFailed] = useState(false);
+  const archiveWait = useWait({ key: "repo-archive", active: archiving !== null, failed: archiveFailed });
   const [index, setIndex] = useState(() => defaultVersionIndex(versions));
   const last = versions.length - 1;
   const at = Math.min(index, last);
@@ -425,7 +430,8 @@ export function BestVersionTab({
       downloadText(fileName, current.text);
       return;
     }
-    setArchiving(true);
+    setArchiving(current.number);
+    setArchiveFailed(false);
     try {
       await downloadRepositoryArchive(
         optimizationId,
@@ -434,9 +440,10 @@ export function BestVersionTab({
         source,
       );
     } catch (err) {
+      setArchiveFailed(true);
       toast.error(userErrorMessage(err, msg("optimization.blackbox.versions.archive_failed")));
     } finally {
-      setArchiving(false);
+      setArchiving(null);
     }
   };
   const copyFile = browse && activeView === "files" ? openFile : null;
@@ -464,7 +471,7 @@ export function BestVersionTab({
   };
 
   return (
-    <FadeIn>
+    <FadeIn direction="none">
       <section
         className="overflow-hidden rounded-xl border border-border/60 bg-card"
         aria-label={title}
@@ -557,8 +564,8 @@ export function BestVersionTab({
               variant="ghost"
               size="icon-xs"
               onClick={download}
-              disabled={archiving}
-              aria-busy={archiving}
+              disabled={archiving !== null}
+              aria-busy={archiving !== null}
               aria-label={formatMsg(
                 browse
                   ? "optimization.blackbox.versions.download_repo"
@@ -566,7 +573,7 @@ export function BestVersionTab({
                 { n: current.number },
               )}
             >
-              {archiving ? (
+              {archiving !== null ? (
                 <Spinner />
               ) : (
                 <DownloadSimple aria-hidden="true" />
@@ -574,6 +581,13 @@ export function BestVersionTab({
             </Button>
           </div>
         </footer>
+        <WaitProgress
+          wait={archiveWait}
+          label={formatMsg("optimization.blackbox.versions.download_repo", {
+            n: archiving ?? current.number,
+          })}
+          className="ms-auto mt-2 px-2"
+        />
         {runError && (
           <InlineErrorRow
             title={msg("optimization.blackbox.versions.run_error")}

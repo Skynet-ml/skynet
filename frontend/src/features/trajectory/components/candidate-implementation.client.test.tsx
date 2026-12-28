@@ -99,6 +99,7 @@ const { createRoot } = await import("react-dom/client");
 const { CandidateImplementation, useCandidateReplay } = await import("./CandidateImplementation");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { TrajectoryDrawer } = await import("./TrajectoryDrawer");
+const { ReplayStepDetail } = await import("./ReplayStepDetail");
 
 after(() => dom.window.close());
 
@@ -180,6 +181,27 @@ void test("an unmount stops the load before the next page", async () => {
   release();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(stepLoads.length, 1, stepLoads.join("\n"));
+  container.remove();
+});
+
+void test("a long load shows how many steps it has, and the count goes away at the end", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  respond = async (url) => {
+    if (url.searchParams.get("after_seq") === "-1") return page([command(1), command(2)], true);
+    await held;
+    return page([command(3)], false);
+  };
+  const { container, root } = await mount();
+  const bar = () => container.querySelector('[role="progressbar"]');
+  // The progress line starts after one second.
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1600)));
+  assert.match(bar()?.getAttribute("aria-label") ?? "", /\b2\b/);
+  assert.equal(bar()?.closest('[aria-hidden="true"], [role="log"]'), null);
+  release();
+  await settle();
+  assert.equal(bar(), null);
+  await React.act(async () => root.unmount());
   container.remove();
 });
 
@@ -417,5 +439,54 @@ void test("the owner's drawer opens narrow for a scored version and wide for a r
     if (savedWidth) Object.defineProperty(window, "innerWidth", savedWidth);
     window.localStorage.clear();
     for (const [key, value] of Object.entries(savedStorage)) window.localStorage.setItem(key, value);
+  }
+});
+
+void test("the files of a step are its own after a late answer and after a cached pair", async () => {
+  const answers = new Map<string, () => void>();
+  respond = (url) =>
+    new Promise((resolve) => {
+      const head = url.searchParams.get("head") ?? "";
+      const files = [
+        { path: `${head}.txt`, status: "added", binary: true, before: null, after: null },
+      ];
+      answers.set(head, () => resolve({ files, files_omitted: 0, partial: false }));
+    });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const cache = new Map();
+  const show = (head: string) =>
+    React.act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ReplayStepDetail
+            step={{ ...command(1), tree_id: head } as never}
+            base="base"
+            optimizationId="run-1"
+            diffCache={cache}
+          />
+        </TooltipProvider>,
+      ),
+    );
+  const answer = (head: string) =>
+    React.act(async () => {
+      answers.get(head)?.();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+  const paths = () => [...container.querySelectorAll("code")].map((el) => el.textContent);
+  try {
+    await show("one");
+    await show("two");
+    await answer("two");
+    assert.ok(paths().includes("two.txt"));
+    await answer("one");
+    assert.ok(paths().includes("two.txt"), "the late answer of the old step replaces nothing");
+    await show("one");
+    assert.ok(paths().includes("one.txt"), "a cached pair shows with no load");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    respond = async () => page([], false);
   }
 });

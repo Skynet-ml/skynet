@@ -1,11 +1,13 @@
 "use client";
 
+import type { Wait } from "@/shared/hooks/use-wait";
 import type { PluginDirectoryEntry } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { BrowseCard, BrowseGroups } from "@/shared/ui/browse";
 import { Plus } from "@/shared/ui/icons";
 import { CliLogos } from "@/shared/ui/provider-logo";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { IconAction } from "./InstalledSkills";
 import { PluginLogo } from "./PluginLogo";
@@ -64,11 +66,14 @@ export function directoryGroups(entries: PluginDirectoryEntry[], needle: string)
 export function PluginDirectory({
   groups,
   installing,
+  waitOf,
   onOpen,
   onInstall,
 }: {
   groups: ReturnType<typeof directoryGroups>;
   installing: ReadonlySet<string>;
+  /** How long the install of an entry takes so far. */
+  waitOf: (id: string) => Wait | null;
   onOpen: (entry: PluginDirectoryEntry, opener: HTMLElement) => void;
   onInstall: (entry: PluginDirectoryEntry) => void;
 }) {
@@ -82,21 +87,29 @@ export function PluginDirectory({
         return (
           <BrowseCard
             key={entry.id}
+            className="flex-wrap"
             onClick={(event) => onOpen(entry, event.currentTarget)}
             logo={<PluginLogo plugin={entry} directory />}
             title={entry.name}
             badges={<CliLogos of={entry.offers} />}
             description={entry.description}
             action={
-              <IconAction
-                label={formatMsg("settings.plugins.install_aria", { name: entry.name })}
-                className="shrink-0"
-                disabled={busy}
-                aria-busy={busy || undefined}
-                onClick={() => onInstall(entry)}
-              >
-                {busy ? <Spinner size="sm" /> : <Plus className="size-4" />}
-              </IconAction>
+              <>
+                <IconAction
+                  label={formatMsg("settings.plugins.install_aria", { name: entry.name })}
+                  className="shrink-0"
+                  disabled={busy}
+                  aria-busy={busy || undefined}
+                  onClick={() => onInstall(entry)}
+                >
+                  {busy ? <Spinner size="sm" /> : <Plus className="size-4" />}
+                </IconAction>
+                <WaitProgress
+                  wait={waitOf(entry.id)}
+                  label={formatMsg("settings.plugins.installing", { name: entry.name })}
+                  className="max-w-none basis-full ps-3 pe-1.5 pb-2"
+                />
+              </>
             }
           />
         );

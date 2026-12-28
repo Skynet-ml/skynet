@@ -19,6 +19,8 @@ import {
   LIST_ROW_TITLE_CLASS,
 } from "@/shared/ui/list-row";
 import { SelectCheckbox } from "@/shared/ui/select-checkbox";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { RemovableRow } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 import { formatStorageSize } from "@/shared/lib/formatters";
@@ -147,5 +149,36 @@ export function StorageItemRow({
         </Button>
       </div>
     </RemovableRow>
+  );
+}
+
+const NAME_WIDTHS = ["58%", "42%", "66%", "50%"];
+
+/** The rows of one category while they load. A staged upload has no page, so no open link. */
+export function StorageItemsSkeleton({ rows, type }: { rows: number; type?: StorageItem["type"] }) {
+  return (
+    <SkeletonStatus label={msg("storage.items.loading")}>
+      <div className="flex flex-col">
+        {Array.from({ length: rows }, (_, row) => (
+          <div key={row} className="flex items-center gap-3 px-2 py-2.5">
+            <Bone className="size-5" />
+            <Bone className="size-9 rounded-xl" />
+            <div className="min-w-0 flex-1">
+              <div className={LIST_ROW_TITLE_CLASS}>
+                <Skeleton width={NAME_WIDTHS[row % NAME_WIDTHS.length]} />
+              </div>
+              <div className="mt-1 text-xs">
+                <Skeleton width={72} />
+              </div>
+            </div>
+            <Bone className="hidden h-3.5 w-14 sm:block" />
+            <div className="flex shrink-0 items-center gap-0.5">
+              {type !== "staged_upload" && <IconButtonBone />}
+              <IconButtonBone />
+            </div>
+          </div>
+        ))}
+      </div>
+    </SkeletonStatus>
   );
 }

@@ -8,6 +8,7 @@ import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
 import Link from "next/link";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useAfterPaint } from "@/shared/lib/use-after-paint";
 import {
   prefetchResource,
@@ -125,9 +126,12 @@ import { ColorThemeControl } from "./ColorThemeControl";
 import { CustomThemeNote } from "./CustomThemeNote";
 import { PrefSwitch } from "./PrefRows";
 import { useHiddenColors } from "../lib/color-removal";
+import { prefetchAccountSkills } from "../lib/account-skills-resource";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { prefetchMods } from "../lib/mods-resource";
+import { LoadingArea } from "@/shared/ui/loading-area";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { ModsTab } from "./ModsTab";
-import { prefetchAccountSkills } from "@/shared/lib/account-skills";
 import { InstalledPlugins, prefetchPlugins } from "./InstalledPlugins";
 import { LocalSkills, prefetchInstalledSkills } from "./InstalledSkills";
 import { SkillsTab } from "./SkillsTab";
@@ -143,6 +147,7 @@ import {
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
+import { IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -317,6 +322,13 @@ function UsernameCombobox({
 }) {
   const [results, setResults] = React.useState<DirectoryUserMatch[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const wait = useWait({
+    key: "admin-user-search",
+    active: loading,
+    subject: value.trim(),
+    failed,
+  });
   const [open, setOpen] = React.useState(false);
   const [pos, setPos] = React.useState<{
     top: number;
@@ -335,14 +347,26 @@ function UsernameCombobox({
       return;
     }
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    // The answer for an older text must not replace the newer one or end its wait.
+    let current = true;
     setLoading(true);
+    setFailed(false);
     debounceRef.current = setTimeout(() => {
       searchAdminUsers(trimmed, 10)
-        .then((data) => setResults(data.matches))
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false));
+        .then((data) => {
+          if (current) setResults(data.matches);
+        })
+        .catch(() => {
+          if (!current) return;
+          setResults([]);
+          setFailed(true);
+        })
+        .finally(() => {
+          if (current) setLoading(false);
+        });
     }, 250);
     return () => {
+      current = false;
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, [value]);
@@ -417,7 +441,12 @@ function UsernameCombobox({
               maxHeight: Math.min(192, pos.maxH),
             }}
           >
-            {loading && results.length === 0 ? (
+            <WaitProgress
+              wait={wait}
+              label={msg("settings.admin.storage.searching")}
+              className="px-3 py-2"
+            />
+            {wait && results.length === 0 ? null : loading && results.length === 0 ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">
                 {msg("settings.admin.storage.searching")}
               </div>
@@ -615,7 +644,14 @@ function AdminTab() {
   const isRtl = getActiveDir() === "rtl";
   const [overrides, setOverrides] = React.useState<StorageQuotaOverride[]>([]);
   const [defaultBytes, setDefaultBytes] = React.useState<number | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [loadFailed, setLoadFailed] = React.useState(false);
+  // The open list reads again every few seconds; only the first read is a wait.
+  const loading = defaultBytes === null && !loadFailed;
+  const wait = useWait({
+    key: "first-load:admin-storage",
+    active: loading && !!session?.backendAccessToken,
+    failed: loadFailed,
+  });
   const [busy, setBusy] = React.useState(false);
   const [tableOpen, setTableOpen] = React.useState(false);
   const [pendingUsername, setPendingUsername] = React.useState("");
@@ -662,15 +698,14 @@ function AdminTab() {
 
   const loadOverrides = React.useCallback(async () => {
     if (!session?.backendAccessToken) return;
-    setLoading(true);
     try {
       const data = await getStorageQuotaOverrides();
       setOverrides(data.overrides);
       setDefaultBytes(data.default_bytes);
+      setLoadFailed(false);
     } catch (err) {
+      setLoadFailed(true);
       toast.error(userErrorMessage(err));
-    } finally {
-      setLoading(false);
     }
   }, [session?.backendAccessToken]);
 
@@ -770,20 +805,29 @@ function AdminTab() {
       <AdminDashboard active={Boolean(session?.backendAccessToken)} compact />
       <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact />
 
-      <SettingsRow
-        inline
-        icon={HardDrive}
-        label={msg("settings.admin.storage.title")}
-        description={
-          defaultBytes != null
-            ? msg("settings.admin.storage.default_budget", {
-                value: formatStorageSize(defaultBytes),
-              })
-            : undefined
-        }
-      >
-        <span />
-      </SettingsRow>
+      <LoadingArea wait={wait}>
+        <SettingsRow
+          inline
+          icon={HardDrive}
+          label={msg("settings.admin.storage.title")}
+          description={
+            defaultBytes != null
+              ? msg("settings.admin.storage.default_budget", {
+                  value: formatStorageSize(defaultBytes),
+                })
+              : loading &&
+                session?.backendAccessToken && (
+                  <TextBone>
+                    {msg("settings.admin.storage.default_budget", {
+                      value: formatStorageSize(100 * BYTES_PER_MB),
+                    })}
+                  </TextBone>
+                )
+          }
+        >
+          <span />
+        </SettingsRow>
+      </LoadingArea>
 
       <Sheet open={tableOpen} onOpenChange={setTableOpen}>
         <SheetTrigger asChild>
@@ -955,9 +999,11 @@ function AdminTab() {
                         <EmptyState
                           variant="list"
                           title={
-                            overrides.length === 0
-                              ? msg("settings.admin.storage.empty")
-                              : msg("settings.admin.storage.no_results")
+                            overrides.length > 0
+                              ? msg("settings.admin.storage.no_results")
+                              : loadFailed && defaultBytes === null
+                                ? msg("storage.items.error")
+                                : msg("settings.admin.storage.empty")
                           }
                         />
                       </TableCell>
@@ -1040,13 +1086,14 @@ function AdminTab() {
 
 // The token's last four characters and dates only; the full token never comes back after it is made.
 const API_TOKEN_KEY = "settings:api-token";
+const readApiToken = timedRead(API_TOKEN_KEY, getApiToken);
 // With no backend auth the tab reads nothing, under its own key.
 const NO_AUTH_KEY = "settings:api-token:no-auth";
 const readNoToken = () => Promise.resolve(null);
 
 /** Start the API token read before the tab opens, so the tab shows it at once. */
 function prefetchApiToken(): void {
-  void prefetchResource(API_TOKEN_KEY, getApiToken).catch(() => undefined);
+  void prefetchResource(API_TOKEN_KEY, readApiToken).catch(() => undefined);
 }
 
 function ApiTab() {
@@ -1056,13 +1103,14 @@ function ApiTab() {
   // The kept answer shows at once; the read below joins this hook's read and keeps the error text.
   const { data: cachedInfo, set: setInfo } = useCachedResource<ApiTokenInfo | null>(
     hasAuth ? API_TOKEN_KEY : NO_AUTH_KEY,
-    hasAuth ? getApiToken : readNoToken,
+    hasAuth ? readApiToken : readNoToken,
   );
   const info = cachedInfo ?? null;
   const [loaded, setLoaded] = React.useState(cachedInfo !== undefined);
   const [busy, setBusy] = React.useState(false);
   const [revealed, setRevealed] = React.useState<string | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
+  const wait = useFirstLoadWait(API_TOKEN_KEY, hasAuth && !loaded, loadError !== null);
 
   // A failed passive load (most often the backend being unreachable) surfaces as
   // a calm inline banner rather than an error toast — the token panel is not
@@ -1075,7 +1123,7 @@ function ApiTab() {
     }
     setLoadError(null);
     try {
-      await prefetchResource(API_TOKEN_KEY, getApiToken);
+      await prefetchResource(API_TOKEN_KEY, readApiToken);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1129,39 +1177,44 @@ function ApiTab() {
     <div className="space-y-4">
       {loadError && <InlineErrorRow message={loadError} />}
 
-      <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
-        {loaded &&
-          !revealed &&
-          (info ? (
-            <Button
-              size="icon-sm"
-              variant="plain"
-              disabled={busy}
-              onClick={handleRevoke}
-              className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-              aria-label={msg("settings.api.revoke")}
-            >
-              <Trash className="size-4 group-hover/btn:-rotate-12" />
-            </Button>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="plain"
-                  size="icon-sm"
-                  disabled={busy}
-                  aria-busy={busy || undefined}
-                  onClick={handleGenerate}
-                  className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-                  aria-label={msg("settings.api.generate")}
-                >
-                  {busy ? <Spinner /> : <Key className="size-3.5 group-hover/btn:-rotate-45" />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{msg("settings.api.generate")}</TooltipContent>
-            </Tooltip>
-          ))}
-      </SettingsRow>
+      <LoadingArea wait={wait}>
+        <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
+          {!loaded && (
+            <IconButtonBone className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]" />
+          )}
+          {loaded &&
+            !revealed &&
+            (info ? (
+              <Button
+                size="icon-sm"
+                variant="plain"
+                disabled={busy}
+                onClick={handleRevoke}
+                className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+                aria-label={msg("settings.api.revoke")}
+              >
+                <Trash className="size-4 group-hover/btn:-rotate-12" />
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="plain"
+                    size="icon-sm"
+                    disabled={busy}
+                    aria-busy={busy || undefined}
+                    onClick={handleGenerate}
+                    className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+                    aria-label={msg("settings.api.generate")}
+                  >
+                    {busy ? <Spinner /> : <Key className="size-3.5 group-hover/btn:-rotate-45" />}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{msg("settings.api.generate")}</TooltipContent>
+              </Tooltip>
+            ))}
+        </SettingsRow>
+      </LoadingArea>
 
       {revealed && (
         <div className="space-y-2 rounded-md border border-primary-fill/40 bg-background px-3 py-3">

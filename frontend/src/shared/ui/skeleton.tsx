@@ -46,10 +46,10 @@ export function IconBone({ className }: { className?: string }) {
   return <Bone className={cn("size-4 rounded-sm", className)} />;
 }
 
-/** The bone of a borderless icon button: only its icon shows, in the button's box. */
+/** The bone of a borderless icon button: only its icon shows, in the button's box (44px for touch, see globals.css). */
 export function IconButtonBone({ className }: { className?: string }) {
   return (
-    <span className={cn("flex size-8 shrink-0 items-center justify-center", className)}>
+    <span className={cn("flex size-8 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]", className)}>
       <IconBone />
     </span>
   );

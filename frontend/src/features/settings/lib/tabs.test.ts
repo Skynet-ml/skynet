@@ -102,6 +102,7 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
     ["legal.terms_link", "legal.privacy_link", "legal.source_link"],
     [],
   ],
+  "settings/components/SlackConnectionSection.tsx": [["notifications.channel.slack"]],
 };
 
 /** The title of each settings row and section in a source file: its message key, or null when computed. */
@@ -115,7 +116,7 @@ function titlesOf(source: string): Array<string | null> {
       ? /^[^>]*>\s*(?:<\w+[^>]*\/>\s*)?\{([^}]*)/.exec(rest)
       : found.startsWith("modelRow")
         ? /(msg\([^)]*)/.exec(rest)
-        : /\b(?:label|title)=\{(?:<span[^>]*>\{)?([^}]*)/.exec(rest);
+        : /\b(?:label|title)=\{(?:<(?:span|TextBone)[^>]*>\{)?([^}]*)/.exec(rest);
     titles.push(/^\s*msg\("([^"]+)"/.exec(title?.[1] ?? "")?.[1] ?? null);
   }
   return titles;

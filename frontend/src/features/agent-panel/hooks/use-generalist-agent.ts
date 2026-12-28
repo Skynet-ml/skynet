@@ -110,6 +110,7 @@ import { editMode, editTarget, retryMode, rollbackRefused } from "../lib/edit-tu
 import { askedQuestions } from "../lib/ask-user";
 import { carriesPicks, lateAnswerMessage } from "../lib/user-input";
 import { BACKGROUND_WAKE, hideKickoffs } from "../lib/screen-agent";
+import { withStarts } from "../lib/start-steps";
 import { noteRunningTurn, runningTurn } from "../lib/stream-events";
 import type {
   ApprovalChoice,
@@ -1637,7 +1638,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onStartSteps: (steps) => {
               if (ended()) return;
-              patchMessages(key, (prev) => withStartSteps(prev, turnStart, prev.length - 1, steps));
+              const now = replaying ? null : Date.now();
+              patchMessages(key, (prev) => {
+                const before = prev.find((m, i) => i >= turnStart && m.startSteps)?.startSteps;
+                const timed = withStarts(steps, before, now);
+                return withStartSteps(prev, turnStart, prev.length - 1, timed);
+              });
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;

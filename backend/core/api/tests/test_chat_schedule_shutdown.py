@@ -62,6 +62,7 @@ from core.api.routers import _helpers as helpers_mod
 from core.api.routers import generalist_agent as agent_mod
 from core.api.routers._helpers import sse_from_events, stream_with_llm_metering
 from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
+from core.billing import openrouter_prices
 from core.config import settings
 from core.registry import ServiceRegistry
 from core.service_gateway.agents.chat_stop import TurnEnd
@@ -70,6 +71,8 @@ from core.worker import chat_schedule_runner as runner_mod
 port, database, mode, grace, need = int(sys.argv[1]), sys.argv[2], sys.argv[3], float(sys.argv[4]), float(sys.argv[5])
 case, app_mod._STOP_SECONDS = sys.argv[6], float(sys.argv[7])
 settings.local_mode = mode == "local"
+# The tests' own switch does not reach this process, and a slow price request takes the time of the stop.
+openrouter_prices.fetch_enabled = False
 runner_mod.SWEEP_SECONDS = 0.1
 runner_mod.turn_may_run = lambda _chat: False
 store = SimpleNamespace(engine=create_engine(database, connect_args={"timeout": 30}))

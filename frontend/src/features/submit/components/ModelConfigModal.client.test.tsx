@@ -65,13 +65,19 @@ let byokCatalog: { providers: string[]; models: CatalogModel[] } = { providers: 
 const requested: string[] = [];
 // A test sets this to hold the saved-keys request open.
 let keysPending = false;
+// A test sets this to give the server a model catalog; without it the load fails.
+let serverCatalog: { providers: string[]; models: CatalogModel[] } | null = null;
+// A test sets this to answer the key-model request in its own way.
+let byokModelsReply: (() => Promise<Response>) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   requested.push(url);
   if (keysPending && url.endsWith("/billing/byok/keys")) return new Promise<Response>(() => {});
   if (url.endsWith("/billing/byok/models")) {
+    if (byokModelsReply) return byokModelsReply();
     return new Response(JSON.stringify(byokCatalog), { status: 200 });
   }
+  if (serverCatalog && url.endsWith("/models")) return Response.json(serverCatalog);
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
 
@@ -164,6 +170,66 @@ async function click(el: Element) {
   });
   await settle();
 }
+
+const HOSTED_IDENTITY_KEY = "skynet.local.hosted-identity";
+
+// First in the file: a later test fills the web key catalog's cache for the session.
+for (const remote of [false, true]) {
+  void test(`an empty ${remote ? "Remote" : "Mac"} picker says that the models load, then that they did not load`, async () => {
+    let fail = () => {};
+    byokModelsReply = () =>
+      new Promise((resolve) => {
+        fail = () => resolve(new Response("{}", { status: 500 }));
+      });
+    setLocal(true);
+    invalidateByokModelCatalog();
+    localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+    const m = await mount({ name: "", token_source: "byok" } as ModelConfig, {
+      remote,
+      catalogModels: [],
+    });
+    try {
+      await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+      const text = () => document.body.textContent ?? "";
+      assert.match(text(), /Loading the models/);
+      assert.doesNotMatch(text(), /Could not load the models/);
+      await React.act(async () => fail());
+      await settle();
+      assert.match(text(), /Could not load the models/);
+      assert.doesNotMatch(text(), /Loading the models/);
+    } finally {
+      byokModelsReply = null;
+      await m.unmount();
+      cleanRemoteByok();
+    }
+  });
+}
+
+// Before any test that loads the server's catalog, which stays for the session.
+void test("a failed model load says so, still says so when the list closes, and each open tries again", async () => {
+  setLocal(false);
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {
+    catalogModels: [],
+  });
+  const trigger = () => dialog().querySelector('button[aria-haspopup="listbox"]')!;
+  const text = () => document.body.textContent ?? "";
+  const loads = () => requested.filter((url) => url.endsWith("api.example.test/models")).length;
+  try {
+    await click(trigger());
+    assert.match(text(), /Could not load the models/);
+    const before = loads();
+    await click(trigger());
+    assert.equal(loads(), before, "a closed list does not ask again");
+    serverCatalog = { providers: [], models: CATALOG };
+    await click(trigger());
+    assert.equal(loads(), before + 1);
+    assert.doesNotMatch(text(), /Could not load the models/);
+    assert.match(text(), /Claude Opus 4\.5/);
+  } finally {
+    serverCatalog = null;
+    await m.unmount();
+  }
+});
 
 void test("an OpenRouter model gets the composer slider over the catalog's levels", async () => {
   setLocal(false);
@@ -329,8 +395,6 @@ void test("in the Mac app, a saved managed model opens empty and lists no Skynet
     await m.unmount();
   }
 });
-
-const HOSTED_IDENTITY_KEY = "skynet.local.hosted-identity";
 
 async function mountRemoteByok(models: CatalogModel[]) {
   setLocal(true);
@@ -622,5 +686,28 @@ void test("in the Mac app, the dialog shows no Manage keys button while the save
     keysPending = false;
     byokCatalog = { providers: [], models: [] };
     invalidateByokModelCatalog();
+  }
+});
+
+void test("a Remote dialog with no list from its parent shows the models that it loads itself", async () => {
+  setLocal(true);
+  localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+  serverCatalog = { providers: ["openai"], models: HOSTED };
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {
+    remote: true,
+    catalogModels: undefined,
+  });
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    assert.ok(
+      [...document.querySelectorAll('[role="option"]')].some((o) =>
+        o.textContent?.includes("Model B"),
+      ),
+      "the picker lists Model B",
+    );
+  } finally {
+    await m.unmount();
+    serverCatalog = null;
+    cleanRemoteByok();
   }
 });
