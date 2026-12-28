@@ -618,6 +618,9 @@
     "agent.conversation.extra_twice": "每個儲存庫只可以加入一次。{repository} 已經喺呢個對話入面。",
     "agent.follow_up.busy": "呢個對話有另一輪正在執行。",
     "agent.follow_up.message": "{repository} 嘅 pull request #{number} 有新情況。請睇吓，有需要就修正程式碼。",
-    "agent.follow_up.shared": "其他人可以或者以前可以喺呢個對話寫嘢，所以跟進會保持關閉。"
+    "agent.follow_up.shared": "其他人可以或者以前可以喺呢個對話寫嘢，所以跟進會保持關閉。",
+    "ai_consent.required": "做呢個操作之前，請先允許使用外部 AI 服務。",
+    "ai_consent.text_outdated": "同意條文已經更改。請閱讀新條文，然後再揀一次。",
+    "content_reports.message_not_found": "搵唔到呢個 AI 回答。"
   }
 }

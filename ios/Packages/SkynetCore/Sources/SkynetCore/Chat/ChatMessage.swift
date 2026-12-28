@@ -28,6 +28,12 @@ public struct ChatMessage: Sendable, Equatable {
     public var text: String
     /// The stored message's id, when the server gave it.
     public var id: Int?
+    /// When the server stored the message; nil for a live reply.
+    public var createdAt: Date?
+    /// The places of a user message that the user did not write.
+    public var modelParts: [ChatWrittenText.Part] = []
+    /// The files that the user sent with the message.
+    public var media: [ChatToolMedia] = []
     /// A user message that went into a running turn.
     public var isSteer = false
     /// The summary that stands in for every message before this one.

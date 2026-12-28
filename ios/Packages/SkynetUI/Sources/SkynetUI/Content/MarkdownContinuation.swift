@@ -4,7 +4,7 @@ import cmark_gfm_extensions
 /// How large the parts are that the document parses again. The tests use small ones.
 struct MarkdownLimits: Sendable {
     /// A longer line is cut. It keeps one line without an end inside the limits.
-    var lineBytes = 16 * 1024
+    var lineBytes = CodeText.lineBytes
     var segmentBytes = 32 * 1024
     var tableLines = 200
     /// A larger header does not show again in the next part of its table.

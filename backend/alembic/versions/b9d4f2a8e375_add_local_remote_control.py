@@ -1,7 +1,7 @@
 """add the limits, the phones and the command log of phone control
 
 Revision ID: b9d4f2a8e375
-Revises: d7a4c1e8b2f5
+Revises: c5e2b7a9d418
 Create Date: 2026-12-27 12:00:00.000000
 
 What a paired phone may do on this computer, and what it did (SKY-1739). The
@@ -19,7 +19,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision: str = "b9d4f2a8e375"
-down_revision: str | None = "d7a4c1e8b2f5"
+down_revision: str | None = "c5e2b7a9d418"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

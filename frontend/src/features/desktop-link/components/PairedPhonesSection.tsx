@@ -68,7 +68,8 @@ export function PairedPhonesList({
                 date: formatDate(phone.created_at).replace(/\s/g, "\u00a0"),
               })}
             </p>
-            {(phone.removed || phone.signed_out) && (
+            {/* The line of a removed computer says how to stop a direct connection. It can be online. */}
+            {!computer.removed && (phone.removed || phone.signed_out) && (
               <p role="status" className="text-xs text-foreground">
                 {msg(
                   phone.removed
