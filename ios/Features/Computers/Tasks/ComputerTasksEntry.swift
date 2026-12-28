@@ -1,3 +1,4 @@
+import Foundation
 import SkynetCore
 #if canImport(SwiftUI)
 import SwiftUI
@@ -33,14 +34,33 @@ private struct ComputerTasksLink: ComputerTasksControlling {
 
     func list() async throws -> ComputerTaskList {
         try await openKey()
-        // SKY-1733: send `tasks.list` for this chat.
-        throw ComputerTasksError.connectionLost
+        let answer: ListAnswer = try await send(.tasksList)
+        return ComputerTaskList(tasks: answer.tasks.map(\.task), isCut: answer.truncated ?? false)
     }
 
     func stop(_ id: String) async throws -> ComputerTask.State {
         try await openKey()
-        // SKY-1733: send `tasks.stop` for this chat.
-        throw ComputerTasksError.connectionLost
+        let answer: StopAnswer = try await send(.tasksStop, body: ["task_id": id])
+        return answer.state
+    }
+
+    private func send<Answer: Decodable>(
+        _ type: RemoteCommandType, body: [String: String] = [:]
+    ) async throws -> Answer {
+        do {
+            let command = try RemoteCommand(type, chatID: context.chatID, body: body)
+            let data = try await context.relay.send(command, timeout: .seconds(30))
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(Answer.self, from: data)
+        } catch RelayFailure.refused(let code, let reason) {
+            throw ComputerTasksError.refused(reason.isEmpty ? code : reason)
+        } catch RelayFailure.locked {
+            throw ComputerTasksError.locked(.cancelled)
+        } catch {
+            // After a stop, an answer that the phone cannot read is also an unknown end.
+            throw ComputerTasksError.connectionLost
+        }
     }
 
     private func openKey() async throws {
@@ -54,5 +74,31 @@ private struct ComputerTasksLink: ComputerTasksControlling {
         guard context.policy?.allowedGroups.contains(.tasks) == true else {
             throw ComputerTasksError.refused("not_allowed")
         }
+    }
+}
+
+private struct ListAnswer: Decodable {
+    let tasks: [TaskRow]
+    let truncated: Bool?
+}
+
+private struct StopAnswer: Decodable {
+    let state: ComputerTask.State
+}
+
+private struct TaskRow: Decodable {
+    let taskId: String
+    let kind: String
+    let title: String
+    let state: ComputerTask.State
+    let stoppable: Bool
+    let startedAt: Double?
+    let lastLine: String?
+
+    var task: ComputerTask {
+        ComputerTask(
+            id: taskId, kind: kind == "subagent" ? .subagent : .command, name: title, state: state,
+            startedAt: startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, lastLine: lastLine ?? "",
+            canStop: stoppable)
     }
 }

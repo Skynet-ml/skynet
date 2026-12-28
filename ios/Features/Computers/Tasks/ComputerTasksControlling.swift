@@ -3,7 +3,7 @@ import Foundation
 /// A subagent or a background command of a computer chat.
 struct ComputerTask: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable { case subagent, command }
-    enum State: Equatable, Sendable {
+    enum State: String, Decodable, Sendable {
         case running, done, failed, stopped
         /// Its program ended first, so nobody knows the result.
         case lost
@@ -15,7 +15,6 @@ struct ComputerTask: Identifiable, Equatable, Sendable {
     var name: String
     var state: State
     var startedAt: Date?
-    var endedAt: Date?
     var lastLine: String
     var canStop: Bool
 }

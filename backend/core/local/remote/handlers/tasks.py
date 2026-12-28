@@ -7,8 +7,9 @@ them with the present chat route, so the end of lost work is known here too.
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,16 +19,22 @@ from fastapi.routing import APIRoute
 from ....api.auth import AuthenticatedUser
 from ....api.routers.agent_history import ConversationMessage, _end_lost_shells, create_agent_history_router
 from ....api.routers.generalist_agent import SubagentStopRequest, SubagentStopResponse, _fold_late_event
+from ....remote_control.protocol import ID, Code, Result
 from ....service_gateway.agents.background_calls import command_session_id, ended_payload, left_work_running
 from ....service_gateway.agents.subagents import SUBAGENT_TOOL
+from ..turns import LiveTurn
+from .base import CommandContext, GroupHandler, Run, Services, failed
 
 MAX_ENDED = 50
+# The contract allows this number of tasks.
+_MAX_TASKS = 200
 MAX_TEXT_CHARS = 200
 
 _ENDS = {"completed": "done", "cancelled": "stopped", "failed": "failed", "lost": "lost"}
 _STOP_CODES = {404: "not_found", 409: "not_confirmed"}
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)")
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_TASK_ID = re.compile(ID["pattern"])
 _ASKS = ("pending_approval", "user_input_request")
 
 Calls = Sequence[dict[str, Any]]
@@ -82,6 +89,18 @@ def chat_calls_reader(job_store: Any, user: AuthenticatedUser) -> Callable[[str,
     return chat_calls
 
 
+def running_events(turns: Iterable[LiveTurn]) -> list[dict[str, Any]]:
+    """Return the stream events of the running turns of a chat.
+
+    Args:
+        turns: The turns, oldest first.
+
+    Returns:
+        The events, in order.
+    """
+    return [event for turn in turns for event in turn.events]
+
+
 def _live_rows(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build the rows of a running turn from its events, as the turn itself stores them at its end.
 
@@ -112,13 +131,14 @@ def list_tasks(calls: Calls) -> dict[str, Any]:
         calls: The tool calls of the chat, oldest first.
 
     Returns:
-        ``tasks`` with every running task and at most :data:`MAX_ENDED` ended ones, and ``cut``, which tells that
-        older ended tasks are left out.
+        ``tasks`` with the running tasks and at most :data:`MAX_ENDED` ended ones, and ``truncated``, which tells
+        that older tasks are left out.
     """
     tasks = [_task(call) for call in reversed(calls) if _is_task(call)]
     running = [task for task in tasks if task["state"] == "running"]
     ended = [task for task in tasks if task["state"] != "running"]
-    return {"tasks": [*running, *ended[:MAX_ENDED]], "cut": len(ended) > MAX_ENDED}
+    shown = [*running, *ended[:MAX_ENDED]][:_MAX_TASKS]
+    return {"tasks": shown, "truncated": len(shown) < len(tasks)}
 
 
 async def stop_task(
@@ -145,7 +165,7 @@ async def stop_task(
         raise TaskRefusedError("not_found")
     if task["state"] != "running":
         return {"state": task["state"]}
-    if not task["can_stop"]:
+    if not task["stoppable"]:
         raise TaskRefusedError("cannot_stop")
     try:
         answer = await stop(SubagentStopRequest(call_id=task_id, conversation_id=conversation_id), user)
@@ -200,30 +220,33 @@ def _is_task(call: dict[str, Any]) -> bool:
         True for a subagent, and for a command that its call left running, also after its end.
     """
     # A call that still runs can wait for its approval, so its command did not start.
+    if not _TASK_ID.fullmatch(call["id"]):
+        # The contract does not allow the id, and one such row would refuse the whole list.
+        return False
     return _is_subagent(call) or (call.get("status") == "done" and left_work_running(call))
 
 
-def _state(call: dict[str, Any]) -> tuple[str, int | None]:
+def _state(call: dict[str, Any]) -> str:
     """Read the state of a task, with the rules of ``subagentEnd`` and ``backgroundOf`` in the panel.
 
     Args:
         call: The call of the task.
 
     Returns:
-        ``running``, ``done``, ``failed``, ``stopped`` or ``lost``, and the end in epoch ms when it is known.
+        ``running``, ``done``, ``failed``, ``stopped`` or ``lost``.
     """
     payload = call.get("payload") or {}
     end = _ENDS.get(str(payload.get("backgroundEnd")))
     if _is_subagent(call):
         if payload.get("stopped"):
-            return "stopped", call.get("endedAt")
+            return "stopped"
         if call.get("status") == "running":
-            return "running", None
+            return "running"
         if call.get("status") == "error" and end != "lost":
-            return "failed", call.get("endedAt")
+            return "failed"
         if call.get("status") != "error" and payload.get("background") is not True:
-            return "done", call.get("endedAt")
-    return (end, payload.get("backgroundEndedAt")) if end else ("running", None)
+            return "done"
+    return end or "running"
 
 
 def _task(call: dict[str, Any]) -> dict[str, Any]:
@@ -233,23 +256,24 @@ def _task(call: dict[str, Any]) -> dict[str, Any]:
         call: The call of the task.
 
     Returns:
-        The id, kind, name, state, times in epoch ms, last line, and whether a stop can reach it.
+        The row of the contract: the id, kind, name, state, start in epoch ms when it is known, last line, and
+        whether a stop can reach it.
     """
     payload = call.get("payload") or {}
-    state, ended_at = _state(call)
+    state = _state(call)
+    started_at = call.get("startedAt")
     subagent = _is_subagent(call)
     stoppable = payload.get("stoppable")
     if subagent and stoppable is None:
         stoppable = payload.get("background") is True
     return {
-        "id": call["id"],
+        "task_id": call["id"],
         "kind": "subagent" if subagent else "command",
-        "name": _name(call),
+        "title": _name(call),
         "state": state,
-        "started_at": call.get("startedAt"),
-        "ended_at": ended_at,
+        "stoppable": state == "running" and stoppable is not False,
         "last_line": _last_line(call),
-        "can_stop": state == "running" and stoppable is not False,
+        **({} if started_at is None else {"started_at": started_at}),
     }
 
 
@@ -300,6 +324,95 @@ def _lines(text: Any) -> list[str]:
     """
     if not isinstance(text, str):
         return []
-    shown = (line.rstrip("\r").rpartition("\r")[2] for line in _ESCAPES.sub("", text).split("\n"))
+    # A stored text can hold half of a surrogate pair, and UTF-8 cannot.
+    text = _ESCAPES.sub("", text.encode("utf-8", "replace").decode())
+    shown = (line.rstrip("\r").rpartition("\r")[2] for line in text.split("\n"))
     clean = (_CONTROLS.sub("", line).strip() for line in shown)
     return [line[:MAX_TEXT_CHARS] for line in clean if line]
+
+
+class Handler(GroupHandler):
+    """Answer ``tasks.list`` and ``tasks.stop``, and name the subagent of a request."""
+
+    group = "tasks"
+
+    def __init__(self, services: Services) -> None:
+        """Build the reader of the tool calls.
+
+        Args:
+            services: The shared services.
+        """
+        super().__init__(services)
+        self._read_calls = chat_calls_reader(services.job_store, services.user)
+
+    def commands(self) -> Mapping[str, Run]:
+        """Return the function of each command."""
+        return {"tasks.list": self._list, "tasks.stop": self._stop}
+
+    def name_card(self, turn: LiveTurn, event: dict[str, Any]) -> dict[str, Any]:
+        """Name the subagent that asks. It runs in a worker thread.
+
+        Args:
+            turn: The turn of the request.
+            event: The request.
+
+        Returns:
+            The event, with the subagent when a subagent sent it.
+        """
+        return name_subagent(self._read_calls(turn.chat_id, turn.events), event)
+
+    def _list(self, context: CommandContext) -> Result:
+        """List the tasks of the chat.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result.
+        """
+        answer = list_tasks(self._calls(context))
+        if any(turn.dropped for turn in context.turns):
+            # A very long turn forgets its oldest events, so its first tasks are missing until its reply is stored.
+            answer["truncated"] = True
+        return Result(Code.OK, answer)
+
+    async def _stop(self, context: CommandContext) -> Result:
+        """Stop one task of the chat.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result.
+        """
+        calls = await asyncio.to_thread(self._calls, context)
+        # The person can take the chat out while the calls are read.
+        await asyncio.to_thread(self._check_limits, context)
+        user = self.services.user
+        stop = self.services.agent().stop_subagent
+        try:
+            answer = await stop_task(calls, context.command.chat_id, context.body["task_id"], user=user, stop=stop)
+        except TaskRefusedError as error:
+            return Result(Code.NOT_FOUND) if error.code == "not_found" else failed(error.code)
+        return Result(Code.OK, answer)
+
+    def _calls(self, context: CommandContext) -> Calls:
+        """Read the tool calls of the chat, with the ones of its running turns.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The calls, oldest first.
+        """
+        return self._read_calls(context.command.chat_id, running_events(context.turns))
+
+    @staticmethod
+    def _check_limits(context: CommandContext) -> None:
+        """Ask the limits again before the effect.
+
+        Args:
+            context: The command.
+        """
+        with context.commit():
+            pass

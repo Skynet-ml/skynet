@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
 
+from ....remote_control.protocol import Code, Result
+from ..policy import LimitError
 from ..private_files import is_private_file
+from .base import CommandContext, GroupHandler, Run, Services
+from .tasks import chat_calls_reader, running_events
 
 MAX_FILES = 300
-# A message has at most 256 KB, and its JSON form is larger than the text.
-MAX_DIFF_BYTES = 160 * 1024
+MAX_DIFF_BYTES = 256 * 1024
+# The contract allows 2,000 rows. The hidden files take the rows that are left.
+_MAX_HIDDEN = 2_000 - MAX_FILES
 
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 _BINARY = ("Binary files ", "GIT binary patch")
@@ -100,18 +105,20 @@ class _File:
             path: The file's path in the folder.
 
         Returns:
-            The path, the old path, the change, the line counts, and a note when there are no lines to show.
+            The row of the contract: the path, the old path, the change, the line counts, and a note when there are no
+            lines to show.
         """
         old_path = self.origin if self.origin != path else None
-        change = "deleted" if self.gone else "added" if self.origin is None else "renamed" if old_path else "edited"
+        change = "deleted" if self.gone else "added" if self.origin is None else "renamed" if old_path else "modified"
         note = "binary" if self.binary else None if self.hunks else "no_diff"
         return {
             "path": path,
-            "old_path": old_path,
             "change": change,
-            "added": self.added,
-            "removed": self.removed,
-            "note": note,
+            "added_lines": self.added,
+            "deleted_lines": self.removed,
+            "hidden": False,
+            **({"old_path": old_path} if old_path else {}),
+            **({"note": note} if note else {}),
         }
 
 
@@ -242,12 +249,15 @@ def list_changes(calls: Iterable[dict[str, Any]], folder: Path) -> dict[str, Any
         folder: The chat's folder.
 
     Returns:
-        ``files`` with at most :data:`MAX_FILES` files in the order of their first change, ``file_count`` with the
-        number of all of them, and ``hidden`` with the number of changed files that the phone may not see.
+        ``files`` with at most :data:`MAX_FILES` files in the order of their first change, and then one row with no
+        name for each changed file that the phone may not see. ``truncated`` tells that files are left out.
     """
     changes = _Changes(calls, folder)
     files = [file.summary(path) for path, file in list(changes.files.items())[:MAX_FILES]]
-    return {"files": files, "file_count": len(changes.files), "hidden": len(changes.hidden)}
+    # Only the number of these rows has a meaning. The name of a private file can be private too.
+    unnamed = {"path": "", "change": "modified", "added_lines": 0, "deleted_lines": 0, "hidden": True}
+    hidden = [unnamed] * min(len(changes.hidden), _MAX_HIDDEN)
+    return {"files": files + hidden, "truncated": len(changes.files) > MAX_FILES}
 
 
 def read_diff(calls: Iterable[dict[str, Any]], folder: Path, path: str) -> dict[str, Any]:
@@ -259,8 +269,8 @@ def read_diff(calls: Iterable[dict[str, Any]], folder: Path, path: str) -> dict[
         path: The file's path from :func:`list_changes`.
 
     Returns:
-        The entry of the list, with ``diff``: the hunks as text, at most :data:`MAX_DIFF_BYTES`. ``cut`` tells
-        that the diff goes on.
+        ``file``, the row of the list, and ``diff``, the hunks as text, at most :data:`MAX_DIFF_BYTES`.
+        ``truncated`` tells that the diff goes on.
 
     Raises:
         ChangeRefusedError: ``not_allowed`` or ``not_found``.
@@ -277,5 +287,71 @@ def read_diff(calls: Iterable[dict[str, Any]], folder: Path, path: str) -> dict[
     if cut:
         end = data.rfind(b"\n", 0, MAX_DIFF_BYTES)
         # End with a whole line, but show a part of a very long line and not only the lines before it.
-        text = data[: end if end > MAX_DIFF_BYTES // 2 else MAX_DIFF_BYTES].decode("utf-8", "ignore")
-    return {**file.summary(name), "diff": text, "cut": cut}
+        data = data[: end if end > MAX_DIFF_BYTES // 2 else MAX_DIFF_BYTES]
+    return {"file": file.summary(name), "diff": data.decode("utf-8", "ignore"), "truncated": cut}
+
+
+class Handler(GroupHandler):
+    """Answer ``changes.list`` and ``changes.diff``."""
+
+    group = "changes"
+
+    def __init__(self, services: Services) -> None:
+        """Build the reader of the tool calls.
+
+        Args:
+            services: The shared services.
+        """
+        super().__init__(services)
+        self._read_calls = chat_calls_reader(services.job_store, services.user)
+
+    def commands(self) -> Mapping[str, Run]:
+        """Return the function of each command."""
+        return {"changes.list": self._list, "changes.diff": self._diff}
+
+    def _list(self, context: CommandContext) -> Result:
+        """List the changed files of the chat.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result.
+        """
+        answer = list_changes(*self._source(context))
+        if any(turn.dropped for turn in context.turns):
+            # A very long turn forgets its oldest events, so its first changes are missing until its reply is stored.
+            answer["truncated"] = True
+        return Result(Code.OK, answer)
+
+    def _diff(self, context: CommandContext) -> Result:
+        """Read the diff of one changed file of the chat.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result.
+        """
+        try:
+            return Result(Code.OK, read_diff(*self._source(context), context.body["path"]))
+        except ChangeRefusedError as error:
+            if error.code == "not_found":
+                return Result(Code.NOT_FOUND)
+            return Result(Code.NOT_ALLOWED, reason="private")
+
+    def _source(self, context: CommandContext) -> tuple[Iterable[dict[str, Any]], Path]:
+        """Read the tool calls of the chat.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The calls, and the approved folder of the chat.
+
+        Raises:
+            LimitError: The chat has no approved folder.
+        """
+        if context.folder is None:
+            raise LimitError("folder")
+        return self._read_calls(context.command.chat_id, running_events(context.turns)), Path(context.folder)

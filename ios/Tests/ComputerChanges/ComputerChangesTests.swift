@@ -9,7 +9,7 @@ private final class FakeComputer: ComputerChangesReading {
     var files: [ComputerChangedFile] = []
     /// Files after the end of a cut list. The computer still gives their diffs.
     var unlisted: [ComputerChangedFile] = []
-    var fileCount: Int?
+    var isCut = false
     var hidden = 0
     var texts: [String: String] = [:]
     var cutPaths: Set<String> = []
@@ -23,7 +23,7 @@ private final class FakeComputer: ComputerChangesReading {
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     func list() async throws -> ComputerChangeList {
-        let answer = ComputerChangeList(files: files, fileCount: fileCount ?? files.count, hidden: hidden)
+        let answer = ComputerChangeList(files: files, hidden: hidden, isCut: isCut)
         if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let error { throw error }
         return answer
@@ -115,7 +115,7 @@ private func file(
         computer.files = [file("a.py")]
         await changes.load()
         #expect(changes.list?.isCut == false)
-        computer.fileCount = 301
+        computer.isCut = true
         computer.hidden = 2
         computer.cutPaths = ["a.py"]
         await changes.load()
@@ -215,7 +215,7 @@ private func file(
         await changes.open("a.py")
         computer.unlisted = [file("a.py", added: 4)]
         computer.files = [file("z.py")]
-        computer.fileCount = 301
+        computer.isCut = true
         await changes.load()
         #expect(changes.diff?.file.added == 4 && changes.diffFailure == nil)
 

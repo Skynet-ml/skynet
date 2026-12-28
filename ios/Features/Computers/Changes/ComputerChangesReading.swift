@@ -24,17 +24,15 @@ struct ComputerChangedFile: Identifiable, Equatable, Sendable {
 struct ComputerChangeList: Equatable, Sendable {
     /// At most 300 files.
     var files: [ComputerChangedFile]
-    /// All changed files that the phone may see.
-    var fileCount: Int
     /// The number of changed files that the phone may not see: private files, and files outside the folder.
     var hidden: Int
-
-    var isCut: Bool { files.count < fileCount }
+    /// The computer has more changes than this list.
+    var isCut: Bool
 }
 
 struct ComputerFileDiff: Equatable, Sendable {
     var file: ComputerChangedFile
-    /// The hunks of a unified diff, at most 160 KB.
+    /// The hunks of a unified diff, at most 256 KB.
     var text: String
     /// The diff goes on after `text`.
     var isCut: Bool

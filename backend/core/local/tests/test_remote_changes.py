@@ -7,6 +7,7 @@ through the real stop route.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,8 @@ from ...storage.models import AgentConversationModel, AgentMessageModel, Base
 from ...storage.remote import RemoteDBJobStore
 from ..chat_providers.claude import file_changes as claude_changes
 from ..chat_providers.codex import file_change_patch
+from ..remote.handlers import changes as changes_handler
+from ..remote.handlers import tasks as tasks_handler
 from ..remote.handlers.changes import MAX_DIFF_BYTES, MAX_FILES, ChangeRefusedError, list_changes, read_diff
 from ..remote.handlers.tasks import (
     MAX_ENDED,
@@ -39,6 +42,7 @@ from ..remote.handlers.tasks import (
     name_subagent,
     stop_task,
 )
+from . import test_remote_bridge as bridge_tests
 
 _USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
 _EDIT = "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more\n"
@@ -125,14 +129,14 @@ def test_the_list_has_each_file_with_its_lines(folder: Path) -> None:
     )
     listed = list_changes(calls, folder)
 
-    assert listed["files"] == [
-        {"path": "src/app.py", "old_path": None, "change": "edited", "added": 4, "removed": 2, "note": None},
-        {"path": "notes.md", "old_path": None, "change": "added", "added": 1, "removed": 0, "note": None},
+    files = [
+        {"path": "src/app.py", "change": "modified", "added_lines": 4, "deleted_lines": 2, "hidden": False},
+        {"path": "notes.md", "change": "added", "added_lines": 1, "deleted_lines": 0, "hidden": False},
     ]
-    assert (listed["file_count"], listed["hidden"]) == (2, 0)
+    assert listed == {"files": files, "truncated": False}
     diff = read_diff(calls, folder, "src/app.py")
     assert diff["diff"] == "\n".join(["@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more"] * 2)
-    assert diff["cut"] is False
+    assert (diff["file"], diff["truncated"]) == (files[0], False)
     assert str(folder) not in str([listed, diff])
 
 
@@ -144,7 +148,7 @@ def test_only_edits_that_happened_are_changes(folder: Path) -> None:
         _call("command", tool="exec_command", result="Process exited with code 0"),
     ]
 
-    assert list_changes(calls, folder) == {"files": [], "file_count": 0, "hidden": 0}
+    assert list_changes(calls, folder) == {"files": [], "truncated": False}
 
 
 @pytest.mark.parametrize(
@@ -177,9 +181,9 @@ def test_a_private_file_and_a_file_outside_are_refused(folder: Path, path: str) 
     path = path.format(outside=folder.parent / "outside.txt")
     calls = _edits(_change(path), _change("src/app.py"))
 
-    listed = list_changes(calls, folder)
-    assert [file["path"] for file in listed["files"]] == ["src/app.py"]
-    assert listed["hidden"] == 1
+    unnamed = {"path": "", "change": "modified", "added_lines": 0, "deleted_lines": 0, "hidden": True}
+    [shown, hidden] = list_changes(calls, folder)["files"]
+    assert (shown["path"], hidden) == ("src/app.py", unnamed)
     with pytest.raises(ChangeRefusedError, match="not_allowed"):
         read_diff(calls, folder, path)
 
@@ -187,7 +191,7 @@ def test_a_private_file_and_a_file_outside_are_refused(folder: Path, path: str) 
 def test_a_file_that_becomes_a_link_is_refused(folder: Path) -> None:
     """Check the path again at each read, so an old list gives no access."""
     calls = _edits(_change("src/app.py"))
-    assert list_changes(calls, folder)["file_count"] == 1
+    assert not list_changes(calls, folder)["files"][0]["hidden"]
     (folder / "src" / "app.py").unlink()
     (folder / "src" / "app.py").symlink_to("/etc/passwd")
 
@@ -204,9 +208,7 @@ def test_a_new_name_does_not_show_a_private_file(folder: Path, change: str) -> N
         _change("b.txt", "move", old_path="notes.txt"),
     )
 
-    listed = list_changes(calls, folder)
-    assert listed["files"] == []
-    assert listed["hidden"] == 1
+    assert _shown(calls, folder) == ({}, 1)
     for path in ("notes.txt", "b.txt"):
         with pytest.raises(ChangeRefusedError, match="not_allowed"):
             read_diff(calls, folder, path)
@@ -222,11 +224,12 @@ def _shown(calls: list[dict[str, Any]], folder: Path) -> tuple[dict[str, tuple[s
     Returns:
         The change, old path and added lines by path, and the number of hidden files.
     """
-    listed = list_changes(calls, folder)
-    for file in listed["files"]:
-        assert read_diff(calls, folder, file["path"])["diff"].count("\n+") == file["added"]
-    files = {file["path"]: (file["change"], file["old_path"], file["added"]) for file in listed["files"]}
-    return files, listed["hidden"]
+    listed = list_changes(calls, folder)["files"]
+    shown = [file for file in listed if not file["hidden"]]
+    for file in shown:
+        assert read_diff(calls, folder, file["path"])["diff"].count("\n+") == file["added_lines"]
+    files = {file["path"]: (file["change"], file.get("old_path"), file["added_lines"]) for file in shown}
+    return files, len(listed) - len(shown)
 
 
 @pytest.mark.parametrize(
@@ -237,22 +240,25 @@ def _shown(calls: list[dict[str, Any]], folder: Path) -> tuple[dict[str, tuple[s
         ([("b", "add"), ("a", "modify"), ("b", "move", "a")], {"b": ("renamed", "a", 6)}),
         ([("b", "delete"), ("b", "move", "a")], {"b": ("renamed", "a", 4)}),
         # A new file that replaces a present one is an edit of that one.
-        ([("b", "modify"), ("tmp", "add"), ("b", "move", "tmp")], {"b": ("edited", None, 6)}),
+        ([("b", "modify"), ("tmp", "add"), ("b", "move", "tmp")], {"b": ("modified", None, 6)}),
         ([("b", "add"), ("tmp", "add"), ("b", "move", "tmp")], {"b": ("added", None, 6)}),
         # The file that had the name before is gone, under its own old name.
         ([("b", "move", "c"), ("b", "move", "a")], {"c": ("deleted", None, 2), "b": ("renamed", "a", 2)}),
-        ([("b", "move", "c"), ("c", "add"), ("b", "move", "a")], {"c": ("edited", None, 4), "b": ("renamed", "a", 2)}),
+        (
+            [("b", "move", "c"), ("c", "add"), ("b", "move", "a")],
+            {"c": ("modified", None, 4), "b": ("renamed", "a", 2)},
+        ),
         # Repeated moves, also back over a new file.
         ([("b", "move", "a"), ("c", "move", "b")], {"c": ("renamed", "a", 4)}),
-        ([("b", "move", "a"), ("a", "add"), ("a", "move", "b")], {"a": ("edited", None, 6)}),
-        ([("a", "move", "a")], {"a": ("edited", None, 2)}),
+        ([("b", "move", "a"), ("a", "add"), ("a", "move", "b")], {"a": ("modified", None, 6)}),
+        ([("a", "move", "a")], {"a": ("modified", None, 2)}),
         # A deletion, and a new file after it.
         ([("b", "move", "a"), ("b", "delete")], {"a": ("deleted", None, 4)}),
         ([("b", "move", "a"), ("b", "delete"), ("b", "add")], {"a": ("deleted", None, 4), "b": ("added", None, 2)}),
         ([("a", "add"), ("a", "delete"), ("a", "add")], {"a": ("added", None, 6)}),
-        ([("a", "delete"), ("a", "add")], {"a": ("edited", None, 4)}),
+        ([("a", "delete"), ("a", "add")], {"a": ("modified", None, 4)}),
         ([("b", "move", "a"), ("a", "add")], {"b": ("renamed", "a", 2), "a": ("added", None, 2)}),
-        ([("a", "modify"), ("b", "copy", "a")], {"a": ("edited", None, 2), "b": ("added", None, 2)}),
+        ([("a", "modify"), ("b", "copy", "a")], {"a": ("modified", None, 2), "b": ("added", None, 2)}),
     ],
 )
 @pytest.mark.parametrize("full", [False, True])
@@ -289,7 +295,7 @@ def test_moves_and_deletions_lose_no_lines(
         # A public file that becomes private leaves its old name.
         ([("a", "modify"), (".env", "move", "a")], {}, 1),
         ([("a", "modify"), (".env", "move", "a"), ("a", "add")], {"a": ("added", None, 2)}, 1),
-        ([("a", "modify"), (".env", "copy", "a")], {"a": ("edited", None, 2)}, 1),
+        ([("a", "modify"), (".env", "copy", "a")], {"a": ("modified", None, 2)}, 1),
         # A private file stays one hidden file under each new name, also over a public one.
         ([(".env", "modify"), ("a", "move", ".env"), ("b", "move", "a")], {}, 1),
         ([("a", "modify"), ("a", "move", ".env"), ("a", "modify")], {}, 1),
@@ -344,16 +350,16 @@ def test_the_kind_of_a_change_covers_all_edits(folder: Path) -> None:
     )
 
     shown = {file["path"]: file for file in list_changes(calls, folder)["files"]}
-    kinds = {path: (file["change"], file["old_path"]) for path, file in shown.items()}
+    kinds = {path: (file["change"], file.get("old_path")) for path, file in shown.items()}
     assert kinds == {
         "new.py": ("renamed", "old.py"),
         "gone.py": ("deleted", None),
-        "again.py": ("edited", None),
+        "again.py": ("modified", None),
         "final.py": ("added", None),
-        "back.py": ("edited", None),
+        "back.py": ("modified", None),
     }
-    assert (shown["new.py"]["added"], shown["new.py"]["removed"]) == (3, 2)
-    assert (shown["gone.py"]["added"], shown["gone.py"]["removed"]) == (0, 2)
+    assert (shown["new.py"]["added_lines"], shown["new.py"]["deleted_lines"]) == (3, 2)
+    assert (shown["gone.py"]["added_lines"], shown["gone.py"]["deleted_lines"]) == (0, 2)
 
 
 def test_a_line_that_looks_like_a_header_stays_in_the_diff(folder: Path) -> None:
@@ -361,7 +367,7 @@ def test_a_line_that_looks_like_a_header_stays_in_the_diff(folder: Path) -> None
     text = file_change_patch(str(folder / "q.sql"), {"type": "add"}, "-- a/comment\n++ b\n@@ -1 +1 @@\nlast")
     diff = read_diff(_edits(_change("q.sql", "add", text)), folder, "q.sql")
 
-    assert diff["added"] == 4
+    assert diff["file"]["added_lines"] == 4
     assert diff["diff"].split("\n") == [
         "@@ -0,0 +1,4 @@",
         "+-- a/comment",
@@ -378,7 +384,11 @@ def test_a_new_file_of_claude_code_shows_its_hebrew_text(folder: Path) -> None:
     [change] = claude_changes("Write", result)
     diff = read_diff(_edits(_change(change.path, change.change, change.diff)), folder, "שלום.md")
 
-    assert (diff["change"], diff["added"], diff["diff"]) == ("added", 2, "@@ -0,0 +1,2 @@\n+שלום\n+עולם")
+    assert (diff["file"]["change"], diff["file"]["added_lines"], diff["diff"]) == (
+        "added",
+        2,
+        "@@ -0,0 +1,2 @@\n+שלום\n+עולם",
+    )
 
 
 @pytest.mark.parametrize(
@@ -399,26 +409,26 @@ def test_a_file_with_no_lines_says_why(folder: Path, diff: str, note: str) -> No
 
 
 def test_the_list_stops_at_300_files_and_says_so(folder: Path) -> None:
-    """Send the first files and the number of all files. The other ones have a diff too."""
+    """Send the first files. The other ones have a diff too."""
     calls = _edits(*(_change(f"f{index}.py") for index in range(MAX_FILES + 5)))
     listed = list_changes(calls, folder)
 
     assert MAX_FILES == 300
     assert [file["path"] for file in listed["files"]] == [f"f{index}.py" for index in range(300)]
-    assert listed["file_count"] == 305
-    assert read_diff(calls, folder, "f304.py")["added"] == 2
+    assert listed["truncated"] is True
+    assert read_diff(calls, folder, "f304.py")["file"]["added_lines"] == 2
 
 
 @pytest.mark.parametrize("line", ["+שלום " + "x" * 90, "+" + "ש" * MAX_DIFF_BYTES])
-def test_a_diff_stops_at_160_kb_and_says_so(folder: Path, line: str) -> None:
+def test_a_diff_stops_at_256_kb_and_says_so(folder: Path, line: str) -> None:
     """Send the first part, in whole lines when a line fits."""
     count = 4_000
     calls = _edits(_change("big.txt", "add", f"@@ -0,0 +1,{count} @@\n" + f"{line}\n" * count))
     diff = read_diff(calls, folder, "big.txt")
 
-    assert MAX_DIFF_BYTES == 160 * 1024
+    assert MAX_DIFF_BYTES == 256 * 1024
     assert MAX_DIFF_BYTES // 2 < len(diff["diff"].encode()) <= MAX_DIFF_BYTES
-    assert (diff["cut"], diff["added"]) == (True, count)
+    assert (diff["truncated"], diff["file"]["added_lines"]) == (True, count)
     assert "\ufffd" not in diff["diff"]
     shown = diff["diff"].split("\n")[1:]
     assert all(line.startswith(part) for part in shown)
@@ -534,19 +544,19 @@ def test_the_list_has_each_task_with_its_state(computer: SimpleNamespace) -> Non
     ]
     listed = list_tasks(computer.read("chat-1", events))
 
-    tasks = {task["id"]: task for task in listed["tasks"]}
+    tasks = {task["task_id"]: task for task in listed["tasks"]}
     assert list(tasks) == ["live", "dev", "lost", "sub"]
     assert [task["state"] for task in listed["tasks"]] == ["running", "running", "lost", "done"]
-    assert listed["cut"] is False
-    assert (tasks["live"]["kind"], tasks["live"]["last_line"], tasks["live"]["can_stop"]) == (
+    assert listed["truncated"] is False
+    assert (tasks["live"]["kind"], tasks["live"]["last_line"], tasks["live"]["stoppable"]) == (
         "subagent",
         "Found it",
         True,
     )
-    assert (tasks["dev"]["name"], tasks["dev"]["last_line"]) == ("npm run dev", "100%")
-    assert (tasks["dev"]["kind"], tasks["dev"]["started_at"], tasks["dev"]["ended_at"]) == ("command", 1_000, None)
-    assert (tasks["sub"]["name"], tasks["sub"]["last_line"]) == ("Find the bug", "All good")
-    assert tasks["sub"]["can_stop"] is False
+    assert (tasks["dev"]["title"], tasks["dev"]["last_line"]) == ("npm run dev", "100%")
+    assert (tasks["dev"]["kind"], tasks["dev"]["started_at"]) == ("command", 1_000)
+    assert (tasks["sub"]["title"], tasks["sub"]["last_line"]) == ("Find the bug", "All good")
+    assert tasks["sub"]["stoppable"] is False
 
 
 def test_the_calls_of_a_running_turn_are_there_before_the_reply(computer: SimpleNamespace, folder: Path) -> None:
@@ -563,12 +573,12 @@ def test_the_calls_of_a_running_turn_are_there_before_the_reply(computer: Simple
     ]
     calls = computer.read("chat-1", events)
 
-    assert [(file["path"], file["added"]) for file in list_changes(calls, folder)["files"]] == [
+    assert [(file["path"], file["added_lines"]) for file in list_changes(calls, folder)["files"]] == [
         ("a.py", 2),
         ("b.py", 2),
     ]
     [task] = list_tasks(calls)["tasks"]
-    assert (task["name"], task["state"], task["last_line"]) == ("make", "failed", "no rule")
+    assert (task["title"], task["state"], task["last_line"]) == ("make", "failed", "no rule")
 
 
 def test_old_tasks_are_left_out_and_the_list_says_so(computer: SimpleNamespace) -> None:
@@ -577,8 +587,8 @@ def test_old_tasks_are_left_out_and_the_list_says_so(computer: SimpleNamespace) 
     computer.save("chat-1", _command(computer, "chat-1", "dev"), *ended)
     listed = list_tasks(computer.read("chat-1", ()))
 
-    assert [task["id"] for task in listed["tasks"][:2]] == ["dev", f"s{MAX_ENDED}"]
-    assert (len(listed["tasks"]), listed["cut"]) == (MAX_ENDED + 1, True)
+    assert [task["task_id"] for task in listed["tasks"][:2]] == ["dev", f"s{MAX_ENDED}"]
+    assert (len(listed["tasks"]), listed["truncated"]) == (MAX_ENDED + 1, True)
     assert len(listed["tasks"][1]["last_line"]) == MAX_TEXT_CHARS
 
 
@@ -590,7 +600,7 @@ async def test_stop_ends_only_the_named_task(computer: SimpleNamespace) -> None:
 
     assert await _stop(computer, "chat-1", "one") == {"state": "stopped"}
     assert computer.killed == ["one"]
-    states = {task["id"]: task["state"] for task in list_tasks(computer.read("chat-1", ()))["tasks"]}
+    states = {task["task_id"]: task["state"] for task in list_tasks(computer.read("chat-1", ()))["tasks"]}
     assert states == {"two": "running", "one": "stopped"}
     # A second Stop does nothing again.
     assert await _stop(computer, "chat-1", "one") == {"state": "stopped"}
@@ -637,6 +647,14 @@ async def test_stop_says_when_it_did_not_work(computer: SimpleNamespace, monkeyp
     for task_id, code in (("fixed", "cannot_stop"), ("slow", "not_confirmed")):
         with pytest.raises(TaskRefusedError, match=code):
             await stop_task(calls, "chat-1", task_id, user=_USER, stop=computer.stop)
+
+
+def test_a_call_that_the_contract_refuses_does_not_break_the_list() -> None:
+    """Leave out an id that no command can name, and send no half of a surrogate pair."""
+    calls = [_call("bad id", "subagent"), _call("good", "subagent", result="\ud83d end")]
+    [task] = list_tasks(calls)["tasks"]
+
+    assert (task["task_id"], task["last_line"]) == ("good", "? end")
 
 
 def test_a_chat_of_another_user_is_refused(computer: SimpleNamespace) -> None:
@@ -724,3 +742,172 @@ def test_a_card_of_a_script_names_its_subagent() -> None:
     assert named("tool_start", "s1") is None
     assert named("pending_approval", "loop") is None
     assert named("pending_approval", "unknown") is None
+
+
+# The computer with its bridge, its relay in memory and its chats.
+world = bridge_tests.world
+
+
+@pytest.fixture
+def built(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let ``world`` take the real handlers. A test asks for this before ``world``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    stub = bridge_tests.stub_module
+    real = {"changes": changes_handler, "tasks": tasks_handler}
+    monkeypatch.setattr(bridge_tests, "stub_module", lambda name: real.get(name) or stub(name))
+
+
+def _store_reply(world: bridge_tests.World, chat: str, *calls: dict[str, Any]) -> None:
+    """Store a reply with its calls.
+
+    Args:
+        world: The computer.
+        chat: The chat.
+        *calls: The calls.
+    """
+    with Session(world.engine) as session, session.begin():
+        reply = AgentMessageModel(
+            conversation_id=chat, role="assistant", content="", tool_calls=list(calls), created_at=datetime.now(UTC)
+        )
+        session.add(reply)
+
+
+async def test_a_phone_reads_the_changes_of_its_chat(built: None, world: bridge_tests.World) -> None:
+    """Send the list and one diff over the bridge, and refuse a private file and a file outside the folder."""
+    outside = world.project.parent / "outside.txt"
+    outside.write_text("outside")
+    (world.project / "link.txt").symlink_to(outside)
+    private = [".env", str(outside), "link.txt", "keys/id_rsa"]
+    _store_reply(world, bridge_tests.CHAT, *_edits(_change("שלום.md"), *(_change(path) for path in private)))
+    phone = await world.phone()
+
+    listed = await phone.ask("changes.list", {}, chat=bridge_tests.CHAT)
+    assert [(file["path"], file["hidden"]) for file in listed["body"]["files"]] == [("שלום.md", False)] + [
+        ("", True)
+    ] * 4
+    read = await phone.ask("changes.diff", {"path": "שלום.md"}, chat=bridge_tests.CHAT)
+    assert (read["code"], read["body"]["diff"]) == ("ok", "@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more")
+    for path in (".env", "link.txt", "keys/id_rsa"):
+        refused = await phone.ask("changes.diff", {"path": path}, chat=bridge_tests.CHAT)
+        assert (path, refused["code"], refused["reason"], refused["body"]) == (path, "not_allowed", "private", {})
+    missing = await phone.ask("changes.diff", {"path": "other.md"}, chat=bridge_tests.CHAT)
+    assert missing["code"] == "not_found"
+
+
+async def test_a_long_diff_reaches_the_phone(built: None, world: bridge_tests.World) -> None:
+    """Send the largest diff, which is longer than one message."""
+    line = '+"' + "ש" * 60
+    _store_reply(
+        world, bridge_tests.CHAT, *_edits(_change("a.txt", "add", "@@ -0,0 +1,9000 @@\n" + f"{line}\n" * 9_000))
+    )
+    read = await (await world.phone()).ask("changes.diff", {"path": "a.txt"}, chat=bridge_tests.CHAT)
+
+    assert (read["code"], read["body"]["truncated"]) == ("ok", True)
+    assert MAX_DIFF_BYTES - 200 < len(read["body"]["diff"].encode()) <= MAX_DIFF_BYTES
+
+
+@pytest.mark.parametrize("chat", [bridge_tests.OUTSIDE, bridge_tests.TAKEN])
+async def test_a_chat_that_the_phone_may_not_see_shows_nothing(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch, chat: str
+) -> None:
+    """Refuse each command for a chat outside the approved folders, and for one that the person took out."""
+    stopped: list[str] = []
+    monkeypatch.setattr(tasks_handler, "stop_task", lambda *_args, **_named: stopped.append("task"))
+    _store_reply(world, chat, *_edits(_change("a.py")), _call("sub", "subagent", kind="subagent"))
+    phone = await world.phone()
+
+    for command, body in {
+        "changes.list": {},
+        "changes.diff": {"path": "a.py"},
+        "tasks.list": {},
+        "tasks.stop": {"task_id": "sub"},
+    }.items():
+        answer = await phone.ask(command, body, chat=chat)
+        assert answer["code"] != "ok", command
+        assert answer["body"] == {}, command
+    assert stopped == []
+
+
+async def test_a_phone_lists_and_stops_the_tasks_of_its_chat(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End one command over the bridge, and answer each other stop with its reason."""
+    table = SessionTable()
+    killed: list[str | None] = []
+
+    def end(session: CommandSession) -> None:
+        """End a command as its process group's end does.
+
+        Args:
+            session: The command.
+        """
+        killed.append(session.call_id)
+        session.finish(143)
+
+    monkeypatch.setattr(table, "_end", end)
+    for module in (agent_history, generalist_agent):
+        monkeypatch.setattr(module, "command_tables", lambda chat: [table] if chat == bridge_tests.CHAT else [])
+    computer = SimpleNamespace(tables={bridge_tests.CHAT: table})
+    _store_reply(
+        world,
+        bridge_tests.CHAT,
+        _command(computer, bridge_tests.CHAT, "one"),
+        _command(computer, bridge_tests.CHAT, "two"),
+        _call("ended", "subagent", kind="subagent", arguments={"title": "Tests"}),
+    )
+    phone = await world.phone()
+
+    listed = await phone.ask("tasks.list", {}, chat=bridge_tests.CHAT)
+    assert {task["task_id"]: task["state"] for task in listed["body"]["tasks"]} == {
+        "one": "running",
+        "two": "running",
+        "ended": "done",
+    }
+    stopped = await phone.ask("tasks.stop", {"task_id": "one"}, chat=bridge_tests.CHAT)
+    assert (stopped["code"], stopped["body"], killed) == ("ok", {"state": "stopped"}, ["one"])
+    assert (await phone.ask("tasks.stop", {"task_id": "none"}, chat=bridge_tests.CHAT))["code"] == "not_found"
+    monkeypatch.setattr(table, "stop_and_wait", lambda _session, _reason: False)
+    slow = await phone.ask("tasks.stop", {"task_id": "two"}, chat=bridge_tests.CHAT)
+    assert (slow["code"], slow["reason"]) == ("failed", "not_confirmed")
+    assert killed == ["one"]
+
+
+async def test_a_running_turn_shows_its_changes_and_names_the_subagent_that_asks(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read the calls of the running turn over the bridge, and put the subagent's name on its card."""
+    release = asyncio.Event()
+
+    async def run(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Edit a file, start a subagent, ask as this subagent, and wait for the test."""
+        yield {"event": "tool_start", "data": {"id": "e1", "tool": "Edit"}}
+        yield {"event": "tool_end", "data": {"id": "e1", "status": "ok", "changes": [_change("live.py")]}}
+        arguments = {"title": "Tests"}
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "kind": "subagent", "arguments": arguments}}
+        card = {"id": "c1", "tool": "exec_command", "kind": "command", "arguments": {"command": "make"}}
+        yield {"event": "pending_approval", "data": {**card, "parent_id": "s1"}}
+        await release.wait()
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": bridge_tests.MODEL}}
+
+    monkeypatch.setattr(generalist_agent, "run_generalist_agent", run)
+    phone = await world.phone()
+    desk = world.desk()
+    turn = await world.turn()
+    await bridge_tests.until(lambda: len(turn.events) >= 4)
+
+    changes = await phone.ask("changes.list", {}, chat=bridge_tests.CHAT)
+    assert [file["path"] for file in changes["body"]["files"]] == ["live.py"]
+    assert changes["body"]["truncated"] is False
+    tasks = await phone.ask("tasks.list", {}, chat=bridge_tests.CHAT)
+    assert [(task["title"], task["state"]) for task in tasks["body"]["tasks"]] == [("Tests", "running")]
+    turn.dropped = 1
+    for command in ("changes.list", "tasks.list"):
+        assert (await phone.ask(command, {}, chat=bridge_tests.CHAT))["body"]["truncated"] is True
+    turn.dropped = 0
+    # The relay of a turn puts the name on the card before a phone or the desk gets it.
+    assert turn.approvals["c1"]["subagent"] == {"id": "s1", "name": "Tests"}
+    release.set()
+    await desk.close()

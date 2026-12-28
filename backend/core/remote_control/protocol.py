@@ -127,6 +127,8 @@ class Code(StrEnum):
 # message never have the output of Git or of another program.
 REASONS: dict[str, tuple[str, ...]] = {
     "chats": ("turn_running", "other_turn", "already_started"),
+    "changes": ("private",),
+    "tasks": ("cannot_stop", "not_confirmed"),
     "files": ("private", "not_found", "unreadable", "changed", "invalid"),
     "terminal": (
         "app_quits",
@@ -691,6 +693,18 @@ RESULT_IDS = (
     "shell_id",
 )
 
+# A row with ``hidden`` is a file that the phone may not see. Its path is empty, because the name can be private too.
+_CHANGED_FILE = _object(
+    {
+        "path": SHOWN,
+        "change": _one_of("added", "modified", "deleted", "renamed"),
+        "added_lines": COUNT,
+        "deleted_lines": COUNT,
+        "hidden": BOOL,
+    },
+    # ``note`` tells why there are no lines to show.
+    {"old_path": SHOWN, "note": _one_of("binary", "no_diff")},
+)
 COMMANDS: dict[str, CommandSpec] = {
     STATUS: _device(
         body=_object({"command_id": _pattern(r"[A-Za-z0-9_-]{22}")}),
@@ -785,30 +799,13 @@ COMMANDS: dict[str, CommandSpec] = {
         consent=True,
     ),
     "controls.approve_session": _person("chat turn call", _APPROVE, work=True),
-    "changes.list": _person(
-        "chat",
-        result=_object(
-            {
-                "files": _list(
-                    _object(
-                        {
-                            "path": SHOWN,
-                            "change": _one_of("added", "modified", "deleted", "renamed"),
-                            "added_lines": COUNT,
-                            "deleted_lines": COUNT,
-                            "hidden": BOOL,
-                        },
-                        {"old_path": SHOWN},
-                    ),
-                    2000,
-                ),
-                "truncated": BOOL,
-            }
-        ),
-        may="turn",
-    ),
+    # The answers are about the whole chat, so no turn is named.
+    "changes.list": _person("chat", result=_object({"files": _list(_CHANGED_FILE, 2000), "truncated": BOOL})),
     "changes.diff": _person(
-        "chat", _object({"path": PROJECT_PATH}), _object({"diff": _text(_MAX_LONG_TEXT), "truncated": BOOL}), may="turn"
+        "chat",
+        _object({"path": PROJECT_PATH}),
+        # ``file`` is the row of the list as it is now, because the chat can change the file after the list.
+        _object({"diff": _text(_MAX_LONG_TEXT), "truncated": BOOL}, {"file": _CHANGED_FILE}),
     ),
     "tasks.list": _person(
         "chat",
@@ -821,13 +818,14 @@ COMMANDS: dict[str, CommandSpec] = {
                             "kind": _one_of("command", "subagent", "other"),
                             "title": SHOWN,
                             "state": _one_of("running", *_TASK_STATES),
-                            "started_at": COUNT,
                             "stoppable": BOOL,
-                        }
+                        },
+                        {"started_at": COUNT, "last_line": SHOWN},
                     ),
                     200,
                 )
-            }
+            },
+            {"truncated": BOOL},
         ),
     ),
     "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of(*_TASK_STATES)})),

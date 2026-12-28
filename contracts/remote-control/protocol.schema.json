@@ -2815,6 +2815,13 @@
                   "type": "string",
                   "minLength": 0,
                   "maxLength": 4096
+                },
+                "note": {
+                  "type": "string",
+                  "enum": [
+                    "binary",
+                    "no_diff"
+                  ]
                 }
               }
             },
@@ -2857,6 +2864,58 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "file": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "change",
+              "added_lines",
+              "deleted_lines",
+              "hidden"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 4096
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted",
+                  "renamed"
+                ]
+              },
+              "added_lines": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "deleted_lines": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "old_path": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 4096
+              },
+              "note": {
+                "type": "string",
+                "enum": [
+                  "binary",
+                  "no_diff"
+                ]
+              }
+            }
           }
         }
       }
@@ -2885,7 +2944,6 @@
                 "kind",
                 "title",
                 "state",
-                "started_at",
                 "stoppable"
               ],
               "properties": {
@@ -2916,18 +2974,26 @@
                     "lost"
                   ]
                 },
+                "stoppable": {
+                  "type": "boolean"
+                },
                 "started_at": {
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
-                "stoppable": {
-                  "type": "boolean"
+                "last_line": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 4096
                 }
               }
             },
             "minItems": 0,
             "maxItems": 200
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       }
@@ -5986,6 +6052,13 @@
       "turn_running",
       "other_turn",
       "already_started"
+    ],
+    "changes": [
+      "private"
+    ],
+    "tasks": [
+      "cannot_stop",
+      "not_confirmed"
     ],
     "files": [
       "private",

@@ -839,16 +839,14 @@
       "ids": [
         "chat"
       ],
-      "optional_ids": [
-        "turn"
-      ],
+      "optional_ids": [],
       "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
       "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010f0a53b581953964b8d45c1a0102f51130000000c6368616e6765732e6c69737400000006636861742d3100000000000000000000002044136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"changes.list\",\"command_id\":\"8KU7WBlTlkuNRcGgEC9REw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"zs6_NqhP-aaiJJ41dvb-xb_PC91AHuT-Ho1sEIBgyvtwTErtHTdfBSU87LZxyxuVFDHT4kAX3J6UoPo8vN8yuA\"}\n{}",
-      "result": "{\"files\": [{\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\"}], \"truncated\": true}",
+      "result": "{\"files\": [{\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\", \"note\": \"binary\"}], \"truncated\": true}",
       "invalid": [
         {
           "name": "unknown field",
@@ -869,16 +867,14 @@
       "ids": [
         "chat"
       ],
-      "optional_ids": [
-        "turn"
-      ],
+      "optional_ids": [],
       "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"path\":\"src/שלום app.py\"}",
       "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000106f74cec14834bb69095a311f1b1ffeb60000000c6368616e6765732e6469666600000006636861742d310000000000000000000000200708711e7e2341e8ee53eb30ea197c0d7ed872be689358a8d10e7f4e17f4b31e",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"changes.diff\",\"command_id\":\"b3TOwUg0u2kJWjEfGx_-tg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"D3jy1HZd_CLl1hMejjHhlq1IUfNPqYo59xRpDLVR3AzuuQQ3GnTyFyu8lIWI9aTqt8Q7cDYPxyLtzzVg5fBe9A\"}\n{\"path\":\"src/שלום app.py\"}",
-      "result": "{\"diff\": \"text\", \"truncated\": true}",
+      "result": "{\"diff\": \"text\", \"truncated\": true, \"file\": {\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\", \"note\": \"binary\"}}",
       "invalid": [
         {
           "name": "unknown field",
@@ -906,7 +902,7 @@
       "body": "{}",
       "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000106cd27376f8588ee8e0385d84a833fa450000000a7461736b732e6c69737400000006636861742d3100000000000000000000002044136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"tasks.list\",\"command_id\":\"bNJzdvhYjujgOF2EqDP6RQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"YCFCjNTcssusWXTt2FvJX4te9Flczm3ogn_wlPxm1oBtLu0JUhTnK6HPCG6MvpEy-now-VItM2g5-W2NgVgIMw\"}\n{}",
-      "result": "{\"tasks\": [{\"task_id\": \"id-1\", \"kind\": \"command\", \"title\": \"text\", \"state\": \"running\", \"started_at\": 1, \"stoppable\": true}]}",
+      "result": "{\"tasks\": [{\"task_id\": \"id-1\", \"kind\": \"command\", \"title\": \"text\", \"state\": \"running\", \"stoppable\": true, \"started_at\": 1, \"last_line\": \"text\"}], \"truncated\": true}",
       "invalid": [
         {
           "name": "unknown field",

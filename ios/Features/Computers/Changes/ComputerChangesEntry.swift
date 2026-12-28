@@ -1,3 +1,4 @@
+import Foundation
 import SkynetCore
 #if canImport(SwiftUI)
 import SwiftUI
@@ -42,14 +43,38 @@ private struct ComputerChangesLink: ComputerChangesReading {
 
     func list() async throws -> ComputerChangeList {
         try await openKey()
-        // SKY-1733: send `changes.list` for this chat.
-        throw ComputerChangesError.connectionLost
+        let answer: ListAnswer = try await send(.changesList)
+        return ComputerChangeList(
+            files: answer.files.filter { !$0.hidden }.map(\.file), hidden: answer.files.count { $0.hidden },
+            isCut: answer.truncated)
     }
 
     func diff(_ path: String) async throws -> ComputerFileDiff {
         try await openKey()
-        // SKY-1733: send `changes.diff` for this chat.
-        throw ComputerChangesError.connectionLost
+        let answer: DiffAnswer = try await send(.changesDiff, body: ["path": path])
+        // The contract lets the computer leave out the row. The panel cannot show a diff without its counts.
+        guard let file = answer.file?.file else { throw ComputerChangesError.refused("no_file") }
+        return ComputerFileDiff(file: file, text: answer.diff, isCut: answer.truncated)
+    }
+
+    private func send<Answer: Decodable>(
+        _ type: RemoteCommandType, body: [String: String] = [:]
+    ) async throws -> Answer {
+        do {
+            let command = try RemoteCommand(type, chatID: context.chatID, body: body)
+            let data = try await context.relay.send(command, timeout: .seconds(30))
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(Answer.self, from: data)
+        } catch RelayFailure.refused(let code, _) {
+            throw ComputerChangesError.refused(code)
+        } catch RelayFailure.locked {
+            throw ComputerChangesError.locked(.cancelled)
+        } catch is DecodingError {
+            throw ComputerChangesError.refused("bad_answer")
+        } catch {
+            throw ComputerChangesError.connectionLost
+        }
     }
 
     private func openKey() async throws {
@@ -63,5 +88,49 @@ private struct ComputerChangesLink: ComputerChangesReading {
         guard context.policy?.allowedGroups.contains(.changes) == true else {
             throw ComputerChangesError.refused("not_allowed")
         }
+    }
+}
+
+private struct ListAnswer: Decodable {
+    let files: [FileRow]
+    let truncated: Bool
+}
+
+private struct DiffAnswer: Decodable {
+    let diff: String
+    let truncated: Bool
+    let file: FileRow?
+}
+
+private struct FileRow: Decodable {
+    enum Change: String, Decodable {
+        case added, modified, deleted, renamed
+
+        var shown: ComputerChangedFile.Change {
+            switch self {
+            case .added: .added
+            case .modified: .edited
+            case .deleted: .deleted
+            case .renamed: .renamed
+            }
+        }
+    }
+    enum Note: String, Decodable {
+        case binary
+        case noDiff = "no_diff"
+    }
+
+    let path: String
+    let change: Change
+    let addedLines: Int
+    let deletedLines: Int
+    let hidden: Bool
+    let oldPath: String?
+    let note: Note?
+
+    var file: ComputerChangedFile {
+        ComputerChangedFile(
+            path: path, oldPath: oldPath, change: change.shown, added: addedLines, removed: deletedLines,
+            note: note.map { $0 == .binary ? .binary : .noDiff })
     }
 }

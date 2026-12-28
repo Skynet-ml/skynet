@@ -103,7 +103,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     /// The ids that the computer also accepts.
     var optionalIDs: Set<ID> {
         switch self {
-        case .changesList, .changesDiff, .chatsSendQueued: [.turn]
+        case .chatsSendQueued: [.turn]
         case .terminalOpen: [.chat]
         default: ["attachments", "files", "git"].contains(group) ? [.chat] : []
         }
