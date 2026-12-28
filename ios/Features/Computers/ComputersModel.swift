@@ -18,9 +18,14 @@ final class ComputersModel {
         /// Nothing but the name is known of a computer that is not paired.
         let platform: Computer.Platform?
         let status: Status
+        var isPhoneControlOn = true
     }
 
-    private(set) var rows: [Row]?
+    private var allRows: [Row]?
+    /// The computers that the phone can use.
+    var rows: [Row]? { allRows?.filter(\.isPhoneControlOn) }
+    /// Also with phone control off, so that the person can always remove a pairing.
+    var pairedRows: [Row] { (allRows ?? []).filter { $0.status != .notPaired } }
     private(set) var loadFailure: RelayFailure?
     private(set) var removeFailure: RelayFailure?
     /// The computer that is open now.
@@ -31,6 +36,7 @@ final class ComputersModel {
     @ObservationIgnored private var startedLoad = 0
     @ObservationIgnored private var shownLoad = 0
     @ObservationIgnored private var signOuts = 0
+    @ObservationIgnored private var wasInBackground = false
     @ObservationIgnored private weak var adding: AddComputerModel?
 
     init(services: ComputerServices) {
@@ -45,13 +51,14 @@ final class ComputersModel {
             let computers = try await services.directory.computers()
             guard load > shownLoad else { return }
             let paired = Set(try services.store.pairings().map(\.id))
-            rows = computers.filter(\.isPhoneControlOn).map { computer in
+            allRows = computers.map { computer in
                 let isPaired = paired.contains(computer.id)
-                let known: Status = computer.isOnline ? .online : .offline(lastSeen: computer.lastSeen)
+                let isOnline = computer.isOnline && computer.isPhoneControlOn
+                let known: Status = isOnline ? .online : .offline(lastSeen: computer.lastSeen)
                 return Row(
                     id: computer.id, name: computer.name,
                     platform: isPaired ? computer.platform : nil,
-                    status: isPaired ? known : .notPaired)
+                    status: isPaired ? known : .notPaired, isPhoneControlOn: computer.isPhoneControlOn)
             }
             loadFailure = nil
             shownLoad = load
@@ -113,9 +120,18 @@ final class ComputersModel {
     }
 
     /// The command keys end with the move to the background, so the next use asks again.
-    func enteredBackground() { services.unlock.lock() }
+    func enteredBackground() {
+        wasInBackground = true
+        services.unlock.lock()
+    }
 
-    func returnedToFront() async { await current?.returnToFront() }
+    /// The app is active again. After a question for Face ID or the passcode it was not in the background,
+    /// and the connection stays.
+    func returnedToFront() async {
+        guard wasInBackground else { return }
+        wasInBackground = false
+        await current?.returnToFront()
+    }
 
     /// The link of the account ended, but the same person can come back. The pairings stay.
     func disconnect() {
@@ -130,7 +146,7 @@ final class ComputersModel {
         adding?.cancel()
         closeCurrent()
         services.unlock.lock()
-        rows = nil
+        allRows = nil
         loadFailure = nil
         removeFailure = nil
         try services.store.deleteAll()

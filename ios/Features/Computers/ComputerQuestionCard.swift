@@ -89,7 +89,7 @@ private struct ComputerQuestionText: View {
             if !item.header.isEmpty {
                 Text(verbatim: ComputerText.name(item.header)).font(.subheadline).foregroundStyle(.secondary)
             }
-            if !item.text.isEmpty { Text(verbatim: ComputerText.name(item.text)).font(.headline) }
+            if !item.text.isEmpty { Text(verbatim: ComputerText.sentence(item.text)).font(.headline) }
             if !item.link.isEmpty {
                 Text(verbatim: ComputerText.path(item.link))
                     .font(.footnote.monospaced())
@@ -112,7 +112,7 @@ private struct ComputerOptionRow: View {
             VStack(alignment: .leading) {
                 Text(verbatim: ComputerText.name(option.label))
                 if !option.details.isEmpty {
-                    Text(verbatim: ComputerText.name(option.details)).font(.footnote).foregroundStyle(.secondary)
+                    Text(verbatim: ComputerText.sentence(option.details)).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }

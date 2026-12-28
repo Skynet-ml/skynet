@@ -106,6 +106,7 @@ public struct ComputerChatReducer: ComputerChatReducing {
             let turn_id, data: String
             let started_at: Double
         }
+        struct Ended: Decodable { let turn_id: String }
 
         let chat: Chat
         let messages: [Message]
@@ -114,6 +115,9 @@ public struct ComputerChatReducer: ComputerChatReducing {
         let queue: RemoteQueue
         let permission_mode: String
         let turn: Turn?
+        /// The last turn, when it was lost in a restart of the app on the computer.
+        let ended: Ended?
+        let has_older: Bool
     }
 
     private struct Question: Decodable {
@@ -131,7 +135,10 @@ public struct ComputerChatReducer: ComputerChatReducing {
     }
 
     /// The events of the turn that runs, from its start.
-    private struct Turn: Decodable { let events: [ChatJSON] }
+    private struct Turn: Decodable {
+        let events: [ChatJSON]
+        let cut: Bool?
+    }
 
     private struct Event: Decodable {
         let type: String
@@ -151,14 +158,19 @@ public struct ComputerChatReducer: ComputerChatReducing {
     public mutating func load(_ snapshot: Data) throws {
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: snapshot)
         guard let mode = ComputerChatMode(name: snapshot.permission_mode) else { throw RelayFailure.badEvent }
+        let messages = try snapshot.messages.map(Self.message)
+        var isCut = messages.contains { $0.object?["cut"] == .bool(true) }
         var transcript = ChatTranscript(
-            conversationID: snapshot.chat.chat_id, title: snapshot.chat.title,
-            messages: ChatPage.messages(try snapshot.messages.map(Self.message)))
+            conversationID: snapshot.chat.chat_id, title: snapshot.chat.title, messages: ChatPage.messages(messages))
         if let turn = snapshot.turn {
             transcript.startTurn()
-            for event in try JSONDecoder().decode(Turn.self, from: Data(turn.data.utf8)).events {
-                try Self.apply(event, to: &transcript)
-            }
+            let turn = try JSONDecoder().decode(Turn.self, from: Data(turn.data.utf8))
+            for event in turn.events { try Self.apply(event, to: &transcript) }
+            isCut = isCut || turn.cut == true
+        } else if snapshot.ended != nil {
+            // The same end as for a turn that the end of a server cuts.
+            transcript.startTurn()
+            transcript.stop()
         }
         self.transcript = transcript
         status = ComputerChatStatus(
@@ -166,7 +178,8 @@ public struct ComputerChatReducer: ComputerChatReducing {
             turnStartedAt: snapshot.turn.map { Date(timeIntervalSince1970: $0.started_at / 1000) },
             approvals: snapshot.approvals.map(ComputerChatApproval.init),
             questions: snapshot.questions.map(Self.question), queue: Self.queue(snapshot.queue),
-            isQueueHeld: snapshot.queue.held, answeredBy: status.answeredBy)
+            isQueueHeld: snapshot.queue.held, answeredBy: status.answeredBy, hasOlder: snapshot.has_older,
+            isCut: isCut)
     }
 
     /// The computer sends a snapshot in place of events that are missing, so an event always continues

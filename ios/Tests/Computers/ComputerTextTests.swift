@@ -48,6 +48,33 @@ struct ComputerTextTests {
         #expect(ComputerText.path("a\n\tb") == "\u{2066}a⟨U+000A⟩⟨U+0009⟩b\u{2069}")
     }
 
+    @Test func onlyASentenceKeepsItsLines() {
+        #expect(ComputerText.sentence("a\n\tb\r\u{200D}") == "\u{2068}a\n\tb⟨U+000D⟩\u{200D}\u{2069}")
+        #expect(ComputerText.name("a\n\tb") == "\u{2068}a⟨U+000A⟩⟨U+0009⟩b\u{2069}")
+    }
+
+    @Test(arguments: [
+        ("a\n\tb \u{200C}❤\u{FE0F}", false), ("a\u{202E}b", true), ("a\r\n", true), ("", false),
+    ])
+    func theWarningIsOnlyForACodeOnTheCard(_ text: String, _ isWarned: Bool) {
+        func card(detail: String = "", choices: [String] = []) -> ComputerChatApproval {
+            ComputerChatApproval(
+                id: "a", turnID: "t", kind: .command, tool: "bash", command: "ls", folder: "web", detail: detail,
+                choices: choices)
+        }
+        #expect(card(detail: text).hasHiddenCharacters == isWarned)
+        #expect(ComputerText.sentence(text).contains("⟨U+") == isWarned)
+        #expect(card(choices: ["Allow", text]).hasHiddenCharacters == ComputerText.name(text).contains("⟨U+"))
+    }
+
+    @Test func theChoicesCountForTheSizeOfARequest() {
+        let limit = ComputerChatApproval.maxShownBytes
+        let large = ComputerChatApproval(
+            id: "a", turnID: "t", kind: .command, tool: "bash", command: "ls", folder: "web",
+            choices: [String(repeating: "a", count: limit)])
+        #expect(large.shownCommand == nil)
+    }
+
     @Test func hebrewWordsKeepTheOrderOfTheCommand() {
         #expect(
             ComputerText.command("cp א1 ב/ג")

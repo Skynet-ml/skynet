@@ -63,7 +63,7 @@ extension ComputerChatApproval {
     /// then the phone cannot approve it.
     var shownCommand: String? {
         guard let command else { return nil }
-        let size = ([command] + explanations).reduce(0) { $0 + $1.utf8.count }
+        let size = ([command] + explanations + choices).reduce(0) { $0 + $1.utf8.count }
         guard size <= Self.maxShownBytes else { return nil }
         let text = ComputerText.command(command)
         return text.utf8.count <= Self.maxShownBytes ? text : nil
@@ -73,7 +73,8 @@ extension ComputerChatApproval {
     var explanations: [String] { [title, detail, reason, sessionWarning].filter { !$0.isEmpty } }
 
     var hasHiddenCharacters: Bool {
-        ([command ?? ""] + explanations).contains(where: ComputerText.hasMarks)
+        ComputerText.hasMarks(command ?? "") || explanations.contains { ComputerText.hasMarks(sentence: $0) }
+            || choices.contains { ComputerText.hasMarks(name: $0) }
     }
 }
 
