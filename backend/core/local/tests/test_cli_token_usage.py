@@ -217,6 +217,10 @@ def test_a_transcript_copied_to_another_folder_counts_for_one_account(
     expected = (0, 5) if owned_in == "added" else (5, 0)
     assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == expected
     assert _output(tmp_path) == 5
+    cli_accounts.reorder("claude-code", [work, cli_accounts.FIRST])
+    # When no copy names an owner, the account that is now on top gets the call.
+    expected = (5, 0) if owned_in == "first" else (0, 5)
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == expected
 
 
 @pytest.mark.parametrize("bad", ["missing", "symlink"])
@@ -532,6 +536,24 @@ def test_a_shared_call_moves_to_the_other_added_account_after_a_reorder(
     cli_accounts.reorder("pi", [cli_accounts.FIRST, top, other])
     before = _outputs(tmp_path, "pi", accounts, {})
     cli_accounts.reorder("pi", [cli_accounts.FIRST, other, top])
+    after = _outputs(tmp_path, "pi", accounts, {})
+    assert before == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
+    assert after == {1: [0, 1, 1], 7: [0, 11, 11], 30: [0, 111, 111], 90: [0, 1111, 1111]}
+
+
+def test_a_shared_call_leaves_the_first_account_when_another_one_is_above_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI's own account has no special place: the order of the list decides for it too."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    added = cli_accounts.add("pi").id
+    for folder in (tmp_path / ".pi/agent", cli_accounts.folder("pi", added)):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "settings.json").write_text(json.dumps({"sessionDir": str(tmp_path / "shared")}), "utf-8")
+    _fill_kept_cli(tmp_path / "shared", "pi")
+    accounts = (cli_accounts.FIRST, added, None)
+    before = _outputs(tmp_path, "pi", accounts, {})
+    cli_accounts.reorder("pi", [added, cli_accounts.FIRST])
     after = _outputs(tmp_path, "pi", accounts, {})
     assert before == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
     assert after == {1: [0, 1, 1], 7: [0, 11, 11], 30: [0, 111, 111], 90: [0, 1111, 1111]}

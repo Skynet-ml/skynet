@@ -1770,18 +1770,19 @@ def _scan_claude_account(env: Mapping[str, str], home: Path, since_ms: int, acco
         The account's scan.
     """
     own = env.get("CLAUDE_CONFIG_DIR")
-    signed_in = {FIRST: _claude_owner((_expand(own, home) if own else home) / ".claude.json")}
     try:
-        listed = cli_accounts("claude-code")
+        listed = [row.id for row in cli_accounts("claude-code")]
     except AccountError:
         # The first account still counts.
         logger.warning("CLI accounts could not be read for the usage panel")
-        listed = []
-    for row in listed:
-        if row.id == FIRST:
+        listed = [FIRST]
+    signed_in = {}
+    for listed_id in listed:
+        if listed_id == FIRST:
+            signed_in[FIRST] = _claude_owner((_expand(own, home) if own else home) / ".claude.json")
             continue
         try:
-            signed_in[row.id] = _claude_owner(account_folder("claude-code", row.id) / ".claude.json")
+            signed_in[listed_id] = _claude_owner(account_folder("claude-code", listed_id) / ".claude.json")
         except AccountError:
             # A folder that is gone holds no use, and the other accounts still count.
             logger.warning("The folder of a CLI account could not be read for the usage panel")
@@ -1805,11 +1806,12 @@ def _scan_listed_account(provider: str, env: Mapping[str, str], home: Path, sinc
     Returns:
         The account's scan.
     """
-    signed_in = {FIRST: ""}
     try:
-        signed_in |= {row.id: row.vendor_id for row in cli_accounts(_ACCOUNT_PROVIDERS[provider])}
+        signed_in = {row.id: row.vendor_id for row in cli_accounts(_ACCOUNT_PROVIDERS[provider])}
     except AccountError:
+        # The first account still counts.
         logger.warning("CLI accounts could not be read for the usage panel")
+        signed_in = {FIRST: ""}
     return _scan_owned(provider, env, home, since_ms, account, signed_in)
 
 

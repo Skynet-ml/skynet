@@ -411,7 +411,7 @@ const accountsKey = (id: string) => `cli-accounts:${id}`;
 const ONE_ACCOUNT: AccountShape[] = [{ named: true }];
 
 /** The bones of a CLI's accounts, as many as it last had; nothing for a CLI that shows none. */
-export function CliAccountsSkeleton({ id }: { id: string }) {
+function CliAccountsSkeleton({ id }: { id: string }) {
   const known = useLayoutHint<AccountShape[]>(accountsKey(id));
   const accounts = known ?? (ACCOUNT_CLIS.some((cli) => cli === id) ? ONE_ACCOUNT : []);
   if (!accounts.length) return null;
