@@ -813,7 +813,7 @@ struct RoutedRelayTests {
         try? await Task.sleep(for: .milliseconds(100))
         #expect(await status(relay).kind == .direct)
         #expect(await status(relay).hasLocalAddress)
-        #expect(saved.last?.access != nil)
+        #expect(saved.last == nil)
         await relay.stop()
     }
 
