@@ -1385,7 +1385,7 @@ async def test_command_id_over_both_routes_runs_one_time(world: World) -> None: 
         """Count each run of the handler."""
         runs.append(context.command.command_id)
         found = run(context)
-        return await found if asyncio.iscoroutine(found) else found
+        return found if isinstance(found, Result) else await found
 
     world.bridge._commands["limits.read"] = counted
     for number, (first, second) in enumerate((routes, routes[::-1]), 1):
