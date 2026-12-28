@@ -115,7 +115,9 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/account/notification-preferences"),
         ("PATCH", "/account/notification-preferences"),
         # Account. The delete also needs a fresh email code and the second factor.
-        ("GET", "/account/export"),
+        ("POST", "/account/export/start"),
+        ("GET", "/account/export/status"),
+        ("POST", "/account/export/link"),
         ("POST", "/account/delete"),
         # The consent to outside AI, and the report of a bad answer (SKY-1740).
         ("GET", "/ai-consent"),

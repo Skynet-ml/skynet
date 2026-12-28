@@ -6,6 +6,7 @@ LLM key.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -40,13 +41,13 @@ def _offline_zero_retention(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_host_cli_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test an empty host CLI cache and a listing that starts no CLI."""
 
-    async def no_models(_codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def no_models(_accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """List no model."""
         return []
 
     monkeypatch.setattr(local_model_menu.registry, "host_cli_models", no_models)
 
-    async def no_tagged(_provider_id: str, _codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def no_tagged(_provider_id: str, _accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """List no model."""
         return []
 

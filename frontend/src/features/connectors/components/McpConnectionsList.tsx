@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { toast } from "react-toastify";
 import {
   ApiError,
@@ -76,7 +76,15 @@ import {
   serverKey,
 } from "../lib/mcp-servers";
 import { shownUrl } from "../lib/shown-command";
-import { ConnectorDirectory, PRESET_MARKS, presetHost } from "./ConnectorDirectory";
+import {
+  categoryName,
+  ConnectorDirectory,
+  KEY_PROVIDER_CATEGORY,
+  MONO_MARKS,
+  PRESET_MARKS,
+  presetHost,
+} from "./ConnectorDirectory";
+import { ConnectorPage } from "./ConnectorPage";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
 import {
   CommandServerForm,
@@ -105,6 +113,35 @@ const CHANGED_KEY = "skynet.mcp.changed";
 const MOVING_KEY = "skynet.mcp.moving";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// With fewer logos, the rows of the band would show the same ones again and again.
+const MIN_BAND = 8;
+
+/** A row of the list, by the data attribute that holds its id. */
+interface PageRow {
+  kind: "mcpConnection" | "datasetLink" | "localMcpServer";
+  id: string;
+}
+
+/** The main action of a connector's page: go to its row, open a form in the list, or run. */
+interface PageAction {
+  label: string;
+  busy?: boolean;
+  disabled?: boolean;
+  row?: PageRow;
+  openForm?: () => void;
+  run?: () => void;
+}
+
+interface Page {
+  name: string;
+  logo: React.ReactNode;
+  detail: string;
+  category?: string;
+  /** Null while the lists that tell the state load. */
+  kind: StatusKind | null;
+  action?: PageAction;
+}
 
 // Above the Settings modal, like the setup tour's mask.
 const SPOTLIGHT_Z = 60;
@@ -358,7 +395,14 @@ function Spotlight({ target, onDone }: { target: () => HTMLElement | null; onDon
   );
 }
 
-type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending" | "sync";
+type StatusKind =
+  | "connected"
+  | "needs_auth"
+  | "failed"
+  | "disabled"
+  | "pending"
+  | "sync"
+  | "unknown";
 
 const STATUS_DOT: Record<StatusKind, string> = {
   connected: "var(--status-success)",
@@ -367,6 +411,7 @@ const STATUS_DOT: Record<StatusKind, string> = {
   disabled: "var(--status-cancelled)",
   pending: "var(--status-pending)",
   sync: "var(--status-paused)",
+  unknown: "var(--status-pending)",
 };
 
 /**
@@ -396,7 +441,7 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
         className="size-2 rounded-full"
         style={{ backgroundColor: STATUS_DOT[kind] }}
       />
-      {msg(`connectors.mcp.status.${kind}`)}
+      {msg(kind === "unknown" ? "localUsage.valueUnknown" : `connectors.mcp.status.${kind}`)}
     </span>
   );
 }
@@ -1072,6 +1117,14 @@ export function McpConnectionsList({
   const [spotlight, setSpotlight] = React.useState<ConnectorProvider | null>(null);
   const endSpotlight = React.useCallback(() => setSpotlight(null), []);
   const listRef = React.useRef<HTMLElement>(null);
+  // The connector whose page is open. It stays while the dialog closes, so the content does too.
+  const [pageId, setPageId] = React.useState<string | null>(null);
+  const [pageOpen, setPageOpen] = React.useState(false);
+  const pageOpener = React.useRef<HTMLElement | null>(null);
+  // A step that needs a form or a row of this list waits for the dialog to give the focus back.
+  const afterPage = React.useRef<(() => void) | null>(null);
+  const [rowSpotlight, setRowSpotlight] = React.useState<HTMLElement | null>(null);
+  const endRowSpotlight = React.useCallback(() => setRowSpotlight(null), []);
   const connectButton = React.useCallback(
     (id: string) =>
       listRef.current?.querySelector<HTMLElement>(`[data-mcp-connect="${id}"]`) ?? null,
@@ -1472,6 +1525,11 @@ export function McpConnectionsList({
     else void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
   };
 
+  const canReconnect = (connection: McpConnection) =>
+    retiredDataset(connection)
+      ? remoteOpen && directory.some((preset) => preset.name === connection.name)
+      : !connection.legacy || (remoteOpen && directoryLoaded);
+
   // A retired dataset row keeps its name, but its preset stays in the directory to connect it again.
   const names = new Set(connections.filter((c) => !retiredDataset(c)).map((c) => c.name));
   // On the Mac a retired local row stays after its preset connects on the
@@ -1540,20 +1598,24 @@ export function McpConnectionsList({
     listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
   );
   const bandLoading = remoteOpen && !directoryLoaded && !directoryError;
-  const band = bandLoading
-    ? []
-    : [
-        ...DATASET_PROVIDERS.map(providerMeta).flatMap(({ id, name, Mark }) =>
-          Mark ? [{ id: id as string, name, logo: <Mark size={18} /> }] : [],
-        ),
-        ...directory.flatMap((preset) => {
-          const Mark = PRESET_MARKS[preset.name];
-          // Only the Mac app finds a logo by host.
-          if (datasetIds.has(preset.name) || (!Mark && !local)) return [];
-          const logo = Mark ? <Mark size={18} /> : <ServerLogo host={presetHost(preset)} />;
-          return [{ id: preset.name, name: preset.title, logo }];
-        }),
-      ];
+  const bandMarks = new Set(MONO_MARKS);
+  // Two servers of one brand have the same logo, so only the first one is in the band.
+  const inBand = (Mark: ProviderMeta["Mark"]) => !bandMarks.has(Mark) && !!bandMarks.add(Mark);
+  const band =
+    bandLoading || !remoteOpen
+      ? []
+      : [
+          ...DATASET_PROVIDERS.map(providerMeta).flatMap(({ id, name, Mark }) =>
+            inBand(Mark) ? [{ id: id as string, name, logo: <Mark size={18} /> }] : [],
+          ),
+          ...directory.flatMap((preset) => {
+            const Mark = PRESET_MARKS[preset.name];
+            // Only the Mac app finds a logo by host.
+            if (datasetIds.has(preset.name) || (Mark ? !inBand(Mark) : !local)) return [];
+            const logo = Mark ? <Mark size={18} /> : <ServerLogo host={presetHost(preset)} />;
+            return [{ id: preset.name, name: preset.title, logo }];
+          }),
+        ];
   const needle = query.trim().toLowerCase();
   const matches = (...texts: Array<string | null | undefined>) =>
     texts.some((text) => text?.toLowerCase().includes(needle));
@@ -1573,6 +1635,144 @@ export function McpConnectionsList({
   const formMeta = formFor ? providerMeta(formFor) : null;
   const formOnRow = formFor !== null && hasEntry(formFor);
   const closeForm = () => setFormFor(null);
+
+  const openPage = (id: string, from: HTMLElement) => {
+    pageOpener.current = from;
+    afterPage.current = null;
+    setPageId(id);
+    setPageOpen(true);
+  };
+  const leavePage = (next: () => void) => {
+    afterPage.current = next;
+    setPageOpen(false);
+  };
+  const leaveForForm = (openForm: () => void) =>
+    leavePage(() => {
+      // The search can hide the row that shows the form.
+      setQuery("");
+      openForm();
+    });
+  const goToRow = ({ kind, id }: PageRow) => {
+    // The search can hide the row.
+    flushSync(() => setQuery(""));
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("li") ?? [])].find(
+      (item) => item.dataset[kind] === id,
+    );
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+    setRowSpotlight(row);
+  };
+  const pageOf = (id: string): Page => {
+    const preset = directory.find(({ name }) => name === id);
+    const provider = DATASET_PROVIDERS.find((p) => p === id);
+    const meta = provider ? providerMeta(provider) : null;
+    const url = preset && serverKey(preset.url);
+    const own = shown.filter(
+      (c) => c.name === id || (!!c.server_url && serverKey(c.server_url) === url),
+    );
+    const connection = own.find((c) => statusKind(c) === "connected") ?? own[0];
+    const linked = !connection && linkedOnly.some((entry) => entry.id === id);
+    const free = !!preset && available.includes(preset);
+    // A free preset connects the account, also when the Mac has a server of the same service.
+    const server =
+      connection || linked || free
+        ? undefined
+        : macRows.find((s) => !!s.url && serverKey(s.url) === url);
+    const Mark = meta?.Mark ?? PRESET_MARKS[id];
+    const about = {
+      name: meta?.name ?? preset?.title ?? id,
+      logo: Mark ? (
+        <Mark size={32} />
+      ) : (
+        <ServerLogo host={preset && presetHost(preset)} className="size-8" />
+      ),
+      detail: connection?.server_url
+        ? serverHost(connection.server_url)
+        : (!connection && !linked && preset && presetHost(preset)) ||
+          msg("connectors.mcp.built_in"),
+      category: categoryName(
+        preset?.category ??
+          (KEY_ONLY_PROVIDERS.some((p) => p === id) ? KEY_PROVIDER_CATEGORY : undefined),
+      ),
+    };
+    const showRow = (kind: PageRow["kind"], id: string): PageAction => ({
+      label: msg("connectors.mcp.show_row"),
+      row: { kind, id },
+    });
+    const addKey = msg("settings.keys.add");
+    const connect = (key: string, first: boolean) => ({
+      label: msg(first ? "connectors.mcp.connect_button" : "connector_import.reconnect"),
+      busy: starting === key,
+      disabled: starting !== null,
+    });
+
+    if (connection || linked) {
+      const dataset = connection ? datasetProvider(connection) : (provider ?? null);
+      const link = dataset && links.byProvider(dataset);
+      const rejected = link?.connected === true && link.status === "invalid";
+      const saved = connection ? statusKind(connection) : "connected";
+      const kind = rejected && saved !== "disabled" ? "needs_auth" : saved;
+      if (kind === "connected" || kind === "disabled" || (connection && !canReconnect(connection)))
+        return {
+          ...about,
+          kind,
+          action: connection ? showRow("mcpConnection", connection.id) : showRow("datasetLink", id),
+        };
+      if (dataset) {
+        const entry = providerMeta(dataset);
+        const action = signInOf(entry)
+          ? { ...connect(dataset, false), run: () => connectDataset(entry) }
+          : { label: addKey, openForm: () => connectDataset(entry) };
+        return { ...about, kind, action };
+      }
+      const again = () => connection && reconnect(connection);
+      const action =
+        connection?.uses_key && !connection.legacy
+          ? { label: addKey, openForm: again }
+          : { ...connect(connection?.id ?? id, kind === "pending"), run: again };
+      return { ...about, kind, action };
+    }
+    if (server) {
+      const kind: StatusKind = !server.enabled
+        ? "disabled"
+        : server.status === "connected" ||
+            server.status === "needs_auth" ||
+            server.status === "failed"
+          ? server.status
+          : "pending";
+      const action =
+        kind === "connected" || kind === "disabled"
+          ? showRow("localMcpServer", server.name)
+          : {
+              ...connect(server.name, kind === "pending"),
+              run: () => void mac.connect(server.name),
+              busy: mac.busy.has(server.name) || starting === server.name,
+            };
+      return { ...about, kind, action };
+    }
+    if (!settled || !linksShown || (!listShown && !loadFailed)) return { ...about, kind: null };
+    // A list that did not load can hold this connector.
+    const unknown = loadFailed || (!!provider && linksFailed) || (!!url && mac.error);
+    const kind: StatusKind = unknown ? "unknown" : "pending";
+    const keyMeta = keyProviders.find((entry) => entry.id === id);
+    if (keyMeta)
+      return {
+        ...about,
+        kind,
+        action: { label: addKey, openForm: () => setFormFor(keyMeta.id) },
+      };
+    if (free)
+      return { ...about, kind, action: { ...connect(id, true), run: () => connectPreset(preset) } };
+    return { ...about, kind };
+  };
+  const page = pageId === null ? null : pageOf(pageId);
+  const runPageAction = ({ row, openForm, run }: PageAction) => {
+    if (row) leavePage(() => goToRow(row));
+    else if (openForm) leaveForForm(openForm);
+    else run?.();
+  };
 
   // A deep link from an import shows the provider's row, or marks its connect step.
   const focusDone = React.useRef(false);
@@ -1601,11 +1801,34 @@ export function McpConnectionsList({
       aria-labelledby="mcp-connections-heading"
       className="flex flex-col gap-2.5"
     >
-      {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
+      {spotlight && (
+        <Spotlight
+          target={() => connectButton(spotlight)?.closest("li") ?? null}
+          onDone={endSpotlight}
+        />
+      )}
+      {rowSpotlight && <Spotlight target={() => rowSpotlight} onDone={endRowSpotlight} />}
+      {page && (
+        <ConnectorPage
+          open={pageOpen}
+          logo={page.logo}
+          name={page.name}
+          detail={page.detail}
+          status={page.kind && <StatusBadge kind={page.kind} />}
+          category={page.category}
+          action={page.action && { ...page.action, run: () => runPageAction(page.action!) }}
+          onClose={() => setPageOpen(false)}
+          onClosed={() =>
+            (afterPage.current ?? (() => pageOpener.current?.focus({ preventScroll: true })))()
+          }
+        />
+      )}
       <h3 id="mcp-connections-heading" className="sr-only">
         {msg("connectors.mcp.heading")}
       </h3>
-      <LogoMarquee items={band} />
+      {(bandLoading || band.length >= MIN_BAND) && (
+        <LogoMarquee items={band} onOpen={({ id }, from) => openPage(id, from)} />
+      )}
       {!waiting && rowCount > 0 && (
         <SearchInput
           size="sm"
@@ -1673,11 +1896,7 @@ export function McpConnectionsList({
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
                 busy={starting === connection.id || (provider !== null && starting === provider)}
-                canReconnect={
-                  retiredDataset(connection)
-                    ? remoteOpen && directory.some((preset) => preset.name === connection.name)
-                    : !connection.legacy || (remoteOpen && directoryLoaded)
-                }
+                canReconnect={canReconnect(connection)}
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
                 onDeleted={() => {
@@ -1779,6 +1998,7 @@ export function McpConnectionsList({
           keyProviders={keyProviders}
           starting={starting}
           spotlight={spotlight}
+          onOpen={openPage}
           onConnect={connectPreset}
           onAddKey={(meta) => setFormFor(meta.id)}
         >

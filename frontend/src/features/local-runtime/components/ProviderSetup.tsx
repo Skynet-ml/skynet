@@ -43,6 +43,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { SearchInput } from "@/shared/ui/search-input";
 import { Spinner } from "@/shared/ui/spinner";
+import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
 import {
@@ -871,7 +872,7 @@ export function ProviderSetupList() {
                       <p className="truncate text-sm font-medium rtl:text-right" dir="auto">
                         {providerName(provider)}
                       </p>
-                      <p className="text-xs text-muted-foreground">
+                      <StatusPill tone={state === "ready" ? "success" : "cancelled"}>
                         {state === "install" && provider.install_url ? (
                           <ExternalLink href={provider.install_url}>
                             {msg(PROVIDER_STATE_LABELS[state])}
@@ -879,7 +880,7 @@ export function ProviderSetupList() {
                         ) : (
                           msg(PROVIDER_STATE_LABELS[state])
                         )}
-                      </p>
+                      </StatusPill>
                     </div>
                     <TooltipButton tooltip={msg("local_providers.configure")} side="top">
                       <Button

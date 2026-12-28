@@ -599,6 +599,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                             <SelectTrigger
                               size="sm"
                               className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}
+                              widthFor={ROLE_OPTIONS.map(roleLabel)}
                               aria-label={msg("share.role.change_aria")}
                             >
                               <SelectValue />
@@ -655,7 +656,14 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         onValueChange={(next) => handleAccessChange(next as GeneralAccess)}
                         disabled={savingAccess}
                       >
-                        <SelectTrigger size="sm" className={cn(TOUCH_FIELD_SM, "min-w-[140px]")}>
+                        <SelectTrigger
+                          size="sm"
+                          className={cn(TOUCH_FIELD_SM, "min-w-[140px]")}
+                          widthFor={[
+                            msg("share.general_access.restricted"),
+                            msg("share.general_access.anyone"),
+                          ]}
+                        >
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -681,6 +689,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                           <SelectTrigger
                             size="sm"
                             className={cn(TOUCH_FIELD_SM, "min-w-[104px]")}
+                            widthFor={linkRoles.map(roleLabel)}
                             aria-label={msg("share.role.change_aria")}
                           >
                             <SelectValue />
@@ -915,6 +924,7 @@ function InvitePeople({
                 TOUCH_FIELD_SM,
                 "gap-1 rounded-md border-0 bg-transparent px-2 text-xs shadow-none hover:border-transparent hover:bg-accent/55 hover:shadow-none focus-visible:border-transparent focus-visible:bg-accent/55 focus-visible:ring-0 data-[state=open]:border-transparent data-[state=open]:bg-accent/60 data-[state=open]:shadow-none",
               )}
+              widthFor={ROLE_OPTIONS.map(roleLabel)}
               aria-label={msg("share.role.change_aria")}
             >
               <SelectValue />

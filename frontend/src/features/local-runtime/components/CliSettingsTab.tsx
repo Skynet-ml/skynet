@@ -15,13 +15,17 @@ import {
   useCliUpdate,
 } from "@/features/local-usage";
 import { useSettingsModal } from "@/features/settings";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
 import { SignIn, SignOut, Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
-import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
+import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useCliSettings } from "../hooks/use-cli-settings";
 import { useHostCliProviders } from "../hooks/use-host-cli-providers";
@@ -34,8 +38,17 @@ import {
   type HostCliProvider,
 } from "../lib/add-provider";
 import { CliAccountsSection } from "./CliAccounts";
-import { CliPicker } from "./CliPicker";
-import { FieldRow, SettingsLoadError, SharedRows, SignInFields } from "./CliSettingsFields";
+import { CliPicker, type CliPickerOption } from "./CliPicker";
+import {
+  FieldRow,
+  FieldRowSkeleton,
+  type FieldShape,
+  fieldShape,
+  SettingsLoadError,
+  SharedRows,
+  SignInFields,
+  SignInFieldsSkeleton,
+} from "./CliSettingsFields";
 import {
   AddProviderDialog,
   announceChange,
@@ -51,16 +64,73 @@ type ProviderList = ReturnType<typeof useHostCliProviders>;
 /** The rarely used fields, which show under Advanced with the program path and the variables. */
 const ADVANCED = new Set(["configFolder", "launchFlags"]);
 
+const fieldsKey = (id: string) => `cli-settings-fields:${id}`;
+// The fields of a CLI that this device did not show before.
+const FIRST_FIELDS: Record<string, FieldShape[]> = {
+  "claude-code": [
+    { key: "chrome", kind: "toggle" },
+    { key: "autoCompactTokens", kind: "number" },
+    { key: "extraFolders", kind: "paths" },
+  ],
+  opencode: [
+    { key: "serverUrl", kind: "text" },
+    { key: "serverPassword", kind: "secret" },
+  ],
+};
+
+/** The bones of `CliSettingsRows`, with the fields that the CLI last had. */
+function CliSettingsRowsSkeleton({ id }: { id: string }) {
+  const fields = useLayoutHint<FieldShape[]>(fieldsKey(id)) ?? FIRST_FIELDS[id] ?? [];
+  return (
+    <div className="flex flex-col gap-4">
+      {fields.length > 0 && (
+        <div className="flex flex-col">
+          {fields.map((shape) => (
+            <FieldRowSkeleton key={shape.key} shape={shape} />
+          ))}
+        </div>
+      )}
+      <div className="flex min-h-[44px] items-center gap-2 text-sm font-medium lg:min-h-[24px]">
+        <Bone className="size-4 rounded-sm" />
+        <TextBone>{msg("cli_settings.advanced")}</TextBone>
+      </div>
+    </div>
+  );
+}
+
+/** The bones of the whole page of one CLI: the picker, its actions and its settings. */
+function CliPageSkeleton({ id }: { id: string }) {
+  const antigravity = id === "antigravity";
+  return (
+    <SkeletonStatus className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
+        <div className="flex min-h-8 items-center gap-1">
+          <span className="text-xs">
+            <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>
+          </span>
+          <div className="ms-auto flex shrink-0 items-center gap-1">
+            <IconButtonBone />
+            {antigravity && <IconButtonBone />}
+          </div>
+        </div>
+      </div>
+      {antigravity && <SignInFieldsSkeleton id={id} />}
+      <CliSettingsRowsSkeleton id={id} />
+    </SkeletonStatus>
+  );
+}
+
 // The picked CLI outlives the tab, so a visit to another tab keeps it.
 let lastPicked: string | null = null;
 
 /** What stops the CLI from use, for its item in the dropdown. */
-function stateText(provider: HostCliProvider, setups: Setups): string | undefined {
+function cliState(provider: HostCliProvider, setups: Setups): CliPickerOption["state"] {
   const state = providerState(provider);
-  if (state !== "ready") return msg(PROVIDER_STATE_LABELS[state]);
+  if (state !== "ready") return { tone: "cancelled", text: msg(PROVIDER_STATE_LABELS[state]) };
   const cli = TERMINAL_CLIS[provider.id];
   return cli && setups[cli].folder === "signed_out"
-    ? msg("local_providers.wizard.step.sign_in")
+    ? { tone: "paused", text: msg("local_providers.wizard.step.sign_in") }
     : undefined;
 }
 
@@ -120,9 +190,7 @@ export function CliSettingsTab() {
           }
         />
       )}
-      {!error && !(rows && provider) && (
-        <RowsSkeleton rows={3} rowClassName="py-3" icon={16} end={64} />
-      )}
+      {!error && !(rows && provider) && <CliPageSkeleton id={picked ?? "claude-code"} />}
       {rows && provider && (
         <CliDetails
           key={provider.id}
@@ -137,7 +205,7 @@ export function CliSettingsTab() {
                 id: row.id,
                 name: providerName(row),
                 logo: <Mark provider={row} size={20} />,
-                state: stateText(row, setups),
+                state: cliState(row, setups),
               }))}
               onChange={setPicked}
               onAdd={() => setAdding(true)}
@@ -217,10 +285,16 @@ function CliDetails({
   };
 
   // A sign-in or an install that runs shows its own state, also while the check of the CLI runs again.
-  const unchecked = cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
+  const unchecked =
+    cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
   let signIn: React.ReactNode = null;
   if (cli && unchecked === null) {
-    signIn = <RowsSkeleton rows={1} rowClassName="py-3" icon={16} end={64} />;
+    // Only Antigravity shows fields here once it is signed in; the others show nothing.
+    signIn = provider.id === "antigravity" && (
+      <SkeletonStatus>
+        <SignInFieldsSkeleton id={provider.id} />
+      </SkeletonStatus>
+    );
   } else if (cli && unchecked === "error") {
     signIn = (
       <InlineErrorRow
@@ -303,6 +377,13 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
   // An agent names its own sign-in methods, and the Sign-in method dropdown shows them.
   const fields = settings?.fields.filter((field) => field.group === "settings") ?? [];
   const main = fields.filter((field) => !ADVANCED.has(field.key));
+  React.useEffect(() => {
+    if (!settings) return;
+    const shown = settings.fields.filter(
+      (field) => field.group === "settings" && !ADVANCED.has(field.key),
+    );
+    rememberLayout(fieldsKey(provider.id), shown.map(fieldShape));
+  }, [settings, provider.id]);
   return (
     <>
       {main.length > 0 && (
@@ -313,7 +394,11 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
         </div>
       )}
       {failed && !settings && <SettingsLoadError onRetry={reload} />}
-      {!failed && !settings && <RowsSkeleton rows={1} rowClassName="py-3" icon={16} end={64} />}
+      {!failed && !settings && (
+        <SkeletonStatus>
+          <CliSettingsRowsSkeleton id={provider.id} />
+        </SkeletonStatus>
+      )}
       {settings && (
         // Wider by the focus ring, which the closed state's clipping would cut; the rows still line up.
         <div className="-mx-1 [&>div>button]:mx-1">

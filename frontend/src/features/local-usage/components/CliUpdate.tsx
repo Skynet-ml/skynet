@@ -114,7 +114,7 @@ export function CliUpdateButton({
             {running ? (
               <ProgressRing fraction={fraction} />
             ) : done ? (
-              <DrawnCheck className="size-4 text-[var(--success)]" />
+              <DrawnCheck className="size-4 text-[var(--status-success)]" />
             ) : (
               <DownloadSimple className="size-4 group-hover/btn:scale-110" aria-hidden="true" />
             )}
@@ -154,7 +154,7 @@ export function CliUpdateNote({
     case "unchanged":
     case "timeout":
     case "error":
-      icon = <Warning className="mt-0.5 size-3.5 shrink-0 text-[var(--warning)]" aria-hidden="true" />;
+      icon = <Warning className="mt-0.5 size-3.5 shrink-0 text-[var(--status-failed)]" aria-hidden="true" />;
       code = progress.reason;
       text =
         progress.status === "unchanged"

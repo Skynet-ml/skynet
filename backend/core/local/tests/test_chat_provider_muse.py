@@ -39,6 +39,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -198,7 +199,8 @@ _FAKE = textwrap.dedent(
             item("item/started", "m1", "agentMessage")
             note("item/delta", itemId="m1", delta="working")
         elif scenario == "error":
-            done("failed", reason="provider_error", error={"message": "model does not exist"})
+            done("failed", reason="provider_error", error={"message": "model does not exist",
+                 **json.loads(os.environ.get("FAKE_MUSE_ERROR", "{}"))})
         elif scenario == "crash":
             sys.stderr.write("boom: sign-in expired\\n")
             sys.stderr.flush()
@@ -1165,3 +1167,33 @@ async def test_a_skill_goes_out_as_its_own_input_part(tmp_path: Path, fake_muse:
     ]
     assert len(parts) == 3
     assert parts[2]["text"] == "/usr/bin is a path"
+
+
+@pytest.mark.parametrize(
+    ("error", "limits"),
+    [
+        ({"quota": {"limitKind": "weekly", "resetsAtMs": 1_800_000_000_000}}, [UsageLimitReached(1_800_000_000.0)]),
+        ({"quota": {"limitKind": "weekly"}}, [UsageLimitReached()]),
+        ({"kind": "rate_limit", "retryable": True, "quota": None}, []),
+    ],
+)
+async def test_only_a_quota_is_a_usage_limit(
+    tmp_path: Path, fake_muse: Path, error: dict[str, Any], limits: list[UsageLimitReached]
+) -> None:
+    """A failed turn with a quota is a used-up plan; one without it is a normal error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        error: More fields of the turn's error.
+        limits: The limit events before the end.
+    """
+    config = _config(tmp_path, "error")
+    config.env["FAKE_MUSE_ERROR"] = json.dumps(error)
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, config)
+    finally:
+        await session.close()
+    assert events[:-1] == limits
+    assert events[-1].stop_reason == "error"

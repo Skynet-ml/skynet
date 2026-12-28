@@ -70,6 +70,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -1203,6 +1204,8 @@ class AcpChatProvider:
     resume_method: Literal["load", "resume"] = "load"
     mcp_over_http = False
     accepts_unadvertised_http_mcp = False
+    # The agent's exact texts for a used-up plan; empty for an agent whose text is not known.
+    limit_texts: tuple[str, ...] = ()
     always_set_model = False
     auth_method: str | None = None
     model_option_arrives_late = False
@@ -1432,6 +1435,18 @@ class AcpChatProvider:
             The usage, or ``None``.
         """
         return None
+
+    def limit_reached(self, error: AcpError) -> bool:
+        """Tell whether a failed prompt met a usage limit of the plan, not an error or a short rate limit.
+
+        Args:
+            error: The ``session/prompt`` error.
+
+        Returns:
+            Whether the agent gave one of the flavor's :attr:`limit_texts`.
+        """
+        told = f"{error} {error.data or ''}"
+        return any(text in told for text in self.limit_texts)
 
     def prompt_failure(self, error: AcpError) -> str:
         """Describe a failed prompt, with the failure class where the flavor knows it.
@@ -2275,6 +2290,8 @@ class AcpChatProvider:
             elif self._proc is not None and self._proc.returncode is None:
                 self._queue_closed_tools("failed")
                 failure = self._failure(self.prompt_failure(exc))
+                if self.limit_reached(exc):
+                    self._events.put_nowait(UsageLimitReached())
                 self._queue_end(TurnCompleted(self._session_id, "error", failure, signed_out=exc.signed_out))
             return
         usage = self.turn_usage(result)

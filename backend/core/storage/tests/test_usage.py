@@ -290,7 +290,7 @@ def _add_row_in_every_storage_table(engine: Engine, username: str, unit: int) ->
                     name="s",
                     name_key="s",
                     instructions="",
-                    archive=b"",
+                    storage_key="k",
                     digest="d",
                     byte_size=unit << 7,
                     file_count=1,
@@ -662,15 +662,15 @@ def test_local_mode_has_no_storage_budget(store: _SQLiteJobStore, monkeypatch: p
     """The Mac app ignores the web budget and admin overrides (SKY-1187)."""
     monkeypatch.setattr(settings, "local_mode", True)
     store.set_user_storage_quota_override("alice", 1, updated_by="admin")
-    _insert_dataset(store, dataset_id="ds-1", owner="alice", name="Set", byte_size=600 * 1024 * 1024)
+    _insert_dataset(store, dataset_id="ds-1", owner="alice", name="Set", byte_size=11 * 1024**3)
 
     assert store.get_effective_user_storage_quota("alice") == remote_store.LOCAL_MODE_STORAGE_BUDGET
 
 
 def test_local_mode_gate_never_blocks_a_write(store: _SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A local save far past the 500 MB web budget passes the storage gate."""
+    """A local save far past the 10 GB web budget passes the storage gate."""
     monkeypatch.setattr(settings, "local_mode", True)
-    _insert_dataset(store, dataset_id="ds-1", owner="alice", name="Set", byte_size=600 * 1024 * 1024)
+    _insert_dataset(store, dataset_id="ds-1", owner="alice", name="Set", byte_size=11 * 1024**3)
 
     enforce_storage_quota(store, "alice", incoming_bytes=1024**4)
 

@@ -45,7 +45,7 @@ _SESSION_ROUTES = [
     ("POST", "/settings/api-token"),
     ("GET", "/settings/api-token"),
     ("DELETE", "/settings/api-token"),
-    ("GET", "/account/export"),
+    ("GET", "/account/export/status"),
     ("GET", "/account/model-privacy"),
     ("GET", "/account/notification-preferences"),
 ]

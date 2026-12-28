@@ -1,4 +1,4 @@
-"""Tests for thinking summaries in local mode: built on the user's agent engine, never on a managed model."""
+"""Tests for thinking summaries: built on the user's own engine or key, and on the managed model only with neither."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[ModelConfig]:
 
     def managed() -> None:
         """Fail the test if the managed summary model is built."""
-        raise AssertionError("local mode built the managed summary model")
+        raise AssertionError("a turn on the user's own engine or key built the managed summary model")
 
     monkeypatch.setattr(generalist.settings, "local_mode", True)
     monkeypatch.setattr(generalist, "build_language_model", build)
@@ -219,16 +219,45 @@ async def test_local_summary_is_off_with_no_usable_engine(built: list[ModelConfi
     assert sink == []
 
 
-async def test_hosted_summary_stays_on_the_managed_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep hosted labels on the managed summary model, also for a BYOK turn."""
+@pytest.mark.parametrize(
+    "turn",
+    [None, ModelConfig(name="openrouter/anthropic/claude-opus-5.5")],
+    ids=["no-config", "managed-config"],
+)
+async def test_hosted_summary_stays_on_the_managed_model(
+    monkeypatch: pytest.MonkeyPatch, turn: ModelConfig | None
+) -> None:
+    """Keep hosted labels on the managed summary model when the turn has no key of its own.
+
+    Args:
+        monkeypatch: Turns local mode off and replaces the managed summary builder.
+        turn: The turn's config.
+    """
     managed = _LabelLM()
     monkeypatch.setattr(generalist.settings, "local_mode", False)
     monkeypatch.setattr(generalist, "_build_summary_lm", lambda: managed)
     sink: list = []
-    summaries = generalist._thinking_summaries("English", asyncio.Queue(), sink, _byok_turn())
+    summaries = generalist._thinking_summaries("English", asyncio.Queue(), sink, turn)
 
     assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
     assert sink == [managed]
+
+
+async def test_hosted_summary_runs_on_the_users_own_key(
+    built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Label a hosted turn on the user's own key with that key, never with the managed model."""
+    monkeypatch.setattr(generalist.settings, "local_mode", False)
+    sink: list = []
+    summaries = generalist._thinking_summaries("English", asyncio.Queue(), sink, _byok_turn())
+
+    assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
+    [summary] = built
+    assert summary.name == INTERVIEW_MODEL
+    assert summary.token_source == TOKEN_SOURCE_BYOK
+    assert summary.extra["api_key"] == "sk-or-fake"
+    assert summary.base_url is None
+    assert len(sink) == 1
 
 
 def test_reasoning_off_side_call_gets_no_default_effort(monkeypatch: pytest.MonkeyPatch) -> None:

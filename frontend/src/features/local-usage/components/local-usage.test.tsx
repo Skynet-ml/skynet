@@ -21,6 +21,7 @@ import {
   type CliLogoutStatus,
   type CliUsageReport,
   type CliUsageTotals,
+  type ProviderUsageEntry,
 } from "../lib/cli-usage";
 
 // The classic JSX transform the test loader applies reads a global React.
@@ -138,45 +139,47 @@ const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
   ...over,
 });
 
+type Quota = CliUsageReport["clis"][number]["quota"];
+const used = (percent: number, account?: Quota["account"]): Quota => ({
+  status: "ok",
+  windows: [{ window: "5h", used_percent: percent, resets_at: null }],
+  account,
+});
+const withAccounts = (own: Quota, work: Quota, order = ["first", "work"]): CliUsageReport => ({
+  ...report,
+  clis: report.clis.map((entry) =>
+    entry.cli === "claude"
+      ? { ...entry, quota: own, order, accounts: [{ id: "work", name: "Work", quota: work }] }
+      : entry,
+  ),
+});
+const bars = (page: ParentNode) =>
+  [...page.querySelectorAll("[aria-valuenow]")].map((bar) => Number(bar.getAttribute("aria-valuenow")));
+
 void describe("LocalCliUsageView with several accounts", () => {
-  const withAccounts = (status: "ok" | "reconnect", accountName = ""): CliUsageReport => ({
-    ...report,
-    clis: report.clis.map((entry) =>
-      entry.cli === "claude"
-        ? {
-            ...entry,
-            account_name: accountName,
-            accounts: [
-              { id: "a", name: "Work", quota: { status, windows: status === "ok" ? [{ window: "5h", used_percent: 37, resets_at: null }] : [] } },
-            ],
-          }
-        : entry,
-    ),
+  const barsOf = (props: Parameters<typeof render>[0]) => bars(new JSDOM(render(props)).window.document);
+
+  void it("opens on the first account of the user's order and shows only that one", () => {
+    assert.deepEqual(barsOf({ report: withAccounts(used(12), used(37)) }), [12]);
+    assert.deepEqual(barsOf({ report: withAccounts(used(12), used(37), ["work", "first"]) }), [37]);
   });
 
-  /** The used percent of each bar, before and after the added account's title. */
-  const bars = (html: string) =>
-    html.split(">Work<").map((part) => [...part.matchAll(/aria-valuenow="([\d.]+)"/g)].map((match) => Math.round(Number(match[1]))));
-
-  void it("shows the limits of each account under its own name", () => {
-    const html = render({ report: withAccounts("ok"), tokens: tokens() });
-    assert.deepEqual(bars(html), [[100, 22], [37]]);
-    assert.match(html, /cli_accounts\.unknown_name/);
-    assert.match(html, /localUsage\.tokens\.allAccounts/);
-    const named = render({ report: withAccounts("ok", "Home") });
-    assert.match(named, />Home</);
-    assert.doesNotMatch(named, /cli_accounts\.unknown_name/);
+  void it("offers no signed-out account, and the sign-in when each one is signed out", () => {
+    const out: Quota = { status: "reconnect", windows: [] };
+    assert.deepEqual(barsOf({ report: withAccounts(out, used(37)) }), [37]);
+    assert.match(render({ report: withAccounts(out, out) }), /localUsage\.signedOut/);
+    // The CLI list asks for a sign-in only when no account has one.
+    const signIn = /local_providers\.wizard\.step\.sign_in/;
+    assert.match(render({ report: withAccounts(out, out) }), signIn);
+    for (const [own, work] of [[out, used(37)], [used(12), out], [used(12), used(37)]] as const)
+      assert.doesNotMatch(render({ report: withAccounts(own, work) }), signIn);
   });
 
-  void it("says that an added account is signed out and keeps the others", () => {
-    const html = render({ report: withAccounts("reconnect") });
-    assert.deepEqual(bars(html), [[100, 22], []]);
-    assert.match(html.split(">Work<")[1] ?? "", /localUsage\.signedOut/);
-  });
-
-  void it("shows no account name with one account", () => {
-    const html = render({ report, tokens: tokens() });
-    assert.doesNotMatch(html, /cli_accounts\.unknown_name|localUsage\.tokens\.allAccounts/);
+  void it("says unknown for an email and a plan that it does not know", () => {
+    const rows = render({ report: withAccounts(used(12), used(37)) });
+    assert.equal(rows.split(">localUsage.valueUnknown<").length - 1, 2);
+    const known = render({ report: withAccounts(used(12, { email: "me@example.com", plan: "Max" }), used(37)) });
+    assert.doesNotMatch(known, /localUsage\.valueUnknown/);
   });
 });
 
@@ -189,12 +192,12 @@ void describe("LocalCliUsageView", () => {
     assert.match(html, /localUsage\.resets/);
     assert.doesNotMatch(html, /localUsage\.(title|intro|skynet|billingNote|refresh)/);
     // The only button is the CLI dropdown.
-    assert.doesNotMatch(html, /<button(?![^>]*role="combobox")/);
+    assert.doesNotMatch(html, /<button(?![^>]*aria-label="localUsage\.cliToggle)/);
   });
 
   void it("opens on Claude Code, or on the given CLI", () => {
     const html = render({ report });
-    assert.match(html, /role="combobox"[^>]*aria-label="localUsage\.cliToggle"/);
+    assert.match(html, /aria-label="localUsage\.cliToggle, subscription\.cli\.claude"/);
     assert.match(html, /role="progressbar"/);
     const codex = render({ report, defaultCli: "codex" });
     assert.doesNotMatch(codex, /role="progressbar"/);
@@ -322,7 +325,7 @@ void describe("LocalCliUsageView", () => {
   void it("renders no empty token box, which would add a gap, when no read runs or failed", () => {
     const html = render({ report, tokens: tokens({ report: null }) });
     assert.doesNotMatch(html, /data-usage-tokens/);
-    const panel = new JSDOM(html).window.document.querySelector('[role="combobox"]')?.closest("body > div")
+    const panel = new JSDOM(html).window.document.querySelector('[aria-label^="localUsage.cliToggle"]')?.closest("body > div")
       ?.lastElementChild;
     assert.ok(panel, "no usage box");
     assert.ok(panel.querySelector('[role="progressbar"]'), "no usage in the box");
@@ -832,14 +835,20 @@ void describe("LocalCliUsagePanel accounts", () => {
             </SettingsModalProvider>,
           );
           await React.act(async () => {});
-          assert.doesNotMatch(container.innerHTML, />Work</);
+          const text = () => container.querySelector('[aria-label^="localUsage.cliToggle"]')?.getAttribute("aria-label");
+          assert.equal(text(), "localUsage.cliToggle, subscription.cli.claude");
           const accounts = [{ id: "work", name: "Work", quota: { status: "ok" as const, windows: [] } }];
           usage = {
             ...report,
             clis: report.clis.map((item) => (item.cli === "claude" ? { ...item, accounts } : item)),
           };
           await React.act(async () => void window.dispatchEvent(new window.Event(event)));
-          assert.match(container.innerHTML, />Work</);
+          assert.equal(text(), "localUsage.cliToggle, subscription.cli.claude, cli_accounts.number");
+          assert.ok((await openPicker()).length > 0);
+          assert.deepEqual((await pick("subscription.cli.claude")).map(optionText).slice(1), [
+            "cli_accounts.number",
+            "cli_accounts.number (Work)",
+          ]);
         });
       } finally {
         globalThis.fetch = realFetch;
@@ -1370,16 +1379,28 @@ const logsOf = (...providers: string[]): TokenReport => ({
   buckets: providers.map((provider) => bucket(provider, `${provider}-model`, "2026-11-03", 1, 10)),
 });
 
-/** Open the CLI dropdown with the keyboard and return its options. */
+const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+
+const pressEnter = (target: HTMLElement) =>
+  React.act(async () => {
+    target.focus();
+    target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+
+/** Open the CLI dropdown with the keyboard and return its items. */
 const openPicker = async () => {
   // jsdom has no layout, so it lacks the calls that the open list makes.
   Object.assign(window.HTMLElement.prototype, { scrollIntoView() {}, hasPointerCapture: () => false });
-  const trigger = document.querySelector<HTMLElement>('[role="combobox"]')!;
-  await React.act(async () => {
-    trigger.focus();
-    trigger.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  return [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  await pressEnter(document.querySelector<HTMLElement>('[aria-label^="localUsage.cliToggle"]')!);
+  return menuItems();
+};
+
+/** Pick an item of the open dropdown and return the items of its next step. */
+const pick = async (name: string) => {
+  const item = menuItems().find((each) => optionText(each) === name);
+  assert.ok(item, `no ${name} item`);
+  await pressEnter(item);
+  return menuItems();
 };
 
 /** The option's name and state, without the title of its logo. */
@@ -1394,12 +1415,8 @@ void describe("LocalCliUsageView CLI dropdown", () => {
     await inDom(async ({ show, container }) => {
       await show({ tokens: tokens({ report: logsOf("claude", "opencode") }) });
       assert.equal(container.querySelectorAll('[role="progressbar"]').length, 2);
-      const option = (await openPicker()).find((each) => optionText(each) === "OpenCode");
-      assert.ok(option, "no OpenCode option");
-      await React.act(async () => {
-        option.focus();
-        option.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await openPicker();
+      await pick("OpenCode");
       const part = container.querySelector('[data-usage-tokens="opencode"]');
       assert.match(part?.textContent ?? "", /opencode-model/);
       assert.doesNotMatch(container.textContent ?? "", /claude-model/);
@@ -1410,11 +1427,8 @@ void describe("LocalCliUsageView CLI dropdown", () => {
   void it("falls back to the default CLI when the new period has no buckets of the picked one", async () => {
     await inDom(async ({ show, container }) => {
       await show({ tokens: tokens({ report: logsOf("claude", "opencode") }) });
-      const option = (await openPicker()).find((each) => optionText(each) === "OpenCode")!;
-      await React.act(async () => {
-        option.focus();
-        option.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await openPicker();
+      await pick("OpenCode");
       assert.ok(container.querySelector('[data-usage-tokens="opencode"]'));
       await show({ tokens: tokens({ report: logsOf("claude") }) });
       assert.ok(container.querySelector('[data-usage-tokens="claude"]'), "the screen shows nothing");
@@ -1439,6 +1453,88 @@ void describe("LocalCliUsageView CLI dropdown", () => {
           "zeta",
         ]);
       });
+    }
+  });
+
+  void it("shows the use and tokens of the picked account, and changes nothing else", async () => {
+    const realFetch = globalThis.fetch;
+    const reads: string[] = [];
+    globalThis.fetch = (input, init) => {
+      const url = new URL(String(input));
+      const account = url.searchParams.get("account");
+      reads.push(`${init?.method ?? "GET"} ${url.pathname} ${url.searchParams.get("cli")} ${account}`);
+      const body = { ...tokenReport, buckets: [bucket("claude", `model-of-${account}`, "2026-11-03", 1, 10)] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    try {
+      await inDom(async ({ show, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        const props = { report: withAccounts(used(12, { email: "", plan: "Max" }), used(37)), tokens: tokens() };
+        await show(props);
+        await React.act(async () => {});
+        assert.match(container.textContent ?? "", /model-of-first/);
+
+        await openPicker();
+        const accounts = await pick("subscription.cli.claude");
+        assert.deepEqual(accounts.map(optionText).slice(1), ["cli_accounts.numberMax", "cli_accounts.number (Work)"]);
+        await pick("cli_accounts.number (Work)");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), [37]);
+        assert.match(container.textContent ?? "", /model-of-work/);
+        assert.doesNotMatch(container.textContent ?? "", /model-of-first/);
+        assert.ok(reads.every((read) => read.startsWith("GET ")), reads.join());
+        assert.deepEqual(reads.filter((read) => read.includes("/local/")), [
+          "GET /local/cli-usage/tokens claude first",
+          "GET /local/cli-usage/tokens claude work",
+        ]);
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  void it("shows the tokens of the picked account of an added provider, and its limits only for the first", async () => {
+    const realFetch = globalThis.fetch;
+    const reads: string[] = [];
+    globalThis.fetch = (input) => {
+      const url = new URL(String(input));
+      const account = url.searchParams.get("account");
+      reads.push(`${url.pathname} ${url.searchParams.get("cli")} ${account}`);
+      const body = { ...tokenReport, buckets: [bucket("opencode", `model-of-${account}`, "2026-11-03", 1, 10)] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    const openCode: ProviderUsageEntry = {
+      id: "opencode",
+      name: "OpenCode",
+      usage_key: "opencode",
+      needs_access: false,
+      accounts: [{ id: "first", name: "" }, { id: "work", name: "Work" }],
+      quota: { status: "ok", windows: [{ window: "5h", used_percent: 41, resets_at: null }] },
+    };
+    try {
+      await inDom(async ({ show, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        await show({ report: { ...report, providers: [openCode] }, tokens: tokens({ report: logsOf("opencode") }) });
+        await openPicker();
+        await pick("OpenCode");
+        await pick("cli_accounts.number");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), [41]);
+        assert.match(container.textContent ?? "", /model-of-first/);
+
+        await openPicker();
+        await pick("OpenCode");
+        await pick("cli_accounts.number (Work)");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), []);
+        assert.match(container.textContent ?? "", /model-of-work/);
+        assert.deepEqual(reads.filter((read) => read.includes("/local/") && read.includes("opencode")), [
+          "/local/cli-usage/tokens opencode first",
+          "/local/cli-usage/tokens opencode work",
+        ]);
+      });
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 });

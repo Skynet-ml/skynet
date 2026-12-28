@@ -92,10 +92,36 @@ export function applyResolvedColorTheme(resolved: ResolvedColorTheme): void {
   root.style.colorScheme = resolved === "dark" ? "dark" : "light";
   // The tab icon follows the painted theme, not the OS, so a Dark choice on a
   // light OS still gets the dark tile.
+  const icon = tabIconLink();
   const href = resolved === "dark" ? "/favicon-dark.png?v=10" : "/favicon.png?v=10";
-  document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]').forEach((link) => {
-    if (link.getAttribute("href") !== href) link.href = href;
+  if (icon.getAttribute("href") !== href) icon.href = href;
+  keepTabIconLast(icon);
+}
+
+/** The theme's own icon link. React owns the metadata links and puts them back when they change. */
+function tabIconLink(): HTMLLinkElement {
+  const found = document.querySelector<HTMLLinkElement>("link[data-theme-icon]");
+  if (found) return found;
+  const link = document.createElement("link");
+  link.rel = "icon";
+  link.dataset.themeIcon = "";
+  return link;
+}
+
+/** Browsers use the last icon link of the page. */
+function keepTabIconLast(icon: HTMLLinkElement): void {
+  if (Array.from(document.querySelectorAll('link[rel~="icon"]')).at(-1) !== icon)
+    document.head.append(icon);
+}
+
+/** Next adds its metadata icon again on each page change, after ours. */
+export function watchTabIcon(): () => void {
+  const observer = new MutationObserver(() => {
+    const icon = tabIconLink();
+    if (icon.isConnected) keepTabIconLast(icon);
   });
+  observer.observe(document.head, { childList: true });
+  return () => observer.disconnect();
 }
 
 export function watchSystemColorScheme(onChange: () => void): () => void {

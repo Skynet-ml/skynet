@@ -228,11 +228,11 @@ def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
         plan: The plan name, for example ``Max`` or ``pro``.
 
     Returns:
-        ``{email, plan}`` or ``None``.
+        ``{email, plan}`` or ``None``. The plan starts with a capital letter for every CLI.
     """
     if not isinstance(email, str) or not email:
         return None
-    return {"email": email, "plan": plan if isinstance(plan, str) and plan else None}
+    return {"email": email, "plan": plan[0].upper() + plan[1:] if isinstance(plan, str) and plan else None}
 
 
 def _parse_claude_account(text: str | None) -> dict[str, str | None] | None:
@@ -728,7 +728,11 @@ def use_cli_reset(cli: str, settings: Settings) -> str:
     """
     if cli != "codex":
         return "unsupported"
-    return use_codex_reset(settings)
+    outcome = use_codex_reset(settings)
+    if outcome == "reset":
+        # The reset runs with the Mac's own sign-in, which is the first account.
+        cli_accounts.clear_limit(_ACCOUNT_PROVIDERS[cli], cli_accounts.FIRST)
+    return outcome
 
 
 def read_codex_quota(settings: Settings) -> dict[str, Any]:
@@ -904,8 +908,22 @@ def _read_codex_account(account: CliAccount) -> dict[str, Any]:
     return {**quota, "credits": None}
 
 
+def _codex_vendor_id(read: dict[str, Any]) -> str:
+    """Read OpenAI's id of the signed-in account, which each Codex session file also names.
+
+    Args:
+        read: The ``account/read`` result.
+
+    Returns:
+        The id, or an empty string when Codex gives none.
+    """
+    routing = read.get("workspaceRouting")
+    vendor_id = routing.get("chatgptAccountId") if isinstance(routing, dict) else None
+    return vendor_id if isinstance(vendor_id, str) else ""
+
+
 def keep_codex_email(account: CliAccount) -> None:
-    """Ask the user's own ``codex`` for the email of a signed-in account, and save it with the account.
+    """Ask the user's own ``codex`` for the email and the id of a signed-in account, and save them with the account.
 
     ``codex login status`` tells only whether the account is signed in.
 
@@ -930,7 +948,13 @@ def keep_codex_email(account: CliAccount) -> None:
         return
     info = read.get("account")
     known = _account(info.get("email"), None) if isinstance(info, dict) else None
-    cli_accounts.keep_email(account.provider_id, account.id, (known or {}).get("email") or "", generation)
+    email = (known or {}).get("email") or ""
+    if vendor_id := _codex_vendor_id(read):
+        cli_accounts.keep_vendor_id(account.provider_id, account.id, vendor_id, generation)
+    elif email != account.email:
+        # Another sign-in without an id must not count under the id of the earlier one.
+        cli_accounts.keep_vendor_id(account.provider_id, account.id, "", generation)
+    cli_accounts.keep_email(account.provider_id, account.id, email, generation)
 
 
 def _read_claude_account(account: CliAccount) -> dict[str, Any]:
@@ -983,7 +1007,11 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
                 return _quota("unavailable")
     parsed = parse_claude_usage(output)
     if parsed["status"] == "ok":
-        return _quota("ok", parsed["windows"], models=parsed["models"])
+        try:
+            config = (cli_accounts.folder(account.provider_id, account.id) / ".claude.json").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            config = None
+        return _quota("ok", parsed["windows"], _parse_claude_account(config), models=parsed["models"])
     # A sign-out stopped this read, so no other command may touch the folder now.
     if process.returncode < 0 or process in _stopped_reads:
         return _quota("unavailable")
@@ -1161,16 +1189,18 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
         wait_seconds: How long to wait for the reads before an answer.
 
     Returns:
-        ``{account_name, accounts: [{id, name, quota}]}`` for ``claude`` and ``codex``, in the order of
-        the account list. ``account_name`` and ``name`` come from :func:`account_name`. A list
-        that cannot be read gives no accounts, so the first account still shows.
+        ``{account_name, order, accounts: [{id, name, quota}]}`` for ``claude`` and ``codex``. ``order`` has
+        the ids of all accounts in the order of the account list. ``account_name`` and ``name`` come
+        from :func:`account_name`. A list that cannot be read gives no accounts, so the first account
+        still shows.
     """
     try:
-        # The first account leads each list.
-        listed = {cli: cli_accounts.accounts(provider_id) for cli, provider_id in _ACCOUNT_PROVIDERS.items()}
+        ordered = {cli: cli_accounts.accounts(provider_id) for cli, provider_id in _ACCOUNT_PROVIDERS.items()}
     except AccountError as error:
         logger.warning("The usage of the added accounts does not show: %s", error.reason)
-        return {cli: {"account_name": "", "accounts": []} for cli in _ACCOUNT_PROVIDERS}
+        return {cli: {"account_name": "", "order": [], "accounts": []} for cli in _ACCOUNT_PROVIDERS}
+    # The first account leads here, as the caller reads its quota apart from the added ones.
+    listed = {cli: sorted(rows, key=lambda row: row.id != cli_accounts.FIRST) for cli, rows in ordered.items()}
     quotas = _read_all(
         {
             _account_key(account.provider_id, account.id): partial(_read_account, cli, account)
@@ -1182,6 +1212,7 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
     return {
         cli: {
             "account_name": account_name(first),
+            "order": [account.id for account in ordered[cli]],
             "accounts": [
                 {
                     "id": account.id,

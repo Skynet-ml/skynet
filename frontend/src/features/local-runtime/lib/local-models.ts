@@ -589,9 +589,9 @@ export interface SignedOutCli {
 
 /**
  * The models the composer's "@" menu lists, from the model picker's rows. A
- * tagged model runs as a subagent. A turn on this Mac can run every row. A turn on the
- * server bills all its calls under one source, so there "@" lists only the
- * rows on Skynet credits, and none when the chat's own model runs on a key.
+ * tagged model runs as a subagent. A turn on this Mac can run every row. For a turn on
+ * the server, "@" lists only the rows on Skynet credits, and none when the chat's own
+ * model runs on a key. The agent of such a chat can still pick a model of any saved key.
  *
  * Args:
  *   rows: The picker's rows (`localMenuModels`, `webMenuModels` or the catalog).

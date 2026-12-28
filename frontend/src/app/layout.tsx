@@ -96,7 +96,11 @@ export async function generateMetadata(): Promise<Metadata> {
     icons: {
       // Versioned to evict browsers' sticky favicon caches, which survive
       // hard refreshes and kept serving the original robot-arm icon.
-      icon: "/favicon.png?v=10",
+      // The OS theme picks the icon until ThemeProvider adds the one of the app theme.
+      icon: [
+        { url: "/favicon.png?v=10" },
+        { url: "/favicon-dark.png?v=10", media: "(prefers-color-scheme: dark)" },
+      ],
       apple: "/apple-icon.png?v=10",
     },
     metadataBase: new URL(siteUrl),

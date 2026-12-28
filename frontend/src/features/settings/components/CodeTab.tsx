@@ -56,7 +56,8 @@ import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 
-const TRIGGER = cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS);
+// Each font draws its name at its own width, so the width is fixed.
+const TRIGGER = cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "sm:w-60");
 
 type Mode = "light" | "dark";
 
@@ -293,7 +294,7 @@ function FontField({ value }: { value: string }) {
         <SelectItem value={DEFAULT_FONT}>
           <span className="flex items-baseline gap-2">
             <span style={{ fontFamily: "var(--font-mono)" }}>{APP_MONO_FONT}</span>
-            <span className="text-xs text-muted-foreground">
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
               {msg("settings.code.font.default")}
             </span>
           </span>

@@ -2251,6 +2251,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A turn that another tab or the time before a reload started still runs on the server.
   const chatWorks =
     activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
+  // The chat that worked while it was on the screen. Opening an older chat never sends a message.
+  // A rewind ends this too: its undo shows the notice again, without the user's earlier choice.
+  const [workedChat, setWorkedChat] = React.useState<string | null>(null);
+  const worked = activeBusy || (!rewound && workedChat === shownChatId) ? shownChatId : null;
+  if (workedChat !== worked) setWorkedChat(worked);
+  const live = worked !== null;
+  // The user chose another account than the limited one in the model menu: the chat stays on that choice.
+  const pickedOther = React.useCallback(
+    (message: AgentMessage) =>
+      message.notices?.some(({ limit }) => {
+        const pick = limit && cliPicks[limit.provider];
+        return pick && pick !== limit.account.id;
+      }) ?? false,
+    [cliPicks],
+  );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage, last: boolean) =>
       message.startSteps || hasCliTurnParts(message) ? (
@@ -2266,6 +2281,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               message={message}
               streaming={last && !rewound && activeBusy}
               accounts={cliAccountRows}
+              live={last && live && !pickedOther(message)}
               onContinueWith={
                 // With another CLI's model chosen, the account would not take the message.
                 last && !rewound && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
@@ -2279,7 +2295,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )}
         </>
       ) : null,
-    [rewound, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [rewound, activeBusy, chatWorks, live, pickedOther, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const renderBeforeUser = React.useCallback(
     (index: number) => {

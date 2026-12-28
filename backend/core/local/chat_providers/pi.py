@@ -35,6 +35,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -70,6 +71,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -77,6 +79,7 @@ from core.local.chat_providers.base import (
 from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_accounts import listing_env
 from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
@@ -99,6 +102,16 @@ NAME_ENV = "SKYNET_MCP_NAME"
 MODE_ENV = "SKYNET_PI_RUNTIME_MODE"
 CODE_MODE_ENV = "SKYNET_PI_CODE_MODE"
 EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH"
+# The texts for a used-up plan, from Pi's own list of errors that it does not retry. The general texts of that
+# list, such as "billing" and "quota exceeded", are not here, because other errors carry them too.
+_USAGE_LIMIT = re.compile(
+    r"GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|insufficient_quota"
+    r"|subscription_sharing_(?:usage|workplace_individual_usage)_limit_exceeded"
+    r"|\"code\"\s*:\s*\"?1308(?![0-9])|Monthly Google AI Ultra allowance reached"
+    r"|reached (?:your monthly|today's) .*?(?:allowance|limit)"
+)
+# Pi says this for each refusal of the ChatGPT service, also for a short one. Only a used-up plan has a reset time.
+_CHATGPT_LIMIT = re.compile(r"You have hit your ChatGPT usage limit.*?Try again in ~(\d+) min")
 _EXTENSION_FILE = "skynet-pi-mcp-extension.ts"
 _SYSTEM_PROMPT_FILE = "skynet-system-prompt.md"
 _REQUEST_TIMEOUT_SECONDS = 60.0
@@ -1255,6 +1268,24 @@ def _subagent_output(result: dict[str, Any]) -> str:
             if text:
                 return text
     return ""
+
+
+def _usage_limit(error: str, model: str | None) -> UsageLimitReached | None:
+    """Read a used-up plan from the error that ended a Pi turn.
+
+    One Pi account holds a sign-in per model provider, so the limit stops the models of one provider only.
+
+    Args:
+        error: Pi's error text.
+        model: The turn's model. ``default`` and ``None`` name no provider, so their limit stops the account.
+
+    Returns:
+        The limit, with its reset when Pi gives one, or ``None`` for another error.
+    """
+    window = model.partition("/")[0] if model and "/" in model else None
+    if (chatgpt := _CHATGPT_LIMIT.search(error)) is not None:
+        return UsageLimitReached(time.time() + 60 * int(chatgpt[1]), window)
+    return UsageLimitReached(window=window) if _USAGE_LIMIT.search(error) else None
 
 
 def _user_entries(listing: Any) -> list[str]:
@@ -2427,7 +2458,10 @@ class PiChatSession:
                 yield TurnCompleted(self._session_file or config.resume_id, "error", self._failure("pi stopped"))
                 return
             if event is _SETTLED:
-                yield await self._settle(config)
+                end = await self._settle(config)
+                if end.stop_reason == "error" and (limit := _usage_limit(self._error or "", config.model)) is not None:
+                    yield limit
+                yield end
                 return
             if isinstance(event, UsageUpdated):
                 event = await self._split(event, config)
@@ -2623,11 +2657,14 @@ class PiChatSession:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """Read Pi's models with ``get_available_models`` (T3 ``status.ts``).
 
         T3 runs this host ``--offline`` and ``--no-session``: a stop during Pi's
         catalog refresh would lose a renewed OAuth token.
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             ``default`` first, then ``<provider>/<id>`` models, or ``[]`` when the CLI is missing or fails.
@@ -2638,7 +2675,8 @@ class PiChatSession:
             with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as folder:
                 try:
                     flags = cli_settings.launch_flags(PROVIDER_ID)
-                    await self._start([*flags, "--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
+                    argv = [*flags, "--mode", "rpc", "--no-session", "--offline"]
+                    await self._start(argv, Path(folder), {**_env(), **(account_env or {})})
                     data = await self._request({"type": "get_available_models"})
                     for row in data.get("models") or []:
                         slug = f"{row['provider']}/{row['id']}"
@@ -2654,17 +2692,18 @@ class PiChatSession:
         # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
         return models if seen else SignedOutModels(models)
 
-    async def list_commands(self, folder: Path) -> list[CliCommand]:
+    async def list_commands(self, folder: Path, account_env: Mapping[str, str] | None = None) -> list[CliCommand]:
         """Read Pi's commands for a folder on a host without a session file.
 
         Args:
             folder: The folder.
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The commands.
         """
         try:
-            await self._start(["--mode", "rpc", "--no-session", "--offline"], folder, _env())
+            await self._start(["--mode", "rpc", "--no-session", "--offline"], folder, {**_env(), **(account_env or {})})
             await self._read_commands()
             return clean(self._command_rows())
         finally:
@@ -2700,24 +2739,36 @@ class _PiFactory:
         return find_cli("pi") is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """Return Pi's models from ``get_available_models``.
+        """Return the models of Pi's first account from ``get_available_models``.
 
         Returns:
             The models, or ``[]``.
         """
         return await PiChatSession().list_models()
 
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        env = await asyncio.to_thread(listing_env, PROVIDER_ID, account)
+        return await PiChatSession().list_models(env)
+
     async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
         """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
 
         Args:
-            env: Not used: Pi has one account.
+            env: The variables of the chat's account.
 
         Returns:
             The commands.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as empty:
-            return await PiChatSession().list_commands(Path(empty))
+            return await PiChatSession().list_commands(Path(empty), env)
 
     def create(self) -> PiChatSession:
         """Return a new session.

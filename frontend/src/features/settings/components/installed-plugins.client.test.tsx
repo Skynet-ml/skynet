@@ -76,14 +76,16 @@ testWindow.__APP_ENV__ = { localMode: true };
 
 type Call = { method: string; path: string; body: unknown };
 const calls: Call[] = [];
-/** The server's answers by method and path. A route that is not here answers 404. */
+/** The server's answers by method and path, or a function of the body. A route that is not here answers 404. */
 let answers: Record<string, unknown> = {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
   const method = init?.method ?? "GET";
   const path = url.pathname + url.search;
-  calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null });
-  const answer = answers[`${method} ${path}`];
+  const body = init?.body ? JSON.parse(String(init.body)) : null;
+  calls.push({ method, path, body });
+  const found = answers[`${method} ${path}`];
+  const answer = typeof found === "function" ? found(body) : found;
   if (answer instanceof Blob) return new Response(answer);
   return new Response(JSON.stringify(answer ?? { detail: "no" }), {
     status: answer === undefined ? 404 : 200,
@@ -99,6 +101,7 @@ const { AddMarketplaceDialog } = await import("./AddMarketplaceDialog");
 const { InstalledPlugins } = await import("./InstalledPlugins");
 const { directoryGroups, PluginDirectory } = await import("./PluginDirectory");
 const { PluginLogo } = await import("./PluginLogo");
+const { msg } = await import("@/shared/lib/messages");
 
 const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 0)));
 /** Wait until a check passes: a dialog mounts and leaves over some frames. */
@@ -190,7 +193,30 @@ const plugin = (name: string, more: Partial<InstalledPlugin> = {}): InstalledPlu
   ...more,
 });
 
+/** The state of a running sync, with the plugins that are on. */
+const syncState = (
+  plugins: Record<string, { total: number; synced: number; waiting: number; servers: unknown[] }>,
+) => ({
+  on: true,
+  syncing: false,
+  synced_at: null,
+  error: null,
+  waiting: [],
+  skipped: [],
+  copies: [],
+  choice: {
+    all: false,
+    skills: {},
+    all_plugins: false,
+    plugins: Object.fromEntries(Object.keys(plugins).map((id) => [id, true])),
+  },
+  plugins: Object.fromEntries(
+    Object.entries(plugins).map(([id, row]) => [id, { name: id, ...row }]),
+  ),
+});
+
 const forget = () => {
+  forgetResource("local:skills-sync");
   forgetResource("local:installed-plugins");
   forgetResource("local:plugin-directory");
 };
@@ -239,6 +265,42 @@ void test("the install button of the plugin's own page asks too", async () => {
   await click("Install", await until("the page", () => dialog("Installs in")));
   await until("the question", () => dialog("Install tidy?"));
   assert.deepEqual(changes(), []);
+});
+
+void test("the moving logos are known products, and a click opens the plugin", async () => {
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("Linear", { author: "OpenAI", has_logo: true, description: "Your issues" })],
+  };
+  answers["GET /local/plugins/directory"] = {
+    plugins: [
+      // Another CLI can spell the name of the same plugin in another way.
+      entry("LINEAR", { id: "Linear", author: "OpenAI", has_logo: true }),
+      entry("Build Web Apps", { author: "OpenAI", has_logo: true }),
+      entry("Acme", { author: "Acme Inc", has_logo: true }),
+      entry("No Logo", { author: "Acme Inc" }),
+      entry("No Author", { has_logo: true }),
+    ],
+  };
+  await mount(<InstalledPlugins />);
+  const logos = await until("the logos", () => {
+    const found = [...document.querySelectorAll<HTMLElement>("[data-marquee-item]")];
+    return found.length > 0 && found;
+  });
+  const nameOf = (node: HTMLElement) => node.querySelector("[dir=auto]")?.textContent;
+  assert.deepEqual([...new Set(logos.map(nameOf))].sort(), ["Acme", "Linear"]);
+  // The rows repeat a short list, and a screen reader gets each plugin one time.
+  assert.deepEqual(
+    logos
+      .filter((node) => !node.closest("[aria-hidden]"))
+      .map(nameOf)
+      .sort(),
+    ["Acme", "Linear"],
+  );
+
+  // The installed plugin opens as installed, not as an entry of the directory.
+  await React.act(async () => logos.find((node) => nameOf(node) === "Linear")!.click());
+  const page = await until("the page", () => dialog("Your issues"));
+  assert.ok(button("Uninstall", page) ?? button("Uninstall Linear", page));
 });
 
 void test("an uninstall asks first, and names every CLI that loses the plugin", async () => {
@@ -317,7 +379,10 @@ for (const enabled of [true, false]) {
     const started = { ...waiting, enabled: true, waits_for_user: false, status: "connected" };
     answers["GET /local/plugins"] = {
       plugins: [
-        plugin("notes", { enabled, servers: [{ name: "db", type: "stdio", address: null }] }),
+        plugin("notes", {
+          enabled,
+          servers: [{ name: "db", type: "stdio", address: null, can_sync: false }],
+        }),
       ],
     };
     answers["GET /local/mcp/servers"] = { servers: [waiting] };
@@ -470,4 +535,255 @@ void test("a plugin shows its own logo, and its CLI's logo when it has none", as
   const none = await mount(<PluginLogo plugin={plugin("plain")} />);
   await until("the CLI logo", () => none.querySelector("svg, img"));
   assert.ok(!none.querySelector('img[src^="blob:"]'));
+});
+
+void test("the sync button of each plugin shows its own state", async () => {
+  const server = { name: "docs", url: "https://docs.example/mcp" };
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [], can_sync: true }];
+  const names = ["whole", "partial", "no-server", "asks", "off"];
+  answers["GET /local/plugins"] = {
+    plugins: [...names.map((name) => plugin(name, { skills })), plugin("empty")],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    whole: { total: 2, synced: 2, waiting: 0, servers: [] },
+    partial: { total: 2, synced: 1, waiting: 0, servers: [] },
+    "no-server": { total: 1, synced: 1, waiting: 0, servers: [server] },
+    asks: { total: 2, synced: 1, waiting: 1, servers: [] },
+  });
+  answers["GET /mcp/connections"] = { connections: [] };
+  await mount(<InstalledPlugins />);
+  await until("a missing server", () =>
+    button("Only a part of \u2068no-server\u2069 syncs. Click to stop."),
+  );
+  assert.ok(button("\u2068whole\u2069 syncs with the web. Click to stop."));
+  assert.ok(button("Only a part of \u2068partial\u2069 syncs. Click to stop."));
+  assert.ok(button("\u2068asks\u2069 waits for your approval. Click to stop."));
+  assert.ok(button("Sync \u2068off\u2069 with the web"));
+  assert.ok(
+    ![...document.querySelectorAll("button")].some((node) =>
+      node.getAttribute("aria-label")?.includes("\u2068empty\u2069"),
+    ),
+  );
+});
+
+void test("one plugin goes with its servers, and a server that fails does not stop the next one", async () => {
+  const servers = ["one", "two"].map((name) => ({ name, url: `https://${name}.example/path-key` }));
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [], can_sync: true }];
+  const row = { total: 1, synced: 1, waiting: 0, servers: [] };
+  const held: unknown[] = [];
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("notes", { skills }), plugin("other", { skills })],
+  };
+  answers["GET /local/skills-sync"] = syncState({ other: row });
+  answers["GET /local/skills-sync/preview?kind=plugin&name=notes"] = {
+    send: [],
+    skipped: [],
+    plugins: [
+      {
+        id: "notes",
+        name: "notes",
+        servers,
+        send: [
+          { name: "helper", digest: "safe", secret: false },
+          { name: "keyed", digest: "key", secret: true },
+        ],
+        skipped: [],
+      },
+    ],
+  };
+  // An error makes the page read the state again, so that answer changes too.
+  answers["PUT /local/skills-sync"] = () =>
+    (answers["GET /local/skills-sync"] = syncState({ other: row, notes: { ...row, servers } }));
+  answers["GET /mcp/connections"] = () => ({ connections: held });
+  answers["GET /mcp/connections/directory"] = { presets: [] };
+  answers["POST /mcp/connections"] = ({ name, url }: { name: string; url: string }) => {
+    if (name === "one") return undefined;
+    const connection = { id: name, name, server_url: url, tool_approvals: { "*": "prompt" } };
+    held.push(connection);
+    return { connection, authorize_url: null };
+  };
+  await mount(<InstalledPlugins />);
+  await click("Sync \u2068notes\u2069 with the web");
+  const ask = await until("the question", () => dialog("These plugins will be sent"));
+  assert.deepEqual(changes(), []);
+  assert.ok(ask.textContent!.includes("one.example"));
+  assert.ok(!ask.textContent!.includes("path-key"));
+  await click("Turn on", ask);
+  await until("both servers", () => changes().length === 3);
+  const terms = { client: "mac", tool_approvals: { "*": "prompt" }, must_be_new: true };
+  assert.deepEqual(
+    changes().map(({ body }) => body),
+    [
+      {
+        on: true,
+        approved: [{ name: "helper", digest: "safe", side: "mac" }],
+        target: { kind: "plugin", name: "notes" },
+      },
+      ...servers.map((server) => ({ ...server, ...terms })),
+    ],
+  );
+  await until("a part", () => button("Only a part of \u2068notes\u2069 syncs. Click to stop."));
+  await click("\u2068other\u2069 syncs with the web. Click to stop.");
+  assert.deepEqual(changes()[3]?.body, {
+    on: false,
+    approved: [],
+    target: { kind: "plugin", name: "other" },
+  });
+});
+
+const row = { total: 1, synced: 1, waiting: 0, servers: [] as unknown[] };
+const helper = { id: "helper", name: "helper", description: "", sources: [], can_sync: true };
+const docs = { name: "docs", url: "https://docs.example/mcp" };
+const onMac = { name: "Docs", type: "http" as const, address: "docs.example", can_sync: true };
+const part = (name: string) => `Only a part of \u2068${name}\u2069 syncs. Click to stop.`;
+const whole = (name: string) => `\u2068${name}\u2069 syncs with the web. Click to stop.`;
+const HOSTED = "/local/hosted";
+/** Link the Mac to an account, whose list the page then reads through the proxy. */
+const link = () =>
+  dom.window.localStorage.setItem(
+    "skynet.local.hosted-identity",
+    JSON.stringify({ name: "n", email: null }),
+  );
+afterEach(() => dom.window.localStorage.removeItem("skynet.local.hosted-identity"));
+const unknown = (name: string) => `\u2068${name}\u2069: Unknown`;
+
+void test("a plugin with a web server that must stay on this Mac syncs only in part", async () => {
+  answers["GET /local/plugins"] = {
+    plugins: [
+      plugin("keyed", { servers: [onMac] }),
+      plugin("plain", { servers: [onMac] }),
+      plugin("program", {
+        skills: [helper],
+        servers: [{ ...onMac, type: "stdio", can_sync: false }],
+      }),
+    ],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    keyed: { ...row, total: 0, synced: 0 },
+    plain: { ...row, total: 0, synced: 0, servers: [docs] },
+    program: row,
+  });
+  answers["GET /mcp/connections"] = { connections: [] };
+  answers[`GET ${HOSTED}/mcp/connections`] = {
+    connections: [{ id: "docs", name: "docs", server_url: docs.url }],
+  };
+  link();
+  await mount(<InstalledPlugins />);
+  await until("the plain server", () => button(whole("plain")));
+  assert.ok(button(part("keyed")));
+  assert.ok(button(whole("program")));
+});
+
+void test("a server that the account does not have shows the review, which adds it", async () => {
+  const taken = { name: "files", url: "https://files.example/mcp" };
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("notes", { skills: [helper] }), plugin("clash", { skills: [helper] })],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    notes: { ...row, servers: [docs] },
+    clash: { ...row, servers: [taken] },
+  });
+  answers["GET /local/skills-sync/preview"] = {
+    send: [],
+    skipped: [],
+    plugins: [{ id: "notes", name: "notes", servers: [docs], send: [], skipped: [] }],
+  };
+  const held: unknown[] = [{ id: "files", name: "files", server_url: "https://other.example/mcp" }];
+  answers["GET /mcp/connections"] = { connections: [] };
+  answers[`GET ${HOSTED}/mcp/connections`] = () => ({ connections: held });
+  answers[`GET ${HOSTED}/mcp/connections/directory`] = { presets: [] };
+  answers[`POST ${HOSTED}/mcp/connections`] = ({ name, url }: { name: string; url: string }) => {
+    const connection = { id: name, name, server_url: url, tool_approvals: { "*": "prompt" } };
+    held.push(connection);
+    return { connection, authorize_url: null };
+  };
+  link();
+  const container = await mount(<InstalledPlugins />);
+  const review = await until("the review", () => button("Review", container));
+  const text = review.closest("li")!.textContent!;
+  assert.ok(text.includes("notes"));
+  // Its name is in use, so a review could not add it.
+  assert.ok(!text.includes("clash"));
+  await click("Review", container);
+  const ask = await until("the question", () => dialog("docs.example"));
+  await click("Approve", ask);
+  await until("the whole plugin", () => button(whole("notes")));
+  assert.deepEqual(
+    changes().map(({ method, path }) => `${method} ${path}`),
+    [`POST ${HOSTED}/mcp/connections`],
+  );
+  assert.ok(!button("Review", container));
+});
+
+void test("an account that cannot be read gives an unknown state, not a guess", async () => {
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("notes", { skills: [helper] }), plugin("plain", { skills: [helper] })],
+  };
+  answers["GET /local/skills-sync"] = syncState({ notes: { ...row, servers: [docs] }, plain: row });
+  answers["PUT /local/skills-sync"] = syncState({ plain: row });
+  // The Mac's own list can be read, and the one of the linked account cannot.
+  answers["GET /mcp/connections"] = { connections: [] };
+  link();
+  const container = await mount(<InstalledPlugins />);
+  const target = await until("the unknown state", () => button(unknown("notes")));
+  await until("the hosted read", () =>
+    calls.some(({ path }) => path === `${HOSTED}/mcp/connections`),
+  );
+  await settle();
+  assert.ok(button(unknown("notes")));
+  assert.equal(target.getAttribute("aria-pressed"), "true");
+  assert.ok(button(whole("plain")));
+  assert.ok(!button("Review", container));
+  await click(unknown("notes"));
+  assert.deepEqual(changes()[0]?.body, {
+    on: false,
+    approved: [],
+    target: { kind: "plugin", name: "notes" },
+  });
+});
+
+void test("a plugin that has only commands has no sync button", async () => {
+  const command = { ...helper, id: "run", name: "run", can_sync: false };
+  answers["GET /local/plugins"] = {
+    plugins: [
+      plugin("commands", { skills: [command] }),
+      plugin("mixed", { skills: [command, helper] }),
+    ],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    commands: { ...row, total: 0, synced: 0 },
+    mixed: row,
+  });
+  await mount(<InstalledPlugins />);
+  await until("the mixed plugin", () => button(whole("mixed")));
+  assert.ok(!button(whole("commands")));
+});
+
+void test("a first run that fails shows its error, and the button does not say that the plugin syncs", async () => {
+  answers["GET /local/plugins"] = { plugins: [plugin("notes", { skills: [helper] })] };
+  answers["GET /local/skills-sync"] = {
+    ...syncState({ notes: row }),
+    plugins: {},
+    error: "folder",
+  };
+  const container = await mount(<InstalledPlugins />);
+  await until("the unknown state", () => button(unknown("notes")));
+  assert.ok(container.textContent!.includes(msg("settings.skills.sync.folder")));
+});
+
+void test("what only a copy that is off has does not count for the sync", async () => {
+  const off = { ...helper, id: "old", name: "old", can_sync: false };
+  answers["GET /local/plugins"] = {
+    plugins: [
+      plugin("server-off", { skills: [helper], servers: [{ ...onMac, can_sync: false }] }),
+      plugin("skill-off", { skills: [off] }),
+    ],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    "server-off": row,
+    "skill-off": { ...row, total: 0, synced: 0 },
+  });
+  await mount(<InstalledPlugins />);
+  await until("the whole plugin", () => button(whole("server-off")));
+  assert.ok(!button(whole("skill-off")));
 });

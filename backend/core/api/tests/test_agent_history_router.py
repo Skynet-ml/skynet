@@ -609,7 +609,7 @@ def test_fork_refuses_file_copies_over_the_storage_quota() -> None:
             ]
         )
         session.commit()
-    store.get_effective_user_storage_quota = lambda username: 0  # type: ignore[method-assign]
+    store.get_effective_user_storage_quota = lambda username, connection=None: 0  # type: ignore[method-assign]
 
     resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
 

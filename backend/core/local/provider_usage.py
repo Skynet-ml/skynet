@@ -14,6 +14,7 @@ limits, when the provider has a plan with limits and a way to read them:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -25,8 +26,10 @@ from typing import Any
 import requests
 
 from core.config import settings
-from core.local import cli_quota
+from core.local import cli_accounts, cli_quota, cli_settings
 from core.local.chat_providers import muse, provider_choices, registry
+
+logger = logging.getLogger(__name__)
 
 # These have their own quota reads and their own slider options.
 _QUOTA_CLIS = frozenset({"claude-code", "codex-cli", "antigravity"})
@@ -149,10 +152,12 @@ def _opencode_keys() -> list[str]:
         The distinct keys from the environment, ``auth.json`` and ``opencode.db``.
     """
     keys: list[str] = []
-    if os.environ.get("OPENCODE_API_KEY"):
-        keys.append(os.environ["OPENCODE_API_KEY"])
-    data_dir = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode"
-    auth_text = os.environ.get("OPENCODE_AUTH_CONTENT")
+    # Skynet starts OpenCode with the variables that the user saved for it.
+    env = {**os.environ, **cli_settings.user_env("opencode")}
+    if env.get("OPENCODE_API_KEY"):
+        keys.append(env["OPENCODE_API_KEY"])
+    data_dir = Path(env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode"
+    auth_text = env.get("OPENCODE_AUTH_CONTENT")
     try:
         auth = json.loads(auth_text or (data_dir / "auth.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -162,7 +167,8 @@ def _opencode_keys() -> list[str]:
             entry = auth.get(name)
             if isinstance(entry, dict) and entry.get("type") == "api" and isinstance(entry.get("key"), str):
                 keys.append(entry["key"])
-    db = Path(os.environ.get("OPENCODE_DB") or data_dir / "opencode.db")
+    # OpenCode reads a relative path from its data folder; an absolute one replaces it.
+    db = data_dir / (env.get("OPENCODE_DB") or "opencode.db")
     if db.is_file():
         keys.extend(_opencode_db_keys(db))
     return list(dict.fromkeys(key for key in keys if key))
@@ -377,11 +383,31 @@ def clear_cache() -> None:
         _cache.clear()
 
 
+def _accounts(provider_id: str) -> list[dict[str, str]]:
+    """List the accounts of a provider whose CLI can have several.
+
+    Args:
+        provider_id: The provider id.
+
+    Returns:
+        ``{id, name}`` for each account in the user's order; empty for another provider and for a list
+        that cannot be read, so the provider still shows.
+    """
+    if provider_id not in cli_accounts.VENDORS:
+        return []
+    try:
+        rows = cli_accounts.accounts(provider_id)
+    except cli_accounts.AccountError as error:
+        logger.warning("The accounts of a provider do not show in the usage: %s", error.reason)
+        return []
+    return [{"id": row.id, "name": cli_quota.account_name(row)} for row in rows]
+
+
 async def providers() -> list[dict[str, Any]]:
     """List the added, enabled providers that the Usage tab shows next to the quota CLIs.
 
     Returns:
-        ``{id, name, usage_key, needs_access}`` for each, in the Add provider order. The limits are
+        ``{id, name, usage_key, needs_access, accounts}`` for each, in the Add provider order. The limits are
         read apart (:func:`read_quotas`), because they can take seconds.
     """
     entries = await registry.provider_list()
@@ -391,6 +417,7 @@ async def providers() -> list[dict[str, Any]]:
             "name": entry["label"] or entry["name"],
             "usage_key": _USAGE_KEYS.get(entry["id"]),
             "needs_access": entry["id"] in _NEEDS_ACCESS,
+            "accounts": _accounts(entry["id"]),
         }
         for entry in entries
         # A built-in CLI the user never saved still shows in the composer once it is installed.

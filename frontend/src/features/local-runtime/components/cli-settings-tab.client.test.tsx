@@ -200,7 +200,7 @@ void test("a sign-out in the header updates the row of the CLI's own account", a
   const tab = await mount();
   assert.match(tab.picker().textContent ?? "", /Claude/);
   const account = () => tab.host.querySelector('[data-account="first"]')?.textContent ?? "";
-  assert.match(account(), /Default · Signed in/);
+  assert.match(account(), /Signed in/);
   await tab.click(/^Sign out$/);
   assert.match(account(), /Not signed in/);
 });

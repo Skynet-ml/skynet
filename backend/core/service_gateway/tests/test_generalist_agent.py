@@ -3043,7 +3043,7 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
         Returns:
             The config.
         """
-        return SimpleNamespace(name=picked)
+        return SimpleNamespace(name=picked, extra={})
 
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)

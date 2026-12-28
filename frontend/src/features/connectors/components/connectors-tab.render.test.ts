@@ -37,3 +37,7 @@ void it("LocalMcpServers client tests pass", () => {
 void it("ServerLogo client tests pass", () => {
   runClientTest("src/features/connectors/components/server-logo.client.test.tsx");
 });
+
+void it("ConnectorPage client tests pass", () => {
+  runClientTest("src/features/connectors/components/connector-page.client.test.tsx");
+});

@@ -156,7 +156,7 @@ def test_token_usage_route_passes_period_and_zone(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None: calls.append((days, tz, span)) or {"days": days},
+        lambda days, tz, *, state_dir, span=None, account=None: calls.append((days, tz, span)) or {"days": days},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?days=30&tz=Asia/Jerusalem").json() == {"days": 30}
@@ -171,7 +171,7 @@ def test_token_usage_route_passes_a_picked_range(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None: spans.append(span) or {},
+        lambda days, tz, *, state_dir, span=None, account=None: spans.append(span) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10").status_code == 200
@@ -179,6 +179,24 @@ def test_token_usage_route_passes_a_picked_range(monkeypatch: pytest.MonkeyPatch
     for query in ("since=2026-03-01", "since=2026-03-10&until=2026-03-01", "since=2025-01-01&until=2026-03-01"):
         assert client.get(f"/local/cli-usage/tokens?{query}").status_code == 422
     assert len(spans) == 1
+
+
+def test_token_usage_route_passes_one_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An account needs its CLI, because every CLI has an account with the id ``first``."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    asked: list[object] = []
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "read_token_usage",
+        lambda days, tz, *, state_dir, span=None, account=None: asked.append(account) or {},
+    )
+    client = _client()
+    assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 200
+    assert client.get("/local/cli-usage/tokens").status_code == 200
+    for cli in ("pi", "opencode"):
+        assert client.get(f"/local/cli-usage/tokens?cli={cli}&account=first").status_code == 200
+    assert asked == [("codex", "first"), None, ("pi", "first"), ("opencode", "first")]
+    assert client.get("/local/cli-usage/tokens?cli=fx&account=first").status_code == 422
 
 
 def test_token_usage_route_is_404_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:

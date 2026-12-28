@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
+from functools import partial
 from hashlib import sha256
 from typing import Annotated, Any, Literal
 
@@ -27,6 +29,7 @@ from ...service_gateway.agents.web_skills import (
     too_large,
 )
 from ...service_gateway.agents.web_skills import delete_skill as delete_account_skill
+from ...storage.account_files import read_skill_archive
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, UserModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -37,6 +40,8 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 # The files, their paths and the multipart headers around them.
 _BODY_BYTES_MAX = SKILL_BYTES_MAX + 1024 * 1024
+
+logger = logging.getLogger(__name__)
 
 
 # A skill without its files. ``listed`` is false when only the user can start it, with ``$name``.
@@ -96,7 +101,7 @@ class SkillFiles(BaseModel):
     files: list[dict[str, str]]
 
 
-# The archive and the text stay in the database when a list is read.
+# A list reads neither the text nor the files.
 _VIEW_COLUMNS = [getattr(AccountSkillModel, name) for name in AccountSkillView.model_fields]
 
 
@@ -267,8 +272,8 @@ def create_skills_router(*, job_store) -> APIRouter:
             The new skill.
         """
         skill = read_upload(files)
-        enforce_storage_quota(job_store, username, skill.byte_size)
-        skill_id = store_skill(job_store.engine, username, skill, written_by=writer)
+        room = partial(enforce_storage_quota, job_store, username)
+        skill_id = store_skill(job_store.engine, username, skill, written_by=writer, check_room=room)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
@@ -288,8 +293,8 @@ def create_skills_router(*, job_store) -> APIRouter:
             The changed skill.
         """
         skill = read_upload(files)
-        enforce_storage_quota(job_store, username, skill.byte_size)
-        replace_skill(job_store.engine, username, skill_id, digest, skill, written_by=writer)
+        room = partial(enforce_storage_quota, job_store, username)
+        replace_skill(job_store.engine, username, skill_id, digest, skill, written_by=writer, check_room=room)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
@@ -409,18 +414,21 @@ def create_skills_router(*, job_store) -> APIRouter:
             The files with their digest.
 
         Raises:
-            DomainError: 404 for an id that is not the caller's.
+            DomainError: 404 for an id that is not the caller's, and with another code when the stored files are gone.
         """
         response.headers["Cache-Control"] = "no-store"
-        with Session(job_store.engine) as session:
-            row = session.execute(
-                select(AccountSkillModel.digest, AccountSkillModel.archive).where(
-                    AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
-                )
-            ).one_or_none()
-        if row is None:
+        try:
+            stored = read_skill_archive(
+                job_store.engine, AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
+            )
+        except KeyError as exc:
+            # The sync of the Mac must not take this for a deleted skill, so the code is not ``not_found``.
+            logger.warning("The stored files of skill %s are missing", skill_id)
+            raise DomainError("agent.skill.files_missing", status=404) from exc
+        if stored is None:
             raise DomainError("agent.skill.not_found", status=404)
-        return {"digest": row.digest, "files": exported_files(row.archive)}
+        digest, archive = stored
+        return {"digest": digest, "files": exported_files(archive)}
 
     @router.put("/agent/skills/{skill_id}", response_model=AccountSkillView, summary="Replace the files of a skill")
     async def replace_files(
