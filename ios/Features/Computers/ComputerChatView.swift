@@ -20,6 +20,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
             VStack(spacing: 0) {
                 ComputerConnectionNotice(model: model)
                 if let mode = model.status?.mode { ComputerModeMark(mode: mode) }
+                if let status = model.status { ComputerMissingParts(status: status) }
                 blocks.frame(maxWidth: .infinity, maxHeight: .infinity)
                 ComputerChatNotices(model: model)
                 // The cards are above the keyboard. They scroll, so a long command cuts nothing.
@@ -44,7 +45,8 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
         }
         .task { model.open() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.retry() } }
+            if phase == .background { model.enteredBackground() }
+            if phase == .active { Task { await model.returnedToFront() } }
         }
         .alert("mobile.computer_chat.report", isPresented: $hasNoMail) {
         } message: {

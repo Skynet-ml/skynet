@@ -94,7 +94,7 @@ struct PairedComputersSection: View {
 
     var body: some View {
         Section {
-            ForEach((model.rows ?? []).filter { $0.status != .notPaired }) { row in
+            ForEach(model.pairedRows) { row in
                 VStack(alignment: .leading) {
                     ComputerRowView(row: row)
                     Button("mobile.computers.remove", role: .destructive) { removing = row }

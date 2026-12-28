@@ -61,6 +61,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     private var questionAnswers: [String: ComputerQuestionAnswers] = [:]
     /// After a lost answer, the number of the load that shows what the computer did.
     private var awaitedLoad = 0
+    @ObservationIgnored private var wasInBackground = false
     /// The reloads that have no number yet.
     private var reloads = 0
     private var load = 0
@@ -191,7 +192,16 @@ final class ComputerChatModel<Transcript: Sendable> {
         tasks = []
     }
 
-    /// Tries again at once. The app also calls it when it comes back to the screen.
+    func enteredBackground() { wasInBackground = true }
+
+    /// The app is active again. The end of a question for Face ID or the passcode changes nothing.
+    func returnedToFront() async {
+        guard wasInBackground else { return }
+        wasInBackground = false
+        await retry()
+    }
+
+    /// Tries again at once.
     func retry() async {
         guard !isClosed else { return }
         if contentFailure != nil {
@@ -443,10 +453,14 @@ final class ComputerChatModel<Transcript: Sendable> {
             return .unreachable
         }
         // The chat can change while the person looks at the question.
-        guard obstacle(startsWork: action.startsWork) == nil, isValid(), let mode = status?.mode,
-            confirmation == .askAgain || action.confirmation(in: mode) == confirmation
-        else {
-            if !isClosed { notice = .chatChanged }
+        guard !isClosed else { return .unreachable }
+        let obstacle = obstacle(startsWork: action.startsWork)
+        let isSame = isValid()
+            && status.map { confirmation == .askAgain || action.confirmation(in: $0.mode) == confirmation } == true
+        guard obstacle == nil, isSame else {
+            // The chat is the same when only the connection changed.
+            let isOffline = obstacle == .notConnected || obstacle == .loading
+            notice = isSame && isOffline ? .failed(contentFailure ?? .unreachable) : .chatChanged
             return .unreachable
         }
         beforeSend()

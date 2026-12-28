@@ -33,7 +33,16 @@ struct ComputerApprovalCard<Transcript: Sendable>: View {
             // The approval covers each of these texts, so the person must see all of them.
             if approval.shownCommand != nil {
                 ForEach(Array(approval.explanations.enumerated()), id: \.offset) { _, text in
-                    Text(verbatim: ComputerText.name(text)).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: ComputerText.sentence(text)).fixedSize(horizontal: false, vertical: true)
+                }
+                if !approval.choices.isEmpty {
+                    LabeledContent("mobile.computer_chat.approval.choices") {
+                        VStack(alignment: .trailing) {
+                            ForEach(Array(approval.choices.enumerated()), id: \.offset) { _, choice in
+                                Text(verbatim: ComputerText.name(choice))
+                            }
+                        }
+                    }
                 }
             }
             command

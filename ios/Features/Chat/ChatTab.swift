@@ -17,7 +17,7 @@ struct ChatRoot: View {
     private let session: AppSession
     @State private var list: ChatListStore
     @State private var pages: ChatPages
-    @State private var path = NavigationPath()
+    @State private var path = ChatPath()
     @State private var pairing: AddComputerModel?
     @Environment(Connectivity.self) private var connectivity
 
@@ -43,11 +43,11 @@ struct ChatRoot: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $path.pages) {
             ChatListScreen(store: list, balance: session.balance, computers: session.computers) {
                 open(pages.chat($0.id))
             } onOpenComputer: {
-                path = NavigationPath([ComputerPage()])
+                path.showComputer()
             }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -81,23 +81,41 @@ struct ChatRoot: View {
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
             list.model.networkChanged(isOnline: !isOffline)
         }
+        .onChange(of: session.computers.current == nil) {
+            // The pairing sheet closes the old model of the computer. Its end looks at the path.
+            if session.computers.current == nil, pairing == nil { path.computerClosed() }
+        }
         .onChange(of: ChatOpener.shared.request, initial: true) {
             guard let id = ChatOpener.shared.take(for: session.account) else { return }
             open(pages.chat(id))
         }
     }
 
-    private func open(_ page: ChatPageStore) { path = NavigationPath([page]) }
+    private func open(_ page: ChatPageStore) { path.show(page) }
 
     /// The saved pairing closed the old model of the computer.
     private func pairedAgain() {
-        if session.computers.current == nil { path = NavigationPath() }
+        if session.computers.current == nil { path.computerClosed() }
         Task { await session.computers.load() }
     }
 }
 
 /// The page of the computer that is open, `ComputersModel.current`.
 private struct ComputerPage: Hashable {}
+
+/// The pages above the list of the Chat tab.
+struct ChatPath {
+    var pages = NavigationPath()
+    private var isComputer = false
+
+    mutating func show(_ page: ChatPageStore) { self = ChatPath(pages: NavigationPath([page])) }
+    mutating func showComputer() { self = ChatPath(pages: NavigationPath([ComputerPage()]), isComputer: true) }
+
+    /// The pages of a computer that is not open any more are empty. A chat in the cloud stays.
+    mutating func computerClosed() {
+        if isComputer { self = ChatPath() }
+    }
+}
 
 /// One chat: its transcript, with the composer below it.
 struct ChatPageView: View {

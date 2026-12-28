@@ -32,6 +32,20 @@ struct ComputersModelTests {
             ])
     }
 
+    @Test func aPairedComputerWithPhoneControlOffCanBeRemoved() async {
+        world.store.saved = [World.studio]
+        world.add("c1", "Studio", isOn: false)
+        world.add("c2", "Not paired", isOn: false)
+        let model = ComputersModel(services: world.services)
+        await model.load()
+        #expect(model.rows == [])
+        #expect(model.pairedRows.map(\.id) == ["c1"])
+        #expect(model.pairedRows.first?.status == .offline(lastSeen: Date(timeIntervalSince1970: 1)))
+        await model.remove("c1")
+        #expect(world.directory.removed == ["c1"])
+        #expect(model.pairedRows.isEmpty)
+    }
+
     @Test func anErrorKeepsTheRows() async {
         world.add("c1", "Studio")
         let model = ComputersModel(services: world.services)
@@ -249,6 +263,11 @@ struct ComputersModelTests {
         world.store.saved = [World.studio]
         let model = ComputersModel(services: world.services)
         await model.select("c1")?.open()
+        // The end of the question for Face ID also makes the app active.
+        await model.returnedToFront()
+        #expect(world.connections.map(\.returns) == [0])
+        model.enteredBackground()
+        await model.returnedToFront()
         await model.returnedToFront()
         #expect(world.connections.map(\.returns) == [1])
         #expect(world.key.questions == 1)
