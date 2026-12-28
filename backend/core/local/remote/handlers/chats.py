@@ -17,6 +17,7 @@ from functools import partial
 from typing import Any
 
 from ....api.errors import DomainError
+from ....api.model_catalog import catalog_snapshot
 from ....api.routers.chat_media import load_owned_media
 from ....remote_control.pairing import RemoteControlError
 from ....remote_control.protocol import Code, Command, Result
@@ -45,6 +46,9 @@ _BUSY = failed("turn_running", FixedText("The agent works on another message now
 _OTHER_TURN = failed("other_turn", FixedText("Another turn runs now."))
 _ALREADY_STARTED = failed("already_started", FixedText("This message does not wait any more."))
 _OTHER_PHONE = failed("other_phone", FixedText("Another phone sent the files of this message. Take it back there."))
+_NO_IMAGES = failed(
+    "no_images", FixedText("The model of this chat cannot see images. Remove them, or change the model.")
+)
 _QUEUE_FULL = failed("queue_full", FixedText("Too many messages wait in this chat."))
 
 
@@ -199,6 +203,8 @@ class Handler(GroupHandler):
             # From here on, because another phone can send while this one waits.
             with self._working(chat_id):
                 message = await self._message(context)
+                if await self._has_unseen_image(message):
+                    return _NO_IMAGES
                 turn = await self._start(chat_id, message, partial(context.commit, message.settings.mode.value))
         finally:
             # A queue that a phone let go on in the meantime found the chat busy.
@@ -218,6 +224,8 @@ class Handler(GroupHandler):
         if not self._works(chat_id) and not self.queues.get(chat_id).messages:
             return await self._send(context)
         message = await self._message(context)
+        if await self._has_unseen_image(message):
+            return _NO_IMAGES
 
         def add(queue: Queue) -> Queue:
             """Append the message."""
@@ -289,6 +297,26 @@ class Handler(GroupHandler):
         services = self.services
         rows = await asyncio.to_thread(load_owned_media, services.engine, services.user.username, ids, sweep=False)
         return tuple((row.id, row.filename) for row in rows)
+
+    async def _has_unseen_image(self, message: QueuedMessage) -> bool:
+        """Tell whether a message has an image that its model is known not to see.
+
+        The turn would run with only the name of the image, and the phone would empty its draft.
+
+        Args:
+            message: The message.
+
+        Returns:
+            ``False`` also for a model that the catalog does not have.
+        """
+        # The turn asks the same catalog. It is in memory, so a send never waits for the network.
+        catalog = catalog_snapshot() if message.media else None
+        entry = next((row for row in catalog.models if row.value == message.settings.model), None) if catalog else None
+        if entry is None or entry.supports_vision:
+            return False
+        services, ids = self.services, [media_id for media_id, _ in message.media]
+        rows = await asyncio.to_thread(load_owned_media, services.engine, services.user.username, ids, sweep=False)
+        return any(row.kind == "image" for row in rows)
 
     async def _edit_queued(self, context: CommandContext) -> Result:
         """Replace the text of a message that waits. It then belongs to this phone.

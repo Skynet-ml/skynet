@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...api.auth import AuthenticatedUser
+from ...api.model_catalog import CatalogModel, ModelCatalogResponse
 from ...api.routers import chat_media
 from ...api.routers.chat_media import MAX_ATTACHMENT_BYTES, MAX_MEDIA_BYTES
 from ...remote_control.pairing import to_base64
@@ -33,7 +34,7 @@ from ...storage.models import Base, ChatMediaModel, RemoteControlQueueModel
 from ...storage.remote import RemoteDBJobStore
 from ...storage.usage import UNSENT_MEDIA_RETENTION
 from ..remote import policy
-from ..remote.handlers import attachments
+from ..remote.handlers import attachments, chats
 from ..remote.handlers.attachments import (
     MAX_PART_BYTES,
     AttachmentRefusedError,
@@ -44,7 +45,7 @@ from ..remote.handlers.attachments import (
 from ..remote.turns import live_turns
 from . import test_remote_bridge
 from .fake_phone import FakePhone
-from .test_remote_bridge import CHAT, USER, World, holding, on_thread, other_phone, put, queue_of, until
+from .test_remote_bridge import CHAT, MODEL, USER, World, holding, on_thread, other_phone, put, queue_of, until
 
 world = test_remote_bridge.world
 _USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
@@ -559,6 +560,53 @@ async def test_a_file_of_the_phone_reaches_the_turn(world: World, files: Handler
         row = session.scalars(select(ChatMediaModel)).one()
     assert (row.id, row.data, row.conversation_id) == (media_id, _TEXT, CHAT)
     assert _state_files() == ["sent.json"]
+
+
+def _catalog(monkeypatch: pytest.MonkeyPatch, *models: tuple[str, bool]) -> None:
+    """Set the catalog that the computer has in memory.
+
+    Args:
+        monkeypatch: Swaps the catalog in.
+        models: The value of each model, and whether it sees images.
+    """
+    rows = [CatalogModel(value=value, label="M", provider="openrouter", supports_vision=sees) for value, sees in models]
+    monkeypatch.setattr(chats, "catalog_snapshot", lambda: ModelCatalogResponse(providers=[], models=rows))
+
+
+async def test_an_image_for_a_model_that_sees_none_does_not_go(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal comes before the turn or the queue. The same file goes after a change of the model."""
+    phone = await world.phone()
+    image, text = await _upload(phone, _JPEG[:2000]), await _upload(phone)
+    _catalog(monkeypatch, (MODEL, False))
+    body = {"client_turn_id": "1", "text": "look", "media_ids": [text, image]}
+    for command in ("chats.send", "chats.queue"):
+        refused = await phone.ask(command, body, chat=CHAT)
+        assert (refused["code"], refused["reason"]) == ("failed", "no_images")
+    assert not world.calls
+    world.script = holding(asyncio.Event())
+    first = {"client_turn_id": "2", "text": "one", "media_ids": [text]}
+    assert (await phone.ask("chats.send", first, chat=CHAT))["code"] == "ok"
+    refused = await phone.ask("chats.queue", body, chat=CHAT)
+    assert (refused["code"], refused["reason"]) == ("failed", "no_images")
+    assert not queue_of(world).messages
+    _catalog(monkeypatch, (MODEL, True))
+    assert (await phone.ask("chats.queue", body, chat=CHAT))["code"] == "ok"
+    assert len(queue_of(world).messages) == 1
+
+
+@pytest.mark.parametrize("models", [(), (("another-model", False),)])
+async def test_an_image_goes_to_a_model_that_the_catalog_does_not_have(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch, models: tuple[tuple[str, bool], ...]
+) -> None:
+    """Only a known "no" stops an image."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    _catalog(monkeypatch, *models)
+    body = {"client_turn_id": "1", "text": "look", "media_ids": [image]}
+    assert (await phone.ask("chats.send", body, chat=CHAT))["code"] == "ok"
+    await until(lambda: world.calls)
 
 
 async def test_the_bridge_refuses_a_name_with_a_path_and_a_wrong_hash(world: World, files: Handler) -> None:

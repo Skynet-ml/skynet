@@ -73,6 +73,16 @@ private final class ComputerAttachmentsLink: ComputerAttachmentSending, Computer
         enum CodingKeys: String, CodingKey { case mediaID = "media_id" }
     }
 
+    private struct Controls: Decodable {
+        struct Model: Decodable {
+            let model: String
+            let images: Bool?
+        }
+
+        let model: String?
+        let models: [Model]
+    }
+
     private let context: ComputerPanelContext
     /// The first part of each open transfer that has no answer. The computer takes the last part again.
     private var nextParts: [String: Int] = [:]
@@ -113,6 +123,16 @@ private final class ComputerAttachmentsLink: ComputerAttachmentSending, Computer
         try check()
         _ = try await answer(.attachmentsCancel, Transfer(transferID: transferID))
         nextParts[transferID] = nil
+    }
+
+    /// It asks each time, because the desktop can change the model. The computer refuses an image that still comes.
+    func modelSeesNoImages() async -> Bool {
+        guard context.policy?.allowedGroups.contains(.controls) == true,
+            let command = try? RemoteCommand(.controlsRead, chatID: context.chatID),
+            let data = try? await context.relay.send(command, timeout: .seconds(10)),
+            let controls = try? JSONDecoder().decode(Controls.self, from: data)
+        else { return false }
+        return controls.models.first { $0.model == controls.model }?.images == false
     }
 
     /// The new file has only the pixels: no location, no time and no camera.

@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "已在 {device} 上回答",
   "mobile.computer_chat.notice.chat_changed": "对话已更改。未发送任何内容。请检查后重试。",
   "mobile.computer_chat.notice.files_missing": "此消息的文件不可用。请重新添加。",
+  "mobile.computer_chat.notice.no_images": "此聊天的模型无法查看图片。请移除图片，或更换模型。",
   "mobile.computer_chat.notice.files_of_other_phone": "此消息的文件由另一部手机发送。请在那部手机上撤回消息。",
   "mobile.computer_chat.notice.not_confirmed": "你没有确认。未发送任何内容。",
   "mobile.computer_chat.notice.request_closed": "此请求已更改或不再等待。",

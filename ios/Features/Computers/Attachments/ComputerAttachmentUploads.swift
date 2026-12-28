@@ -86,6 +86,12 @@ final class ComputerAttachmentUploads {
     /// Every file of the draft is on the computer, so the message can go.
     var isReady: Bool { mediaIDs.count == items.count }
 
+    func hasUnseenImage() async -> Bool {
+        // Each image that goes to the computer gets one of these names from `photos`.
+        guard items.contains(where: { $0.name.hasSuffix(".jpg") || $0.name.hasSuffix(".gif") }) else { return false }
+        return await sender.modelSeesNoImages()
+    }
+
     @ObservationIgnored private let sender: any ComputerAttachmentSending
     @ObservationIgnored private let photos: any ComputerPhotoPreparing
     @ObservationIgnored private var sources: [UUID: Source] = [:]

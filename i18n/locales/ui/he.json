@@ -6737,6 +6737,7 @@
   "mobile.computer_chat.composer.compact": "דחיסת השיחה",
   "mobile.computer_chat.composer.files_not_ready": "צריך לחכות שכל הקבצים יגיעו למחשב, או להסיר אותם.",
   "mobile.computer_chat.notice.files_missing": "הקבצים של ההודעה הזו לא זמינים. צריך להוסיף אותם שוב.",
+  "mobile.computer_chat.notice.no_images": "המודל של הצ׳אט הזה לא רואה תמונות. אפשר להסיר אותן או להחליף מודל.",
   "mobile.computer_chat.notice.files_of_other_phone": "הקבצים של ההודעה הזו נשלחו מטלפון אחר. אפשר לבטל את השליחה רק בטלפון ההוא.",
   "mobile.computer_chat.notice.not_confirmed": "לא התקבל אישור. לא נשלח דבר.",
   "mobile.computer_chat.notice.chat_changed": "השיחה השתנתה. לא נשלח דבר. כדאי לבדוק אותה ולנסות שוב.",

@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "Відповідь надано на пристрої {device}",
   "mobile.computer_chat.notice.chat_changed": "Чат змінився. Нічого не надіслано. Перевірте його та спробуйте ще раз.",
   "mobile.computer_chat.notice.files_missing": "Файли цього повідомлення недоступні. Додайте їх знову.",
+  "mobile.computer_chat.notice.no_images": "Модель цього чату не бачить зображень. Видаліть їх або змініть модель.",
   "mobile.computer_chat.notice.files_of_other_phone": "Файли цього повідомлення надіслав інший телефон. Заберіть повідомлення назад на тому телефоні.",
   "mobile.computer_chat.notice.not_confirmed": "Ви не підтвердили дію. Нічого не надіслано.",
   "mobile.computer_chat.notice.request_closed": "Цей запит змінився або більше не очікує.",

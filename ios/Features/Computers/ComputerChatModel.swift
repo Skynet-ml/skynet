@@ -16,6 +16,8 @@ enum ComputerChatNotice: Equatable {
     case alreadyRead
     /// The computer does not have the files of the message for this phone.
     case filesMissing
+    /// The model of the chat sees no images, so nothing was sent.
+    case noImages
     /// Only the phone that sent the files of the message can take it back.
     case filesOfOtherPhone
     case failed(RelayFailure)
@@ -313,12 +315,16 @@ final class ComputerChatModel<Transcript: Sendable> {
             action = .steer(text, turnID: turnID)
         }
         // The person can take a file out while Face ID asks. It must not go then.
-        let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
+        let failure = await work(
+            action, refusal: { await files?.hasUnseenImage() == true ? .noImages : nil },
+            isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
         if case .refused(_, "unknown_file") = failure, !isClosed {
             // The computer deletes a file that no message used for a day. The text stays.
             files?.removeMissing(mediaIDs: sent)
             notice = .filesMissing
         }
+        // The model can change after the phone asked.
+        if case .refused(_, "no_images") = failure, !isClosed { notice = .noImages }
         guard failure == nil else { return }
         if draft == written { draft = "" }
         files?.remove(mediaIDs: sent)
@@ -447,10 +453,11 @@ final class ComputerChatModel<Transcript: Sendable> {
     }
 
     /// Asks the person if the action needs it, then sends one time. When nothing was sent, it
-    /// returns `.unreachable`.
+    /// returns `.unreachable`. `refusal` runs first, so the person does not confirm for nothing.
     private func work(
-        _ action: ComputerChatAction, isValid: () -> Bool = { true }, beforeSend: () -> Void = {},
-        ifLost: () -> Void = {}, onAnswer: ([String]) -> Void = { _ in }
+        _ action: ComputerChatAction, refusal: () async -> ComputerChatNotice? = { nil },
+        isValid: () -> Bool = { true }, beforeSend: () -> Void = {}, ifLost: () -> Void = {},
+        onAnswer: ([String]) -> Void = { _ in }
     ) async -> RelayFailure? {
         guard !isWorking, obstacle(startsWork: action.startsWork) == nil, let mode = status?.mode else {
             return .unreachable
@@ -459,6 +466,11 @@ final class ComputerChatModel<Transcript: Sendable> {
         defer { isWorking = false }
         notice = nil
         isResultUnknown = false
+        let refused = await refusal()
+        guard !isClosed, refused == nil else {
+            if !isClosed { notice = refused }
+            return .unreachable
+        }
         let confirmation = action.confirmation(in: mode)
         do {
             switch confirmation {

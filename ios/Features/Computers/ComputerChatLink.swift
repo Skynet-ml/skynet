@@ -27,6 +27,8 @@ protocol ComputerDraftFiles: AnyObject {
     var mediaIDs: [String] { get }
     /// Every file is on the computer.
     var isReady: Bool { get }
+    /// The draft has an image, and the computer says that the model of the chat sees none. An unknown answer is false.
+    func hasUnseenImage() async -> Bool
     func hasRoom(for count: Int) -> Bool
     /// Puts back the files of a message that the person took back.
     func add(mediaIDs: [String], names: [String])

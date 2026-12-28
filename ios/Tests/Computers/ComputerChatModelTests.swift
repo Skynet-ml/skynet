@@ -771,6 +771,38 @@ struct ComputerChatModelTests {
         #expect(model.canSendDraft)
     }
 
+    @Test(arguments: [ComputerChatModel<[String]>.Delivery.send, .queue])
+    func anImageForAModelThatSeesNoneStaysInTheDraft(_ delivery: ComputerChatModel<[String]>.Delivery) async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        files.isImageUnseen = true
+        model.panels.context.draftFiles = files
+        model.draft = "look"
+        await model.sendDraft(delivery)
+        #expect(link.sent.isEmpty)
+        #expect(model.notice == .noImages)
+        #expect(files.mediaIDs == ["f1"] && model.draft == "look")
+        // The person picks another model.
+        files.isImageUnseen = false
+        await model.sendDraft(delivery)
+        #expect(link.sent.count == 1 && model.notice == nil)
+        #expect(files.mediaIDs.isEmpty && model.draft.isEmpty)
+    }
+
+    /// The desktop changed the model after the phone asked.
+    @Test func anImageThatTheComputerRefusesStaysInTheDraft() async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        model.panels.context.draftFiles = files
+        model.draft = "look"
+        link.errors = [.refused(code: "failed", reason: "no_images")]
+        await model.sendDraft(.send)
+        #expect(model.notice == .noImages)
+        #expect(files.mediaIDs == ["f1"] && model.draft == "look")
+    }
+
     @Test func aRunningTurnTakesNoFiles() async {
         let model = await open()
         let files = FakeFiles()

@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "Risposta data su {device}",
   "mobile.computer_chat.notice.chat_changed": "La chat è cambiata. Non è stato inviato nulla. Controllala e riprova.",
   "mobile.computer_chat.notice.files_missing": "I file di questo messaggio non sono disponibili. Aggiungili di nuovo.",
+  "mobile.computer_chat.notice.no_images": "Il modello di questa chat non vede le immagini. Rimuovile o cambia modello.",
   "mobile.computer_chat.notice.files_of_other_phone": "Un altro telefono ha inviato i file di questo messaggio. Ritira il messaggio su quel telefono.",
   "mobile.computer_chat.notice.not_confirmed": "Non hai confermato. Non è stato inviato nulla.",
   "mobile.computer_chat.notice.request_closed": "Questa richiesta è cambiata o non è più in attesa.",
