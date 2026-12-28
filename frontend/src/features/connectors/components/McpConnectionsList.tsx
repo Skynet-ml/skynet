@@ -441,7 +441,7 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
         className="size-2 rounded-full"
         style={{ backgroundColor: STATUS_DOT[kind] }}
       />
-      {msg(kind === "unknown" ? "cli_accounts.unknown_name" : `connectors.mcp.status.${kind}`)}
+      {msg(kind === "unknown" ? "localUsage.valueUnknown" : `connectors.mcp.status.${kind}`)}
     </span>
   );
 }
