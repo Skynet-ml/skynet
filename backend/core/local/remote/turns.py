@@ -185,6 +185,8 @@ class LiveTurn:
     # The JSON of each event. Only this is held, and :attr:`events` reads it again.
     texts: deque[str] = field(default_factory=deque, repr=False)
     last_event: str | None = None
+    # The answer is complete. The turn can still wait for late thinking labels.
+    is_answered: bool = False
     # The memory of the texts, in bytes.
     size: int = 0
     dropped: int = 0
@@ -316,6 +318,7 @@ class LiveTurn:
         text = text.encode("utf-8", "replace").decode()
         self.texts.append(text)
         self.last_event = name
+        self.is_answered = self.is_answered or name == "done"
         self.size += held_bytes(text) + _EVENT_BYTES
         return text
 

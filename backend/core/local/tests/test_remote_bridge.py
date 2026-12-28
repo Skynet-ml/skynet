@@ -3821,9 +3821,20 @@ async def test_the_push_listener_learns_each_change(world: World) -> None:
     assert world.relay.signals[-1].get("skip_phone_ids", []) == []
 
 
-@pytest.mark.parametrize("cause", ["app_closed", "connection_lost"])
-async def test_a_turn_that_was_cut_off_gives_no_push(world: World, cause: Any) -> None:
-    """The answer is not complete, so no push says that it is ready, also not after a restart."""
+@pytest.mark.parametrize(
+    ("cause", "is_answered", "end"),
+    [
+        ("app_closed", False, None),
+        ("connection_lost", False, None),
+        ("app_closed", True, "done"),
+        ("connection_lost", True, "done"),
+        ("stopped", True, None),
+    ],
+)
+async def test_a_turn_that_was_cut_off_gives_no_push(
+    world: World, cause: Any, is_answered: bool, end: str | None
+) -> None:
+    """No push says that an incomplete answer is ready. An answer that came before the app closed gives its push."""
     ends: list[Any] = []
     listener: Any = SimpleNamespace(
         started=lambda *_: None, answered=lambda *_: None, ended=lambda *found: ends.append(found[-1])
@@ -3832,10 +3843,13 @@ async def test_a_turn_that_was_cut_off_gives_no_push(world: World, cause: Any) -
     world.script = holding(asyncio.Event())
     world.desk()
     turn = await world.turn()
+    if is_answered:
+        turn.add({"event": "done", "data": {}})
+        turn.add({"event": "thinking_summary", "data": {}})
     turn.end.record(cause)
     turn.stop()
     await until(lambda: ends)
-    assert (turn.end.cause, ends) == (cause, [None])
+    assert (turn.end.cause, ends) == (cause, [end])
 
 
 async def test_a_request_and_its_answer_reach_the_server(world: World) -> None:
