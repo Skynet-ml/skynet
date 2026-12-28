@@ -12,20 +12,26 @@ private final class MemoryItem: TokenStore, @unchecked Sendable {
 }
 
 /// Loses the connection for the requests in `lost`. The list of computers is request 1.
+/// With `isDelivered` the computer gets them, and only the answer is lost.
 private actor WeakConnection: ChatRequestSender {
     let computer: SoftwareComputer
     let lost: Set<Int>
+    let isDelivered: Bool
     private var count = 0
 
-    init(_ computer: SoftwareComputer, lost: Set<Int>) {
+    init(_ computer: SoftwareComputer, lost: Set<Int>, isDelivered: Bool = false) {
         self.computer = computer
         self.lost = lost
+        self.isDelivered = isDelivered
     }
 
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
         count += 1
-        if lost.contains(count) { throw URLError(.networkConnectionLost) }
-        return try await computer.send(request)
+        let isLost = lost.contains(count)
+        if isLost, !isDelivered { throw URLError(.networkConnectionLost) }
+        let answer = try await computer.send(request)
+        if isLost { throw URLError(.networkConnectionLost) }
+        return answer
     }
 }
 
@@ -53,9 +59,17 @@ struct ServerComputersTests {
         SavedComputers(item: item, account: account, maker: .software)
     }
 
-    private func pairing() -> ServerComputerPairing {
-        ServerComputerPairing(server: server, account: "person@example.com", maker: .software)
+    /// - Parameter cleanupTime: Zero is one look after a cancel.
+    private func pairing(
+        _ server: RemoteControlServer? = nil, after earlier: ServerComputerPairing? = nil,
+        cleanupTime: Duration = .seconds(60)
+    ) -> ServerComputerPairing {
+        ServerComputerPairing(
+            server: server ?? self.server, account: "person@example.com", maker: .software, after: earlier,
+            cleanupTime: cleanupTime, cleanupPause: .milliseconds(10))
     }
+
+    private func isPaired() async throws -> Bool? { try await server.computers().first?.isPaired }
 
     private func pair() async throws -> SavedComputer {
         let pairing = pairing()
@@ -101,7 +115,7 @@ struct ServerComputersTests {
     @Test func aLostConnectionAfterAllowKeepsThePairing() async throws {
         // Request 2 answers the offer of the computer, and request 3 asks for its name.
         let weak = RemoteControlServer(requests: WeakConnection(computer, lost: [3]), streams: computer)
-        let pairing = ServerComputerPairing(server: weak, account: "person@example.com", maker: .software)
+        let pairing = pairing(weak)
         _ = try await pairing.start(code: Self.code)
         pairing.confirm(true)
         await computer.allow()
@@ -142,12 +156,50 @@ struct ServerComputersTests {
     @Test func cancelBeforeAllowKeepsTheOldPairing() async throws {
         _ = try await pair()
         let old = try await server.computers().first?.pairingID
-        let again = pairing()
+        let again = pairing(cleanupTime: .zero)
         _ = try await again.start(code: Self.code)
         again.cancel()
         await again.cleanup?.value
         #expect(old != nil)
         #expect(try await server.computers().first?.pairingID == old)
+    }
+
+    @Test func allowLongAfterACancelLeavesNoPairing() async throws {
+        let pairing = pairing()
+        _ = try await pairing.start(code: Self.code)
+        pairing.cancel()
+        // The first look at the server finds nothing.
+        try await Task.sleep(for: .milliseconds(100))
+        // The cleanup can remove it at any time from now.
+        await computer.allow()
+        await pairing.cleanup?.value
+        #expect(try await isPaired() == false)
+    }
+
+    @Test func allowAfterALostRequestLeavesNoPairing() async throws {
+        // Request 2 answers the offer. The computer gets it, but the phone does not hear that and shows no digits.
+        let weak = RemoteControlServer(
+            requests: WeakConnection(computer, lost: [2], isDelivered: true), streams: computer)
+        let pairing = pairing(weak)
+        await #expect(throws: RemoteControlError.expired) { try await pairing.start(code: Self.code) }
+        pairing.cancel()
+        // The cleanup can remove it at any time from now.
+        await computer.allow()
+        await pairing.cleanup?.value
+        #expect(try await isPaired() == false)
+    }
+
+    @Test func theCleanupOfAnEarlierTryKeepsTheNewPairing() async throws {
+        let first = pairing()
+        _ = try await first.start(code: Self.code)
+        first.cancel()
+        let second = pairing(after: first)
+        _ = try await second.start(code: Self.code)
+        second.confirm(true)
+        await computer.allow()
+        _ = try await second.waitForAllow()
+        await first.cleanup?.value
+        #expect(try await isPaired() == true)
     }
 
     // MARK: Directory

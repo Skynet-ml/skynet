@@ -40,9 +40,13 @@ public struct PairingFlow: Sendable {
     /// Runs until the person at the computer answers. The caller sets the time limit and cancels the task.
     ///
     /// Errors are `RemoteControlError` and `RelayFailure`.
-    /// - Parameter compare: Shows the digits. For an offer that needs it, it returns the answer of the person.
+    /// - Parameters:
+    ///   - willAsk: Gets the id of the computer before the request goes out. From then on the computer can allow
+    ///     this phone, also when no answer comes back.
+    ///   - compare: Shows the digits. For an offer that needs it, it returns the answer of the person.
     public func run(
-        code text: String, compare: @escaping @Sendable (Offer) async throws -> Bool?
+        code text: String, willAsk: @escaping @Sendable (_ computerID: String) async -> Void = { _ in },
+        compare: @escaping @Sendable (Offer) async throws -> Bool?
     ) async throws -> PairedComputer {
         let code = try text.hasPrefix("skynet-pair:") ? PairingCode(scanned: text) : PairingCode(typed: text)
         let (offers, found) = AsyncStream.makeStream(of: Void.self)
@@ -53,8 +57,9 @@ public struct PairingFlow: Sendable {
                 try await pair(code) { offer in
                     revealed.yield()
                     return try await compare(offer)
-                } found: {
+                } willAsk: { computerID in
                     found.yield()
+                    await willAsk(computerID)
                 }
             }
             group.addTask {
@@ -80,7 +85,8 @@ public struct PairingFlow: Sendable {
     }
 
     private func pair(
-        _ code: PairingCode, compare: @Sendable (Offer) async throws -> Bool?, found: @Sendable () -> Void
+        _ code: PairingCode, compare: @Sendable (Offer) async throws -> Bool?,
+        willAsk: @Sendable (String) async -> Void
     ) async throws -> PairedComputer {
         var asked: (pairing: PhonePairing, computerID: String)?
         var confirmed: Bool?
@@ -92,7 +98,7 @@ public struct PairingFlow: Sendable {
                     lastEventID = message.id ?? lastEventID
                     guard let kind = kind(of: message.text) else { continue }
                     if kind == "pair.offer", asked == nil {
-                        asked = try await ask(message, code: code, found: found).map { ($0, message.computerID) }
+                        asked = try await ask(message, code: code, willAsk: willAsk).map { ($0, message.computerID) }
                     } else if let (pairing, computerID) = asked, message.computerID == computerID {
                         if kind == "pair.reveal", !isCompared {
                             isCompared = true
@@ -121,7 +127,7 @@ public struct PairingFlow: Sendable {
     /// An offer with a good MAC gets one answer, and a failed answer ends the code. A new answer
     /// has a new nonce, so each one is one more chance to show the same digits.
     private func ask(
-        _ message: RemoteControlServer.Message, code: PairingCode, found: @Sendable () -> Void
+        _ message: RemoteControlServer.Message, code: PairingCode, willAsk: @Sendable (String) async -> Void
     ) async throws -> PhonePairing? {
         if let computerID = code.computerID, computerID != message.computerID { return nil }
         let pairing = try makePairing(code)
@@ -132,7 +138,7 @@ public struct PairingFlow: Sendable {
             return nil
         }
         // Before the post: the computer can have the request while the post still waits for its answer.
-        found()
+        await willAsk(message.computerID)
         do {
             try await server.post([request], to: message.computerID)
         } catch RelayFailure.refused(code: "remote.not_pairing", _), RelayFailure.unreachable,
