@@ -71,6 +71,7 @@ from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .agent_history import (
     ACTIVITY_QUESTION,
+    FOLDER_CHANGES_KEY,
     ConversationDetail,
     ConversationSummary,
     _fetch_previews,
@@ -129,6 +130,7 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         .execution_options(populate_existing=True)
     ).all()
     named = _named_tools(msgs, owner=None)
+    dropped = ("tools_user", "side_cents", FOLDER_CHANGES_KEY)
 
     def kept(names: list[str]) -> list[str]:
         """Keep the named tools and the tools that belong to no connector.
@@ -148,7 +150,7 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         if isinstance(meta, dict) and meta.get("cli_tools"):
             meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
         if isinstance(meta, dict):
-            meta = {key: value for key, value in meta.items() if key not in ("tools_user", "side_cents")}
+            meta = {key: value for key, value in meta.items() if key not in dropped}
             stats = meta.get("stats")
             if isinstance(stats, dict):
                 meta["stats"] = _public_stats(stats)

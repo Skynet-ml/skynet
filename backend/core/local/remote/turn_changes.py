@@ -1,0 +1,160 @@
+"""Find the files that changed in a chat's folder while one of its turns worked (SKY-1731). [INTERNAL]
+
+A command that edits a file reports nothing. So the Git state of the folder is read before and after a turn, and the
+difference goes into the metadata of the turn's message: relative paths and what happened, never content. Nobody can
+tell from it who changed a file. It can also be the person, another program or another chat.
+
+A turn with no such entry was not compared: the folder has no Git repository of its own, a look was too slow, there
+were too many changes, or the app stopped in the middle.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
+
+from ...api.routers.agent_history import FOLDER_CHANGES_KEY
+from ...storage.models import AgentMessageModel
+from .. import git_actions
+from ..git_actions import FolderState
+from .handlers.git import _top
+from .private_files import is_private_file
+from .turns import LOOK_SECONDS, LiveTurn
+
+
+@dataclass(frozen=True)
+class TurnFile:
+    """What the compared turns did to one file, from the first of them to the last."""
+
+    change: str
+    # The file was private in one of the turns, whatever the rules say now.
+    hidden: bool
+
+
+def look(engine: Engine, turn: LiveTurn, folder: str, approved: str) -> Callable[[], None] | None:
+    """Read the state of a chat's folder before a turn. It runs in a worker thread.
+
+    Args:
+        engine: The local database.
+        turn: The turn.
+        folder: The folder of the chat.
+        approved: The real path of the approved folder that holds it.
+
+    Returns:
+        The function that compares and stores after the turn, or ``None`` for a turn with no stored message.
+
+    Raises:
+        GitActionError: The folder has no repository that can be read in time.
+        LimitError: The folder is not below the approved folder any more.
+    """
+    if not turn.log_id.isdecimal():
+        return None
+    place = Path(os.path.realpath(folder))
+    with git_actions.finished_by(time.monotonic() + LOOK_SECONDS):
+        before = git_actions.read_state(_top(approved, folder))
+
+    def compare() -> None:
+        """Read the state again, and store the difference on the message of the turn."""
+        end = time.monotonic() + LOOK_SECONDS
+        with git_actions.finished_by(end):
+            if Path(os.path.realpath(folder)) != place or _top(approved, folder) != before.root:
+                return
+            files = _changed_files(before, git_actions.read_state(before.root), place)
+        if len(files) > git_actions.MAX_STATUS_FILES or time.monotonic() > end:
+            return
+        with Session(engine) as session, session.begin():
+            message = session.get(AgentMessageModel, int(turn.log_id), with_for_update=True)
+            if message is not None:
+                message.router_metadata = {**(message.router_metadata or {}), FOLDER_CHANGES_KEY: files}
+
+    return compare
+
+
+def _changed_files(before: FolderState, after: FolderState, folder: Path) -> list[dict[str, Any]]:
+    """Compare the content of the files in a folder at two moments.
+
+    Args:
+        before: The first state of the repository.
+        after: The second state.
+        folder: The real path of the chat's folder, in the repository.
+
+    Returns:
+        ``path`` in the folder, ``change`` and ``hidden`` for each file that is different.
+    """
+    # A commit changes no file, so a file that only got committed must not look changed: the two contents decide.
+    moved = before.commit != after.commit
+    commits = git_actions.read_commit_changes(before.root, before.commit, after.commit) if moved else {}
+    files = []
+    for path in sorted({*before.files, *after.files, *commits}):
+        first, last = before.files.get(path), after.files.get(path)
+        if path in commits:
+            old, new = commits[path]
+        else:
+            # Both commits have the same file, or both have none.
+            known = first or last
+            old = new = None if known is not None and known.change == "added" else "committed"
+        old = first.content if first else old
+        new = last.content if last else new
+        full = before.root / path
+        if old == new or not full.is_relative_to(folder):
+            continue
+        name = full.relative_to(folder).as_posix()
+        shown = name.encode("utf-8", "replace").decode()
+        files.append(
+            {
+                "path": shown,
+                "change": "added" if old is None else "deleted" if new is None else "modified",
+                "hidden": shown != name or is_private_file(before.root, path.rstrip("/")),
+            }
+        )
+    return files
+
+
+def read_turn_files(engine: Engine, chat_id: str) -> tuple[dict[str, TurnFile], bool]:
+    """Read what the turns of a chat stored. The caller checks first that the chat is the user's.
+
+    Args:
+        engine: The local database.
+        chat_id: The chat.
+
+    Returns:
+        The files by path, and whether each turn of the chat was compared. A turn that still works was not.
+    """
+    meta = AgentMessageModel.router_metadata
+    with Session(engine) as session:
+        rows = session.execute(
+            select(meta[FOLDER_CHANGES_KEY], meta["steer"].as_boolean())
+            .where(AgentMessageModel.conversation_id == chat_id, AgentMessageModel.role == "user")
+            .order_by(AgentMessageModel.id)
+        ).all()
+    # A text that went into a running turn started none.
+    turns = [files for files, is_steer in rows if not is_steer]
+    compared = [files for files in turns if files is not None]
+    return _joined(compared), bool(turns) and len(compared) == len(turns)
+
+
+def _joined(turns: Iterable[list[dict[str, Any]]]) -> dict[str, TurnFile]:
+    """Join the changes of all turns, so that each file has one.
+
+    Args:
+        turns: The stored files of each turn, oldest first.
+
+    Returns:
+        The files by path, without one that a turn made and a later turn deleted.
+    """
+    found: dict[str, tuple[bool, bool, bool]] = {}
+    for file in (file for files in turns for file in files):
+        existed, _, hidden = found.get(file["path"], (file["change"] != "added", True, False))
+        found[file["path"]] = (existed, file["change"] != "deleted", hidden or file["hidden"])
+    return {
+        path: TurnFile("modified" if existed and exists else "deleted" if existed else "added", hidden)
+        for path, (existed, exists, hidden) in found.items()
+        if existed or exists
+    }

@@ -711,8 +711,9 @@ _CHANGED_FILE = _object(
         "deleted_lines": COUNT,
         "hidden": BOOL,
     },
-    # ``note`` tells why there are no lines to show.
-    {"old_path": SHOWN, "note": _one_of("binary", "no_diff")},
+    # ``note`` tells why there are no lines to show. ``during_turn`` marks a file that no edit tool of the chat reported
+    # and that changed while the chat worked, so nobody knows who changed it.
+    {"old_path": SHOWN, "note": _one_of("binary", "no_diff"), "during_turn": BOOL},
 )
 COMMANDS: dict[str, CommandSpec] = {
     STATUS: _device(
@@ -809,7 +810,10 @@ COMMANDS: dict[str, CommandSpec] = {
     ),
     "controls.approve_session": _person("chat turn call", _APPROVE, work=True),
     # The answers are about the whole chat, so no turn is named.
-    "changes.list": _person("chat", result=_object({"files": _list(_CHANGED_FILE, 2000), "truncated": BOOL})),
+    # ``compared`` tells that the computer looked for changes of commands in each turn of the chat.
+    "changes.list": _person(
+        "chat", result=_object({"files": _list(_CHANGED_FILE, 2000), "truncated": BOOL}, {"compared": BOOL})
+    ),
     "changes.diff": _person(
         "chat",
         _object({"path": CHANGED_PATH}),

@@ -24,6 +24,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection,
 from contextlib import AbstractContextManager, aclosing
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
@@ -35,6 +36,8 @@ from .feed import held_bytes
 from .policy import normalize_mode
 from .requests import approval_of, questions_of
 
+# How long a turn waits for one look at the files of its folder.
+LOOK_SECONDS = 5.0
 logger = logging.getLogger(__name__)
 
 # How a phone reads the desk in ``chat.answered``. The window and the stored reply name only phones.
@@ -218,6 +221,8 @@ class LiveTurn:
     work: TurnContext | None = field(default=None, repr=False)
     # A stop that came before the task of the turn took its first step.
     stop_wanted: bool = False
+    # Compares the files of the folder with their state before the turn, and stores the result. It blocks.
+    compare: Callable[[], None] | None = field(default=None, repr=False)
     ended: bool = False
     failed: bool = False
     # Set at the end, for a command that waits for it.
@@ -365,6 +370,8 @@ class LiveTurns:
         self.desk_message: Callable[[str, Any], None] | None = None
         # Stores what waits in a turn, for a restart of the app. It may block.
         self.keep_open: Callable[[LiveTurn], None] | None = None
+        # Looks at the files of the folder before a turn, and returns the function for ``LiveTurn.compare``. It blocks.
+        self.look: Callable[[LiveTurn], Callable[[], None] | None] | None = None
         # Tells from memory whether a phone was not removed, also while phone control is off.
         self.is_known_phone: Callable[[str], bool] = lambda _phone_id: True
 
@@ -457,6 +464,10 @@ class LiveTurns:
         """
         try:
             async with aclosing(cast(AsyncGenerator[dict[str, Any]], source)) as events:
+                # Only a turn with a log goes on after its last save, where the second look is. The source did not
+                # take its first step yet, so no program of the turn works.
+                if self.look is not None and turn.folder[0] and turn.end.detached:
+                    turn.compare = await self._in_time(partial(self.look, turn))
                 async for event in events:
                     named = self._with_device(turn, event)
                     if self.name_card is not None and _asks(event) and (event.get("data") or {}).get("parent_id"):
@@ -476,6 +487,30 @@ class LiveTurns:
             # A turn with a log ends after its last save.
             if not turn.end.detached:
                 self.finish(turn)
+
+    async def compare(self, turn: LiveTurn) -> None:
+        """Compare the files of the folder with their state before the turn, after the turn stored its reply.
+
+        Args:
+            turn: The turn.
+        """
+        if turn.compare is not None:
+            await self._in_time(turn.compare)
+
+    async def _in_time(self, work: Callable[[], Any]) -> Any:
+        """Run one look at the files in a thread. An error or a slow disk changes nothing for the turn.
+
+        Args:
+            work: The look. It ends by itself soon after the limit.
+
+        Returns:
+            Its result, or ``None`` when it failed or was too slow.
+        """
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(work), LOOK_SECONDS)
+        except Exception as error:
+            logger.info("The files of a turn were not compared (%s)", type(error).__name__)
+            return None
 
     async def save_open(self, turn: LiveTurn) -> None:
         """Store what waits in a turn. An error changes nothing for the turn.

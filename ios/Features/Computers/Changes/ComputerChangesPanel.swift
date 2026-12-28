@@ -47,7 +47,7 @@ struct ComputerChangesPanel<DiffBlock: View>: View {
                 } footer: {
                     VStack(alignment: .leading) {
                         if list.isCut { Text("mobile.computer_changes.cut") }
-                        Text("mobile.computer_changes.commands")
+                        Text(LocalizedStringKey(list.limitsTextKey))
                     }
                 }
                 if list.hidden > 0 {
@@ -82,21 +82,29 @@ private struct ComputerChangedFileRow: View {
             HStack {
                 Text(change).foregroundStyle(.secondary)
                 Spacer()
-                HStack {
-                    Text(verbatim: "+\(file.added)").foregroundStyle(.green)
-                        .accessibilityLabel(Text("mobile.computer_changes.added_lines"))
-                        .accessibilityValue(Text(verbatim: file.added.formatted(.number.locale(Localized.locale))))
-                    Text(verbatim: "−\(file.removed)").foregroundStyle(.red)
-                        .accessibilityLabel(Text("mobile.computer_changes.removed_lines"))
-                        .accessibilityValue(Text(verbatim: file.removed.formatted(.number.locale(Localized.locale))))
-                }
-                .monospacedDigit()
-                .environment(\.layoutDirection, .leftToRight)
+                // Nobody counted the lines of such a file, and two zeros would say that it has none.
+                if file.note != .duringTurn { counts }
             }
             .font(.footnote)
+            if file.note == .duringTurn {
+                Text("mobile.computer_changes.during_turn").font(.footnote).foregroundStyle(.secondary)
+            }
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+
+    private var counts: some View {
+        HStack {
+            Text(verbatim: "+\(file.added)").foregroundStyle(.green)
+                .accessibilityLabel(Text("mobile.computer_changes.added_lines"))
+                .accessibilityValue(Text(verbatim: file.added.formatted(.number.locale(Localized.locale))))
+            Text(verbatim: "−\(file.removed)").foregroundStyle(.red)
+                .accessibilityLabel(Text("mobile.computer_changes.removed_lines"))
+                .accessibilityValue(Text(verbatim: file.removed.formatted(.number.locale(Localized.locale))))
+        }
+        .monospacedDigit()
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private var change: LocalizedStringKey {
@@ -133,6 +141,8 @@ private struct ComputerDiffView<DiffBlock: View>: View {
                     switch diff.file.note {
                     case .binary: Text("mobile.computer_changes.binary").foregroundStyle(.secondary)
                     case .noDiff: Text("mobile.computer_changes.no_diff").foregroundStyle(.secondary)
+                    // The row above says why there are no lines.
+                    case .duringTurn: EmptyView()
                     case nil: diffBlock(diff.text)
                     }
                     if diff.isCut {

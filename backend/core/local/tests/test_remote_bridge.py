@@ -630,6 +630,8 @@ async def test_a_wider_turn_of_the_desk_refuses_work(world: World) -> None:
     phone = await world.phone()
     window = world.desk(mode="full_access")
     turn = await world.turn()
+    # The look at the files comes first, and a stop during it leaves no call.
+    await until(lambda: world.calls)
     text = {"text": MARKER}
     send = {"client_turn_id": "t", **text}
     for command, body, ids in (
@@ -1741,6 +1743,7 @@ async def test_the_queue_waits_for_the_person(world: World, way: str) -> None:
     world.script = breaks if way == "error" else holding(release)
     sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
     ids = [await put(phone, text) for text in ("two", "three")]
+    await until(lambda: world.calls)
     world.script = finish_turn
     if way == "stop":
         stopped = await phone.ask("chats.stop", chat=CHAT, turn=sent["body"]["turn_id"])

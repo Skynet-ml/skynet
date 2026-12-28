@@ -846,7 +846,7 @@
       "body": "{}",
       "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010f0a53b581953964b8d45c1a0102f51130000000c6368616e6765732e6c69737400000006636861742d3100000000000000000000002044136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"changes.list\",\"command_id\":\"8KU7WBlTlkuNRcGgEC9REw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"zs6_NqhP-aaiJJ41dvb-xb_PC91AHuT-Ho1sEIBgyvtwTErtHTdfBSU87LZxyxuVFDHT4kAX3J6UoPo8vN8yuA\"}\n{}",
-      "result": "{\"files\": [{\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\", \"note\": \"binary\"}], \"truncated\": true}",
+      "result": "{\"files\": [{\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\", \"note\": \"binary\", \"during_turn\": true}], \"truncated\": true, \"compared\": true}",
       "invalid": [
         {
           "name": "unknown field",
@@ -874,7 +874,7 @@
       "body": "{\"path\":\"src/aux.c\"}",
       "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000106f74cec14834bb69095a311f1b1ffeb60000000c6368616e6765732e6469666600000006636861742d31000000000000000000000020ced5e5d2bcac8e1aef60c505a649f8c238e9edc5097af6c7d53ea3819257e692",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"changes.diff\",\"command_id\":\"b3TOwUg0u2kJWjEfGx_-tg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"OOriQAlxX9qDqN8Nq0mhLIjU85HWqqxviD6LxdC9rOQOLnup884Z3GX-zAgyZKT0md2AFjbCqmBq5Yk3vBrP6Q\"}\n{\"path\":\"src/aux.c\"}",
-      "result": "{\"diff\": \"text\", \"truncated\": true, \"file\": {\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\", \"note\": \"binary\"}}",
+      "result": "{\"diff\": \"text\", \"truncated\": true, \"file\": {\"path\": \"text\", \"change\": \"added\", \"added_lines\": 1, \"deleted_lines\": 1, \"hidden\": true, \"old_path\": \"text\", \"note\": \"binary\", \"during_turn\": true}}",
       "invalid": [
         {
           "name": "unknown field",

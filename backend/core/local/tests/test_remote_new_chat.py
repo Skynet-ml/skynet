@@ -49,7 +49,7 @@ from ..chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from ..cli_accounts import CliAccount
 from ..picked_folders import PICKED_FOLDERS_FILE
 from ..remote import bridge as bridge_module
-from ..remote import capabilities, command_log, policy
+from ..remote import capabilities, command_log, policy, turn_changes
 from ..remote.bridge import Bridge
 from ..remote.capabilities import ChoiceError, Choices
 from ..remote.handlers import new_chat
@@ -109,6 +109,8 @@ def _nothing_starts(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         tried.append(_args)
         raise AssertionError("A program or a connection started.")
 
+    # The look at the files of a turn starts Git. ``test_remote_changes.py`` tests it.
+    monkeypatch.setattr(turn_changes, "look", lambda *_args: None)
     monkeypatch.setattr(subprocess, "Popen", refuse)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse)
     monkeypatch.setattr(asyncio, "create_subprocess_shell", refuse)

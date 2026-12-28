@@ -43,6 +43,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -268,6 +269,8 @@ _KEY = secrets.token_bytes(32)
 _GUARD: ContextVar[Guard] = ContextVar("git_guard", default=nullcontext)
 # What the person approved for this folder. Without it, the caller takes the programs as they are.
 _APPROVED: ContextVar[Approved | None] = ContextVar("git_approved", default=None)
+# When every read of the caller must be over, on the monotonic clock.
+_DEADLINE: ContextVar[float] = ContextVar("git_deadline", default=math.inf)
 # (folder, remote key) -> when the remote last answered, and its default branch.
 _LIVE_DEFAULTS: dict[tuple[Path, str], tuple[float, str]] = {}
 
@@ -309,6 +312,33 @@ def guarded(guard: Guard, approved: Approved | None = None) -> Generator[None]:
     finally:
         _GUARD.reset(token)
         _APPROVED.reset(approved_token)
+
+
+@contextlib.contextmanager
+def finished_by(end: float) -> Generator[None]:
+    """Stop the reads in this block at one moment, however many commands they need.
+
+    Args:
+        end: The moment, on the monotonic clock. A read after it gives ``timed_out``.
+
+    Yields:
+        Nothing.
+    """
+    token = _DEADLINE.set(end)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _check_deadline() -> None:
+    """Refuse to go on after the moment of :func:`finished_by`.
+
+    Raises:
+        GitActionError: ``timed_out``.
+    """
+    if time.monotonic() > _DEADLINE.get():
+        raise GitActionError("timed_out")
 
 
 @dataclass(frozen=True)
@@ -353,6 +383,26 @@ class RepositoryStatus:
     behind: int | None
     files: tuple[ChangedFile, ...]
     truncated: bool
+
+
+@dataclass(frozen=True)
+class FileState:
+    """One changed file: its change, and its mode and blob id. ``content`` is ``None`` for a file that is not there.
+
+    A file that Skynet does not open, such as a private file, has the reason in place of the blob id.
+    """
+
+    change: Literal["added", "modified", "deleted"]
+    content: str | None
+
+
+@dataclass(frozen=True)
+class FolderState:
+    """The commit of a repository, and the files that are different from it."""
+
+    root: Path
+    commit: str
+    files: dict[str, FileState]
 
 
 @dataclass(frozen=True)
@@ -612,6 +662,7 @@ def _git(
     Raises:
         GitActionError: When Git is missing, runs out of time, or prints too much, or a program is not approved.
     """
+    _check_deadline()
     if writes:
         _check_programs(root)
     try:
@@ -647,7 +698,7 @@ def _git(
             raise GitActionError("git_missing" if root.is_dir() else "not_repository") from error
         except (OSError, ValueError) as error:
             raise GitActionError("git_failed") from error
-        end = time.monotonic() + seconds
+        end = min(time.monotonic() + seconds, _DEADLINE.get())
         try:
             while True:
                 try:
@@ -1421,6 +1472,106 @@ def read_status(folder: str | os.PathLike[str]) -> RepositoryStatus:
         files=tuple(files),
         truncated=len(changes) > MAX_STATUS_FILES,
     )
+
+
+def _blob(repo: _Repo, mode: str, data: bytes) -> str:
+    """Name a content as a commit names it, without a write to the object store.
+
+    Args:
+        repo: The repository.
+        mode: The Git mode.
+        data: The content.
+
+    Returns:
+        The mode and the blob id.
+    """
+    blob = hashlib.new("sha256" if repo.commit and len(repo.commit) == 64 else "sha1", usedforsecurity=False)
+    blob.update(b"blob %d\0" % len(data) + data)
+    return f"{mode} {blob.hexdigest()}"
+
+
+def _unopened(repo: _Repo, path: str, shown: ChangedFile) -> str:
+    """Tell apart two states of a file that Skynet does not open.
+
+    Args:
+        repo: The repository.
+        path: Its path.
+        shown: The file, with the reason.
+
+    Returns:
+        The reason and the time of the last change. For a private file it is only the reason, so nobody learns when
+        it changed.
+    """
+    with contextlib.suppress(OSError):
+        if not shown.private:
+            return f"{shown.blocked} {os.lstat(repo.root / path).st_mtime_ns}"
+    return str(shown.blocked)
+
+
+def read_state(folder: str | os.PathLike[str]) -> FolderState:
+    """Read what each changed file holds, to compare it with a later state. It writes nothing.
+
+    Args:
+        folder: The top folder of the repository.
+
+    Returns:
+        The state.
+
+    Raises:
+        GitActionError: When the folder is not the top of a supported repository with a commit, or has too many
+            changes to read them all.
+    """
+    repo = _open(folder)
+    if repo.commit is None:
+        raise GitActionError("unborn_branch")
+    changes = _changes(repo)
+    if len(changes) > MAX_STATUS_FILES:
+        raise GitActionError("too_large")
+    files = {}
+    budget = MAX_TOTAL_BYTES
+    for path, change in changes.items():
+        _check_deadline()
+        if change.blocked in ("partly_staged", "conflict"):
+            # Only a commit from the phone has a problem with these. Their content is as readable as any other.
+            change.blocked = None
+        shown, mode, data = _inspect(repo, change, budget)
+        budget -= len(data)
+        if shown.blocked == "too_large":
+            raise GitActionError("too_large")
+        if change.kind == "deleted" and not os.path.lexists(repo.root / path):
+            content = None
+        elif shown.blocked:
+            content = _unopened(repo, path, shown)
+        else:
+            content = _blob(repo, mode, data)
+        files[path] = FileState(change.kind, content)
+    return FolderState(repo.root, repo.commit, files)
+
+
+def read_commit_changes(root: Path, old: str, new: str) -> dict[str, tuple[str | None, str | None]]:
+    """Compare the files of two commits without their content.
+
+    Args:
+        root: The top folder of the repository, from :func:`read_state`.
+        old: The first commit.
+        new: The second commit.
+
+    Returns:
+        For each different path, its mode and blob id in both commits; ``None`` where it does not exist.
+
+    Raises:
+        GitActionError: When Git cannot read one of the commits.
+    """
+    options = ("-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv")
+    parts = _must(_git(root, "diff-tree", *options, old, new)).out.decode("utf-8", "surrogateescape").split("\0")
+    found = {}
+    for entry, path in zip(parts[::2], parts[1::2], strict=False):
+        old_mode, new_mode, old_id, new_id, _ = entry.removeprefix(":").split(" ")
+        found[path] = (
+            None if old_mode == "000000" else f"{old_mode} {old_id}",
+            None if new_mode == "000000" else f"{new_mode} {new_id}",
+        )
+    return found
 
 
 def read_diff(folder: str | os.PathLike[str], path: str, bound: str) -> FileDiff:

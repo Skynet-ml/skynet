@@ -9,6 +9,8 @@ struct ComputerChangedFile: Identifiable, Equatable, Sendable {
         case binary
         /// The tool on the computer reported no diff.
         case noDiff
+        /// No tool of the chat reported the change, so nobody knows who made it.
+        case duringTurn
     }
 
     /// The path in the folder of the chat.
@@ -29,6 +31,15 @@ struct ComputerChangeList: Equatable, Sendable {
     var hidden: Int
     /// The computer has more changes than this list.
     var isCut: Bool
+    /// The computer compared the folder before and after each turn. An older computer does not.
+    var isCompared = false
+
+    /// The text key that says which changes the list can miss.
+    var limitsTextKey: String {
+        if isCompared { return "mobile.computer_changes.compared" }
+        return files.contains { $0.note == .duringTurn }
+            ? "mobile.computer_changes.compared_partly" : "mobile.computer_changes.commands"
+    }
 }
 
 struct ComputerFileDiff: Equatable, Sendable {

@@ -53,7 +53,7 @@ private struct ComputerChangesLink: ComputerChangesReading {
         let answer: ListAnswer = try await send(.changesList, asks: asks)
         return ComputerChangeList(
             files: answer.files.filter { !$0.hidden }.map(\.file), hidden: answer.files.count { $0.hidden },
-            isCut: answer.truncated)
+            isCut: answer.truncated, isCompared: answer.compared ?? false)
     }
 
     func diff(_ path: String, asks: Bool) async throws -> ComputerFileDiff {
@@ -102,6 +102,7 @@ private struct ComputerChangesLink: ComputerChangesReading {
 private struct ListAnswer: Decodable {
     let files: [FileRow]
     let truncated: Bool
+    let compared: Bool?
 }
 
 private struct DiffAnswer: Decodable {
@@ -135,10 +136,11 @@ private struct FileRow: Decodable {
     let hidden: Bool
     let oldPath: String?
     let note: Note?
+    let duringTurn: Bool?
 
     var file: ComputerChangedFile {
         ComputerChangedFile(
             path: path, oldPath: oldPath, change: change.shown, added: addedLines, removed: deletedLines,
-            note: note.map { $0 == .binary ? .binary : .noDiff })
+            note: duringTurn == true ? .duringTurn : note.map { $0 == .binary ? .binary : .noDiff })
     }
 }

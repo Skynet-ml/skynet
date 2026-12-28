@@ -100,11 +100,36 @@ private actor FakeRelay: ComputerRelay {
                 ComputerChangedFile(path: "a.png", change: .edited, added: 0, removed: 0, note: .binary),
             ])
         #expect(list.hidden == 1 && list.isCut)
+        // This is the answer of an older computer.
+        #expect(!list.isCompared && list.limitsTextKey == "mobile.computer_changes.commands")
 
         await entry.changes.open("new.py")
         #expect(entry.changes.diff?.text == "@@ -1 +1,2 @@\n+שלום" && entry.changes.diff?.isCut == true)
         #expect(entry.changes.diff?.file == list.files[0])
         #expect(await relay.sent == [.changesList, .changesDiff])
+    }
+
+    @Test(arguments: [
+        (#","compared":true"#, "mobile.computer_changes.compared"),
+        (#","compared":false"#, "mobile.computer_changes.compared_partly"),
+    ])
+    func aFileWithNoKnownAuthorSaysSo(_ compared: String, _ limits: String) async throws {
+        panels.update(connection: .connected)
+        let (entry, _) = try entries()
+        let row =
+            #"{"path":"built.js","change":"added","added_lines":0,"deleted_lines":0,"hidden":false,"note":"no_diff","during_turn":true}"#
+        await relay.answer(#"{"files":[\#(row)],"truncated":false\#(compared)}"#)
+        await entry.changes.load()
+        let list = try #require(entry.changes.list)
+        #expect(
+            list.files == [
+                ComputerChangedFile(path: "built.js", change: .added, added: 0, removed: 0, note: .duringTurn)
+            ])
+        #expect(list.limitsTextKey == limits)
+
+        await relay.answer(#"{"diff":"","truncated":false,"file":\#(row)}"#)
+        await entry.changes.open("built.js")
+        #expect(entry.changes.diff?.file == list.files[0] && entry.changes.diff?.text == "")
     }
 
     @Test func theTasksOfTheComputerShowAndOneStops() async throws {
