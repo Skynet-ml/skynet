@@ -69,6 +69,11 @@ final class ComputerChatModel<Transcript: Sendable> {
     @ObservationIgnored var onContent: ((Transcript, ComputerChatStatus) -> Void)?
     /// What went back into the draft and was not sent after that.
     @ObservationIgnored private var returnedTexts: [String] = []
+    /// The draft and `returnedTexts` do not change while a text goes. These changes wait for the end
+    /// of the send. It is nil when no text goes.
+    @ObservationIgnored private var heldChanges: [() -> Void]?
+    /// The old texts that ended while a text goes.
+    @ObservationIgnored private var endedInSend: [(entry: UnansweredCommand, isDone: Bool)] = []
     /// What the person picked or typed for a question that waits.
     private var questionAnswers: [String: ComputerQuestionAnswers] = [:]
     /// The request with an answer that has no result yet.
@@ -280,18 +285,48 @@ final class ComputerChatModel<Transcript: Sendable> {
             failure = refusal
         }
         guard !Task.isCancelled, !isClosed, unanswered.contains(where: { $0.id == entry.id }) else { return }
+        // A send that has the text takes it out of the draft before the change.
+        let wasThere = isInDraft(entry)
+        if heldChanges != nil { endedInSend.append((entry, failure == nil)) }
+        changeDraft { self.end(entry, failure, wasThere: wasThere) }
+    }
+
+    private func end(_ entry: UnansweredCommand, _ failure: RelayFailure?, wasThere: Bool) {
+        guard unanswered.contains(where: { $0.id == entry.id }) else { return }
         if entry.id == lostTextID { isResultUnknown = false }
         if let failure {
             notice = .failed(failure)
-            // Whole lines, not a part of a word.
-            let isThere = entry.text.isEmpty || "\n\(text)\n".contains("\n\(entry.text)\n")
-                || draftRest(without: entry) != nil
-            if !isThere { returnToDraft(entry.text) }
+            if !wasThere, !isInDraft(entry) { returnToDraft(entry.text) }
         } else if hasSameFiles(entry), let rest = draftRest(without: entry) {
             draft = rest
             panels.context.draftFiles?.remove(mediaIDs: entry.mediaIDs)
         }
         texts.remove(entry.id)
+    }
+
+    /// Looks for whole lines, not for a part of a word.
+    private func isInDraft(_ entry: UnansweredCommand) -> Bool {
+        entry.text.isEmpty || "\n\(text)\n".contains("\n\(entry.text)\n") || draftRest(without: entry) != nil
+    }
+
+    /// The computer did a text that is still in the draft.
+    private var hasDoneText: Bool {
+        endedInSend.contains { $0.isDone && hasSameFiles($0.entry) && draftRest(without: $0.entry) != nil }
+    }
+
+    private func changeDraft(_ change: @escaping () -> Void) {
+        if heldChanges == nil { change() } else { heldChanges?.append(change) }
+    }
+
+    /// Runs `send`, and then the changes of the draft that came during it.
+    private func holdDraft(during send: () async -> Void) async {
+        heldChanges = []
+        await send()
+        let changes = heldChanges ?? []
+        heldChanges = nil
+        endedInSend = []
+        guard !isClosed else { return }
+        for change in changes { change() }
     }
 
     /// The draft when the text of `entry` goes out of it: nothing, or the texts that came back after
@@ -311,6 +346,8 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     /// The person gives up the text.
     func dismiss(_ entry: UnansweredCommand) {
+        // The end goes first, because it can change the draft.
+        guard !endedInSend.contains(where: { $0.entry.id == entry.id }) else { return }
         if entry.id == lostTextID { isResultUnknown = false }
         texts.remove(entry.id)
     }
@@ -318,21 +355,25 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Sends the same command with the same id, after the computer says that it does not know it.
     func sendAgain(_ entry: UnansweredCommand) async {
         guard canSendAgain(entry) else { return }
-        let isWritten = hasSameFiles(entry) && draftRest(without: entry) != nil
-        isWorking = true
-        await settle(entry)
-        isWorking = false
-        func isWaiting() -> Bool { unanswered.contains { $0.id == entry.id } }
-        guard isWaiting() else { return }
-        let failure = await work(entry.action, again: entry, isValid: { isWaiting() && hasFiles(entry) })
-        switch failure {
-        case nil:
+        var failure: RelayFailure?
+        await holdDraft {
+            let isWritten = hasSameFiles(entry) && draftRest(without: entry) != nil
+            isWorking = true
+            await settle(entry)
+            isWorking = false
+            @MainActor func isWaiting() -> Bool {
+                unanswered.contains { $0.id == entry.id } && !endedInSend.contains { $0.entry.id == entry.id }
+            }
+            guard isWaiting() else { return }
+            failure = await work(
+                entry.action, again: entry,
+                isValid: { isWaiting() && hasFiles(entry) && !(isWritten && hasDoneText) })
+            guard failure == nil else { return }
             if isWritten, let rest = draftRest(without: entry) { draft = rest }
             panels.context.draftFiles?.remove(mediaIDs: entry.mediaIDs)
-        // Only the state of the command says if the refusal is about the first try.
-        case .refused: await settle(entry)
-        default: break
         }
+        // Only the state of the command says if the refusal is about the first try.
+        if case .refused = failure { await settle(entry) }
     }
 
     // The state, the limits and the content come from three streams, so the others can arrive after
@@ -466,20 +507,17 @@ final class ComputerChatModel<Transcript: Sendable> {
             guard let turnID = status?.turnID else { return }
             action = .steer(text, turnID: turnID)
         }
-        let returned = returnedTexts.count
-        // The person can take a file out while Face ID asks. It must not go then.
-        let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
-        // Now the computer can have these texts.
-        if failure == nil || failure == .answerLost { returnedTexts.removeFirst(returned) }
-        if failure == nil { removeSentDraft(written, mediaIDs: sent) }
-    }
-
-    private func removeSentDraft(_ written: String, mediaIDs: [String]) {
-        // A text that came back into the draft during the send stays there.
-        if draft == ([written] + returnedTexts).filter({ !$0.isEmpty }).joined(separator: "\n") {
-            draft = returnedTexts.joined(separator: "\n")
+        await holdDraft {
+            // During Face ID, the person can take a file out, and an old text of the draft can end.
+            // The copy must not go then.
+            let failure = await work(
+                action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) && !hasDoneText })
+            // Now the computer can have these texts.
+            if failure == nil || failure == .answerLost { returnedTexts = [] }
+            guard failure == nil else { return }
+            if draft == written { draft = "" }
+            panels.context.draftFiles?.remove(mediaIDs: sent)
         }
-        panels.context.draftFiles?.remove(mediaIDs: mediaIDs)
     }
 
     func compact() async {
@@ -617,8 +655,10 @@ final class ComputerChatModel<Transcript: Sendable> {
     private static func isPolicy(_ code: String) -> Bool { code == "not_allowed" || code == "not_supported" }
 
     private func returnToDraft(_ text: String) {
-        returnedTexts.append(text)
-        draft = draft.isEmpty ? text : draft + "\n" + text
+        changeDraft {
+            self.returnedTexts.append(text)
+            self.draft = self.draft.isEmpty ? text : self.draft + "\n" + text
+        }
     }
 
     /// Asks the person if the action needs it, then sends one time. When nothing was sent, it

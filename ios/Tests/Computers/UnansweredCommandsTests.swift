@@ -539,6 +539,132 @@ final class UnansweredCommandsTests {
         #expect(draftFiles.mediaIDs == (isRefused ? ["f1"] : []))
     }
 
+    // MARK: The end of an old text during a send
+
+    /// The old text "a" waits, and the draft is "a" and the message that came back after it.
+    private func openWithATakeBack(_ link: FakeChatLink) async throws -> ComputerChatModel<[String]> {
+        try keep()
+        status.queue = [ComputerChatModelTests.queued]
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        model.draft = "a"
+        await model.takeBack(ComputerChatModelTests.queued)
+        #expect(model.draft == "a\nlater")
+        // The take-back opened the key, so the send would not ask.
+        world.unlock.lock()
+        return model
+    }
+
+    /// Runs `send`, and `change` during Face ID or before the answer of the computer.
+    private func during(
+        faceID: Bool, _ link: FakeChatLink, _ send: @escaping @MainActor () async -> Void, _ change: () async -> Void
+    ) async {
+        let gate = Gate()
+        if faceID { world.key.gates[World.studio.id] = gate } else { link.sendGates = [gate] }
+        let running = Task { await send() }
+        await gate.isReached()
+        await change()
+        gate.open()
+        await running.value
+        world.key.gates = [:]
+    }
+
+    /// The computer says now what became of the old text.
+    private func endOldText(_ link: FakeChatLink, _ end: Result<Bool, RelayFailure> = .success(true)) async {
+        link.ends = [end]
+        link.state.continuation.yield(.connected)
+        await eventually("asked") { link.ends.isEmpty }
+        for _ in 0..<10 { await Task.yield() }
+    }
+
+    @Test func anOldTextThatEndsDuringFaceIDStopsTheSend() async throws {
+        let link = FakeChatLink()
+        let model = try await openWithATakeBack(link)
+        await during(faceID: true, link, { await model.sendDraft(.send) }) { await endOldText(link) }
+        #expect(link.commands.isEmpty)
+        #expect(model.notice == .chatChanged)
+        #expect(model.unanswered.isEmpty)
+        #expect(model.draft == "later")
+        await model.sendDraft(.send)
+        #expect(link.commands.count == 1)
+        #expect(link.sent.last == .send(ComputerChatText("later")))
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test(arguments: [
+        (RelayFailure?.none, "", []), (.unreachable, "later", []), (.answerLost, "a\nlater", ["a\nlater"]),
+    ])
+    func anOldTextThatEndsBeforeTheAnswerWaitsForIt(_ row: (RelayFailure?, String, [String])) async throws {
+        let (failure, draft, unanswered) = row
+        let link = FakeChatLink()
+        let model = try await openWithATakeBack(link)
+        if let failure { link.errors = [failure] }
+        await during(faceID: false, link, { await model.sendDraft(.send) }) {
+            await endOldText(link)
+            #expect(model.draft == "a\nlater")
+        }
+        #expect(link.commands.count == 1)
+        #expect(model.draft == draft)
+        #expect(model.unanswered.map(\.text) == unanswered)
+    }
+
+    /// Two texts are equal, and the draft is one of them.
+    @Test func anEqualTextThatEndsDuringFaceIDStopsTheSecondTry() async throws {
+        try keep()
+        time += 1
+        let last = try keep()
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 2 }
+        model.draft = "a"
+        await during(faceID: true, link, { await model.sendDraft(.send) }) { await endOldText(link) }
+        #expect(link.commands.isEmpty)
+        #expect(model.notice == .chatChanged)
+        #expect(model.draft.isEmpty)
+        #expect(model.unanswered.map(\.id) == [last.id])
+    }
+
+    /// A refused text did not run, so it does not stop the send. It comes back if the send did not have it.
+    @Test(arguments: [("a\nlater", ""), ("c", "a")], [false, true])
+    func anOldTextThatIsRefusedDuringASend(_ drafts: (String, String), _ faceID: Bool) async throws {
+        let link = FakeChatLink()
+        let model = try await openWithATakeBack(link)
+        model.draft = drafts.0
+        await during(faceID: faceID, link, { await model.sendDraft(.send) }) {
+            await endOldText(link, .failure(.refused(code: "failed", reason: "turn_running")))
+            #expect(model.draft == drafts.0)
+        }
+        #expect(link.commands.count == 1)
+        #expect(model.unanswered.isEmpty)
+        #expect(model.draft == drafts.1)
+    }
+
+    @Test func aDismissalDuringASendDoesNotKeepADoneTextInTheDraft() async throws {
+        let link = FakeChatLink()
+        let model = try await openWithATakeBack(link)
+        link.errors = [RelayFailure.unreachable]
+        let entry = try #require(model.unanswered.first)
+        await during(faceID: false, link, { await model.sendDraft(.send) }) {
+            await endOldText(link)
+            model.dismiss(entry)
+        }
+        #expect(model.unanswered.isEmpty)
+        #expect(model.draft == "later")
+    }
+
+    @Test func aChatThatClosesDuringASendStaysEmpty() async throws {
+        let link = FakeChatLink()
+        let model = try await openWithATakeBack(link)
+        link.errors = [RelayFailure.unreachable]
+        await during(faceID: false, link, { await model.sendDraft(.send) }) {
+            await endOldText(link, .failure(.refused(code: "failed", reason: "turn_running")))
+            model.close()
+        }
+        #expect(model.draft.isEmpty)
+        // The next visit asks again.
+        #expect(Set(texts(store())) == ["a", "a\nlater"])
+    }
+
     @Test(arguments: [RelayFailure.unreachable, .refused(code: "busy", reason: "")])
     func aTextThatFailsAfterThePersonLeftTheChatIsKept(_ failure: RelayFailure) async throws {
         let first = FakeChatLink()
