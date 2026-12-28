@@ -200,6 +200,9 @@ class Handler(GroupHandler):
             # From here on, because another phone can send while this one waits.
             with self._working(chat_id):
                 message = await self._message(context)
+                # The start can wait for a desk turn, and that turn can need an answer of this phone. The chat
+                # counts as busy, so the texts keep their order.
+                context.leave_lane()
                 turn = await self._start(chat_id, message, partial(context.commit, message.settings.mode.value))
         finally:
             # A queue that a phone let go on in the meantime found the chat busy.
@@ -375,6 +378,8 @@ class Handler(GroupHandler):
                 # The turn can have ended in the meantime.
                 self._start_next(chat_id)
             return Result(Code.OK, {"turn_id": turn.id})
+        # As in _send. No await is between this line and the moment when the chat counts as busy.
+        context.leave_lane()
         turn = await self._start_queued(chat_id, message, partial(context.commit, message.settings.mode.value))
         return Result(Code.OK, {"turn_id": turn.id})
 
