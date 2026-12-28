@@ -70,7 +70,7 @@ type ModuleTypes {
         )
         .withFunction(
           function("frontend_build", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run the Next.js production build.")
+            .withDescription("Run the Next.js production build and check the script order of its pages.")
             .withCheck
         )
         .withFunction(
