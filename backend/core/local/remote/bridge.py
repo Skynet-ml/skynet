@@ -17,6 +17,7 @@ import asyncio
 import inspect
 import json
 import logging
+import tempfile
 import threading
 import time
 from collections import defaultdict
@@ -25,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Engine
@@ -66,6 +68,7 @@ from .handlers.base import (
     Services,
     failed,
 )
+from .handlers.notify import PushSignals, Signal, window_in_use
 from .local_listener import DirectConnection, DirectHost, LocalListener
 from .pairings import Pairings
 from .phone_session import PhoneLink, PhoneSession, Route
@@ -501,12 +504,22 @@ class Bridge:
                 self._turns.desk_message = self._desk_message
                 self._turns.keep_open = partial(keep_open, self._engine)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
-                self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
+                state_dir = Path(settings.local_state_dir or tempfile.gettempdir())
+                signals = PushSignals(
+                    state_dir / "push-signals.json",
+                    send=self._send_push,
+                    allowed=self._is_chat_shown,
+                    at_desk=lambda: window_in_use(state_dir, time.time()),
+                )
+                self.push = signals
+                works = (self.relay.run(), self._keep_house(), watch, signals.run())
+                self._on = [asyncio.create_task(work) for work in works]
             elif not is_on and self._on:
                 for task in self._on:
                     task.cancel()
                 await asyncio.gather(*self._on, return_exceptions=True)
                 self._on = []
+                self.push = None
                 self._topics.clear()
                 self._turns.listener = None
                 if limits is not None:
@@ -730,6 +743,36 @@ class Bridge:
             listener: It learns each request, answer and end, and calls :meth:`send_signal`.
         """
         self._topics.push = listener
+
+    async def _is_chat_shown(self, chat_id: str) -> bool:
+        """Tell whether a phone may see a chat now.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            False also while phone control is off.
+        """
+        limits = self._limits
+        if limits is None or not limits.enabled:
+            return False
+        return bool(await asyncio.to_thread(self._allowed_chats, limits, {chat_id}))
+
+    async def _send_push(self, signal: Signal) -> None:
+        """Send a signal of the push listener.
+
+        Args:
+            signal: The signal.
+
+        Raises:
+            RelayError: A new try can help.
+        """
+        try:
+            await self.send_signal(signal.type, signal.chat_id, signal.event_id)
+        except RelayError as error:
+            if not error.final:
+                raise
+            logger.warning("The server refused a push signal (%s)", error.code)
 
     async def send_signal(self, signal_type: str, chat_id: str, event_id: str) -> None:
         """Ask the server for a push to the phones that do not follow the chat now.

@@ -80,6 +80,20 @@ PUSH_TEXTS: Final[dict[str, str]] = {
     )
 }
 
+# What a chat on the user's own computer tells a phone (SKY-1738). These events have no row in the
+# grid: ``notify_computer`` reads the switches of the chat events. Each has one fixed sentence with
+# ``{computer}``, the name that the person gave to the computer.
+COMPUTER_NEEDS_YOU: Final = "computer_needs_you"
+COMPUTER_DONE: Final = "computer_done"
+COMPUTER_FAILED: Final = "computer_failed"
+COMPUTER_MORE: Final = "computer_more"
+COMPUTER_PUSH_TEXTS: Final[dict[str, str]] = {
+    COMPUTER_NEEDS_YOU: "notifier.computer.needs_you",
+    COMPUTER_DONE: "notifier.computer.done",
+    COMPUTER_FAILED: "notifier.computer.failed",
+    COMPUTER_MORE: "notifier.computer.more",
+}
+
 
 def _row(inbox: bool, email: bool, chrome: bool, slack: bool, ios: bool) -> dict[str, bool]:
     """Build one event's channel switches.

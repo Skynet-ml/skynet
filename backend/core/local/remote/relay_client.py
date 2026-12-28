@@ -35,7 +35,7 @@ from ...remote_control.pairing import (
     sign,
     to_base64,
 )
-from ...remote_control.protocol import MAX_WIRE_BYTES
+from ...remote_control.protocol import MAX_WIRE_BYTES, signal_message
 from .. import hosted_link
 from . import computer_key
 from .relay import (
@@ -444,12 +444,21 @@ class HostedRelay:
         await self._call("PUT", await self._path(self._routes.phones), {"phone_ids": list(phone_ids)})
 
     async def signal(self, signal: Mapping[str, Any]) -> None:
-        """Ask the server for a push.
+        """Sign a signal with the key of this computer, and ask the server for a push.
 
         Args:
             signal: A value of ``SIGNAL``.
+
+        Raises:
+            RelayError: The server refused it, or did not answer.
         """
-        await self._call("POST", await self._path(self._routes.signals), signal)
+        key, who = await self._signing_key(), await self._call("GET", self._routes.link)
+        try:
+            signed = signal_message(signal, computer_id_for(public_key_bytes(key)), who["link_id"])
+        except (KeyError, TypeError, ValueError):
+            raise RelayError("bad_answer") from None
+        body = {**signal, "signature": to_base64(sign(key, signed))}
+        await self._call("POST", await self._path(self._routes.signals), body)
 
 
 async def _read_all(answer: httpx.Response) -> bytes:

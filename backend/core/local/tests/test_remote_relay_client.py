@@ -24,7 +24,7 @@ from ...remote_control.pairing import (
     to_base64,
     verify_signature,
 )
-from ...remote_control.protocol import MAX_WIRE_BYTES
+from ...remote_control.protocol import MAX_WIRE_BYTES, push_signal, signal_message
 from ..remote import relay_client
 from ..remote.relay import PairingText, PhonePresence, PhoneText, RelayError, RemovedPhones, SessionWanted
 from ..remote.relay_client import MAX_EVENT_BYTES, HostedRelay, read_events, read_frame
@@ -58,6 +58,7 @@ FIELDS = {
     "session": {"messages", "phone_id"},
     "pairing": {"messages", "phone_link_id"},
     "offer": {"offer_id", "offer"},
+    "signal": {"type", "chat_id", "event_id", "skip_phone_ids", "signature"},
 }
 
 
@@ -74,6 +75,7 @@ class Server:
         self.link_id = "link-1"
         self.computer_link: str | None = None
         self.offers: dict[str, str] = {}
+        self.signals: list[dict[str, Any]] = []
         # Stays open after its content, as the real stream does.
         self.is_open = False
         self.answer: Callable[[httpx.Request], httpx.Response | None] = lambda _request: None
@@ -147,6 +149,12 @@ class Server:
             assert set(body) in (FIELDS["beat"], FIELDS["session"], FIELDS["pairing"])
             assert all(isinstance(text, str) for text in body["messages"])
             return httpx.Response(200, json={"sent": len(body["messages"])})
+        if (request.method, rest) == ("POST", "/signals"):
+            assert set(body) == FIELDS["signal"]
+            signature = read_base64(body.pop("signature"))
+            verify_signature(public_key_bytes(_KEY), signature, signal_message(body, ID, self.link_id))
+            self.signals.append(body)
+            return httpx.Response(204)
         if (request.method, rest) == ("POST", "/offers"):
             assert set(body) == FIELDS["offer"]
             self.offers[body["offer_id"]] = body["offer"]
@@ -454,6 +462,16 @@ async def test_what_goes_out(server: Server) -> None:
     assert body == {"messages": ["one", "two"], "phone_id": OTHER}
     assert server.requests[start + 1][2] == {"messages": ["three"], "phone_link_id": "pairing-link"}
     assert headers["authorization"] == "Bearer old"
+
+
+async def test_a_push_signal_has_the_signature_of_the_computer(server: Server) -> None:
+    """The fake server checks the signature as the real one does. The signal holds only ids."""
+    server.streams = [event("ready", {})]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    signal = push_signal("needs_you", "chat-1", "turn:1", [PHONE])
+    await relay.signal(signal)
+    assert server.signals == [signal]
 
 
 async def test_a_list_from_before_a_pairing_keeps_the_new_phone(server: Server) -> None:

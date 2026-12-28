@@ -1796,3 +1796,27 @@ def push_signal(signal_type: str, chat_id: str, event_id: str, skip_phone_ids: S
         signal["skip_phone_ids"] = list(skip_phone_ids)
     _check(signal, SIGNAL)
     return signal
+
+
+def signal_message(signal: Mapping[str, Any], computer: str, link_id: str) -> bytes:
+    """Build the canonical bytes that a computer signs to ask this server for a push.
+
+    A repeat of a signal needs no challenge: the server sends one push for each event id.
+
+    Args:
+        signal: A value of ``SIGNAL``.
+        computer: The computer id.
+        link_id: The desktop link of the caller.
+
+    Returns:
+        The message.
+    """
+    return canonical(
+        "skynet-remote/server/signal",
+        computer,
+        link_id,
+        signal["type"],
+        signal["chat_id"],
+        signal["event_id"],
+        *signal.get("skip_phone_ids", ()),
+    )

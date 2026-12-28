@@ -297,8 +297,8 @@ def test_no_label_starts_with_another_one() -> None:
     paths = [*package.glob("*.py"), package.parent / "local" / "remote" / "local_listener.py"]
     source = "".join(path.read_text(encoding="utf-8") for path in paths)
     labels = sorted(set(re.findall(r'"skynet-remote/([^"]+)"', source)))
-    # The 19 labels between a phone and the computer, and the one that registers the computer key at the server.
-    assert len(labels) == 20
+    # The 19 labels between a phone and the computer, and the two of the computer key at the server.
+    assert len(labels) == 21
     assert not any(b.startswith(a) for a in labels for b in labels if a != b)
 
 

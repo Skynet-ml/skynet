@@ -21,6 +21,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,8 @@ IN_USE_SECONDS = 60.0
 WAIT_SECONDS = 60.0
 RETRY_SECONDS = 30.0
 SEND_SECONDS = 15.0
+# A queued message starts within this time, and then the chat is not done.
+DONE_SECONDS = 5.0
 # An approval waits this long, and an older push helps nobody.
 GIVE_UP_SECONDS = 900.0
 MAX_SEEN = 500
@@ -95,7 +98,7 @@ class PushSignals:
         path: Path,
         *,
         send: SendSignal,
-        allowed: Callable[[str], bool],
+        allowed: Callable[[str], Awaitable[bool]],
         at_desk: Callable[[], bool],
         now: Callable[[], float] = time.time,
     ) -> None:
@@ -144,20 +147,32 @@ class PushSignals:
         self._close(chat_id, call_id)
         self._save()
 
-    def ended(self, chat_id: str, event_id: str, end: SignalType | None) -> None:
+    def started(self, chat_id: str) -> None:
+        """Report a new turn, such as a queued message. The good end of the turn before it is no news any more.
+
+        Args:
+            chat_id: The opaque id of the chat.
+        """
+        for item in list(self._queue):
+            if item.signal.type is SignalType.DONE and item.signal.chat_id == chat_id:
+                self._queue.remove(item)
+                self._note(item.signal.event_id)
+        self._save()
+
+    def ended(self, chat_id: str, event_id: str, end: Literal["done", "failed"] | None) -> None:
         """Report the end of a turn. No request of the chat waits after it.
 
         Args:
             chat_id: The opaque id of the chat.
             event_id: The id of the event.
-            end: ``DONE``, ``FAILED``, or ``None`` when the person stopped the turn and so knows it.
+            end: ``done``, ``failed``, or ``None`` when the person stopped the turn and so knows it.
         """
         self._close(chat_id, None)
         if end is not None and not self._is_known(event_id):
             if self._at_desk():
                 self._note(event_id)
             else:
-                self._add(Signal(end, chat_id, event_id))
+                self._add(Signal(SignalType(end), chat_id, event_id), delay=DONE_SECONDS if end == "done" else 0.0)
         self._save()
 
     async def run(self) -> None:
@@ -176,7 +191,10 @@ class PushSignals:
             try:
                 # A removal shows nothing, so it also goes out for a chat that the person took out.
                 is_removal = item.signal.type is SignalType.ANSWERED
-                if self._now() >= item.end or not (is_removal or self._allowed(item.signal.chat_id)):
+                is_shown = is_removal or await self._allowed(item.signal.chat_id)
+                if item not in self._queue:
+                    continue
+                if self._now() >= item.end or not is_shown:
                     self._queue.remove(item)
                     self._note(item.signal.event_id)
                     # The server can have a signal whose answer did not arrive.

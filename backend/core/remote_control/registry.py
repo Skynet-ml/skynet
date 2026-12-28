@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import ColumnElement, Engine, and_, delete, exists, func, select, update
 from sqlalchemy.orm import Session
@@ -49,6 +50,7 @@ from .pairing import (
     to_base64,
     verify_signature,
 )
+from .protocol import signal_message
 
 CHALLENGE_TTL = timedelta(seconds=120)
 # How long the web warns about the phones of a detached computer. A computer that gets no list of removed phones from
@@ -101,6 +103,36 @@ def registration_message(challenge: bytes, computer: str, link_id: str) -> bytes
         The message.
     """
     return canonical("skynet-remote/server/register", challenge, computer, link_id)
+
+
+def check_signal(
+    session: Session, username: str, link_id: str, computer: str, signal: Mapping[str, Any], signature: str
+) -> str:
+    """Check that a computer of this link signed a push signal.
+
+    Args:
+        session: Open session.
+        username: The account of the caller.
+        link_id: The desktop link of the caller.
+        computer: The computer id.
+        signal: A value of ``SIGNAL``.
+        signature: Signature over :func:`signal_message`.
+
+    Returns:
+        The name of the computer.
+
+    Raises:
+        DomainError: 400 ``remote.invalid_signature``; 404 ``remote.computer_not_found``.
+    """
+    row = session.get(RemoteComputerModel, (username, computer))
+    if row is None or row.link_id != link_id:
+        raise DomainError("remote.computer_not_found", status=404)
+    proof = _contract(read_exact(SIGNATURE_BYTES), signature, "remote.invalid_signature")
+    try:
+        verify_signature(read_public_key(row.public_key), proof, signal_message(signal, computer, link_id))
+    except RemoteControlError as error:
+        raise DomainError("remote.invalid_signature", status=400) from error
+    return row.name
 
 
 def _live_link(now: datetime, *, phone: bool) -> tuple[ColumnElement[bool], ...]:

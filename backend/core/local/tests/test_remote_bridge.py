@@ -3775,15 +3775,12 @@ async def test_a_phone_whose_stream_goes_on_gets_a_hello(world: World) -> None:
     assert world.bridge._phones[phone.id].sessions["relay"] is session
 
 
-async def test_push_signals_are_known_but_not_sent(world: World) -> None:
-    """One place knows each request, answer and end. With no listener nothing goes out, and a signal has no text."""
+async def test_the_push_listener_learns_each_change(world: World) -> None:
+    """One place knows each start, request, answer and end, and a signal has no text."""
     phone = await world.phone()
     seen: list[tuple[Any, ...]] = []
-    approval = await waiting_approval(world, phone)
-    assert (await phone.ask("chats.deny", **answer_ids(approval)))["code"] == "ok"
-    await until(lambda: not live_turns.running(CHAT))
-    assert world.relay.signals == []
     listener: Any = SimpleNamespace(
+        started=lambda *found: seen.append(("started", *found)),
         waiting=lambda *found: seen.append(("waiting", *found)),
         answered=lambda *found: seen.append(("answered", *found)),
         ended=lambda *found: seen.append(("ended", *found)),
@@ -3793,7 +3790,8 @@ async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     assert (await phone.ask("chats.deny", **answer_ids(second)))["code"] == "ok"
     await until(lambda: not live_turns.running(CHAT))
     call_id = second["call_id"]
-    waiting, answered, ended = seen
+    started, waiting, answered, ended = seen
+    assert started == ("started", CHAT)
     assert (waiting[:3], answered) == (("waiting", CHAT, call_id), ("answered", CHAT, call_id))
     assert (ended[0], ended[1], ended[3]) == ("ended", CHAT, "done")
     assert waiting[3] != ended[2]
@@ -3801,8 +3799,8 @@ async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     world.script = holding(asyncio.Event())
     world.desk()
     (await world.turn()).stop()
-    await until(lambda: seen)
-    assert seen[0][3] is None
+    await until(lambda: len(seen) > 1)
+    assert seen[1][3] is None
     opened = (await phone.ask("chats.open", chat=CHAT))["body"]
     await phone.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
     await world.bridge.send_signal("needs_you", CHAT, waiting[3])
@@ -3814,6 +3812,21 @@ async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     await until(lambda: world.bridge._phones[phone.id].sessions["relay"].lost_at is not None)
     await world.bridge.send_signal("needs_you", CHAT, waiting[3])
     assert world.relay.signals[-1].get("skip_phone_ids", []) == []
+
+
+async def test_a_request_and_its_answer_reach_the_server(world: World) -> None:
+    """A phone that is not in the chat gets a push, and its removal has the same event. Off sends nothing."""
+    phone = await world.phone()
+    approval = await waiting_approval(world, phone)
+    await until(lambda: world.relay.signals)
+    event = world.relay.signals[0]["event_id"]
+    assert world.relay.signals == [{"type": "needs_you", "chat_id": CHAT, "event_id": event}]
+    assert (await phone.ask("chats.deny", **answer_ids(approval)))["code"] == "ok"
+    await until(lambda: len(world.relay.signals) == 2)
+    assert world.relay.signals[1] == {"type": "answered", "chat_id": CHAT, "event_id": event}
+    await until(lambda: not live_turns.running(CHAT))
+    await world.change(enabled=False)
+    assert world.bridge.push is None
 
 
 def test_a_card_hides_nothing() -> None:

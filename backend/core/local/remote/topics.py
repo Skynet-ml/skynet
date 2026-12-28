@@ -69,6 +69,9 @@ class PushListener(Protocol):
     An event id is unique, also after a restart of the app.
     """
 
+    def started(self, chat_id: str) -> None:
+        """Learn that a turn started."""
+
     def waiting(self, chat_id: str, call_id: str, event_id: str) -> None:
         """Learn that an approval or a question waits for the person."""
 
@@ -211,6 +214,8 @@ class Topics:
             turn: The turn.
         """
         self.refresh_chat(turn.chat_id)
+        if self.push is not None:
+            self.push.started(turn.chat_id)
 
     def turn_event(self, turn: LiveTurn, event: Mapping[str, Any], text: str) -> None:
         """Give the followers one event of a turn.

@@ -11,6 +11,7 @@ import pytest
 
 from core.local.remote.handlers import notify
 from core.local.remote.handlers.notify import (
+    DONE_SECONDS,
     GIVE_UP_SECONDS,
     MAX_SEEN,
     RETRY_SECONDS,
@@ -48,10 +49,21 @@ class Computer:
         self.signals = PushSignals(
             self.path,
             send=self._send,
-            allowed=lambda chat_id: chat_id not in self.taken_out,
+            allowed=self._allowed,
             at_desk=lambda: self.at_desk,
             now=lambda: self.time,
         )
+
+    async def _allowed(self, chat_id: str) -> bool:
+        """Tell whether a phone may see a chat.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            False for a chat that the person took out.
+        """
+        return chat_id not in self.taken_out
 
     async def _send(self, signal: Signal) -> None:
         """Take one signal, after the gate opens.
@@ -94,11 +106,37 @@ def computer(tmp_path: Path) -> Computer:
 
 
 async def test_each_change_gives_its_signal(computer: Computer) -> None:
-    """A request, a good end and a failed end each send one signal at once."""
+    """A request and a failed end send one signal at once, and a good end after 5 seconds."""
     computer.signals.waiting("a", "call", "e1")
     computer.signals.ended("b", "e2", DONE)
     computer.signals.ended("c", "e3", FAILED)
-    assert await computer.after() == [("needs_you", "a", "e1"), ("done", "b", "e2"), ("failed", "c", "e3")]
+    assert await computer.after() == [("needs_you", "a", "e1"), ("failed", "c", "e3")]
+    assert (await computer.after(DONE_SECONDS))[2:] == [("done", "b", "e2")]
+
+
+async def test_a_queued_message_drops_the_done_before_it(computer: Computer) -> None:
+    """The chat goes on, so its first end is no news. A failed end and the end of another chat still go out."""
+    for chat, event, end in (("a", "e1", DONE), ("b", "e2", DONE), ("c", "e3", FAILED)):
+        computer.signals.ended(chat, event, end)
+    computer.signals.started("a")
+    computer.signals.started("c")
+    assert await computer.after(DONE_SECONDS) == [("done", "b", "e2"), ("failed", "c", "e3")]
+    computer.signals.ended("a", "e1", DONE)
+    computer.signals.ended("a", "e4", DONE)
+    assert (await computer.after(DONE_SECONDS))[2:] == [("done", "a", "e4")]
+
+
+async def test_an_answer_during_the_look_at_the_chat_sends_nothing(computer: Computer) -> None:
+    """The database answers later than the person."""
+
+    async def answer(_chat_id: str) -> bool:
+        """Let the person answer first."""
+        computer.signals.answered("a", "1")
+        return True
+
+    computer.signals._allowed = answer
+    computer.signals.waiting("a", "1", "e1")
+    assert await computer.after() == []
 
 
 async def test_a_signal_has_only_a_type_a_chat_and_an_event(computer: Computer) -> None:
@@ -119,13 +157,13 @@ async def test_one_signal_for_each_event_also_after_a_restart(computer: Computer
     for _ in range(2):
         computer.signals.ended("a", "e1", DONE)
         computer.signals.waiting("b", "call", "e2")
-    assert len(await computer.after()) == 2
+    assert len(await computer.after(DONE_SECONDS)) == 2
     computer.signals.ended("a", "e1", DONE)
     computer.signals.waiting("b", "call", "e2")
-    assert len(await computer.after()) == 2
+    assert len(await computer.after(DONE_SECONDS)) == 2
     computer.restart()
     computer.signals.ended("a", "e1", DONE)
-    assert [signal for signal in await computer.after() if signal[0] == "done"] == [("done", "a", "e1")]
+    assert [signal for signal in await computer.after(DONE_SECONDS) if signal[0] == "done"] == [("done", "a", "e1")]
 
 
 async def test_one_signal_for_a_request_with_a_new_event_id(computer: Computer) -> None:
@@ -176,7 +214,7 @@ async def test_an_answer_removes_the_push(computer: Computer) -> None:
     computer.signals.answered("a", "1")
     assert (await computer.after())[2:] == [("answered", "a", "e1")]
     computer.signals.ended("a", "e3", DONE)
-    assert (await computer.after())[3:] == [("answered", "a", "e2"), ("done", "a", "e3")]
+    assert (await computer.after(DONE_SECONDS))[3:] == [("answered", "a", "e2"), ("done", "a", "e3")]
 
 
 async def test_a_chat_that_is_taken_out_sends_nothing(computer: Computer) -> None:
@@ -233,8 +271,8 @@ async def test_a_failed_send_goes_out_again(computer: Computer) -> None:
     """The next try has the same event id, and the other chats do not wait for it."""
     computer.errors = [ConnectionError()]
     computer.signals.waiting("a", "1", "e1")
-    computer.signals.ended("b", "e2", DONE)
-    assert await computer.after() == [("done", "b", "e2")]
+    computer.signals.ended("b", "e2", FAILED)
+    assert await computer.after() == [("failed", "b", "e2")]
     computer.signals.waiting("a", "1", "e1")
     assert len(await computer.after(RETRY_SECONDS - 1)) == 1
     assert (await computer.after(1))[1:] == [("needs_you", "a", "e1")]
@@ -252,7 +290,7 @@ async def test_a_lost_signal_with_an_answer_removes_its_push(computer: Computer)
 async def test_an_old_signal_does_not_go_out(computer: Computer) -> None:
     """After 15 minutes without a server the push helps nobody."""
     computer.errors = [ConnectionError()]
-    computer.signals.ended("a", "e1", DONE)
+    computer.signals.ended("a", "e1", FAILED)
     await computer.after()
     assert await computer.after(GIVE_UP_SECONDS) == []
 
@@ -291,7 +329,7 @@ async def test_the_task_sends_a_new_signal_at_once(computer: Computer) -> None:
     computer.signals.waiting("a", "1", "e1")
     await asyncio.sleep(0)
     computer.at_desk = False
-    computer.signals.ended("b", "e2", DONE)
+    computer.signals.ended("b", "e2", FAILED)
     await asyncio.wait_for(computer.sending.wait(), 5)
     running.cancel()
     assert [signal.event_id for signal in computer.sent] == ["e2"]
@@ -306,9 +344,14 @@ async def test_the_task_wakes_up_for_a_request_that_still_waits(
         tmp_path: The folder of the test.
         monkeypatch: Makes the 60 seconds short.
     """
+
+    async def allow(_chat_id: str) -> bool:
+        """Show each chat."""
+        return True
+
     monkeypatch.setattr(notify, "WAIT_SECONDS", 0.1)
     sent: asyncio.Queue[Signal] = asyncio.Queue()
-    signals = PushSignals(tmp_path / "s.json", send=sent.put, allowed=lambda _: True, at_desk=lambda: True)
+    signals = PushSignals(tmp_path / "s.json", send=sent.put, allowed=allow, at_desk=lambda: True)
     running = asyncio.create_task(signals.run())
     signals.waiting("a", "1", "e1")
     await asyncio.sleep(0.02)
@@ -328,22 +371,22 @@ async def test_a_damaged_file_starts_empty(computer: Computer, text: str) -> Non
     computer.path.parent.mkdir()
     computer.path.write_text(text, encoding="utf-8")
     computer.restart()
-    computer.signals.ended("a", "e1", DONE)
-    assert await computer.after() == [("done", "a", "e1")]
+    computer.signals.ended("a", "e1", FAILED)
+    assert await computer.after() == [("failed", "a", "e1")]
 
 
 async def test_a_disk_that_refuses_the_file_does_not_stop_a_push(computer: Computer) -> None:
     """A file stands where the folder must be."""
     computer.path.parent.write_text("", encoding="utf-8")
-    computer.signals.ended("a", "e1", DONE)
-    assert await computer.after() == [("done", "a", "e1")]
+    computer.signals.ended("a", "e1", FAILED)
+    assert await computer.after() == [("failed", "a", "e1")]
 
 
 async def test_the_file_stays_small(computer: Computer) -> None:
     """The file keeps the newest events only."""
     for number in range(MAX_SEEN + 5):
         computer.signals.ended("a", f"e{number}", DONE)
-    await computer.after()
+    await computer.after(DONE_SECONDS)
     seen = json.loads(computer.path.read_text(encoding="utf-8"))["seen"]
     assert (len(seen), seen[-1]) == (MAX_SEEN, f"e{MAX_SEEN + 4}")
 

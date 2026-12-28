@@ -262,6 +262,7 @@ COMPUTER_CALLS = [
     ("POST", "/remote-control/computers/x/events"),
     ("POST", "/remote-control/computers/x/offers"),
     ("DELETE", "/remote-control/computers/x/offers/w"),
+    ("POST", "/remote-control/computers/x/signals"),
 ]
 RELAY_PHONE_CALLS = [
     ("GET", "/remote-control/pairing"),

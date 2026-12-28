@@ -57,7 +57,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -79,6 +79,7 @@ from ..api.desktop_auth import REMOTE_SCOPE
 from ..api.errors import DomainError
 from ..config import settings
 from ..connectors.vault import vault_cipher
+from ..notifications.dispatch import clear_computer, computer_push_wanted, notify_computer
 from ..storage.models import DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .pairing import (
     MAX_HANDSHAKE_WIRE_BYTES,
@@ -98,7 +99,7 @@ from .pairing import (
     to_base64,
 )
 from .protocol import COMMANDS, RATE_PARTS
-from .registry import RESULT_OK, _computer_linked, _live_link, pairing_ended
+from .registry import RESULT_OK, _computer_linked, _live_link, check_signal, pairing_ended
 from .session import _HEADER_READERS, MAX_MESSAGE_WIRE_BYTES, SESSION_ID_BYTES
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,10 @@ PAIRING_SECONDS = 300
 NEW_STREAMS_PER_MINUTE = 20
 # Pairing offers of one account. Each new connection of the computer gives the open offer again.
 OFFERS_PER_MINUTE = 20
+# Pushes of one computer. The next one in the hour is a summary, and then nothing comes until an hour later.
+PUSHES_PER_HOUR = 30
+# A repeated signal comes within minutes. This is far longer, and as long as Apple keeps a push.
+PUSH_EVENT_SECONDS = 24 * 3600
 
 _READ_COUNT = 8
 _READ_WAIT_SECONDS = 1.0
@@ -2080,6 +2085,59 @@ class Relay:
         store = self._require_store()
         await run_in_threadpool(self._read, computer_access, username, computer, link_id)
         await store.forget(_box("offer", username, computer), offer_id)
+
+    async def send_signal(
+        self, username: str, link_id: str, computer: str, signal: Mapping[str, Any], signature: str
+    ) -> None:
+        """Push a signal of a computer to its paired phones: one push for each event.
+
+        A signal that needs no push is no error: the switch is off, each phone
+        follows the chat, or it is a repeat.
+
+        Args:
+            username: The account of the caller.
+            link_id: The desktop link of the caller.
+            computer: The computer id from the path.
+            signal: A value of ``SIGNAL``.
+            signature: The signature of the computer key over the signal.
+
+        Raises:
+            DomainError: A refusal of :func:`computer_access` or :func:`check_signal`, or 503 ``remote.unavailable``.
+        """
+        store = self._require_store()
+        access = await run_in_threadpool(self._read, computer_access, username, computer, link_id)
+        name = await run_in_threadpool(self._read, check_signal, username, link_id, computer, signal, signature)
+        kind, chat_id, event_id = signal["type"], signal["chat_id"], signal["event_id"]
+        pushed = _box("pushed", username, computer, event_id)
+        if kind == "answered":
+            links = set(json.loads(await store.recall(pushed) or "[]")) & access.paired.keys()
+            if links:
+                await run_in_threadpool(clear_computer, username, links, chat_id=chat_id, event_id=event_id)
+                await store.forget(pushed, event_id)
+            return
+        skipped = signal.get("skip_phone_ids", ())
+        links = {link for link, phone in access.paired.items() if phone.phone_id not in skipped}
+        if not links or not await run_in_threadpool(computer_push_wanted, username, kind):
+            return
+        # The mark is the last step before the push. After an error in between, a repeat of the signal still gets out.
+        key, ttl = _box("push", username, computer, event_id), PUSH_EVENT_SECONDS
+        is_summary = await store.take([Limit("", _box("pushes", username, computer), 1, PUSHES_PER_HOUR, 3600)])
+        if is_summary is not None:
+            key, ttl = _box("push-summary", username, computer), 3600
+        elif kind == "needs_you":
+            await store.remember(pushed, json.dumps(sorted(links)), PUSH_EVENT_SECONDS, name=event_id)
+        if (await store.mark([key], ttl))[0]:
+            await run_in_threadpool(
+                notify_computer,
+                username,
+                kind,
+                links,
+                computer=computer,
+                name=name,
+                chat_id=chat_id,
+                event_id=event_id,
+                is_summary=is_summary is not None,
+            )
 
     async def send_commands(
         self, username: str, link_id: str, computer: str, texts: Sequence[str], require_consent: Callable[[], None]

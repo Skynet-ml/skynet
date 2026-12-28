@@ -74,6 +74,7 @@ start with `skynet-remote/`. In the table, *roles* means the two text fields `co
 | `session/message` | role that sends, chosen version, versions of the sender, computer id, phone id, session id, counter, type, size | Authenticated data of the cipher |
 | `direct/answer` | challenge, computer id, phone id, TLS key hash | ECDSA |
 | `server/register` | server challenge, computer id, desktop link id | ECDSA of the computer key. The computer proves its key to the server, not to a phone: `backend/core/remote_control/registry.py`. |
+| `server/signal` | computer id, desktop link id, type, chat id, event id, each phone id to skip | ECDSA of the computer key over a push signal, for the server: `signal_message` in `backend/core/remote_control/protocol.py`. |
 
 ## Strict JSON
 
@@ -471,7 +472,7 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
   matching events inside `data`.
 * The push signal goes to our server and is not encrypted. It has a type, the opaque chat id, the event id and the ids
   of the phones that follow the chat now and need no push. `answered` has the event id of the earlier `needs_you`, so
-  that its notification goes away on each phone.
+  that its notification goes away on each phone. The body also has `signature`, see `server/signal`.
 
 **Size of a snapshot**, measured with 50 messages of one length:
 

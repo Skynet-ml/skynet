@@ -16,6 +16,7 @@ All routes start with `/remote-control`. `{id}` is the computer id.
 | Computer | `POST computers/{id}/events` | Batch to one phone, and the sign that the computer runs |
 | Computer | `POST computers/{id}/offers` | Open a pairing offer |
 | Computer | `DELETE computers/{id}/offers/{offer_id}` | Close it |
+| Computer | `POST computers/{id}/signals` | Ask for a push to the paired phones: one for each event id, 30 in an hour and then one summary |
 | Phone | `GET computers/{id}/events` | Stream from one computer |
 | Phone | `POST computers/{id}/commands` | Batch to the computer |
 | Phone | `GET pairing` | Stream of the pairing messages of the account |
@@ -98,6 +99,7 @@ Each failed step has its own code. 429 has `retry_after` in seconds and the head
 | Caller | 403 `auth.phone_session_required` | Only a phone can call this route |
 | Relay | 503 `remote.unavailable` | Try again with growing waits, with the last id. Also while a server process stops. |
 | Computer | 404 `remote.computer_not_found` | Computer: prove the key again. This fails after a removal by a person. Phone: read the list again. |
+| Push signal | 400 `remote.invalid_signature` | Computer: drop the signal. The key or the sign-in is not the one that the server has. |
 | Computer | 409 `remote.phone_control_off` | Tell the person to turn it on. Also after a person removed the computer. |
 | Computer | 409 `remote.computer_signed_out` | Tell the person to sign in on the computer and allow phone control |
 | Computer | 409 `remote.offline` | The computer is not connected. Nothing waits. |

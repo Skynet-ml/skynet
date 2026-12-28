@@ -43,6 +43,8 @@ from ...config import settings
 from ...error_reporting import configure_error_reporting
 from ...local.remote import relay_client
 from ...local.remote.relay import PairingText, PhonePresence, PhoneText, RemovedPhones, SessionWanted
+from ...notifications import dispatch
+from ...notifications.preferences import configure_notification_preferences
 from ...remote_control import pairing, protocol, registry, relay, session
 from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...remote_control.tests.test_pairing import vectors
@@ -50,6 +52,7 @@ from ...storage.models import (
     AiConsentModel,
     Base,
     DesktopLinkModel,
+    NotificationPreferenceModel,
     RemoteAuditModel,
     RemoteComputerModel,
     RemotePhoneModel,
@@ -400,6 +403,18 @@ class Home:
         """Close a pairing offer and return the status."""
         url = f"{self.first}{self.path}/offers/{offer_id}"
         return (await self.client.delete(url, headers=self.mac.headers)).status_code
+
+    def signed(self, kind: str, event_id: str = "turn:1", **over: Any) -> dict[str, Any]:
+        """Return a push signal with the signature of the computer. ``over`` changes it after the signature."""
+        signal = protocol.push_signal(kind, "chat-1", event_id, over.pop("skip", ()))
+        message = protocol.signal_message(signal, self.key.id, self.mac.id)
+        return {**signal, "signature": pairing.to_base64(pairing.sign(self.key.private, message)), **over}
+
+    async def signal(self, body: dict[str, Any], link: Link | None = None, copy: str | None = None) -> Any:
+        """Send a push signal and return the status, or the code of a refusal."""
+        url, headers = f"{copy or self.first}{self.path}/signals", (link or self.mac).headers
+        response = await self.client.post(url, headers=headers, json=body)
+        return response.json().get("code", response.status_code) if response.content else response.status_code
 
     def stop_command(self, text: str = MARKER) -> str:
         """Seal a command that needs no consent."""
@@ -838,6 +853,152 @@ def test_the_heartbeat_fits_the_load_balancer_and_the_silence_limit_of_the_devic
     assert not [path for path in (terraform / "environments").rglob("*.tf*") if "alb_idle_timeout" in path.read_text()]
     assert idle > relay.HEARTBEAT_SECONDS * 2
     assert relay.HEARTBEAT_SECONDS * 2 < relay.SILENCE_SECONDS < relay.HEARTBEAT_SECONDS * 3
+
+
+# --- Push signals of a computer (SKY-1738) ---
+
+
+@pytest.fixture
+def pushes(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
+    """Record each push at the door of the Apple sender. The switches come from the database of the test."""
+    sent: list[dict[str, Any]] = []
+
+    def record(username: str, event_type: str, path: str, thread_id: str, **more: Any) -> str:
+        """Keep one push."""
+        links = sorted(more.pop("link_ids"))
+        sent.append({"user": username, "event": event_type, "path": path, "thread": thread_id, "links": links, **more})
+        return "queued"
+
+    monkeypatch.setattr(dispatch, "send_push", record)
+    configure_notification_preferences(engine)
+    yield sent
+    configure_notification_preferences(None)
+
+
+@pytest.fixture
+async def signals(engine: Engine, pushes: list[dict[str, Any]]) -> AsyncIterator[Home]:
+    """Return a paired home on one copy, whose pushes are recorded."""
+    copy = Copy(relay_app(engine, MemoryStore()))
+    async with http() as client:
+        yield Home(engine, client, copy.url, copy.url)
+    copy.stop()
+
+
+async def test_a_signal_gives_one_push_with_the_name_of_the_computer(
+    signals: Home, pushes: list[dict[str, Any]]
+) -> None:
+    """A repeat gives no second push. The chat is only an id, and the push of a request does not wait a day."""
+    for kind, event_id in (("needs_you", "t:1"), ("done", "t:end"), ("failed", "u:end")):
+        for _ in range(2):
+            assert await signals.signal(signals.signed(kind, event_id)) == 204
+    path = f"/computers/{signals.key.id}/chats/chat-1"
+    same = {"user": ALICE, "path": path, "thread": "chat-1", "links": [signals.phone.id], "name": "Studio Mac"}
+    assert pushes == [
+        {**same, "event": "computer_needs_you", "collapse_id": "t:1", "signal": "needs_you", "ttl": 900},
+        {**same, "event": "computer_done", "collapse_id": "t:end", "signal": "done", "ttl": 86400},
+        {**same, "event": "computer_failed", "collapse_id": "u:end", "signal": "failed", "ttl": 86400},
+    ]
+
+
+@needs_redis
+async def test_two_copies_give_one_push(home: Home, pushes: list[dict[str, Any]]) -> None:
+    """The mark is in Redis, so the same signal at two servers is one push."""
+    body = home.signed("needs_you")
+    assert await asyncio.gather(*(home.signal(body, copy=copy) for copy in (home.first, home.second))) == [204, 204]
+    assert len(pushes) == 1
+    assert await home.signal(home.signed("answered"), copy=home.second) == 204
+    assert [push.get("answered") for push in pushes] == [None, "turn:1"]
+
+
+async def test_only_the_paired_phones_of_this_computer_get_the_push(
+    signals: Home, pushes: list[dict[str, Any]]
+) -> None:
+    """A phone that is not paired, a removed one, and one that follows the chat get nothing."""
+    second, stranger = _phone_link(signals.engine), _phone_link(signals.engine)
+    signals.pair(second)
+    assert await signals.signal(signals.signed("done", "e1")) == 204
+    signals.remove()
+    assert await signals.signal(signals.signed("done", "e2")) == 204
+    assert await signals.signal(signals.signed("done", "e3", skip=[signals.phone_ids[second.id]])) == 204
+    assert [push["links"] for push in pushes] == [sorted([signals.phone.id, second.id]), [second.id]]
+    assert stranger.id not in str(pushes)
+
+
+async def test_a_signal_needs_the_key_of_the_computer(signals: Home, pushes: list[dict[str, Any]]) -> None:
+    """A changed signal, a key of another computer, a phone, a text and a second computer send nothing."""
+    good = signals.signed("done")
+    assert await signals.signal({**good, "type": "failed"}) == "remote.invalid_signature"
+    assert await signals.signal({**good, "event_id": "other"}) == "remote.invalid_signature"
+    assert await signals.signal({**good, "skip_phone_ids": ["p"]}) == "remote.invalid_signature"
+    assert await signals.signal({**good, "signature": "x"}) == "remote.invalid_signature"
+    real, signals.key.private = signals.key.private, Key().private
+    assert await signals.signal(signals.signed("done")) == "remote.invalid_signature"
+    signals.key.private = real
+    assert await signals.signal({**good, "title": "Fix the login"}) not in (204, None)
+    assert await signals.signal(good, link=signals.phone) not in (204, None)
+    # Another computer of the same account, with its own sign-in.
+    assert await signals.signal(good, link=Link(signals.engine)) not in (204, None)
+    assert pushes == []
+
+
+async def test_an_answer_removes_the_push_one_time(signals: Home, pushes: list[dict[str, Any]]) -> None:
+    """The phones that got the push get the removal. An answer to an unknown event does nothing."""
+    second = _phone_link(signals.engine)
+    signals.pair(second)
+    await signals.signal(signals.signed("needs_you", "e1", skip=[signals.phone_ids[second.id]]))
+    for event_id in ("e0", "e1", "e1"):
+        assert await signals.signal(signals.signed("answered", event_id)) == 204
+    assert [push.get("answered") for push in pushes] == [None, "e1"]
+    assert pushes[1]["links"] == [signals.phone.id]
+    assert "Studio" not in str(pushes[1])
+
+
+async def test_30_pushes_in_an_hour_and_then_one_summary(signals: Home, pushes: list[dict[str, Any]]) -> None:
+    """A broken chat cannot fill the phone. The summary has no chat signal."""
+    for number in range(relay.PUSHES_PER_HOUR + 5):
+        assert await signals.signal(signals.signed("done", f"e{number}")) == 204
+    assert len(pushes) == relay.PUSHES_PER_HOUR + 1
+    assert (pushes[-1]["event"], pushes[-1].get("signal")) == ("computer_more", None)
+    assert {push["event"] for push in pushes[:-1]} == {"computer_done"}
+
+
+@pytest.mark.parametrize(
+    ("off", "sent"),
+    [
+        (("answer_ready",), ["computer_needs_you"]),
+        (("approval_needed",), ["computer_needs_you", "computer_done", "computer_failed"]),
+        (("approval_needed", "question"), ["computer_done", "computer_failed"]),
+    ],
+)
+async def test_the_switches_of_the_chat_events_hold(
+    signals: Home, pushes: list[dict[str, Any]], off: tuple[str, ...], sent: list[str]
+) -> None:
+    """The iPhone switches that the person has now also cover the computer."""
+    with Session(signals.engine) as session, session.begin():
+        grid = {name: {"ios": False} for name in off}
+        session.add(NotificationPreferenceModel(username=ALICE, channel_grid=grid))
+    for number, kind in enumerate(("needs_you", "done", "failed")):
+        assert await signals.signal(signals.signed(kind, f"e{number}")) == 204
+    assert [push["event"] for push in pushes] == sent
+
+
+async def test_a_push_that_failed_on_the_way_goes_out_with_the_repeat(
+    signals: Home, pushes: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store loses its connection at the mark, so the computer sends the signal again."""
+    real = MemoryStore.mark
+    errors: list[Exception] = [DomainError("remote.unavailable", status=503)]
+
+    async def mark(self: MemoryStore, *arguments: Any) -> Any:
+        """Fail one time."""
+        if errors:
+            raise errors.pop()
+        return await real(self, *arguments)
+
+    monkeypatch.setattr(MemoryStore, "mark", mark)
+    assert await signals.signal(signals.signed("done")) == "remote.unavailable"
+    assert await signals.signal(signals.signed("done")) == 204
+    assert len(pushes) == 1
 
 
 def test_the_written_contract_has_every_event_and_code_of_the_relay() -> None:
