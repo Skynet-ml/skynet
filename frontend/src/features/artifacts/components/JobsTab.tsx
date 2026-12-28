@@ -2,7 +2,12 @@
 
 import * as React from "react";
 
-import { STATUS_DOT_COLOR, STATUS_DOT_FALLBACK, getStatusLabel } from "@/shared/constants/job-status";
+import {
+  STATUS_DOT_COLOR,
+  STATUS_DOT_FALLBACK,
+  getStatusLabel,
+} from "@/shared/constants/job-status";
+import { useWait } from "@/shared/hooks/use-wait";
 import { cancelJob } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
 import { formatDuration } from "@/shared/lib/formatters";
@@ -31,7 +36,9 @@ import {
   Warning,
   type Icon,
 } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TaskProgress } from "@/shared/ui/task-progress";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
@@ -62,7 +69,7 @@ import {
   type ArtifactJob,
   type ChatRun,
 } from "../lib/api";
-import { EmptyState, TabLoadError, TabLoading } from "../tabs/empty-state";
+import { EmptyState, TabLoadError, TabLoading, useTabWait } from "../tabs/empty-state";
 
 type JobStatus = ArtifactJob["status"];
 
@@ -93,7 +100,10 @@ const STATUS_LABELS: Record<JobStatus, () => string> = {
 // The billing feature's index loads its skeleton stylesheet; every importer of the
 // pane would load it too, so the tab formats its one cost figure here.
 function formatCost(cents: number): string {
-  return new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(cents / 100);
+  return new Intl.NumberFormat(getActiveIntlLocale(), {
+    style: "currency",
+    currency: "USD",
+  }).format(cents / 100);
 }
 
 /** The label of a job state. */
@@ -108,16 +118,22 @@ export function jobReasonLabel(reason: string | null): string | undefined {
 
 /** The title of a job, or its kind when it has no title. */
 export function jobTitle(job: Pick<ArtifactJob, "title" | "kind">): string {
-  return job.title || msg(job.kind === "agent" ? "artifacts.job.kind.agent" : "artifacts.job.kind.script");
+  return (
+    job.title ||
+    msg(job.kind === "agent" ? "artifacts.job.kind.agent" : "artifacts.job.kind.script")
+  );
 }
 
 /** The icon of a job state. */
 export function JobStatusIcon({ status }: { status: JobStatus }) {
   const cls = "size-4 shrink-0";
   if (status === "running") return <Spinner className={`${cls} text-muted-foreground`} />;
-  if (status === "queued") return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
-  if (status === "completed") return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
-  if (status === "stopped") return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "queued")
+    return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "completed")
+    return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "stopped")
+    return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
   return <Warning className={`${cls} text-destructive`} aria-hidden />;
 }
 
@@ -165,10 +181,13 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
       },
       (error: unknown) => {
         setSending(false);
-        const refused = error instanceof ArtifactApiError && error.code === "artifacts.jobs.not_messageable";
+        const refused =
+          error instanceof ArtifactApiError && error.code === "artifacts.jobs.not_messageable";
         setNote({
           error: true,
-          text: msg(refused ? "artifacts.jobs_tab.not_messageable" : "artifacts.jobs_tab.message_failed"),
+          text: msg(
+            refused ? "artifacts.jobs_tab.not_messageable" : "artifacts.jobs_tab.message_failed",
+          ),
         });
       },
     );
@@ -198,7 +217,10 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
         </Button>
       </div>
       {note && (
-        <p role={note.error ? "alert" : "status"} className={note.error ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+        <p
+          role={note.error ? "alert" : "status"}
+          className={note.error ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
+        >
           {note.text}
         </p>
       )}
@@ -246,7 +268,11 @@ function JobRow({
         </Badge>
         {/* Only an agent job accepts a message, so the row says which kind of job it is. */}
         <Badge variant="meta" size="sm" data-job-kind={job.kind}>
-          {msg(job.kind === "agent" ? "artifacts.jobs_tab.chip.agent" : "artifacts.jobs_tab.chip.script")}
+          {msg(
+            job.kind === "agent"
+              ? "artifacts.jobs_tab.chip.agent"
+              : "artifacts.jobs_tab.chip.script",
+          )}
         </Badge>
         {job.network && (
           <Badge variant="meta" size="sm" title={msg("artifacts.job.network")}>
@@ -386,10 +412,13 @@ interface OutputState {
  *   active: True while the job can still write output.
  *
  * Returns:
- *   The output so far, or null before the first read; a read of the next piece; and true when
- *   the last read failed.
+ *   The output so far, or null before the first read; a read of the next piece; true when
+ *   the last read failed; and a retry, which drops the failure until its answer.
  */
-function useJobOutput(jobId: string, active: boolean): [OutputState | null, () => void, boolean] {
+function useJobOutput(
+  jobId: string,
+  active: boolean,
+): [OutputState | null, () => void, boolean, () => void] {
   const [failed, setFailed] = React.useState(false);
   const [output, setOutput] = React.useState<OutputState | null>(null);
   const next = React.useRef(0);
@@ -411,22 +440,25 @@ function useJobOutput(jobId: string, active: boolean): [OutputState | null, () =
         busy.current = false;
         if (again.current) latest.current();
       };
-      readArtifactJobOutput(jobId, asked).then((piece) => {
-        next.current = piece.next_offset;
-        // The job keeps only a tail: a later start than asked means the part between is gone.
-        const gap = piece.offset > asked;
-        setOutput((prev) => ({
-          text: gap || !prev ? piece.text : prev.text + piece.text,
-          next: piece.next_offset,
-          total: piece.total,
-          dropped: (prev?.dropped ?? false) || gap,
-        }));
-        setFailed(false);
-        done();
-      }, () => {
-        setFailed(true);
-        done();
-      });
+      readArtifactJobOutput(jobId, asked).then(
+        (piece) => {
+          next.current = piece.next_offset;
+          // The job keeps only a tail: a later start than asked means the part between is gone.
+          const gap = piece.offset > asked;
+          setOutput((prev) => ({
+            text: gap || !prev ? piece.text : prev.text + piece.text,
+            next: piece.next_offset,
+            total: piece.total,
+            dropped: (prev?.dropped ?? false) || gap,
+          }));
+          setFailed(false);
+          done();
+        },
+        () => {
+          setFailed(true);
+          done();
+        },
+      );
     };
     readNext();
   }, [jobId]);
@@ -451,12 +483,22 @@ function useJobOutput(jobId: string, active: boolean): [OutputState | null, () =
     }, 4000);
     return () => window.clearInterval(timer);
   }, [active, read]);
-  return [output, read, failed];
+  const retry = React.useCallback(() => {
+    setFailed(false);
+    read();
+  }, [read]);
+  return [output, read, failed, retry];
 }
 
 function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
   const active = isActiveJob(job);
-  const [output, readMore, outputFailed] = useJobOutput(job.id, active);
+  const [output, readMore, outputFailed, retryOutput] = useJobOutput(job.id, active);
+  const wait = useWait({
+    key: "artifact-job-output",
+    active: output === null && !outputFailed,
+    failed: outputFailed,
+    typicalMs: 2000,
+  });
   const reason = jobReasonLabel(job.reason);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
@@ -484,23 +526,30 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
           {job.summary}
         </p>
       )}
-      <h4 className="text-xs font-medium text-muted-foreground">{msg("artifacts.jobs_tab.output")}</h4>
+      <h4 className="text-xs font-medium text-muted-foreground">
+        {msg("artifacts.jobs_tab.output")}
+      </h4>
       {output?.dropped && (
         <p role="note" className="text-xs text-muted-foreground">
           {msg("artifacts.jobs_tab.output_dropped")}
         </p>
       )}
       {output === null && outputFailed ? (
-        <TabLoadError text={msg("artifacts.jobs_tab.output_failed")} onRetry={readMore} />
+        <TabLoadError text={msg("artifacts.jobs_tab.output_failed")} onRetry={retryOutput} />
+      ) : output === null ? (
+        <div
+          aria-busy="true"
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden rounded-md bg-muted px-3 py-2"
+        >
+          <LoadingState srLabel={msg("artifacts.loading")} className="py-0" />
+          <WaitProgress wait={wait} label={msg("artifacts.loading")} />
+        </div>
       ) : (
         <pre
           dir="ltr"
-          aria-busy={output === null || undefined}
           className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted px-3 py-2 text-start font-mono text-xs text-foreground"
         >
-          {output === null
-            ? msg("artifacts.loading")
-            : output.text || msg("artifacts.jobs_tab.output_empty")}
+          {output.text || msg("artifacts.jobs_tab.output_empty")}
         </pre>
       )}
       {output && output.next < output.total && (
@@ -550,7 +599,12 @@ function TasksHeader({ sort, onSort }: { sort: TaskSort; onSort: (sort: TaskSort
       <div className="flex-1" />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="xs" data-sort-menu aria-label={formatMsg("artifacts.jobs_tab.sort.label", { sort: SORT_LABELS[sort]() })}>
+          <Button
+            variant="ghost"
+            size="xs"
+            data-sort-menu
+            aria-label={formatMsg("artifacts.jobs_tab.sort.label", { sort: SORT_LABELS[sort]() })}
+          >
             <ArrowsDownUp aria-hidden />
             {SORT_LABELS[sort]()}
           </Button>
@@ -619,16 +673,25 @@ export function JobsTab({
   // An optimization run is a one-line row.
   const skeletonRows = useSkeletonRows(layoutKey, only === "optimizations" ? 46 : 76, 3);
   useRememberedCount(layoutKey, loaded ? all.length : null);
+  const wait = useTabWait(layoutKey, all.length === 0 && !loaded && !error, error);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   // Empty lists before a good read are unknown, not empty.
   if (all.length === 0 && !loaded)
     return error ? (
       <TabLoadError
-        text={msg(only === "optimizations" ? "artifacts.optimizations_tab.load_failed" : "artifacts.jobs_tab.load_failed")}
+        text={msg(
+          only === "optimizations"
+            ? "artifacts.optimizations_tab.load_failed"
+            : "artifacts.jobs_tab.load_failed",
+        )}
         onRetry={onChanged}
       />
     ) : (
-      <TabLoading rows={skeletonRows} variant={only === "optimizations" ? "runs" : "tasks"} />
+      <TabLoading
+        rows={skeletonRows}
+        variant={only === "optimizations" ? "runs" : "tasks"}
+        wait={wait}
+      />
     );
   if (all.length === 0)
     return (
@@ -656,12 +719,22 @@ export function JobsTab({
       <div data-list-scroll className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         <TasksHeader sort={sort} onSort={setSort} />
         <ul
-          aria-label={msg(only === "optimizations" ? "artifacts.optimizations_tab.list" : "artifacts.jobs_tab.list")}
+          aria-label={msg(
+            only === "optimizations"
+              ? "artifacts.optimizations_tab.list"
+              : "artifacts.jobs_tab.list",
+          )}
           className="space-y-2"
         >
           {shown.map((item) =>
             item.kind === "job" ? (
-              <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
+              <JobRow
+                key={`job:${item.id}`}
+                job={item.job}
+                now={now}
+                onDetail={onDetail}
+                onChanged={onChanged}
+              />
             ) : (
               <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
             ),

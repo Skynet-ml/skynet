@@ -533,6 +533,22 @@ void test("a chat with a schedule has a mark, and one that needs the user says s
   container.remove();
 });
 
+void test("a long load of the chat's code teaches the next one, and a short one does not", async (t) => {
+  const { loadPanel } = await import("./GeneralistPanel.lazy");
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const load = (ms: number) =>
+    loadPanel(async () => {
+      now += ms;
+      return "code";
+    });
+  assert.equal(await load(200), "code");
+  assert.equal(expectedWait("chat-panel-code"), null);
+  await load(5000);
+  assert.equal(expectedWait("chat-panel-code"), 5000);
+});
+
 void test("the chat's dock says it loads until the chat's code arrives", async (t) => {
   const { PanelLoading } = await import("./GeneralistPanel.lazy");
   const { AgentPanelDock } = await import("./AgentPanelDock");

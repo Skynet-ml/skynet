@@ -4581,6 +4581,7 @@ export type MessageKey =
   | "sidebar.chats.group_status"
   | "sidebar.chats.last_activity"
   | "sidebar.chats.load_failed"
+  | "sidebar.chats.loading"
   | "sidebar.chats.mark_all_read"
   | "sidebar.chats.mark_read"
   | "sidebar.chats.mark_unread"

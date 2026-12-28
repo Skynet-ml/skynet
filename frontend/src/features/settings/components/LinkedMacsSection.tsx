@@ -15,7 +15,9 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { TextBone } from "@/shared/ui/skeleton";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { CardRowsSkeleton } from "./CardRowsSkeleton";
+import { LoadingArea } from "@/shared/ui/loading-area";
 
 /**
  * The rows of the Linked Macs list. It has no state, so a render test can
@@ -83,10 +85,11 @@ export function LinkedMacsList({
 }
 
 const LINKED_MACS_KEY = "settings:linked-macs";
+const readLinkedMacs = timedRead(LINKED_MACS_KEY, listDesktopLinks);
 
 /** Start the linked Macs read before the Security tab opens, so the list shows at once. */
 export function prefetchLinkedMacs(): void {
-  void prefetchResource(LINKED_MACS_KEY, listDesktopLinks).catch(() => undefined);
+  void prefetchResource(LINKED_MACS_KEY, readLinkedMacs).catch(() => undefined);
 }
 
 /**
@@ -94,8 +97,9 @@ export function prefetchLinkedMacs(): void {
  * notice email sends the user here to remove a device they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const { data, failed, set: setLinks } = useCachedResource(LINKED_MACS_KEY, listDesktopLinks);
+  const { data, failed, set: setLinks } = useCachedResource(LINKED_MACS_KEY, readLinkedMacs);
   const links = data ?? null;
+  const wait = useFirstLoadWait(LINKED_MACS_KEY, links === null && !failed, failed);
   const bones = useSkeletonRows(LINKED_MACS_KEY, 58, 1);
   useRememberedCount(LINKED_MACS_KEY, links ? links.length : null);
   const [confirm, setConfirm] = React.useState<DesktopLinkInfo | null>(null);
@@ -143,13 +147,17 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
           removing={removing}
           onRemove={setConfirm}
         />
-      ) : bones > 0 ? (
-        <CardRowsSkeleton rows={bones} />
       ) : (
-        // The empty list is one line, so its bone is one line too.
-        <SkeletonStatus className="ps-7 text-xs">
-          <TextBone>{msg("settings.security.macs.empty")}</TextBone>
-        </SkeletonStatus>
+        <LoadingArea wait={wait}>
+          {bones > 0 ? (
+            <CardRowsSkeleton rows={bones} />
+          ) : (
+            // The empty list is one line, so its bone is one line too.
+            <SkeletonStatus className="ps-7 text-xs">
+              <TextBone>{msg("settings.security.macs.empty")}</TextBone>
+            </SkeletonStatus>
+          )}
+        </LoadingArea>
       )}
       <ConfirmDialog
         open={confirm !== null}

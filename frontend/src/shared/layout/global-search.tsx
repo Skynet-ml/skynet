@@ -6,13 +6,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import {
-  ChatsCircle,
-  MagnifyingGlass,
-  AgentRobot,
-  SignOut,
-  Sparkle,
-} from "@/shared/ui/icons";
+import { ChatsCircle, MagnifyingGlass, AgentRobot, SignOut, Sparkle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 
 import {
@@ -20,16 +14,18 @@ import {
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
-import {
-  SETTINGS_TABS,
-  settingsSearchEntries,
-  useSettingsModal,
-} from "@/features/settings";
+import { SETTINGS_TABS, settingsSearchEntries, useSettingsModal } from "@/features/settings";
 import { useIsMac } from "@/shared/hooks/use-is-mac";
+import { useWait } from "@/shared/hooks/use-wait";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
-import { APP_PAGE_ICONS, appPageDescription, appPageKeywords, appPageLabel } from "@/shared/lib/app-pages-ui";
+import {
+  APP_PAGE_ICONS,
+  appPageDescription,
+  appPageKeywords,
+  appPageLabel,
+} from "@/shared/lib/app-pages-ui";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -40,6 +36,7 @@ import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Spinner } from "@/shared/ui/spinner";
+import { waitText } from "@/shared/ui/wait-progress";
 import { SlidingRow } from "@/shared/ui/sliding-row";
 import {
   Dialog,
@@ -71,7 +68,13 @@ const SCOPED_LIMIT = 20;
 // 400ms matches the chat list search, so the server sees one request per typing pause.
 const CHAT_SEARCH_DEBOUNCE_MS = 400;
 
-type ChatRow = { id: string; title: string; pinned: boolean; updatedAt: string; preview: string | null };
+type ChatRow = {
+  id: string;
+  title: string;
+  pinned: boolean;
+  updatedAt: string;
+  preview: string | null;
+};
 
 /**
  * Add the server's search hits to the loaded chats, so each chat shows once.
@@ -186,7 +189,18 @@ export function GlobalSearch() {
         run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, hostedAvailable, openTo, router, locale, linkState, web, chats, serverChats]);
+  }, [
+    agentPanel,
+    isAdmin,
+    hostedAvailable,
+    openTo,
+    router,
+    locale,
+    linkState,
+    web,
+    chats,
+    serverChats,
+  ]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
@@ -313,6 +327,14 @@ export function GlobalSearch() {
       setSearchLoading(false);
     };
   }, [chatQuery]);
+  const chatsWait = useWait({
+    key: chatQuery ? "chat-search" : "chat-list",
+    active: chatsLoading,
+    subject: chatQuery,
+    failed: !open || chatsFailed,
+    typicalMs: 2000,
+  });
+  const chatsProgress = chatsWait && waitText(chatsWait);
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -450,6 +472,18 @@ export function GlobalSearch() {
               dir={dir}
               className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground"
             />
+            {chatsProgress && (
+              <span
+                role="progressbar"
+                aria-label={msg("sidebar.chats.loading")}
+                aria-valuetext={[chatsProgress.percent, chatsProgress.time]
+                  .filter(Boolean)
+                  .join(", ")}
+                className="shrink-0 text-xs tabular-nums text-muted-foreground"
+              >
+                {chatsProgress.percent} {chatsProgress.time}
+              </span>
+            )}
             {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
 

@@ -105,6 +105,8 @@ import {
   TableRow,
 } from "@/shared/ui/primitives/table";
 
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 import { SlackConnectionSection } from "./SlackConnectionSection";
 
@@ -378,13 +380,13 @@ const SLACK_LAYOUT_KEY = "settings-slack";
 const SIGNED_OUT_KEY = "settings:notifications:signed-out";
 
 /** Read the notification preferences and the Slack connection; a failed Slack read shows none. */
-async function readNotifications(): Promise<NotificationsRead> {
+const readNotifications = timedRead(NOTIFICATIONS_KEY, async (): Promise<NotificationsRead> => {
   const [prefs, slack] = await Promise.all([
     getNotificationPreferences(),
     getSlackConnection().catch(() => null),
   ]);
   return { prefs, slack };
-}
+});
 
 const readNothing = () => Promise.resolve(null);
 
@@ -412,6 +414,7 @@ export function NotificationsTab() {
     stale,
   } = useCachedResource<NotificationsRead | null>(key, signedOut ? readNothing : readNotifications);
   const [prefs, setPrefs] = React.useState<NotificationPreferences | null>(read?.prefs ?? null);
+  const wait = useFirstLoadWait(key, !signedOut && prefs === null && !loadError, loadError);
   const [hold, setHold] = React.useState<number | "">(read?.prefs.hold_minutes ?? "");
   const holdTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Whether this browser holds a push subscription; Chrome cells need one to deliver here.
@@ -700,7 +703,9 @@ export function NotificationsTab() {
 
       <section data-setup="notification-grid" className="space-y-2">
         {prefs === null && !loadError ? (
-          <GridSkeleton columns={columns} />
+          <LoadingArea wait={wait}>
+            <GridSkeleton columns={columns} />
+          </LoadingArea>
         ) : (
           <>
             <div className={GRID_FRAME}>

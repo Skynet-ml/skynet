@@ -54,6 +54,8 @@ export function useLoadingChat(
   drafts: React.RefObject<Pick<ComposerDrafts, "catchDraft"> | null>,
 ) {
   const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
+  // The chat of the last load. It stays after the load, so the time of the wait is this chat's.
+  const [loadSubject, setLoadSubject] = React.useState<string | null>(null);
   // The last load gave its chat; a load that failed or was dropped did not.
   const [loadOpened, setLoadOpened] = React.useState(false);
   const current = React.useRef<ChatLoad | null>(null);
@@ -61,6 +63,7 @@ export function useLoadingChat(
   const show = React.useCallback((load: ChatLoad | null) => {
     current.current = load;
     setLoadingChat(load?.id ?? null);
+    if (load) setLoadSubject(load.id);
     setLoadOpened(false);
   }, []);
   const dropLoad = React.useCallback(() => show(null), [show]);
@@ -109,5 +112,13 @@ export function useLoadingChat(
   React.useEffect(() => {
     if (inSetup) dropLoad();
   }, [inSetup, dropLoad]);
-  return { loadingChat, loadOpened, asPick, loadConversation, getConversation, dropLoad };
+  return {
+    loadingChat,
+    loadSubject,
+    loadOpened,
+    asPick,
+    loadConversation,
+    getConversation,
+    dropLoad,
+  };
 }

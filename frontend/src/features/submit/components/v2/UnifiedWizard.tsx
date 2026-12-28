@@ -579,7 +579,11 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
   const moveHeld = waitingOn?.agent ?? false;
-  const cloneWait = useWait({ key: "submit-clone", active: w.cloneLoading });
+  const cloneWait = useWait({
+    key: "submit-clone",
+    active: w.cloneLoading,
+    failed: w.cloneFailed,
+  });
   const startWait = useWait({
     key: "submit-start",
     active: w.submitPhase === "sending",

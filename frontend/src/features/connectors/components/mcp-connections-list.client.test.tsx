@@ -213,6 +213,8 @@ const { McpConnectionsList } = await import("./McpConnectionsList");
 const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
 const { mergeMacConnections } = await import("../hooks/use-connectors");
 const { setClientLocale } = await import("@/shared/lib/runtime-locale");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 
 after(() => dom.window.close());
 
@@ -783,9 +785,14 @@ void test("a slow tool list shows bones and a progress line until the server ans
     assert.ok(!progress(), "a short read shows no progress line");
     await skipTwoSeconds();
     assert.equal(progress()?.getAttribute("aria-label"), "Loading…");
+    assert.ok(!row(LINEAR_ID).querySelector("[role=status] [role=progressbar]"));
     answer();
     await React.act(flush);
     assert.ok(!progress());
+    assert.ok(expectedWait("connectors:tools"), "the next list has an estimate");
+    const times = Object.keys({ ...dom.window.localStorage }).filter((k) => k.includes("wait:"));
+    assert.ok(times.length > 0);
+    assert.ok(!times.some((k) => k.includes(LINEAR_ID)), "no id in the store of times");
     assert.match(row(LINEAR_ID).textContent ?? "", /Search issues/);
   } finally {
     mock.restoreAll();
@@ -1935,6 +1942,69 @@ void test("the directory groups servers by category and the search filters them"
   await click(byLabel("Clear the search"));
   assert.equal((search as HTMLInputElement).value, "");
   assert.deepEqual(directoryIds(), ["newer", "linear", "neon", "langfuse"]);
+});
+
+void test("the directory bones keep the groups of the last visit", async () => {
+  connections = [];
+  presets = DIRECTORY;
+  await mount();
+  unmount?.();
+  unmount = null;
+  extra = (call) =>
+    call.path === "/mcp/connections" || call.path === "/mcp/connections/directory"
+      ? { body: {}, wait: new Promise(() => {}) }
+      : undefined;
+  const page = await mount();
+  const bones = [...page.querySelectorAll('[aria-hidden="true"] ul.grid')];
+  assert.deepEqual(
+    bones.map((list) => list.children.length),
+    [1, 1, 1, 1],
+  );
+  // The server of an unknown category shows with no heading.
+  assert.deepEqual(
+    bones.map((list) => list.parentElement!.children.length),
+    [1, 2, 2, 2],
+  );
+});
+
+void test("a first load shows one progress line at a time, and an error teaches no time", async () => {
+  for (const status of [200, 500]) {
+    dom.window.localStorage.clear();
+    resetLayoutHintsForTests();
+    try {
+      connections = [connection()];
+      presets = DIRECTORY;
+      let answerList: () => void = () => {};
+      let answerDirectory: () => void = () => {};
+      const list = new Promise<void>((done) => (answerList = done));
+      const directory = new Promise<void>((done) => (answerDirectory = done));
+      extra = (call) => {
+        if (call.path === "/mcp/connections") return { body: { connections }, wait: list };
+        if (call.path === "/mcp/connections/directory")
+          return { status, body: { presets }, wait: directory };
+        return undefined;
+      };
+      const page = await mount();
+      const lines = () => [...page.querySelectorAll("[role=progressbar]")];
+      assert.equal(lines().length, 0);
+      await skipTwoSeconds();
+      assert.equal(lines().length, 1);
+      assert.ok(!lines()[0]!.closest("[role=status]"));
+      answerList();
+      await React.act(flush);
+      assert.ok(row(LINEAR_ID));
+      assert.equal(lines().length, 1, "now the directory shows its own");
+      assert.ok(expectedWait("connectors:list"));
+      answerDirectory();
+      await React.act(flush);
+      assert.equal(lines().length, 0);
+      assert.equal(expectedWait("connectors:directory") !== null, status === 200);
+    } finally {
+      mock.restoreAll();
+      unmount?.();
+      unmount = null;
+    }
+  }
 });
 
 void test("with nothing connected the list says so and still offers the directory", async () => {

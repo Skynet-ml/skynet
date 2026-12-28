@@ -5402,6 +5402,7 @@
   "settings.skills.title": "Suas habilidades",
   "settings.skills.load_failed": "Não foi possível carregar as habilidades.",
   "sidebar.chats.load_failed": "Não foi possível carregar seus chats.",
+  "sidebar.chats.loading": "Carregando suas conversas",
   "settings.skills.empty": "Ainda não há habilidades",
   "settings.skills.empty_description": "Adicione a pasta de uma habilidade ou o arquivo SKILL.md dela. O agente poderá usá-la nos seus chats.",
   "settings.skills.add_folder": "Adicionar pasta",

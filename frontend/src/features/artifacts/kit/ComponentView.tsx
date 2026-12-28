@@ -318,6 +318,7 @@ function LiveView({
   const wait = useWait({
     key: "artifact-rows",
     active: data.load === "loading",
+    subject: artifactId,
     failed: data.load !== "ready",
     measured: data.progress,
   });

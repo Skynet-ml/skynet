@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import {
   listPhoneControlComputers,
   removePairedPhone,
@@ -18,6 +19,7 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Desktop, DeviceMobile, Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
@@ -185,10 +187,11 @@ function RemoveButton({
 }
 
 const PAIRED_PHONES_KEY = "settings:paired-phones";
+const readPhoneControlComputers = timedRead(PAIRED_PHONES_KEY, listPhoneControlComputers);
 
 /** Start the read before the Security tab opens, so the list shows at once. */
 export function prefetchPairedPhones(): void {
-  void prefetchResource(PAIRED_PHONES_KEY, listPhoneControlComputers).catch(() => undefined);
+  void prefetchResource(PAIRED_PHONES_KEY, readPhoneControlComputers).catch(() => undefined);
 }
 
 /** How many cards each list last had. */
@@ -254,8 +257,9 @@ function CardsSkeleton({ cards }: { cards: number }) {
 export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) => string }) {
   const { data, failed, loading, reload } = useCachedResource(
     PAIRED_PHONES_KEY,
-    listPhoneControlComputers,
+    readPhoneControlComputers,
   );
+  const wait = useFirstLoadWait(PAIRED_PHONES_KEY, !data && !failed, failed);
   const last = useLayoutHint<Layout>(PAIRED_PHONES_KEY);
   React.useEffect(() => {
     if (!data) return;
@@ -293,18 +297,20 @@ export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) 
         />
       );
     return (
-      <>
-        <PhonesHeading />
-        {last.phones > 0 ? (
-          <CardsSkeleton cards={last.phones} />
-        ) : (
-          <p className="ps-7 text-xs">
-            <TextBone>{msg("settings.security.phones.empty")}</TextBone>
-          </p>
-        )}
-        <ComputersHeading />
-        <CardsSkeleton cards={last.computers} />
-      </>
+      <LoadingArea wait={wait}>
+        <div className="space-y-1">
+          <PhonesHeading />
+          {last.phones > 0 ? (
+            <CardsSkeleton cards={last.phones} />
+          ) : (
+            <p className="ps-7 text-xs">
+              <TextBone>{msg("settings.security.phones.empty")}</TextBone>
+            </p>
+          )}
+          <ComputersHeading />
+          <CardsSkeleton cards={last.computers} />
+        </div>
+      </LoadingArea>
     );
   }
   if (!data?.length) return null;

@@ -92,7 +92,11 @@ export function suggestionPrompt(
     const text = typeof value === "string" ? value : JSON.stringify(value ?? null);
     let part = text.slice(0, Math.min(VALUE_CHARS, room - name));
     // JSON escapes make a value longer than its text, so it is cut again until it fits.
-    for (let over = JSON.stringify(part).length + name - room; over > 0; over = JSON.stringify(part).length + name - room) {
+    for (
+      let over = JSON.stringify(part).length + name - room;
+      over > 0;
+      over = JSON.stringify(part).length + name - room
+    ) {
       part = part.slice(0, Math.max(0, part.length - over));
     }
     values.push([column, part]);
@@ -127,7 +131,7 @@ export function modelErrorText(code: BridgeErrorCode): string {
 
 type Help =
   | { state: "idle" }
-  | { state: "asking"; rowId: number }
+  | { state: "asking"; rowId: number; startedAt: number }
   | { state: "error"; rowId: number; code: BridgeErrorCode }
   | { state: "too_large"; rowId: number }
   | { state: "empty"; rowId: number }
@@ -148,6 +152,8 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
   const wait = useWait({
     key: `artifact-ai-help:${node.model}`,
     active: help.state === "asking" && help.rowId === row?.id,
+    // A return to the row shows the question's whole time.
+    startedAt: help.state === "asking" ? help.startedAt : null,
     // An answer ended the wait; an error or another row did not.
     failed: help.state !== "suggested" && help.state !== "empty",
   });
@@ -160,16 +166,23 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
     const id = ++asked.current;
     const prompt = suggestionPrompt(row, kit.view.controls, node.instructions);
     if (prompt === null) return setHelp({ state: "too_large", rowId });
-    setHelp({ state: "asking", rowId });
+    setHelp({ state: "asking", rowId, startedAt: Date.now() });
     const answer = await kit.callModel(node.model, prompt, MAX_TOKENS);
     if (id !== asked.current) return;
     if (!answer.ok) return setHelp({ state: "error", rowId, code: answer.code });
     const values = readSuggestion(answer.text, kit.view.controls);
-    setHelp(Object.keys(values).length ? { state: "suggested", rowId, values } : { state: "empty", rowId });
+    setHelp(
+      Object.keys(values).length
+        ? { state: "suggested", rowId, values }
+        : { state: "empty", rowId },
+    );
   };
 
   return (
-    <section aria-label={msg("artifacts.kit.ai.title")} className="flex flex-col gap-2 rounded-lg border p-3">
+    <section
+      aria-label={msg("artifacts.kit.ai.title")}
+      className="flex flex-col gap-2 rounded-lg border p-3"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm! font-medium!">{msg("artifacts.kit.ai.title")}</h3>
         {/* aria-disabled, not disabled: a disabled button drops the focus out of the view, and its keys stop. */}
@@ -181,11 +194,7 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
           className="aria-disabled:opacity-50"
           onClick={() => now.state !== "asking" && void ask()}
         >
-          {now.state === "asking" ? (
-            <Spinner />
-          ) : (
-            <Sparkle aria-hidden />
-          )}
+          {now.state === "asking" ? <Spinner /> : <Sparkle aria-hidden />}
           {msg("artifacts.kit.ai.suggest")}
         </Button>
       </div>
@@ -200,7 +209,9 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
           {msg("artifacts.kit.model.too_large")}
         </p>
       )}
-      {now.state === "empty" && <p className="text-xs text-muted-foreground">{msg("artifacts.kit.ai.empty")}</p>}
+      {now.state === "empty" && (
+        <p className="text-xs text-muted-foreground">{msg("artifacts.kit.ai.empty")}</p>
+      )}
       {now.state === "suggested" && (
         <div className="flex flex-col gap-2">
           <dl className="flex flex-col gap-1 text-sm">

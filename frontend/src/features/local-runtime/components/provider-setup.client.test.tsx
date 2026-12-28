@@ -336,6 +336,35 @@ void test("the arrow keys move the provider choice and its one Tab stop", async 
   }
 });
 
+void test("only an install that finishes teaches how long it takes", async () => {
+  const { HostLoginTerminal } = await import("./HostLoginTerminal");
+  const { layoutHint } = await import("@/shared/lib/layout-hint");
+  const cli = { ...row("slow-cli", "Slow"), installed: false, install_command: "slow-install" };
+  const learned = () => layoutHint<number[]>("wait:cli-install:slow-cli")?.length ?? 0;
+  const install = async (body: unknown, status: number) => {
+    globalThis.fetch = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      return new Response(JSON.stringify(body), { status });
+    };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<HostLoginTerminal provider={cli} kind="install" />));
+      await act(async () => {
+        host.querySelector("button")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 1400));
+      });
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  };
+  await install({ detail: "no_sign_in" }, 409);
+  assert.equal(learned(), 0, "a refusal");
+  await install({ kind: "install", mode: "agent", status: "done", error: null }, 200);
+  assert.equal(learned(), 1, "a finished install");
+});
+
 void test("a finished install marks the CLI installed once and does not loop", async () => {
   const opencode: HostCliProvider = {
     ...row("opencode", "OpenCode"),

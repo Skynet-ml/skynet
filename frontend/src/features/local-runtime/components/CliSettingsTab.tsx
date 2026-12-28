@@ -30,7 +30,7 @@ import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useCliSettings } from "../hooks/use-cli-settings";
-import { useHostCliProviders } from "../hooks/use-host-cli-providers";
+import { providersLoading, useHostCliProviders } from "../hooks/use-host-cli-providers";
 import {
   PROVIDERS_CHANGED_EVENT,
   PROVIDER_STATE_LABELS,
@@ -100,9 +100,17 @@ function CliSettingsRowsSkeleton({ id }: { id: string }) {
   );
 }
 
+const signedOutKey = (id: string) => `cli-signed-out:${id}`;
+
+/** The bones of the sign-in place: the terminal when signed out, else the fields of Antigravity. */
+function SignInSkeleton({ id, signedOut }: { id: string; signedOut: boolean }) {
+  if (signedOut) return <Bone className="h-16 w-full rounded-xl" />;
+  return id === "antigravity" ? <SignInFieldsSkeleton id={id} /> : null;
+}
+
 /** The bones of the whole page of one CLI: the picker, its actions and its settings. */
 function CliPageSkeleton({ id }: { id: string }) {
-  const antigravity = id === "antigravity";
+  const wasSignedOut = useLayoutHint<boolean>(signedOutKey(id)) === true;
   return (
     <SkeletonStatus>
       <div className="flex flex-col gap-4">
@@ -115,11 +123,11 @@ function CliPageSkeleton({ id }: { id: string }) {
             <div className="ms-auto flex shrink-0 items-center gap-1">
               {/* The docs link and the sign-out. */}
               <IconButtonBone />
-              <IconButtonBone />
+              {!wasSignedOut && <IconButtonBone />}
             </div>
           </div>
         </div>
-        {antigravity && <SignInFieldsSkeleton id={id} />}
+        <SignInSkeleton id={id} signedOut={wasSignedOut} />
         <CliAccountsSkeleton id={id} />
         <CliSettingsRowsSkeleton id={id} />
       </div>
@@ -187,7 +195,19 @@ export function CliSettingsTab() {
   }, [picked, start]);
   const provider = rows?.find((row) => row.id === picked) ?? start;
   const loading = !error && !(rows && provider);
-  const wait = useWait({ key: "cli-settings-page", active: loading, failed: error });
+  // Reads that began before this wait would teach it a time that is too short.
+  // A picked CLI does not wait for the sign-in checks, which another view can start too.
+  const [joined] = React.useState(
+    () =>
+      providersLoading() ||
+      (!picked && Object.values(setups).some((setup) => setup.startedAt !== null)),
+  );
+  const wait = useWait({
+    // A picked CLI waits only for the list; without one the page also waits for the sign-in checks.
+    key: picked ? "cli-settings-list" : "cli-settings-page",
+    active: loading,
+    failed: error || joined,
+  });
 
   return (
     <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
@@ -303,23 +323,18 @@ function CliDetails({
   // A sign-in or an install that runs shows its own state, also while the check of the CLI runs again.
   const unchecked =
     cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
-  const signedOutKey = `cli-signed-out:${provider.id}`;
-  const wasSignedOut = useLayoutHint<boolean>(signedOutKey) === true;
+  const wasSignedOut = useLayoutHint<boolean>(signedOutKey(provider.id)) === true;
   const folder = cli && setups[cli].folder;
   React.useEffect(() => {
     if (folder === "signed_in" || folder === "signed_out")
-      rememberLayout(signedOutKey, folder === "signed_out");
-  }, [folder, signedOutKey]);
+      rememberLayout(signedOutKey(provider.id), folder === "signed_out");
+  }, [folder, provider.id]);
   let signIn: React.ReactNode = null;
   if (cli && unchecked === null) {
     // Signed out shows the sign-in terminal. Signed in, only Antigravity shows fields here.
     signIn = (wasSignedOut || provider.id === "antigravity") && (
       <SkeletonStatus>
-        {wasSignedOut ? (
-          <Bone className="h-16 w-full rounded-xl" />
-        ) : (
-          <SignInFieldsSkeleton id={provider.id} />
-        )}
+        <SignInSkeleton id={provider.id} signedOut={wasSignedOut} />
       </SkeletonStatus>
     );
   } else if (cli && unchecked === "error") {

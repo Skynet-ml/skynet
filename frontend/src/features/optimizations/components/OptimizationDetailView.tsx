@@ -943,7 +943,7 @@ export function OptimizationDetailView({
   const payloadWait = useWait({
     key: "run-payload",
     active: payloadPending && authReady,
-    failed: payloadSettled && !payload,
+    failed: !payload,
   });
   // Without its data the open panel is a bone or the Overview, not a panel to remember.
   const panelMissing =
@@ -1467,6 +1467,7 @@ export function OptimizationDetailView({
                 scorePoints={scorePoints}
                 payload={payload}
                 payloadPending={payloadPending}
+                payloadWait={payloadWait}
                 source={source}
                 replay={showReplay}
               />

@@ -41,8 +41,12 @@ export function DatasetPickerDialog({
   onPick: (dataset: DatasetSummary) => void;
 }) {
   const { datasets, loading, error } = useDatasets(open);
-  const bones = loading && datasets.length === 0;
-  const wait = useWait({ key: "datasets", active: loading, failed: error });
+  // Closing drops the load, so the bones stay until the dialog fades out.
+  const waiting = loading && datasets.length === 0;
+  const [heldBones, setHeldBones] = React.useState(waiting);
+  if (open && heldBones !== waiting) setHeldBones(waiting);
+  const bones = open ? waiting : heldBones;
+  const wait = useWait({ key: "datasets", active: loading, failed: error || !open });
   const [search, setSearch] = React.useState("");
 
   const boneRows = useSkeletonRows("dataset-picker", 62, 4);

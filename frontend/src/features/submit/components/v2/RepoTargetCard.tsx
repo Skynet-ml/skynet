@@ -74,6 +74,8 @@ type PickOption = { value: string; label: ReactNode; search: string };
  *   options: The rows, filtered by their ``search`` text.
  *   onPick: Called with the picked row's value.
  *   loading: What to say while more rows load; null when the rows are complete.
+ *   loadKey: What the rows are read for; another one is a new wait.
+ *   failed: The read ended without rows.
  */
 function SearchPick({
   id,
@@ -82,6 +84,8 @@ function SearchPick({
   options,
   onPick,
   loading = null,
+  loadKey,
+  failed,
 }: {
   id: string;
   value: string;
@@ -89,8 +93,15 @@ function SearchPick({
   options: PickOption[];
   onPick: (value: string) => void;
   loading?: string | null;
+  loadKey: string | null;
+  failed: boolean;
 }) {
-  const wait = useWait({ key: `submit:${id}`, active: loading !== null });
+  const wait = useWait({
+    key: `submit:${id}`,
+    active: loading !== null,
+    subject: loadKey,
+    failed,
+  });
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -283,13 +294,15 @@ function SearchPick({
         <div
           role="status"
           className={cn(
-            (loading !== null || shown.length === 0) &&
-              "px-3 py-6 text-center text-xs text-muted-foreground",
+            wait
+              ? "sr-only"
+              : (loading !== null || shown.length === 0) &&
+                  "px-3 py-6 text-center text-xs text-muted-foreground",
           )}
         >
           {live && (loading ?? (shown.length === 0 && msg("submit.v2.repo.no_match")))}
-          {loading !== null && <WaitProgress className="mt-3" wait={wait} label={loading} />}
         </div>
+        {loading !== null && <WaitProgress className="px-3 py-4" wait={wait} label={loading} />}
       </PopoverContent>
     </Popover>
   );
@@ -450,8 +463,16 @@ export function RepoTargetCard({
   const reduceMotion = useReducedMotion();
   const [connecting, setConnecting] = useState(false);
   // Each list keeps what it was read for, so a new pick never shows the last one's rows.
-  const [branchList, setBranchList] = useState<{ key: string; names: string[] } | null>(null);
-  const [commitList, setCommitList] = useState<{ key: string; rows: RepoCommit[] } | null>(null);
+  const [branchList, setBranchList] = useState<{
+    key: string;
+    names: string[];
+    failed: boolean;
+  } | null>(null);
+  const [commitList, setCommitList] = useState<{
+    key: string;
+    rows: RepoCommit[];
+    failed: boolean;
+  } | null>(null);
   const [newName, setNewName] = useState("");
   const [isPrivate, setIsPrivate] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -589,11 +610,11 @@ export function RepoTargetCard({
     let cancelled = false;
     listGithubBranches(repository, host)
       .then((res) => {
-        if (!cancelled) setBranchList({ key: branchKey, names: res.branches });
+        if (!cancelled) setBranchList({ key: branchKey, names: res.branches, failed: false });
       })
       .catch(() => {
         // Typing a branch name still works without the list.
-        if (!cancelled) setBranchList({ key: branchKey, names: [] });
+        if (!cancelled) setBranchList({ key: branchKey, names: [], failed: true });
       });
     return () => {
       cancelled = true;
@@ -609,11 +630,11 @@ export function RepoTargetCard({
     let cancelled = false;
     listRepoCommits(repository, branch, host)
       .then((res) => {
-        if (!cancelled) setCommitList({ key: commitKey, rows: res.commits });
+        if (!cancelled) setCommitList({ key: commitKey, rows: res.commits, failed: false });
       })
       .catch(() => {
         // "Latest on the branch" still works without the list.
-        if (!cancelled) setCommitList({ key: commitKey, rows: [] });
+        if (!cancelled) setCommitList({ key: commitKey, rows: [], failed: true });
       });
     return () => {
       cancelled = true;
@@ -1027,6 +1048,8 @@ export function RepoTargetCard({
                             loading={
                               branchesLoading ? msg("submit.blackbox.repo.branch_loading") : null
                             }
+                            loadKey={branchKey}
+                            failed={branchList?.failed ?? false}
                           />
                         ) : (
                           <Input
@@ -1083,6 +1106,8 @@ export function RepoTargetCard({
                           ]}
                           onPick={(next) => patch({ commit: next })}
                           loading={commitsLoading ? msg("share.loading") : null}
+                          loadKey={commitKey}
+                          failed={commitList?.failed ?? false}
                         />
                       </div>
                     </div>

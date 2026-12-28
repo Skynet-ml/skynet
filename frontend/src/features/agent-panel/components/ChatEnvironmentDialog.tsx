@@ -154,8 +154,9 @@ export function ChatEnvironmentDialog({
   // The dialog can open in the middle of a setup, and then it does not see the whole time.
   const [joined] = React.useState(running);
   const setupWait = useWait({
-    key: `environment-setup:${savedId}`,
+    key: "environment-setup",
     active: running,
+    subject: savedId,
     failed: joined || saved?.setup?.state !== "done",
   });
   React.useEffect(() => {

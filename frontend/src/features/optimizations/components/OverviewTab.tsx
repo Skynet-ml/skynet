@@ -35,8 +35,10 @@ import { VersionFeedback } from "./BlackboxFinalScores";
 import { sideInfoFeedback, sideInfoNamedScores } from "@/shared/lib/blackbox-scores";
 import { RepoCandidateBrowser } from "./RepoCandidateBrowser";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { Wait } from "@/shared/hooks/use-wait";
 import { ScoreChartLegend } from "@/shared/ui/score-chart-legend";
 import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { rememberRunShape, stageShapes, useRunShapeHint } from "../lib/run-kind-hint";
 
 const ScoreChart = dynamic(() => import("@/shared/ui/score-chart").then((m) => m.ScoreChart), {
@@ -50,6 +52,7 @@ function OverviewTabImpl({
   scorePoints,
   payload,
   payloadPending = false,
+  payloadWait = null,
   source,
   replay = false,
 }: {
@@ -60,6 +63,7 @@ function OverviewTabImpl({
   // candidate tree what a candidate is and whether per-case scores exist.
   payload?: OptimizationPayloadResponse | null;
   payloadPending?: boolean;
+  payloadWait?: Wait | null;
   // Where the run lives; panels that read more of the run follow it.
   source?: ApiSource;
   // Whether the viewer can open the run's step log (see canReplay).
@@ -279,9 +283,12 @@ function OverviewTabImpl({
         })()}
 
       {stagesUnknown ? (
-        <SkeletonStatus>
-          <PipelineStagesBone stages={stageShapes(shapeHint)} />
-        </SkeletonStatus>
+        <div className="relative">
+          <SkeletonStatus>
+            <PipelineStagesBone stages={stageShapes(shapeHint)} />
+          </SkeletonStatus>
+          <WaitProgress floating wait={payloadWait} label={msg("agent_run.loading")} />
+        </div>
       ) : (
         <FadeIn direction="none" delay={0.05}>
           <PipelineStages

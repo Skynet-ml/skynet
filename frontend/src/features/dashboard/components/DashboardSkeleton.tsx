@@ -13,6 +13,8 @@ import {
 import { StatusBadge } from "@/shared/ui/status-badge";
 import { LIST_ROW_CLASS, LIST_ROW_META_CLASS, LIST_ROW_TITLE_CLASS } from "@/shared/ui/list-row";
 import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
+import { msg } from "@/shared/lib/messages";
+import { TERMS } from "@/shared/lib/terms";
 import {
   JOBS_LAYOUT_KEY,
   JOBS_TABLE_CLASS,
@@ -153,17 +155,21 @@ function GroupRow({ colSpan }: { colSpan: number }) {
 }
 
 function BodyRow({ columns, shared }: { columns: readonly JobsColumn[]; shared: boolean }) {
+  // The experience level hides columns; their bones and folded values go too.
+  const has = (key: JobsColumn["key"]) => columns.some((c) => c.key === key);
   return (
     <TableRow className="border-border/30">
       <TableCell className="w-12 px-0 text-center">
         <CheckboxBone />
       </TableCell>
-      <TableCell className="px-2 max-w-[100px] text-center">
-        {/* The run id is a copy button: 44px tall on touch. */}
-        <span className="inline-flex items-center any-pointer-coarse:min-h-[44px]">
-          <TextBone className="font-mono text-xs" width={70} />
-        </span>
-      </TableCell>
+      {has("optimization_id") && (
+        <TableCell className="px-2 max-w-[100px] text-center">
+          {/* The run id is a copy button: 44px tall on touch. */}
+          <span className="inline-flex items-center any-pointer-coarse:min-h-[44px]">
+            <TextBone className="font-mono text-xs" width={70} />
+          </span>
+        </TableCell>
+      )}
       <TableCell className="px-2 max-w-[140px] text-sm overflow-hidden @max-[44rem]/table:w-full @max-[44rem]/table:max-w-0">
         {/* The name, then the folded columns' values, as in JobsTab's name cell. */}
         <div className="flex min-w-0 items-center justify-center gap-2 @max-[60rem]/table:justify-start @max-[32rem]/table:flex-wrap @max-[32rem]/table:gap-y-0.5">
@@ -171,15 +177,19 @@ function BodyRow({ columns, shared }: { columns: readonly JobsColumn[]; shared: 
             <TextBone className="" width="80%" />
           </span>
           {shared && <TableInline at="md">{CELL_BONES.username}</TableInline>}
-          <TableInline at="md">{CELL_BONES.elapsed_seconds}</TableInline>
+          {has("elapsed_seconds") && (
+            <TableInline at="md">{CELL_BONES.elapsed_seconds}</TableInline>
+          )}
           <TableInline at="sm">{CELL_BONES.created_at}</TableInline>
         </div>
       </TableCell>
-      {columns.slice(2).map((c) => (
-        <TableCell key={c.key} collapse={c.collapse} className="px-2 text-center">
-          {CELL_BONES[c.key]}
-        </TableCell>
-      ))}
+      {columns
+        .filter((c) => c.key !== "optimization_id" && c.key !== "name")
+        .map((c) => (
+          <TableCell key={c.key} collapse={c.collapse} className="px-2 text-center">
+            {CELL_BONES[c.key]}
+          </TableCell>
+        ))}
       <TableCell className="px-2">
         <Skeleton width={14} height={14} borderRadius={4} containerClassName="flex leading-none" />
       </TableCell>
@@ -238,7 +248,10 @@ export function JobsTabSkeleton() {
   if (rowCount === 0) {
     return (
       <div aria-hidden="true">
-        <EmptyCardSkeleton />
+        <EmptyCardSkeleton
+          title={`${msg("auto.features.dashboard.components.jobstab.4")}${TERMS.optimizationPlural}`}
+          description={msg("auto.features.dashboard.components.jobstab.5")}
+        />
       </div>
     );
   }

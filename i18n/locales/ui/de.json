@@ -5402,6 +5402,7 @@
   "settings.skills.title": "Deine Skills",
   "settings.skills.load_failed": "Skills konnten nicht geladen werden.",
   "sidebar.chats.load_failed": "Deine Chats konnten nicht geladen werden.",
+  "sidebar.chats.loading": "Deine Chats werden geladen",
   "settings.skills.empty": "Noch keine Skills",
   "settings.skills.empty_description": "Füge den Ordner eines Skills oder seine SKILL.md-Datei hinzu. Der Agent kann ihn dann in deinen Chats verwenden.",
   "settings.skills.add_folder": "Ordner hinzufügen",

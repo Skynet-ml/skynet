@@ -494,7 +494,13 @@ export function CandidateImplementation({
   replay: CandidateReplay;
 }) {
   const { steps, bases, work, loading, failed, capped } = replay;
-  const wait = useWait({ key: "replay-steps", active: loading, failed });
+  const span = replay.window;
+  const wait = useWait({
+    key: "replay-steps",
+    active: loading,
+    subject: span ? `${span.label}:${span.after}:${span.until}` : null,
+    failed,
+  });
   // The server gives no total, so the count of loaded steps is the real progress.
   const waitLabel =
     steps.length > 0

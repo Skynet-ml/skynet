@@ -107,8 +107,11 @@ registerHooks({
 });
 const { createRoot } = await import("react-dom/client");
 const { ToastContainer } = await import("react-toastify");
+const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { LocaleProvider } = await import("@/shared/providers");
 const { msg } = await import("@/shared/lib/messages");
+const { ACCOUNT_SKILLS_KEY } = await import("@/shared/lib/account-skills");
+const { rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { SkillsTab } = await import("./SkillsTab");
 const { useLocalSkills } = await import("@/features/local-runtime");
 after(() => dom.window.close());
@@ -151,6 +154,35 @@ const pick = async (selector: string, files: Array<{ name: string; path?: string
   );
   await settle();
 };
+
+void test("a tab that was empty waits in the shape of its empty state", async () => {
+  rememberLayout(ACCOUNT_SKILLS_KEY, 0);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // A synchronous render shows the first paint, before the read has its answer.
+  React.act(() =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <SkillsTab />
+      </LocaleProvider>,
+    ),
+  );
+  try {
+    assert.ok(
+      container
+        .querySelector('[role="status"]')!
+        .textContent!.includes(msg("settings.skills.empty")),
+    );
+    await settle();
+    assert.equal(container.querySelector('[role="status"]'), null);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    resetLayoutHintsForTests();
+    forgetResource(ACCOUNT_SKILLS_KEY);
+  }
+});
 
 void test("the tab lists, turns off, deletes and adds skills, and the composer follows", async () => {
   const container = document.createElement("div");

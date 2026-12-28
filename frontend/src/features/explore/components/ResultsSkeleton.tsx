@@ -1,7 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { msg } from "@/shared/lib/messages";
+import { Plus } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+import { Ghost, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Pagination } from "./Pagination";
 
 // Segmented sm segments are 44px tall below lg and under any coarse pointer
@@ -15,6 +18,13 @@ export interface ExploreResultsLayout {
   page: number;
   size: number;
   total: number;
+  /** Which empty state to draw when there are no rows. */
+  corpus?: string;
+}
+
+/** The layout of a corpus with no runs in it. */
+export function emptyExploreLayout(corpus: string, size: number) {
+  return { rows: [], page: 1, size, total: 0, corpus } satisfies ExploreResultsLayout;
 }
 
 export function exploreLayoutKey(corpus: string): string {
@@ -103,11 +113,36 @@ export function CorpusToggleSkeleton() {
  */
 export function ResultsPaneSkeleton({ layout }: { layout?: ExploreResultsLayout }) {
   if (layout && layout.rows.length === 0) {
+    if (layout.corpus === "shared")
+      return (
+        <div className="flex flex-col items-center px-4 pt-10 pb-6 text-center" aria-hidden="true">
+          <p className="text-[0.8125rem] font-medium">
+            <TextBone>{msg("explore.corpus.shared.empty")}</TextBone>
+          </p>
+        </div>
+      );
+    const isPublic = layout.corpus === "public";
     return (
-      <div className="flex flex-col items-center gap-3 pt-10 pb-16" aria-hidden="true">
-        <Skeleton width={48} height={48} borderRadius={12} containerClassName="leading-none" />
-        <Skeleton width={200} height={16} />
-        <Skeleton width={128} height={32} borderRadius={8} containerClassName="leading-none" />
+      <div className="flex flex-col items-center gap-3 pt-10 pb-16 text-center" aria-hidden="true">
+        <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
+        <div className="space-y-1">
+          <p className="text-base font-medium">
+            <TextBone>
+              {msg(isPublic ? "explore.empty.title" : "explore.corpus.mine.empty")}
+            </TextBone>
+          </p>
+          {isPublic && (
+            <p className="max-w-xs text-sm">
+              <TextBone>{msg("explore.empty.hint")}</TextBone>
+            </p>
+          )}
+        </div>
+        <Ghost>
+          <Button variant="outline" size="sm" tabIndex={-1}>
+            <Plus className="size-3.5" />
+            {msg("explore.empty.cta")}
+          </Button>
+        </Ghost>
       </div>
     );
   }

@@ -5402,6 +5402,7 @@
   "settings.skills.title": "مهاراتك",
   "settings.skills.load_failed": "تعذّر تحميل المهارات.",
   "sidebar.chats.load_failed": "تعذّر تحميل المحادثات.",
+  "sidebar.chats.loading": "جارٍ تحميل محادثاتك",
   "settings.skills.empty": "لا توجد مهارات بعد",
   "settings.skills.empty_description": "أضف مجلد مهارة أو ملف SKILL.md الخاص بها، ليتمكن الوكيل من استخدامها في محادثاتك.",
   "settings.skills.add_folder": "إضافة مجلد",

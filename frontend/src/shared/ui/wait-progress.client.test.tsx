@@ -113,3 +113,33 @@ void test("real progress wins over the estimate", async () => {
   assert.match(host.textContent ?? "", /25%/);
   assert.match(host.textContent ?? "", /about 15.*left/);
 });
+
+void test("another subject starts the wait again and the first one teaches nothing", async () => {
+  await show({ key: "chat", active: true, subject: "a" });
+  await pass(5000);
+  await show({ key: "chat", active: true, subject: "b" });
+  await pass(3000);
+  await show({ key: "chat", active: false, subject: "b" });
+  assert.equal(expectedWait("chat"), 3000);
+});
+
+void test("a view that opens during the work counts from the start of the work", async () => {
+  mock.method(Date, "now", () => 60_000 + now);
+  await show({ key: "joined", active: true, startedAt: 50_000 });
+  await pass(5000);
+  assert.match(host.textContent ?? "", /15/);
+  await show({ key: "joined", active: false, startedAt: 50_000 });
+  assert.equal(expectedWait("joined"), 15_000);
+});
+
+void test("a wait with an unknown size does not mix with the time per unit", async () => {
+  rememberWait("import", 10_000, 1000);
+  await show({ key: "import", active: true, size: null });
+  await pass(4000);
+  assert.doesNotMatch(host.textContent ?? "", /left|usual/);
+  await show({ key: "import", active: false, size: null });
+  assert.equal(expectedWait("import", 1000), 10_000);
+  await show({ key: "import", active: true, size: null });
+  await pass(1000);
+  assert.match(host.textContent ?? "", /about 5.*left/);
+});

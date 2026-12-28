@@ -91,6 +91,20 @@ export function categoryName(category: string | undefined): string | undefined {
   return known && msg(`connectors.mcp.category.${known}`);
 }
 
+/** Put entries in the directory's groups, in page order, without the empty groups. */
+export function groupByCategory<E extends { category?: string }>(entries: E[]) {
+  const known = new Set<string | undefined>(CATEGORIES);
+  return [
+    // An entry of a category that this app does not know still shows, with no heading.
+    { id: "", title: "", entries: entries.filter((entry) => !known.has(entry.category)) },
+    ...CATEGORIES.map((id) => ({
+      id,
+      title: msg(`connectors.mcp.category.${id}`),
+      entries: entries.filter((entry) => entry.category === id),
+    })),
+  ].filter((group) => group.entries.length > 0);
+}
+
 // Langfuse, the only provider that takes a pasted key, watches model calls.
 export const KEY_PROVIDER_CATEGORY = "monitoring";
 
@@ -149,17 +163,8 @@ export function ConnectorDirectory({
       onConnect: () => onConnect(preset),
     })),
   ];
-  const known = new Set<string | undefined>(CATEGORIES);
   const needle = query.trim().toLowerCase();
-  const groups = [
-    // An entry of a category that this app does not know still shows, with no heading.
-    { id: "", title: "", entries: entries.filter((entry) => !known.has(entry.category)) },
-    ...CATEGORIES.map((id) => ({
-      id,
-      title: msg(`connectors.mcp.category.${id}`),
-      entries: entries.filter((entry) => entry.category === id),
-    })),
-  ]
+  const groups = groupByCategory(entries)
     .map((group) =>
       group.title.toLowerCase().includes(needle) && group.title
         ? group

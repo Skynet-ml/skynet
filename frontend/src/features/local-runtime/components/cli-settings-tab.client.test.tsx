@@ -61,6 +61,7 @@ const { createRoot } = await import("react-dom/client");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { PROVIDERS_CHANGED_EVENT } = await import("../lib/add-provider");
 const { CliSettingsTab } = await import("./CliSettingsTab");
+const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
 const { act } = React;
 
 // jsdom has neither, and the open Select calls both.
@@ -193,18 +194,33 @@ void test("a CLI whose sign-in is not known shows no sign-in", async () => {
   const antigravity = Promise.withResolvers<void>();
   backend.antigravityGate = antigravity.promise;
   backend.folders.claude = "error";
+  const closedList = Promise.withResolvers<void>();
+  backend.listGate = closedList.promise;
+  rememberLayout("cli-signed-out:claude-code", true);
+  const closed = await mount();
+  const terminalBone = (host: ParentNode) => host.querySelector(".h-16");
+  assert.ok(terminalBone(closed.host), "the page of a signed-out CLI holds a terminal");
+  await unmount();
+  rememberLayout("cli-signed-out:claude-code", false);
+  // Only the sign-in checks still run when the tab opens, as when another view started them.
+  await act(async () => closedList.resolve());
+  await flush();
   const list = Promise.withResolvers<void>();
   backend.listGate = list.promise;
   const tab = await mount();
+  assert.ok(!terminalBone(tab.host), "the page of a signed-in CLI holds no terminal");
   assert.ok(!tab.picker(), "the list still loads");
   assert.match(tab.host.textContent ?? "", /Multiple accounts/, "the page that loads holds the place of the accounts");
   backend.listGate = undefined;
   await act(async () => list.resolve());
   await flush();
   assert.ok(!tab.host.querySelector("[data-cli]"), "a check that still runs shows no sign-in terminal");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
   backend.gate = undefined;
   await act(async () => read.resolve());
   await flush();
+  const learned = layoutHint("wait:cli-settings-page");
+  assert.equal(learned, undefined, "reads that began before the tab opened teach no time");
   assert.ok(tab.alert(), "a failed check says so");
   assert.ok(!tab.host.querySelector("[data-cli]"), "a failed check offers no sign-in");
   backend.antigravityGate = undefined;

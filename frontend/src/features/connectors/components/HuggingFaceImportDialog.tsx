@@ -115,7 +115,11 @@ export function HuggingFaceImportDialog({
   const [preview, setPreview] = React.useState<HubPreview | null>(null);
   const [previewExpanded, setPreviewExpanded] = React.useState(false);
   const [name, setName] = React.useState("");
+  // The split the user picked; null while the dialog shows its own first choice.
+  const [pickedSplit, setPickedSplit] = React.useState<string | null>(null);
   const [importing, setImporting] = React.useState(false);
+  // Kept from the start: the selection can change while the import runs.
+  const [importSize, setImportSize] = React.useState<number | null>(null);
   // Only a finished import teaches the estimate; a failed or closed one does not.
   const [imported, setImported] = React.useState(false);
   // Counts the closes, so an import that ends after its dialog closed leaves the next one alone.
@@ -186,21 +190,24 @@ export function HuggingFaceImportDialog({
 
   const searchWait = useWait({
     key: "hf:search",
+    subject: trimmedQuery,
     active: open && repoId === null && searching,
     failed: !open || repoId !== null || searchFailed,
     typicalMs: 1500,
   });
   const previewWait = useWait({
-    key: "hf:preview",
+    // The first preview also waits for the list of splits, so another split's takes less time.
+    key: pickedSplit === null ? "hf:preview" : "hf:preview:split",
+    subject: pickedSplit ?? repoId,
     active: repoId !== null && previewLoading,
-    failed: repoId === null || preview?.columns.length === 0,
+    failed: repoId === null || !preview?.columns.length,
     typicalMs: 3000,
   });
   const importWait = useWait({
     key: "hf:import",
     active: importing,
     failed: !imported,
-    size: selectedSplit?.num_bytes,
+    size: importSize,
     typicalMs: 10_000,
   });
   const boneRows = Math.min(useSkeletonRows("hf-search", 48, 8), 12);
@@ -212,6 +219,7 @@ export function HuggingFaceImportDialog({
     setSplitsLoading(true);
     setSplits([]);
     setSplitKey("");
+    setPickedSplit(null);
     setPreview(null);
     setPreviewExpanded(false);
     getHuggingFaceSplits(encodeRepoId(repoId))
@@ -270,6 +278,7 @@ export function HuggingFaceImportDialog({
     }
     const opened = closes.current;
     setImporting(true);
+    setImportSize(selectedSplit.num_bytes ?? null);
     setImported(false);
     setFailure(null);
     try {
@@ -502,7 +511,13 @@ export function HuggingFaceImportDialog({
                     <Label htmlFor="hf-split" className="text-xs">
                       {msg("hf_import.split_label")}
                     </Label>
-                    <Select value={splitKey} onValueChange={setSplitKey}>
+                    <Select
+                      value={splitKey}
+                      onValueChange={(key) => {
+                        setSplitKey(key);
+                        setPickedSplit(key);
+                      }}
+                    >
                       <SelectTrigger id="hf-split" dir="ltr" className={cn(TOUCH_FIELD, "w-full")}>
                         <SelectValue />
                       </SelectTrigger>

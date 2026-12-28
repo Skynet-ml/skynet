@@ -38,6 +38,7 @@ import { ResultsToolbar } from "./ResultsToolbar";
 import {
   exploreLayoutKey,
   ResultsPaneSkeleton,
+  emptyExploreLayout,
   type ExploreResultsLayout,
 } from "./ResultsSkeleton";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
@@ -157,12 +158,17 @@ export function ExploreView() {
   // empty — we still want the corpus toggle visible so the user can pivot
   // to "Mine" without first creating a public job.
   const isTrulyEmpty = isPublicCorpus && !corpusLoading && !corpusError && corpusTotal === 0;
+  React.useEffect(() => {
+    if (isTrulyEmpty) rememberResults(emptyExploreLayout("public", query.size));
+  }, [isTrulyEmpty, query.size]);
 
   // The archive total only decides the empty state, so the results never wait for it.
   const bones = status === "loading";
   const wait = useWait({
     key: "explore-results",
     active: response.loading,
+    // A second query or page can start while the first still loads.
+    subject: JSON.stringify(query),
     failed: response.error !== null,
   });
   const waitProgress = <WaitProgress wait={wait} label={msg("explore.loading")} floating />;
@@ -287,6 +293,12 @@ export function ExploreView() {
   );
 }
 
+/** Keep a page's layout for the next skeleton of its corpus and of the whole view. */
+function rememberResults(layout: ExploreResultsLayout & { corpus: string }) {
+  rememberLayout(exploreLayoutKey(layout.corpus), layout);
+  rememberLayout(exploreLayoutKey("last"), layout);
+}
+
 function ListPane({
   query,
   response,
@@ -314,16 +326,21 @@ function ListPane({
   hasFilters: boolean;
   sessionUser: string;
 }) {
-  const layoutKey = exploreLayoutKey(query.corpus);
-  const remembered = useLayoutHint<ExploreResultsLayout>(layoutKey);
+  const remembered = useLayoutHint<ExploreResultsLayout>(exploreLayoutKey(query.corpus));
   const listRef = React.useRef<HTMLDivElement>(null);
   const shown = !response.loading && !response.error ? response.results : null;
+  // No runs at all; an empty page behind filters says nothing about the next visit.
+  const noRuns =
+    shown?.length === 0 && response.total === 0 && !response.isActive && sessionUser.length > 0;
+  React.useEffect(() => {
+    if (noRuns) rememberResults(emptyExploreLayout(query.corpus, query.size));
+  }, [noRuns, query.corpus, query.size]);
   React.useEffect(() => {
     const list = listRef.current;
     if (!shown || !list) return;
     const lines = (el: Element | null) =>
       el ? Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)) : 0;
-    const layout: ExploreResultsLayout = {
+    rememberResults({
       rows: [...list.querySelectorAll("#explore-results > li")].map((li) => [
         lines(li.querySelector("h3")),
         lines(li.querySelector("p")),
@@ -331,10 +348,9 @@ function ListPane({
       page: query.page,
       size: query.size,
       total: response.total,
-    };
-    rememberLayout(layoutKey, layout);
-    rememberLayout(exploreLayoutKey("last"), layout);
-  }, [shown, layoutKey, query.page, query.size, response.total]);
+      corpus: query.corpus,
+    });
+  }, [shown, query.corpus, query.page, query.size, response.total]);
 
   if (response.error) {
     return (

@@ -5402,6 +5402,7 @@
   "settings.skills.title": "Ваши навыки",
   "settings.skills.load_failed": "Не удалось загрузить навыки.",
   "sidebar.chats.load_failed": "Не удалось загрузить чаты.",
+  "sidebar.chats.loading": "Загрузка ваших чатов",
   "settings.skills.empty": "Навыков пока нет",
   "settings.skills.empty_description": "Добавьте папку навыка или его файл SKILL.md. Агент сможет использовать его в ваших чатах.",
   "settings.skills.add_folder": "Добавить папку",

@@ -30,6 +30,7 @@ import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { addServersToAccount, compareWithAccount } from "../lib/plugin-server-sync";
 
 const POLL_MS = 3000;
@@ -133,13 +134,16 @@ function VersionReview({
   onAdd: () => void;
 }) {
   const { id, name, digest, source, replaces } = version;
+  const key = `local:skills-sync:${versionKey(version)}`;
   const { data, failed, loading, reload } = useCachedResource(
-    `local:skills-sync:${versionKey(version)}`,
-    () => getLocalSkillVersionFiles(id, digest),
+    key,
+    timedRead(key, () => getLocalSkillVersionFiles(id, digest)),
   );
   // The folder changed between the two reads, so these files are not the difference that the row names.
   const moved = data !== undefined && data.replaces !== replaces;
   const files = moved ? undefined : data?.files;
+  const reading = !files && !failed && (!moved || loading);
+  const wait = useFirstLoadWait(key, reading, failed || moved, "skills-sync-version-files");
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <div className="flex items-start justify-between gap-3">
@@ -170,7 +174,8 @@ function VersionReview({
           }
         />
       )}
-      {!files && !failed && (!moved || loading) && <Spinner size="sm" />}
+      {reading && <Spinner size="sm" />}
+      <WaitProgress wait={wait} label={msg("share.loading")} />
       {files && files.length > 0 && (
         <ul className="flex flex-col gap-1">
           {files.map(({ path, change, text, cut, runs }) => {
@@ -361,7 +366,14 @@ export function useSkillsSync() {
     null,
   );
   const [compareFailed, setCompareFailed] = React.useState(false);
-  const wait = useWait({ key: "skills-sync-compare", active: !!comparing, failed: compareFailed });
+  // One skill takes less time than all of them, so each kind learns apart. It stays after the
+  // read, because the wait learns when `comparing` is null again.
+  const [compared, setCompared] = React.useState<string>("review");
+  const wait = useWait({
+    key: `skills-sync-compare:${compared}`,
+    active: !!comparing,
+    failed: compareFailed,
+  });
 
   React.useEffect(() => {
     if (!on || busy) return;
@@ -385,6 +397,7 @@ export function useSkillsSync() {
   /** Show what goes when `target` goes on, or without it the new versions that wait. */
   const ask = (target: SkillsSyncTarget | null) =>
     run(async () => {
+      setCompared(target?.kind ?? "review");
       setComparing({ target });
       let failure = true;
       try {

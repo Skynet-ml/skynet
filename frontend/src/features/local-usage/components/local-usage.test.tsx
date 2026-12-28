@@ -12,7 +12,10 @@ import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
+import { expectedWait } from "@/shared/lib/wait-estimate";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
+import { formatDuration, formatTimeLeft } from "@/shared/lib/formatters";
+import { formatMsg } from "@/shared/lib/messages";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
 import type { CliUpdate, CliUpdateProgress } from "../lib/cli-update";
@@ -37,10 +40,10 @@ const { CliUpdateButton, CliUpdateNote, useCliUpdate } = await import("./CliUpda
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
 const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
-const { resetSetupsForTests } = await import("../hooks/use-local-cli-usage");
+const { resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { useCliSignOut } = await import("../hooks/use-cli-sign-out");
-const { useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
+const { useAccountTokenUsage, useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
 const { AccountInfo } = await import("./AccountInfo");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 delete (globalThis as { document?: unknown }).document;
@@ -773,6 +776,8 @@ const withClock = async (steps: (pass: (ms: number) => Promise<void>) => Promise
   let now = 0;
   mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const clock = mock.method(performance, "now", () => now);
+  const started = Date.now();
+  const date = mock.method(Date, "now", () => started + now);
   try {
     await steps(async (ms) => {
       for (let passed = 0; passed < ms; passed += 100) {
@@ -782,6 +787,7 @@ const withClock = async (steps: (pass: (ms: number) => Promise<void>) => Promise
     });
   } finally {
     clock.mock.restore();
+    date.mock.restore();
     mock.timers.reset();
   }
 };
@@ -980,6 +986,26 @@ void describe("the progress of a token read", () => {
     );
   });
 
+  void it("learns only the read of the account it ends on, under a key with no account", async () => {
+    const Tokens = ({ id }: { id: string }) => {
+      useAccountTokenUsage({ cli: "claude", id }, tokens());
+      return null;
+    };
+    await withTokenReads(({ reads }) =>
+      inDom(({ mount }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          await mount(<Tokens id="first" />);
+          await pass(8000);
+          await mount(<Tokens id="work" />);
+          await pass(2000);
+          await reads.find((each) => each.account === "work")!.answer();
+          assert.equal(expectedWait("usage:tokens:claude:7"), 2000);
+        }),
+      ),
+    );
+  });
+
   void it("stops when the view closes", async () => {
     await withTokenReads(({ polls }) =>
       inDom(({ mount }) =>
@@ -1114,6 +1140,61 @@ void describe("useLocalCliUsage", () => {
 });
 
 // Last in the file: the panel's reads set the hook's shared last report, which the test above expects empty.
+void describe("the wait for a CLI's limits", () => {
+  type Clis = CliUsageReport["clis"];
+  const read = (claude: Quota, codex: Quota, work: Quota): CliUsageReport => ({
+    ...report,
+    clis: (["claude", "codex"] as const).map((cli) => ({
+      cli,
+      last_used_at: null,
+      windows: {},
+      quota: cli === "claude" ? claude : codex,
+      accounts: cli === "claude" ? [{ id: "work", name: "Work", quota: work }] : [],
+    })) as Clis,
+  });
+  const loading: Quota = { status: "loading", windows: [], refreshing: true };
+  const Limits = ({ first }: { first: CliProvider }) => {
+    const { report: held, loading: reading, failed } = useLocalCliUsage();
+    return <LocalCliUsageView report={held} loading={reading} failed={failed} defaultCli={first} />;
+  };
+
+  void it("counts from the start of the read, not from when the CLI shows", async () => {
+    resetLayoutHintsForTests();
+    const realFetch = globalThis.fetch;
+    let answer = read(used(1), used(1), used(1));
+    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify(answer)));
+    try {
+      await inDom(({ mount }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          // An earlier test can leave a report; this one ends its reads.
+          await mount(<Limits first="claude" />);
+          await mount(<span />);
+          answer = { ...answer, clis: [] };
+          await mount(<Limits first="claude" />);
+          await mount(<span />);
+          answer = read(loading, loading, loading);
+          await mount(<Limits first="claude" />);
+          await pass(5000);
+          answer = read({ status: "unavailable", windows: [] }, loading, loading);
+          await pass(1000);
+          assert.equal(expectedWait("usage:quota:claude"), null, "a failed read teaches nothing");
+          await mount(<span />);
+          await mount(<Limits first="codex" />);
+          await pass(2000);
+          answer = read(used(1), used(1), used(1));
+          await pass(1000);
+          const learned = expectedWait("usage:quota:codex") ?? 0;
+          assert.ok(learned >= 8000 && learned <= 9000, `learned ${learned} ms`);
+        }),
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      resetLayoutHintsForTests();
+    }
+  });
+});
+
 void describe("LocalCliUsagePanel accounts", () => {
   for (const event of [ACCOUNTS_CHANGED_EVENT, ACCOUNT_NAMES_CHANGED_EVENT])
     void it(`shows a new account or name at once after ${event}`, async () => {
@@ -1502,6 +1583,57 @@ void describe("The sign-out and update of a CLI", () => {
       assert.ok(document.activeElement === other, "the focus stays");
     });
   });
+
+  for (const joined of [false, true]) {
+    const name = joined
+      ? "learns nothing from an update that ran before the page loaded"
+      : "counts an update from its start, also after the panel opens again";
+    void it(name, async () => {
+      resetLayoutHintsForTests();
+      const offered: CliUpdate = {
+        id: "codex-cli",
+        current: "1.0.0",
+        latest: "1.1.0",
+        status: "available",
+        automatic: true,
+        manual: null,
+      };
+      const running: CliUpdateProgress = {
+        status: "running",
+        bytes: null,
+        total: null,
+        version: null,
+        reason: null,
+      };
+      let update = joined ? { ...running, bytes: 2, total: 4 } : running;
+      await withControls(
+        "codex",
+        async ({ click, container, remount }) => {
+          await withClock(async (pass) => {
+            await click("localUsage.update");
+            update = { ...running, bytes: 2, total: 4 };
+            await pass(5000);
+            await remount();
+            await pass(1500);
+            const bar = container.querySelector('[role="progressbar"]')!;
+            assert.equal(bar.getAttribute("aria-valuenow"), "50");
+            // Half of the bytes took 6.5 seconds, so the other half takes as long. With no start there is no rate.
+            const time = joined
+              ? formatDuration(1.5)
+              : formatMsg("shared.wait.time_left", { time: formatTimeLeft(6.5, "en") });
+            assert.ok(bar.textContent?.includes(time), bar.textContent ?? "");
+            update = { ...running, status: "updated", version: "1.1.0" };
+            await pass(1000);
+            const learned = expectedWait("cli-update:codex-cli");
+            if (joined) assert.equal(learned, null);
+            else assert.ok(learned !== null && learned >= 6500 && learned <= 7500, `${learned} ms`);
+          });
+        },
+        (_method, path) => (path.endsWith("/updates") ? { updates: [offered] } : update),
+      );
+      resetLayoutHintsForTests();
+    });
+  }
 
   void it("updates a CLI on the click, keeps the progress over a remount and shows the result", async () => {
     const offered: CliUpdate = {

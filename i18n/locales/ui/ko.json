@@ -5402,6 +5402,7 @@
   "settings.skills.title": "내 스킬",
   "settings.skills.load_failed": "스킬을 불러올 수 없습니다.",
   "sidebar.chats.load_failed": "채팅을 불러오지 못했습니다.",
+  "sidebar.chats.loading": "채팅을 불러오는 중",
   "settings.skills.empty": "아직 스킬이 없습니다",
   "settings.skills.empty_description": "스킬 폴더나 SKILL.md 파일을 추가하세요. 에이전트가 채팅에서 사용할 수 있습니다.",
   "settings.skills.add_folder": "폴더 추가",

@@ -10,13 +10,14 @@ import { datasetHref } from "@/features/artifacts";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
-import { formatBytes, formatDuration, formatTimeLeft, signedAmount } from "@/shared/lib/formatters";
+import { formatBytes, signedAmount } from "@/shared/lib/formatters";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { waitText } from "@/shared/ui/wait-progress";
 import { useWorkspaceSummary } from "../hooks/use-workspace-summary";
 
 /** Chrome shared by the workspace sections: icon tile, title, count, body. */
@@ -182,21 +183,21 @@ function DatasetsSectionSkeleton() {
 
 /** The storage scan can be long; its progress takes the one line the meter will use. */
 function UsageProgress({ wait }: { wait: Wait }) {
-  const locale = getActiveIntlLocale();
+  const { percent, time } = waitText(wait);
+  const text = percent ? `${percent} · ${time}` : time;
+  const label = msg("dashboard.workspace.storage.loading");
   return (
-    <div className="mt-1 flex items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground">
-      <span className="min-w-0 truncate">{msg("dashboard.workspace.storage.loading")}</span>
-      <span className="shrink-0 tabular-nums">
-        {wait.fraction !== null &&
-          `${new Intl.NumberFormat(locale, { style: "percent" }).format(Math.floor(wait.fraction * 100) / 100)} · `}
-        {wait.late
-          ? msg("shared.wait.late")
-          : wait.secondsLeft === null
-            ? formatDuration(wait.elapsedMs / 1000)
-            : formatMsg("shared.wait.time_left", {
-                time: formatTimeLeft(wait.secondsLeft, locale),
-              })}
-      </span>
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={wait.fraction === null ? undefined : Math.floor(wait.fraction * 100)}
+      aria-valuetext={text}
+      className="mt-1 flex items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground"
+    >
+      <span className="min-w-0 truncate">{label}</span>
+      <span className="shrink-0 tabular-nums">{text}</span>
     </div>
   );
 }
@@ -220,12 +221,12 @@ export function WorkspaceStripSkeleton() {
 /**
  * The workspace band of the dashboard's summary card (rendered under the
  * KPI band), surfacing the surfaces the run-centric dashboard predates:
- * the dataset library (with its storage meter) and the
- * wallet balance, as divider-separated sections. Every section is one cheap,
- * mostly-cached call, except the storage meter, which fills in later — the band renders nothing for a section whose fetch
- * failed rather than blocking the page. While a fetch is in flight the band
- * shows section skeletons at the loaded geometry, so values fill in place
- * instead of the strip popping in.
+ * the dataset library (with its storage meter) and the wallet balance, as
+ * divider-separated sections. Every section is one cheap, mostly-cached call.
+ * The storage meter fills in later. The band renders nothing for a section
+ * whose fetch failed rather than blocking the page. While a fetch is in flight
+ * the band shows section skeletons at the loaded geometry, so values fill in
+ * place instead of the strip popping in.
  */
 export function WorkspaceStrip() {
   const { datasets, loading, usage, usageLoading } = useWorkspaceSummary();

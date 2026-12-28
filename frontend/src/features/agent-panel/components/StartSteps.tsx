@@ -65,7 +65,9 @@ function StepWait({ step, state }: { step: StartStep; state: StartStepState | "s
   const wait = useWait({
     key: `chat-start:${step.id}${variant}`,
     active: state === "active",
-    failed: state !== "done",
+    startedAt: step.startedAt ?? null,
+    // A chat can open in the middle of a step, and then nobody here saw the whole time.
+    failed: step.startedAt === undefined || state !== "done",
   });
   return <WaitProgress wait={wait} label={msg("agent.start_steps.title")} className="py-1" />;
 }

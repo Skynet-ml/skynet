@@ -46,6 +46,9 @@ let providersLoad: Promise<HostCliProvider[]> | null = null;
 // Grows with each save or removal: a load that started before one holds the old list.
 let providersRevision = 0;
 
+/** Whether a load of the provider list runs now. */
+export const providersLoading = () => providersLoad !== null;
+
 /** Load the provider list; callers that ask while a load runs share it. */
 function loadProviders(): Promise<HostCliProvider[]> {
   if (providersLoad) return providersLoad;

@@ -159,6 +159,8 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   } | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
+  const [fellBack, setFellBack] = React.useState(false);
+  const [startedAt, setStartedAt] = React.useState<number | null>(null);
   const reqId = React.useRef(0);
 
   const onCustomRange = React.useCallback((from: string | null, to: string | null) => {
@@ -177,8 +179,10 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   const load = React.useCallback(() => {
     const { startIso, endIso, window } = periodBounds(period, customFrom, customTo);
     const id = ++reqId.current;
+    setStartedAt(Date.now());
     setLoading(true);
     setFailed(false);
+    setFellBack(false);
     getUsage(startIso, endIso, source, window.timeZone)
       .then((response) => {
         if (id !== reqId.current) return;
@@ -200,6 +204,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
             endIso,
           );
           setData({ response, window });
+          setFellBack(true);
         }
         setDataSource(source);
       })
@@ -222,7 +227,14 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   const shown = view && !swapping && dataSource === source ? view : null;
   useRememberedCount(MODELS_KEY, shown && !loading ? (shown.usage?.models.length ?? 0) : null);
   const models = useSkeletonRows(MODELS_KEY, 37, 3);
-  const wait = useWait({ key: "billing-usage", active: source !== "local" && loading, failed });
+  const wait = useWait({
+    key: `billing-usage:${period}`,
+    // A refresh or another range replaces the running read, so the time starts again.
+    startedAt,
+    active: source !== "local" && loading,
+    // Only the web account's own answer tells how long its read takes.
+    failed: failed || fellBack || source === "local",
+  });
 
   if (source === "local") {
     return <div className="swap-in">{localPanel}</div>;

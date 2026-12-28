@@ -25,7 +25,13 @@ export function UploadProgress({
   const pending = uploads.filter((u) => !u.stored);
   const pendingIds = pending.map((u) => u.id).join(" ");
   // The files of this wait. They stay after its end, so their size teaches the next one.
-  const [batch, setBatch] = React.useState({ pendingIds: "", bytes: 0, stored: true });
+  // An upload that began before this draft was on view does not show its whole time, so it teaches nothing.
+  const [batch, setBatch] = React.useState({
+    pendingIds,
+    bytes: pending.reduce((sum, u) => sum + u.bytes, 0),
+    stored: pending.length === 0,
+  });
+  const [joinedRestore] = React.useState(restoring);
   if (batch.pendingIds !== pendingIds) {
     const before = batch.pendingIds.split(" ").filter(Boolean);
     const first = before.length === 0;
@@ -40,7 +46,7 @@ export function UploadProgress({
   const loading = useWait({
     key: "chat-media-restore",
     active: restoring,
-    failed: uploads.length === 0,
+    failed: joinedRestore || uploads.length === 0,
   });
   const uploading = useWait({
     key: "chat-media-upload",

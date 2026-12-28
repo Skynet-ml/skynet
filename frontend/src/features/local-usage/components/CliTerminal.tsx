@@ -247,11 +247,13 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   const checkWait = useWait({
     key: `cli-check:${cli}`,
     active: step === "checking",
+    startedAt: setup.startedAt,
     failed: stepFailed,
   });
   const installWait = useWait({
     key: `cli-install:${cli}`,
     active: step === "installing",
+    startedAt: setup.startedAt,
     failed: stepFailed,
   });
   // Codex has one fixed page URL, so its device code is what tells one attempt from the next.
@@ -613,6 +615,7 @@ function ConnectLine({
   const wait = useWait({
     key: `cli-check:${cli}`,
     active: setup.folder === null,
+    startedAt: setup.startedAt,
     failed: setup.folder === "error",
   });
   if (setup.folder === null)

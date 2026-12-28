@@ -4,9 +4,8 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { SlidersHorizontal } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
 
-import { EmptyState } from "./empty-state";
+import { CodeLoading, EmptyState } from "./empty-state";
 import type { TabProps, TabView } from "./registry";
 
 /**
@@ -27,9 +26,7 @@ function SetupBody({ ctx }: TabProps) {
   if (!React.useContext(ChatSetupContext))
     return <EmptyState icon={SlidersHorizontal} text={msg("submit.setup_tab.empty")} />;
   return (
-    <React.Suspense
-      fallback={<LoadingState srLabel={msg("artifacts.loading")} className="flex-1" />}
-    >
+    <React.Suspense fallback={<CodeLoading className="flex-1" />}>
       <ChatSetup launches={ctx.setupLaunch} onLaunched={ctx.takeSetupLaunch} />
     </React.Suspense>
   );

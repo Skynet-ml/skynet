@@ -315,6 +315,7 @@ export function WorkspaceChip({
         )}
         {value && repository && currentBranch && (
           <BranchChip
+            key={repository}
             current={currentBranch}
             branches={shownBranches}
             onPick={(name) =>

@@ -246,7 +246,8 @@ export function HostLoginTerminal({
   const installing = useWait({
     key: `cli-install:${provider.id}`,
     active: kind === "install" && (view.kind === "starting" || running),
-    failed: failure !== null,
+    // A stop, an error and a refusal all end it with no install.
+    failed: login?.status !== "done",
   });
   // Callers pass a new arrow each render; firing on that change would loop once
   // onReady sets state. Fire only when the session becomes ready.

@@ -254,6 +254,15 @@ export function RepoPicker({
     };
   }, [lookup, search, target, host]);
 
+  const looking = lookup && !lookedUp && lookupError === null;
+  const lookupWait = useWait({
+    key: `submit-repo-lookup:${host}`,
+    active: looking,
+    subject: search,
+    failed: !lookedUp,
+  });
+  const lookupText = msg("submit.blackbox.repo.repos_lookup", { provider: REPO_HOST_NAMES[host] });
+
   if (!browsing && value.trim()) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-border bg-background p-3">
@@ -343,16 +352,22 @@ export function RepoPicker({
       ) : lookupError !== null && rows.length === 0 ? (
         <RepoLookupError error={lookupError} />
       ) : rows.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-          {lookup && !lookedUp ? (
-            <span role="status" className="inline-flex items-center gap-2">
-              <Spinner size="sm" />
-              {msg("submit.blackbox.repo.repos_lookup", { provider: REPO_HOST_NAMES[host] })}
-            </span>
+        <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+          {looking ? (
+            <>
+              <span
+                role="status"
+                className={lookupWait ? "sr-only" : "inline-flex items-center gap-2"}
+              >
+                <Spinner size="sm" />
+                {lookupText}
+              </span>
+              <WaitProgress className="mx-auto" wait={lookupWait} label={lookupText} />
+            </>
           ) : (
             msg("submit.blackbox.repo.repos_empty")
           )}
-        </p>
+        </div>
       ) : (
         <ul
           aria-label={msg("submit.blackbox.repo.repository_label")}

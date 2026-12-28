@@ -935,6 +935,26 @@ void test("the first read shows a loader, and a later one keeps the diff dimmed"
   assert.equal(dialog()!.querySelector("[role=status]"), null);
 });
 
+void test("a change of branch during a read teaches only the time of the branch that opened", async (t) => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  localStorage.clear();
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const held = serveHeld((against) => (against ? changesMain() : changes()));
+  const view = await mount();
+  await view.render({});
+  held.hold("");
+  held.hold("main");
+  await click(card());
+  now = 10_000;
+  await pickMain();
+  now = 12_000;
+  await held.release("main");
+  assert.equal(expectedWait("chat-changes"), 2_000);
+  await held.release("");
+  view.unmount();
+});
+
 void test("an older answer that still arrives does not replace a newer one", async () => {
   const held = serveHeld((against) => changes({ file_count: against ? 7 : 1 }));
   const view = await mount();

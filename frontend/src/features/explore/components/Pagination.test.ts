@@ -20,14 +20,27 @@ void test("a narrow screen shows at most three page numbers of a long list, with
   assert.deepEqual(compactPageList(14, 14), [1, "ellipsis", 14]);
 });
 
-void test("the page buttons are disabled while a page loads", () => {
-  const disabled = (busy: boolean) => {
-    const props = { page: 2, size: 10, total: 40, busy, onPageChange() {}, onSizeChange() {} };
-    const html = renderToStaticMarkup(
-      React.createElement(Pagination as React.ComponentType<typeof props>, props),
-    );
-    return html.match(/<button[^>]*\sdisabled=""/g)?.length ?? 0;
+/** Render page `page` of four and count the buttons with each kind of "off". */
+function offButtons(page: number, busy: boolean) {
+  const props = { page, size: 10, total: 40, busy, onPageChange() {} };
+  const html = renderToStaticMarkup(React.createElement(Pagination, props));
+  const count = (re: RegExp) => html.match(re)?.length ?? 0;
+  return {
+    buttons: count(/<button/g),
+    disabled: count(/<button[^>]*\sdisabled=""/g),
+    busy: count(/<button[^>]*\saria-disabled="true"/g),
   };
-  assert.equal(disabled(false), 0);
-  assert.ok(disabled(true) >= 3);
+}
+
+void test("while a page loads, each button is off but keeps the focus", () => {
+  const idle = offButtons(2, false);
+  assert.deepEqual([idle.disabled, idle.busy], [0, 0]);
+  const loading = offButtons(2, true);
+  assert.equal(loading.busy, loading.buttons);
+  assert.equal(loading.disabled, 0);
+});
+
+void test("the first and the last page have no button past the end", () => {
+  assert.equal(offButtons(1, false).disabled, 1);
+  assert.equal(offButtons(4, false).disabled, 1);
 });

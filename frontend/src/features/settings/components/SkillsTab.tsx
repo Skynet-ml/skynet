@@ -7,7 +7,6 @@ import {
   addAccountSkill,
   deleteAccountSkill,
   isStorageQuotaError,
-  listAccountSkills,
   setAccountSkillEnabled,
   type AccountSkill,
 } from "@/shared/lib/api";
@@ -27,11 +26,23 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { readAccountSkills } from "../lib/account-skills-resource";
+import { useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { skillUpload } from "../lib/skill-upload";
+import { EmptyStateSkeleton } from "./EmptyStateSkeleton";
+import { LoadingArea } from "@/shared/ui/loading-area";
 
 /** The list while it loads: bones in the shape of a row. */
 function SkillsSkeleton() {
   const rows = useSkeletonRows(ACCOUNT_SKILLS_KEY, 53, 1);
+  if (rows === 0) {
+    return (
+      <EmptyStateSkeleton
+        title={msg("settings.skills.empty")}
+        description={msg("settings.skills.empty_description")}
+      />
+    );
+  }
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
@@ -63,9 +74,10 @@ function SkillsSkeleton() {
 export function SkillsTab() {
   const { data, failed, loading, reload, set, stale } = useCachedResource(
     ACCOUNT_SKILLS_KEY,
-    listAccountSkills,
+    readAccountSkills,
   );
   const skills = data?.skills;
+  const wait = useFirstLoadWait(ACCOUNT_SKILLS_KEY, !skills && !failed, failed);
   useRememberedCount(ACCOUNT_SKILLS_KEY, skills && !failed ? skills.length : null);
   // One action at a time, so two uploads cannot race for one name.
   const [busy, setBusy] = React.useState(false);
@@ -156,7 +168,9 @@ export function SkillsTab() {
           }
         />
       ) : !skills ? (
-        <SkillsSkeleton />
+        <LoadingArea wait={wait}>
+          <SkillsSkeleton />
+        </LoadingArea>
       ) : skills.length === 0 ? (
         <EmptyState
           variant="compact"

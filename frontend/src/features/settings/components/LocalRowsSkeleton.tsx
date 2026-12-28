@@ -1,13 +1,20 @@
 "use client";
 
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 
-/** The search field and the rows of this Mac's plugins or skills, while the first read runs. */
-export function LocalRowsSkeleton({ rows }: { rows: number }) {
+/**
+ * The search field and the rows of this Mac's plugins or skills, while the first read runs.
+ * With no rows the last time, the line `empty` that the list showed then.
+ */
+export function LocalRowsSkeleton({ rows, empty }: { rows: number; empty: string }) {
   return (
     <SkeletonStatus>
-      {rows > 0 && (
+      {rows === 0 ? (
+        <p className="py-4 text-center text-sm">
+          <TextBone>{empty}</TextBone>
+        </p>
+      ) : (
         <div className="flex flex-col gap-2.5">
           <Bone className="h-8 w-full rounded-lg" />
           <ul className="flex flex-col gap-2">

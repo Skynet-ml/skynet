@@ -327,6 +327,7 @@ function WorkspaceChangesCard({
   const wait = useWait({
     key: "chat-changes",
     active: open && loading,
+    subject: against,
     // A read that goes on behind the closed dialog does not say how long one takes.
     failed: !open || error !== null,
   });

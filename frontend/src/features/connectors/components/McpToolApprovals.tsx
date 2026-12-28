@@ -192,8 +192,10 @@ function ToolText({ tool }: { tool: McpTool }) {
 function ToolsSkeleton({ layoutKey, wait }: { layoutKey: string; wait: Wait | null }) {
   const rows = useSkeletonRows(layoutKey, 48, 3);
   return (
-    <div role="status" className="relative mt-2 border-t border-border/50 pt-2.5">
-      <span className="sr-only">{msg("share.loading")}</span>
+    <div className="relative mt-2 border-t border-border/50 pt-2.5">
+      <span role="status" className="sr-only">
+        {msg("share.loading")}
+      </span>
       <WaitProgress floating wait={wait} label={msg("share.loading")} />
       <div aria-hidden="true" className="flex flex-col gap-1.5">
         <Skeleton height={32} borderRadius={8} />
@@ -232,9 +234,9 @@ export function McpToolApprovals({
   // One save at a time, as in the local list: quick changes never send two PATCHes at once.
   const [saving, setSaving] = React.useState(false);
   const source = mcpConnectionSource(connection);
-  // The server itself answers this read, so its speed differs per connection.
   const wait = useWait({
-    key: layoutKey,
+    key: "connectors:tools",
+    subject: `${source}:${connection.id}:${nonce}`,
     active: tools === null && error === null,
     failed: error !== null,
     typicalMs: 3000,

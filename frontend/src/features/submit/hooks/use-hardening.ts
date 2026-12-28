@@ -21,6 +21,8 @@ import { METRIC_FILE, isLocalRepo, repoIssue, type RepoDraft } from "../lib/wiza
 import { useWizardV2 } from "./use-unified-wizard";
 
 const POLL_MS = 4000;
+// A longer gap between two reads hides when a status changed.
+const SEEN_GAP_MS = 3 * POLL_MS;
 // Only the worker moves a job out of these; every other status waits on the user or is final.
 const POLLED: ReadonlySet<HardeningStatus> = new Set(["preflight", "running"]);
 
@@ -92,6 +94,10 @@ export function hardeningTarget(repo: RepoDraft | null | undefined): BlackboxTar
 
 export interface HardeningState {
   job: HardeningJob | null;
+  /** When the job's status began (`Date.now()`); null when no read saw the change. */
+  since: number | null;
+  /** The reads saw the start and the end of the status before this one, so its time is right. */
+  timed: boolean;
   /** The first read of the draft's newest job is still out. */
   loading: boolean;
   /** A user action is out; its buttons hold still. */
@@ -278,7 +284,23 @@ function draftId(): string {
  *   The job and its actions.
  */
 export function useHardening(active: boolean): HardeningState {
-  const [job, setJob] = React.useState<HardeningJob | null>(null);
+  const [held, setHeld] = React.useState<Pick<HardeningState, "job" | "since" | "timed">>({
+    job: null,
+    since: null,
+    timed: false,
+  });
+  const { job, since, timed } = held;
+  const lastRead = React.useRef(0);
+  /** Show a newer read of the job. `seen` says that a new status began just now. */
+  const setJob = React.useCallback((next: HardeningJob | null, seen: boolean) => {
+    const now = Date.now();
+    lastRead.current = now;
+    setHeld((old) =>
+      old.job?.id === next?.id && old.job?.status === next?.status
+        ? { ...old, job: next }
+        : { job: next, since: seen ? now : null, timed: seen && old.since !== null },
+    );
+  }, []);
   const [loaded, setLoaded] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const draft = React.useRef<string | null>(null);
@@ -302,13 +324,13 @@ export function useHardening(active: boolean): HardeningState {
     const ctrl = new AbortController();
     draft.current ??= draftId();
     getLatestHardeningJob(draft.current, ctrl.signal)
-      .then((latest) => setJob(latest))
+      .then((latest) => setJob(latest, false))
       .catch(() => {})
       .finally(() => {
         if (!ctrl.signal.aborted) setLoaded(true);
       });
     return () => ctrl.abort();
-  }, [active, loaded]);
+  }, [active, loaded, setJob]);
 
   const jobId = job?.id ?? null;
   const polled = job !== null && POLLED.has(job.status);
@@ -321,7 +343,7 @@ export function useHardening(active: boolean): HardeningState {
       timer = window.setTimeout(() => {
         getHardeningJob(jobId, ctrl.signal)
           .then((next) => {
-            if (!ctrl.signal.aborted) setJob(next);
+            if (!ctrl.signal.aborted) setJob(next, Date.now() - lastRead.current <= SEEN_GAP_MS);
           })
           .catch(() => {})
           .finally(() => {
@@ -334,21 +356,24 @@ export function useHardening(active: boolean): HardeningState {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [active, jobId, polled]);
+  }, [active, jobId, polled, setJob]);
 
-  const act = React.useCallback(async (call: () => Promise<HardeningJob>): Promise<boolean> => {
-    setBusy(true);
-    try {
-      setJob(await call());
-      return true;
-    } catch (err) {
-      const text = hardeningErrorText(err);
-      if (text !== null) toast.error(text);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  const act = React.useCallback(
+    async (call: () => Promise<HardeningJob>): Promise<boolean> => {
+      setBusy(true);
+      try {
+        setJob(await call(), true);
+        return true;
+      } catch (err) {
+        const text = hardeningErrorText(err);
+        if (text !== null) toast.error(text);
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [setJob],
+  );
 
   const start = React.useCallback(
     async (settings: HardeningSettings) => {
@@ -361,13 +386,13 @@ export function useHardening(active: boolean): HardeningState {
           } catch (err) {
             // The draft may already hold a job that the first read missed; show it.
             const latest = await getLatestHardeningJob(id).catch(() => null);
-            if (latest) setJob(latest);
+            if (latest) setJob(latest, false);
             throw err;
           }
         }, cli),
       );
     },
-    [act, cli, ensureBudget, repo, scorer],
+    [act, cli, ensureBudget, repo, scorer, setJob],
   );
   const verdict = React.useCallback(
     async (exploitId: string, confirmed: boolean) => {
@@ -404,6 +429,8 @@ export function useHardening(active: boolean): HardeningState {
 
   return {
     job,
+    since,
+    timed,
     loading: active && !loaded,
     busy,
     hasScorer: scorer !== null,

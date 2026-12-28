@@ -13,7 +13,7 @@ const stubs: Record<string, string> = {
   "@/features/sidebar": `
     const failed = () => {};
     export const loadRuns = async load => ({ ...(await load("hosted")), hostedFailed: false });
-    export const useHostedRetry = () => ({ failed, pending: false, reloadKey: 0 });`,
+    export const useHostedRetry = () => ({ failed, pending: false, gaveUp: false, reloadKey: 0 });`,
   "@/shared/ui/resource-mode-switch":
     "export const useResourceMode = () => ({ web: globalThis.jobsTest.web });",
   "@/shared/hooks/use-source-swap": "export const useSourceSwap = () => false;",

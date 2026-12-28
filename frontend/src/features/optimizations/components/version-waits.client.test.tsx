@@ -63,6 +63,7 @@ after(() => win.close());
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { BestVersionTab } = await import("./BestVersionTab");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
 let held: Array<{ path: string; answer: (response: Response) => void }> = [];
 globalThis.fetch = ((input: RequestInfo | URL) =>
@@ -153,4 +154,16 @@ void test("a long download shows its progress until it ends", async () => {
   await fail("archive");
   assert.deepEqual(bars(), []);
   assert.equal(button.disabled, false);
+});
+
+void test("the file list learns its time apart from the repository tree of a new run", async () => {
+  await pass(3000);
+  const list = held.find((r) => r.path.includes("tree"))!;
+  held = held.filter((r) => r !== list);
+  list.answer(Response.json({ entries: [], truncated: false }));
+  await settle();
+  assert.equal(expectedWait("run-repo-tree"), 3000);
+  assert.equal(expectedWait("repo-tree"), null);
+  await fail("file");
+  assert.equal(expectedWait("repo-file"), null);
 });

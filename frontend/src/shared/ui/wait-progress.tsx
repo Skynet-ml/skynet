@@ -20,18 +20,29 @@ interface WaitProgressProps {
   className?: string;
 }
 
+/** A wait's share and time as text, for a place that has no room for `WaitProgress`. */
+export function waitText({ fraction, secondsLeft, late, elapsedMs }: Wait) {
+  const locale = getActiveIntlLocale();
+  return {
+    // Round down, as the bar does: 100% only when the work is done.
+    percent:
+      fraction === null
+        ? null
+        : new Intl.NumberFormat(locale, { style: "percent" }).format(
+            Math.floor(fraction * 100) / 100,
+          ),
+    time: late
+      ? msg("shared.wait.late")
+      : secondsLeft === null
+        ? formatDuration(elapsedMs / 1000)
+        : formatMsg("shared.wait.time_left", { time: formatTimeLeft(secondsLeft, locale) }),
+  };
+}
+
 /** A long wait's progress and time left, for a skeleton, a spinner or dimmed content. */
 export function WaitProgress({ wait, label, floating = false, className }: WaitProgressProps) {
   if (!wait) return null;
-  const { fraction, secondsLeft, late, elapsedMs } = wait;
-  const locale = getActiveIntlLocale();
-  // Round down, as the bar does: 100% only when the work is done.
-  const percent = fraction === null ? null : Math.floor(fraction * 100);
-  const time = late
-    ? msg("shared.wait.late")
-    : secondsLeft === null
-      ? formatDuration(elapsedMs / 1000)
-      : formatMsg("shared.wait.time_left", { time: formatTimeLeft(secondsLeft, locale) });
+  const { percent, time } = waitText(wait);
   const line = (
     <div
       className={cn(
@@ -46,13 +57,9 @@ export function WaitProgress({ wait, label, floating = false, className }: WaitP
       </div>
       <TaskProgress
         aria-label={label}
-        value={percent}
-        max={percent === null ? null : 100}
-        count={
-          percent === null
-            ? undefined
-            : new Intl.NumberFormat(locale, { style: "percent" }).format(percent / 100)
-        }
+        value={wait.fraction === null ? null : Math.floor(wait.fraction * 100)}
+        max={wait.fraction === null ? null : 100}
+        count={percent ?? undefined}
       />
     </div>
   );

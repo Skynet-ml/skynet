@@ -5402,6 +5402,7 @@
   "settings.skills.title": "Becerileriniz",
   "settings.skills.load_failed": "Beceriler yüklenemedi.",
   "sidebar.chats.load_failed": "Sohbetleriniz yüklenemedi.",
+  "sidebar.chats.loading": "Sohbetlerin yükleniyor",
   "settings.skills.empty": "Henüz beceri yok",
   "settings.skills.empty_description": "Bir becerinin klasörünü veya SKILL.md dosyasını ekleyin. Ajan onu sohbetlerinizde kullanabilir.",
   "settings.skills.add_folder": "Klasör ekle",

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -77,6 +77,7 @@ const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { toast } = await import("react-toastify");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
 // The latest Settings modal state, so a test can see what the card asked it to open.
 let settings: ReturnType<typeof useSettingsModal> | null = null;
@@ -1585,5 +1586,55 @@ void test("the branch is a busy picker while its list loads, and a typed field a
   } finally {
     globalThis.fetch = plain;
     await unmount();
+  }
+});
+
+void test("the commit list shows its wait outside the status, and only a good read teaches its time", async () => {
+  const plain = globalThis.fetch;
+  let answer = (_status: number) => {};
+  globalThis.fetch = ((input: RequestInfo | URL) =>
+    String(input).includes("/commits?")
+      ? new Promise<Response>((resolve) => {
+          answer = (status) =>
+            resolve(
+              new Response(JSON.stringify({ commits: [] }), {
+                status,
+                headers: { "Content-Type": "application/json" },
+              }),
+            );
+        })
+      : plain(input)) as typeof fetch;
+  let now = 0;
+  const clock = mock.method(performance, "now", () => now);
+  dom.window.localStorage.clear();
+  try {
+    for (const [status, learned] of [
+      [500, null],
+      [200, 3000],
+    ] as const) {
+      const { container, unmount } = await mount(repo);
+      try {
+        await React.act(async () =>
+          container.querySelector<HTMLButtonElement>("#v2-repo-commit")!.click(),
+        );
+        now += 3000;
+        // A tick of the wait shows its line.
+        await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
+        const list = document.querySelector("#v2-repo-commit-list")!;
+        const line = list.parentElement!.querySelector('[role="progressbar"]');
+        assert.ok(line, "the list shows no wait line");
+        assert.equal(line.closest('[role="status"]'), null);
+        await React.act(async () => {
+          answer(status);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        assert.equal(expectedWait("submit:v2-repo-commit"), learned, `status ${status}`);
+      } finally {
+        await unmount();
+      }
+    }
+  } finally {
+    clock.mock.restore();
+    globalThis.fetch = plain;
   }
 });

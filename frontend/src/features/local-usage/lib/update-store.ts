@@ -138,16 +138,13 @@ export function clearUpdateResult(id: string) {
 
 const startedAt = new Map<string, number>();
 
-/** How long the running update of a CLI takes so far: longer than the panel that shows it is open. */
-export function updateElapsedMs(id: string): number | undefined {
-  const started = startedAt.get(id);
-  return started === undefined ? undefined : performance.now() - started;
-}
+/** When the update of a CLI began (`Date.now()`), often before the panel that shows it opened; null when unknown. */
+export const updateStartedAt = (id: string) => startedAt.get(id) ?? null;
 
 /** Update one CLI and follow it to its end. A second call during the update does nothing. */
 export async function runUpdate(id: string): Promise<void> {
   if (state.progress[id]?.status === "running") return;
-  startedAt.set(id, performance.now());
+  startedAt.set(id, Date.now());
   setProgress(id, { ...FAILED, status: "running" });
   const path = `providers/${encodeURIComponent(id)}/update`;
   let progress: CliUpdateProgress;
@@ -157,6 +154,8 @@ export async function runUpdate(id: string): Promise<void> {
     setProgress(id, FAILED);
     return;
   }
+  // Bytes in the first answer: the backend was already updating this CLI, for example before a page reload.
+  if (progress.bytes !== null) startedAt.delete(id);
   let lost = 0;
   while (progress.status === "running" && lost < MAX_LOST_POLLS) {
     setProgress(id, progress);

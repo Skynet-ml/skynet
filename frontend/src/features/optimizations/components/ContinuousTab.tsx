@@ -408,6 +408,9 @@ function PlanBone({ on }: { on: boolean }) {
               <SectionTitle>
                 <TextBone>{msg("continuous_tab.history")}</TextBone>
               </SectionTitle>
+              <span className="text-xs tabular-nums">
+                <TextBone>0</TextBone>
+              </span>
             </div>
             <div className="flex flex-wrap items-center px-5 py-3 sm:px-6">
               <ActionBone label={msg("continuous_tab.delete")} />

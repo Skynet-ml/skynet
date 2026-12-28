@@ -530,6 +530,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   const wait = useWait({
     key: "dataset-rows",
     active: state.mode === "loading",
+    subject: id,
     failed: state.mode === "notfound",
   });
 

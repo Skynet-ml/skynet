@@ -1,24 +1,28 @@
 "use client";
 
+import { Button } from "@/shared/ui/primitives/button";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { IconBone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, IconBone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { cn } from "@/shared/lib/utils";
 
 /**
  * The first-read placeholder of the bordered cards under a settings row: a name
  * and a detail line, then icon buttons. `mark` adds the leading logo; `stacked`
- * puts the buttons below the text on a phone, as the passkey cards do.
+ * puts the buttons below the text on a phone, as the passkey cards do. `action`
+ * is the text of a row's button, for a row that has a text button and no icon buttons.
  */
 export function CardRowsSkeleton({
   rows,
   buttons = 1,
   mark = false,
   stacked = false,
+  action,
 }: {
   rows: number;
   buttons?: number;
   mark?: boolean;
   stacked?: boolean;
+  action?: (row: number) => string | null;
 }) {
   return (
     <SkeletonStatus>
@@ -41,9 +45,15 @@ export function CardRowsSkeleton({
               </div>
             </div>
             <div className="flex shrink-0 items-center justify-end gap-1">
-              {Array.from({ length: buttons }, (_, button) => (
-                <IconButtonBone key={button} />
-              ))}
+              {action?.(row) ? (
+                <Ghost>
+                  <Button variant="outline" size="sm" tabIndex={-1}>
+                    {action(row)}
+                  </Button>
+                </Ghost>
+              ) : (
+                Array.from({ length: buttons }, (_, button) => <IconButtonBone key={button} />)
+              )}
             </div>
           </div>
         ))}

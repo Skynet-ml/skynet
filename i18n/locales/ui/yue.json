@@ -5402,6 +5402,7 @@
   "settings.skills.title": "你嘅技能",
   "settings.skills.load_failed": "載入唔到啲技能。",
   "sidebar.chats.load_failed": "載入唔到你嘅傾偈。",
+  "sidebar.chats.loading": "載入緊你嘅對話",
   "settings.skills.empty": "仲未有技能",
   "settings.skills.empty_description": "加入技能嘅資料夾或者佢嘅 SKILL.md 檔案，代理就可以喺你嘅對話用佢。",
   "settings.skills.add_folder": "加入資料夾",

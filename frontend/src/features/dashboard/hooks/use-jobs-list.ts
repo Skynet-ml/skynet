@@ -24,6 +24,8 @@ export type UseJobsListReturn = {
   /** Another page is on its way: the rows on hand are the page before. */
   pageLoading: boolean;
   error: string | null;
+  /** The last hosted retry failed, so the list on view can miss hosted runs. */
+  hostedGaveUp: boolean;
   pageOffset: number;
   setPageOffset: React.Dispatch<React.SetStateAction<number>>;
   counts: OptimizationCounts | null;
@@ -154,6 +156,7 @@ export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsL
     swapping: swapping || dataSide !== web,
     pageLoading: loaded !== null && dataOffset !== pageOffset,
     error,
+    hostedGaveUp: hostedRetry.gaveUp,
     pageOffset,
     setPageOffset,
     counts,

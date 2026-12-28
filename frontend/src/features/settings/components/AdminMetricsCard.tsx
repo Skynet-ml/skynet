@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { SortableTable } from "@/shared/ui/sortable-table";
 import { ApiError, getNorthStarMetrics, type NorthStarMetricsResponse } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
@@ -19,6 +20,7 @@ import {
   type ActivityWeekRow,
   type SignupWeekRow,
 } from "../lib/admin-metrics";
+import { LoadingArea } from "@/shared/ui/loading-area";
 
 export type AdminMetricsState =
   | { kind: "loading" }
@@ -217,6 +219,11 @@ export function AdminMetricsView({
   onRetry?: () => void;
   compact?: boolean;
 }) {
+  const wait = useWait({
+    key: "first-load:admin-metrics",
+    active: state.kind === "loading",
+    failed: state.kind !== "ready",
+  });
   if (state.kind === "forbidden") return null;
   const signups = state.kind === "ready" ? signupWeekRows(state.data) : [];
   const activity = state.kind === "ready" ? activityWeekRows(state.data) : [];
@@ -267,26 +274,28 @@ export function AdminMetricsView({
       </header>
 
       {state.kind === "loading" && (
-        <div role="status">
-          <span className="sr-only">{msg("share.loading")}</span>
-          <div aria-hidden="true" className={compact ? "space-y-3" : "space-y-4"}>
-            <div className="grid grid-cols-2 items-start gap-4">
-              <Headline
-                testId="admin-metrics-bone"
-                label={msg("settings.admin.activity.activated")}
-                help={msg("settings.admin.activity.activated_help")}
-                value={<Skeleton width={48} />}
-                detail={<Skeleton width="60%" />}
+        <LoadingArea wait={wait}>
+          <div role="status">
+            <span className="sr-only">{msg("share.loading")}</span>
+            <div aria-hidden="true" className={compact ? "space-y-3" : "space-y-4"}>
+              <div className="grid grid-cols-2 items-start gap-4">
+                <Headline
+                  testId="admin-metrics-bone"
+                  label={msg("settings.admin.activity.activated")}
+                  help={msg("settings.admin.activity.activated_help")}
+                  value={<Skeleton width={48} />}
+                  detail={<Skeleton width="60%" />}
+                />
+              </div>
+              <MetricsTables
+                signups={SIGNUP_BONES}
+                activity={ACTIVITY_BONES}
+                compact={compact}
+                bones
               />
             </div>
-            <MetricsTables
-              signups={SIGNUP_BONES}
-              activity={ACTIVITY_BONES}
-              compact={compact}
-              bones
-            />
           </div>
-        </div>
+        </LoadingArea>
       )}
 
       {state.kind === "error" && (

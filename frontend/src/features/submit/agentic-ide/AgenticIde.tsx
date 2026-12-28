@@ -379,7 +379,12 @@ export function AgenticIde({
   const { reads, retry } = useRepoReads(repo, readPaths);
   const { files: treePaths, settled: treeSettled, failed: treeFailed } = useRepoTree(repo);
   const treeLoading = repo !== null && !treeSettled;
-  const treeWait = useWait({ key: "repo-tree", active: treeLoading, failed: treeFailed });
+  const treeWait = useWait({
+    key: "submit-repo-tree",
+    active: treeLoading,
+    subject: repo && JSON.stringify(repo.origin ?? repo.folder),
+    failed: treeFailed,
+  });
   // The base the draft changes: "" for a file the repository cannot give as text.
   // A failed or unreadable ascent.toml read maps to undefined: the repository
   // may have the file, so the Metric screen must not hold on it (SKY-693).

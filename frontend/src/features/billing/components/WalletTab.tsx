@@ -158,7 +158,7 @@ function AddFundsControls() {
       >
         <Skeleton
           borderRadius={8}
-          className="block h-12 sm:h-7 any-pointer-coarse:h-12"
+          className="block h-12 lg:h-7 any-pointer-coarse:h-12"
           containerClassName="block w-full leading-none sm:w-72"
         />
       </SettingsRow>
@@ -1044,10 +1044,15 @@ function BillingDetails() {
  * follow below. Balances are stored in cents and read in dollars.
  */
 export function WalletTab() {
-  const { shown, syncing, loading, loadError, refresh } = useBalance();
+  const { shown, syncing, syncStartedAt, syncLanded, loading, loadError, refresh } = useBalance();
   const { totalCents, status, available, linkNeeded } = shown;
   const { locale } = useLocale();
-  const wait = useWait({ key: "billing-sync", active: syncing });
+  const wait = useWait({
+    key: "billing-sync",
+    active: syncing,
+    startedAt: syncStartedAt,
+    failed: !syncLanded,
+  });
 
   return (
     <div className="flex flex-col gap-5">

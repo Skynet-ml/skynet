@@ -168,6 +168,9 @@ type JobsTabProps = {
 
 const MotionTableRow = motion.create(TableRow);
 
+// A pager button that waits for its page keeps the focus, so it is not `disabled`.
+const BUSY_PAGER_CLASS = "aria-disabled:cursor-default aria-disabled:opacity-50";
+
 export function JobsTab({
   data,
   loading,
@@ -200,6 +203,7 @@ export function JobsTab({
 }: JobsTabProps) {
   const rtl = getActiveDir() === "rtl";
   const isPhone = useIsPhone();
+  const pagerBusy = loading || pageLoading;
   // Guided keeps Name, Status, Created and Score; the skeleton reads the same gate.
   const showCol = jobsColumnGate(useExperienceLevel());
   const PrevIcon = rtl ? CaretRight : CaretLeft;
@@ -656,8 +660,14 @@ export function JobsTab({
             <Button
               variant="outline"
               size="icon-sm"
-              disabled={pageOffset === 0 || loading || pageLoading}
-              onClick={() => setPageOffset(Math.max(0, pageOffset - FETCH_PAGE_SIZE))}
+              className={BUSY_PAGER_CLASS}
+              disabled={pageOffset === 0}
+              aria-disabled={pagerBusy || undefined}
+              onClick={
+                pagerBusy
+                  ? undefined
+                  : () => setPageOffset(Math.max(0, pageOffset - FETCH_PAGE_SIZE))
+              }
               aria-label={msg("auto.features.dashboard.components.jobstab.11")}
             >
               <PrevIcon className="size-4" />
@@ -669,8 +679,10 @@ export function JobsTab({
             <Button
               variant="outline"
               size="icon-sm"
-              disabled={pageOffset + FETCH_PAGE_SIZE >= data.total || loading || pageLoading}
-              onClick={() => setPageOffset(pageOffset + FETCH_PAGE_SIZE)}
+              className={BUSY_PAGER_CLASS}
+              disabled={pageOffset + FETCH_PAGE_SIZE >= data.total}
+              aria-disabled={pagerBusy || undefined}
+              onClick={pagerBusy ? undefined : () => setPageOffset(pageOffset + FETCH_PAGE_SIZE)}
               aria-label={msg("auto.features.dashboard.components.jobstab.12")}
             >
               <NextIcon className="size-4" />

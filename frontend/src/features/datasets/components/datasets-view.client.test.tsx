@@ -67,6 +67,9 @@ const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { DatasetsView } = await import("./DatasetsView");
+const { DatasetPickerDialog } = await import("./DatasetPickerDialog");
+const { msg } = await import("@/shared/lib/messages");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
 const session = {
   user: { email: "user@example.test", name: "User" },
@@ -189,6 +192,53 @@ void test("a slow first load and a slow upload each show one progress line", asy
     await React.act(async () => answerSave(Response.json(dataset)));
     await settle();
     assert.equal(progress(), 0);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+void test("a picker closed before its list lands teaches no time and shows no empty library", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  library = () => new Promise(() => {});
+  const learned = expectedWait("datasets");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (open: boolean) =>
+    React.act(async () =>
+      root.render(
+        <SessionProvider session={session as never}>
+          <LocaleProvider initialLocale="en">
+            <TooltipProvider>
+              <DatasetPickerDialog open={open} onOpenChange={() => {}} onPick={() => {}} />
+            </TooltipProvider>
+          </LocaleProvider>
+        </SessionProvider>,
+      ),
+    );
+  // jsdom has no animations: name one for each state, so the dialog stays to fade out.
+  const computed = globalThis.getComputedStyle;
+  t.mock.method(globalThis, "getComputedStyle", (el: HTMLElement) => {
+    const style = computed(el);
+    return new Proxy(style, {
+      get(target, key) {
+        if (key === "animationName") return el.dataset.state === "closed" ? "fade-out" : "fade-in";
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+  try {
+    await render(true);
+    assert.ok(document.querySelector('[role="dialog"] [aria-busy="true"]'));
+    now += 5000;
+    await render(false);
+    await settle();
+    assert.equal(expectedWait("datasets"), learned);
+    const closing = document.querySelector('[role="dialog"][data-state="closed"]');
+    assert.ok(closing, "the dialog still fades out");
+    assert.equal(closing.textContent?.includes(msg("submit.dataset.library_empty")), false);
   } finally {
     await React.act(async () => root.unmount());
   }

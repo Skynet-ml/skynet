@@ -118,6 +118,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { msg } = await import("@/shared/lib/messages");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { PrivacyTab } = await import("./PrivacyTab");
 after(() => dom.window.close());
@@ -244,6 +245,30 @@ void test("a long build shows its time", async () => {
     });
   } finally {
     mock.timers.reset();
+    mock.restoreAll();
+  }
+});
+
+void test("only a build that began here teaches how long a build takes", async () => {
+  let now = 0;
+  mock.method(performance, "now", () => now);
+  try {
+    await withTab(building, async () => {
+      now += 5000;
+      server = ready;
+      await poll();
+      assert.ok(button(msg("shared.file.download")));
+    });
+    assert.equal(expectedWait("account-export"), null, "the start of a joined build is not known");
+
+    await withTab(none, async () => {
+      await startCsv();
+      now += 9000;
+      server = ready;
+      await poll();
+    });
+    assert.equal(expectedWait("account-export"), 9000);
+  } finally {
     mock.restoreAll();
   }
 });

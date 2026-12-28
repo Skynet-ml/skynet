@@ -97,6 +97,8 @@ const changes = () => calls.filter(({ method }) => method !== "GET");
 const { createRoot } = await import("react-dom/client");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { CONNECTORS_CHANGED_EVENT } = await import("@/features/connectors/hooks/use-connectors");
+const { rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 const { AddMarketplaceDialog } = await import("./AddMarketplaceDialog");
 const { InstalledPlugins } = await import("./InstalledPlugins");
 const { directoryGroups, PluginDirectory } = await import("./PluginDirectory");
@@ -294,6 +296,70 @@ void test("the first read draws rows of bones and does not say that the list is 
   await mount(<InstalledPlugins />);
   assert.ok(document.querySelector("[aria-hidden] li"));
   assert.ok(!document.body.textContent!.includes(msg("settings.plugins.empty")));
+});
+
+void test("a list that was empty waits as its one empty line", async () => {
+  rememberLayout("local:installed-plugins", 0);
+  answers["GET /local/plugins"] = () => new Promise(() => {});
+  try {
+    await mount(<InstalledPlugins />);
+    assert.ok(!document.querySelector("[aria-hidden] li"));
+    assert.ok(
+      document
+        .querySelector('[role="status"]')!
+        .textContent!.includes(msg("settings.plugins.empty")),
+    );
+  } finally {
+    localStorage.clear();
+    resetLayoutHintsForTests();
+  }
+});
+
+void test("an install scales its time with its CLIs, and shows it next to another open plugin", async () => {
+  answers["GET /local/plugins/directory"] = {
+    plugins: [
+      entry("tidy", {
+        offers: [
+          { id: "tidy@tools", slug: "claude-code", cli: "Claude Code", marketplace: "tools" },
+          { id: "tidy@codex", slug: "codex", cli: "Codex", marketplace: "tools" },
+        ],
+      }),
+      entry("other"),
+    ],
+  };
+  let end = (_: unknown) => {};
+  answers["POST /local/plugins/directory/tidy/install"] = () => new Promise((done) => (end = done));
+  await mount(<InstalledPlugins />);
+  await click("Install tidy");
+  const ask = await until("the question", () => dialog("Install tidy?"));
+  await until("the install button", () => button("Install", ask));
+
+  let now = 0;
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  try {
+    await React.act(async () => button("Install", ask)!.click());
+    const card = [...document.querySelectorAll<HTMLElement>("button")].find((node) =>
+      node.textContent?.includes("What other does"),
+    )!;
+    await React.act(async () => card.click());
+    now = 8000;
+    await React.act(async () => mock.timers.tick(8000));
+    assert.ok(dialog("Installs in"));
+    const bars = [...document.querySelectorAll('[role="progressbar"]')];
+    assert.equal(bars.length, 1, "the card of the other plugin keeps its time");
+    assert.ok(!dialog("Installs in")!.contains(bars[0]!));
+    await React.act(async () => end(plugin("tidy")));
+    for (let turn = 0; turn < 20 && expectedWait("plugin-install") === null; turn += 1) {
+      await React.act(() => new Promise<void>((done) => setImmediate(done)));
+    }
+    assert.equal(expectedWait("plugin-install"), 4000, "two CLIs took 8 seconds, so one takes 4");
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+    localStorage.clear();
+    resetLayoutHintsForTests();
+  }
 });
 
 void test("the install button of the plugin's own page asks too", async () => {

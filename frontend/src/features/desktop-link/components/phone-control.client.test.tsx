@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -188,6 +188,31 @@ void test("known computers show bones while they load, and an error with a retry
     await settle();
     assert.match(box.textContent ?? "", /Ada's phone/);
   });
+});
+
+void test("a slow first read of the phones shows its progress (SKY-1760)", async () => {
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone")])];
+  const section = <PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />;
+  await mounted(section, async () => {});
+  let now = performance.now();
+  mock.method(performance, "now", () => now);
+  let answer = () => {};
+  listAnswer = new Promise((resolve) => (answer = resolve));
+  try {
+    await mounted(section, async (box) => {
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      now += 3000;
+      await React.act(async () => void (await new Promise((done) => setTimeout(done, 1100))));
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 1);
+      await React.act(async () => answer());
+      await settle();
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      assert.match(box.textContent ?? "", /Ada's phone/);
+    });
+  } finally {
+    listAnswer = null;
+    mock.restoreAll();
+  }
 });
 
 void test("a removal needs a confirmation and stays until the computer confirms it", async () => {

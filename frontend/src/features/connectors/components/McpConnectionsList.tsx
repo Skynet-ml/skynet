@@ -36,7 +36,14 @@ import {
 import { useWait } from "@/shared/hooks/use-wait";
 import { startHostedSignIn, useLinkedAccount, wasLinked } from "@/shared/hooks/use-linked-account";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import {
+  hintedCount,
+  rememberLayout,
+  screenRows,
+  useLayoutHint,
+  useRememberedCount,
+  useSkeletonRows,
+} from "@/shared/lib/layout-hint";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
@@ -79,6 +86,7 @@ import { shownUrl } from "../lib/shown-command";
 import {
   categoryName,
   ConnectorDirectory,
+  groupByCategory,
   KEY_PROVIDER_CATEGORY,
   MONO_MARKS,
   PRESET_MARKS,
@@ -1045,38 +1053,57 @@ export function ConnectionsSkeleton() {
   );
 }
 
-/** The directory while it loads: as many cards as the page last showed. */
+/** One group of directory cards as the page last showed it. */
+interface DirectoryGroupHint {
+  heading: boolean;
+  cards: number;
+}
+
+/** The directory while it loads: the groups and cards that the page last showed, up to one screen. */
 export function DirectorySkeleton() {
-  const presets = useSkeletonRows(PRESETS_KEY, 10, 6);
-  if (presets === 0) return null;
+  const hint = useLayoutHint<DirectoryGroupHint[]>(PRESETS_KEY);
+  // An older version of the app kept one number here.
+  const groups = Array.isArray(hint) ? hint : [{ heading: true, cards: 6 }];
+  let room = 2 * screenRows(60);
+  const shown: Array<{ heading: boolean; count: number }> = [];
+  for (const { heading, cards } of groups) {
+    const count = hintedCount(cards, 0, room);
+    room -= count;
+    if (count > 0) shown.push({ heading, count });
+  }
+  if (shown.length === 0) return null;
   return (
     <div aria-hidden="true" className="flex flex-col gap-2.5">
       <PanelHeading className="mb-0">
         <Skeleton width={96} />
       </PanelHeading>
       <Bone className={cn("w-full", TOUCH_FIELD_SM)} />
-      <div className="flex flex-col gap-1.5">
-        <div className="text-xs">
-          <Skeleton width={80} />
-        </div>
-        <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-          {Array.from({ length: presets }, (_, i) => (
-            <li
-              key={i}
-              className="flex items-center gap-1 rounded-lg border border-border/50 pe-1.5"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2">
-                <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
-                  <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+      {shown.map(({ heading, count }, group) => (
+        <div key={group} className="flex flex-col gap-1.5">
+          {heading && (
+            <div className="text-xs">
+              <Skeleton width={80} />
+            </div>
+          )}
+          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {Array.from({ length: count }, (_, i) => (
+              <li
+                key={i}
+                className="flex items-center gap-1 rounded-lg border border-border/50 pe-1.5"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2">
+                  <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
+                    <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+                  </div>
                 </div>
-              </div>
-              <IconButtonBone />
-            </li>
-          ))}
-        </ul>
-      </div>
+                <IconButtonBone />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }
@@ -1096,7 +1123,8 @@ export function McpConnectionsList({
   /** Deep-linked from an import of this provider: show its row or its connect step. */
   focusProvider?: string | null;
 }) {
-  const { connections, loading, error, replace, refetch } = useMcpConnections();
+  const { connections, loading, error, request, hostedFailed, replace, refetch } =
+    useMcpConnections();
   const links = useConnectors();
   const mac = useLocalMcpServers();
   const local = isLocalMode();
@@ -1621,14 +1649,46 @@ export function McpConnectionsList({
       : [];
   const listsReady = listShown && linksShown && !linksFailed;
   useRememberedCount(ROWS_KEY, listsReady && !mac.loading ? rowCount : null);
-  useRememberedCount(
-    PRESETS_KEY,
-    listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
-  );
+  React.useEffect(() => {
+    if (!listsReady || (remoteOpen && !directoryLoaded)) return;
+    const groups = groupByCategory([
+      ...keyProviders.map(() => ({ category: KEY_PROVIDER_CATEGORY })),
+      ...available,
+    ]);
+    rememberLayout(
+      PRESETS_KEY,
+      groups.map(
+        ({ title, entries }): DirectoryGroupHint => ({
+          heading: title !== "",
+          cards: entries.length,
+        }),
+      ),
+    );
+  });
   const bandLoading = remoteOpen && !directoryLoaded && !directoryError;
   // The directory comes once and whole, after the rows above it. A later read keeps it.
   const [directoryShown, setDirectoryShown] = React.useState(false);
   if (!directoryShown && !waiting && linksShown && !bandLoading) setDirectoryShown(true);
+  // Only a first load with no second read and no error says how long the next one takes.
+  const listWait = useWait({
+    key: "connectors:list",
+    active: waiting,
+    failed: loadFailed || hostedFailed || mac.error || request > 0,
+    typicalMs: 2000,
+  });
+  const directoryWait = useWait({
+    key: "connectors:directory",
+    active: !directoryShown,
+    failed:
+      loadFailed ||
+      hostedFailed ||
+      mac.error ||
+      directoryError ||
+      linksFailed ||
+      request > 0 ||
+      links.request > 0,
+    typicalMs: 2000,
+  });
   const bandMarks = new Set(MONO_MARKS);
   // Two servers of one brand have the same logo, so only the first one is in the band.
   const inBand = (Mark: ProviderMeta["Mark"]) => !bandMarks.has(Mark) && !!bandMarks.add(Mark);
@@ -1895,7 +1955,12 @@ export function McpConnectionsList({
         </div>
       )}
       {waiting ? (
-        <ConnectionsSkeleton />
+        <div className="relative">
+          {finishing === null && (
+            <WaitProgress floating wait={listWait} label={msg("share.loading")} />
+          )}
+          <ConnectionsSkeleton />
+        </div>
       ) : rowCount === 0 ? (
         !loadFailed &&
         !mac.error &&
@@ -2028,7 +2093,15 @@ export function McpConnectionsList({
         </div>
       )}
 
-      {!directoryShown && <DirectorySkeleton />}
+      {!directoryShown && (
+        <div className="relative empty:hidden">
+          {/* One line at a time: the list above shows its own first. */}
+          {!waiting && finishing === null && (
+            <WaitProgress floating wait={directoryWait} label={msg("share.loading")} />
+          )}
+          <DirectorySkeleton />
+        </div>
+      )}
       {directoryShown && (available.length > 0 || keyProviders.length > 0) && (
         <ConnectorDirectory
           presets={available}

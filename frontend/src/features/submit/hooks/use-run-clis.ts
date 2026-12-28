@@ -83,7 +83,8 @@ export function useRunClis(active: boolean): RunClis {
   const wait = useWait({
     key: "run-clis",
     active: enabled && loaded.status === "loading",
-    failed: loaded.status === "error",
+    subject: attempt,
+    failed: loaded.status !== "ready",
   });
 
   return enabled ? { ...loaded, reload, wait } : { status: "off", rows: [], reload, wait: null };

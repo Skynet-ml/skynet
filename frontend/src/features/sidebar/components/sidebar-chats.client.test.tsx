@@ -681,6 +681,33 @@ void test("the Optimizations heading has its icon first", async () => {
   }
 });
 
+void test("a slow first read of the chats shows its progress (SKY-1760)", async () => {
+  const real = globalThis.fetch;
+  const waiting: Array<() => void> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (!String(input).includes("/agent/conversations")) return new Response("null", { status: 404 });
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return new Response(JSON.stringify([rawChat("a", "Tune the prompt", null)]), { status: 200 });
+  }) as typeof fetch;
+  let now = performance.now();
+  mock.method(performance, "now", () => now);
+  const view = await mount(true);
+  try {
+    assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 0);
+    now += 3000;
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+    assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 1);
+    for (const answer of waiting.splice(0)) answer();
+    await settle();
+    assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 0);
+    assert.match(view.container.textContent ?? "", /Tune the prompt/);
+  } finally {
+    view.unmount();
+    mock.restoreAll();
+    globalThis.fetch = real;
+  }
+});
+
 void test("an empty Chats list draws the shared sidebar empty state, the same as the Optimizations one", async () => {
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) =>

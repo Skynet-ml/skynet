@@ -42,6 +42,10 @@ interface BalanceContextValue {
    * stale/empty number while the FastAPI→Postgres seam catches up.
    */
   syncing: boolean;
+  /** When the running sync began (`Date.now()`), or null while none runs. */
+  syncStartedAt: number | null;
+  /** Whether the last sync ended because the balance changed, not because its time ran out. */
+  syncLanded: boolean;
   /** Whether at least one real wallet response has loaded in this session. */
   available: boolean;
   /** Whether the latest wallet request failed. */
@@ -134,6 +138,8 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
   const [wallet, setWallet] = React.useState<WalletBalance>(EMPTY_WALLET);
   const [loading, setLoading] = React.useState(true);
   const [syncing, setSyncing] = React.useState(false);
+  const [syncStartedAt, setSyncStartedAt] = React.useState<number | null>(null);
+  const [syncLanded, setSyncLanded] = React.useState(false);
   const [available, setAvailable] = React.useState(false);
   const [loadError, setLoadError] = React.useState(false);
   const local = isLocalMode();
@@ -224,6 +230,12 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
   // `syncing` and shimmers over the prior balance instead of flashing a zero.
   const beginSync = React.useCallback(() => {
     setSyncing(true);
+    setSyncStartedAt((began) => began ?? Date.now());
+    const endSync = (landed: boolean) => {
+      setSyncing(false);
+      setSyncStartedAt(null);
+      setSyncLanded(landed);
+    };
     let attempt = 0;
     // The Mac app buys on the linked account, so it waits for that wallet, not the local one.
     const baseline = local
@@ -255,8 +267,8 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
           // Stop once the webhook's effect is visible, or after ~12s of polling
           // so the shimmer is never permanent if nothing changes (e.g. cancel).
           if (landed || attempt >= 8) {
-            if (local) void readHosted(true).finally(() => setSyncing(false));
-            else setSyncing(false);
+            if (local) void readHosted(true).finally(() => endSync(landed));
+            else endSync(landed);
             return;
           }
           window.setTimeout(poll, 1500);
@@ -297,6 +309,8 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
       shownWallet,
       loading,
       syncing,
+      syncStartedAt,
+      syncLanded,
       available,
       loadError,
       status,
@@ -305,7 +319,19 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
       refresh,
       beginSync,
     };
-  }, [wallet, loading, syncing, available, loadError, local, hosted, refresh, beginSync]);
+  }, [
+    wallet,
+    loading,
+    syncing,
+    syncStartedAt,
+    syncLanded,
+    available,
+    loadError,
+    local,
+    hosted,
+    refresh,
+    beginSync,
+  ]);
 
   return <BalanceContext.Provider value={value}>{children}</BalanceContext.Provider>;
 }

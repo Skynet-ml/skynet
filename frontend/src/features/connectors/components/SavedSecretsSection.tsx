@@ -11,6 +11,7 @@ import {
   type SavedSecret,
 } from "@/shared/lib/api";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { useWait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
@@ -28,6 +29,7 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -71,9 +73,18 @@ function SecretsSkeleton() {
   );
 }
 
+// The prefetch that runs now, so a tab that opens during it counts its whole time.
+let prefetching: { read: Promise<unknown>; at: number } | null = null;
+
 /** Start the saved secrets read before the tab opens, so the tab shows the list at once. */
 export function prefetchSavedSecrets(): void {
-  void prefetchResource(SECRETS_KEY, listSavedSecrets).catch(() => undefined);
+  const read = prefetchResource(SECRETS_KEY, listSavedSecrets);
+  // A second call joins the read that runs.
+  if (prefetching?.read !== read) prefetching = { read, at: Date.now() };
+  const done = () => {
+    if (prefetching?.read === read) prefetching = null;
+  };
+  read.then(done, done);
 }
 
 /**
@@ -94,6 +105,14 @@ export function SavedSecretsSection() {
   const held = useHeldDeletes();
   const secrets = data?.secrets.filter((secret) => !held.has(heldId(secret))) ?? null;
   useRememberedCount(SECRETS_KEY, secrets && !loadFailed ? secrets.length : null);
+  const [startedAt] = React.useState(() => prefetching?.at ?? null);
+  const wait = useWait({
+    key: SECRETS_KEY,
+    active: secrets === null && !loadFailed,
+    startedAt,
+    failed: loadFailed,
+    typicalMs: 1500,
+  });
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
   const [host, setHost] = React.useState("");
@@ -263,7 +282,10 @@ export function SavedSecretsSection() {
           }
         />
       ) : secrets === null ? (
-        <SecretsSkeleton />
+        <div className="relative">
+          <WaitProgress floating wait={wait} label={msg("share.loading")} />
+          <SecretsSkeleton />
+        </div>
       ) : secrets.length === 0 ? (
         formOpen ? null : (
           <EmptyState

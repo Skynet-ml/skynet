@@ -19,9 +19,16 @@ interface UseWaitOptions {
   /** What the wait is for. Waits with the same key take about the same time. */
   key: string;
   active: boolean;
+  /** Which item it waits for (a file, a chat, a request number). Another one starts the wait again. */
+  subject?: string | number | null;
+  /** When the work began (`Date.now()`), if it can begin before this view opens. */
+  startedAt?: number | null;
   /** The wait ended without a result: its duration says nothing about the next one. */
   failed?: boolean;
-  /** The amount of work (bytes, seconds of audio), when it is known at the start. */
+  /**
+   * The amount of work (bytes, seconds of audio). Pass null while a sized wait does not know
+   * its size: it then learns apart, because a time per unit and a whole time do not mix.
+   */
   size?: number | null;
   /** The real progress, when the work reports it. It wins over the estimate. */
   measured?: MeasuredProgress | null;
@@ -38,23 +45,31 @@ export interface Wait {
   late: boolean;
 }
 
+function historyKey(key: string, size: number | null | undefined): string {
+  return size === null ? `${key}:unsized` : key;
+}
+
 /** Follow one wait. Null until it is long enough to need a progress line. */
 export function useWait({
   key,
   active,
+  subject = null,
+  startedAt = null,
   failed = false,
   size,
   measured,
   typicalMs,
 }: UseWaitOptions): Wait | null {
   const [elapsedMs, setElapsedMs] = useState(0);
-  const running = useRef<{ key: string; startedAt: number } | null>(null);
+  const running = useRef<{ key: string; subject: string | number | null; began: number } | null>(
+    null,
+  );
   const finish = useEffectEvent(() => {
     const run = running.current;
     running.current = null;
-    if (!run || run.key !== key || failed) return;
-    const took = performance.now() - run.startedAt;
-    if (took >= WAIT_DELAY_MS) rememberWait(key, took, size ?? undefined);
+    if (!run || run.key !== key || run.subject !== subject || failed) return;
+    const took = performance.now() - run.began;
+    if (took >= WAIT_DELAY_MS) rememberWait(historyKey(key, size), took, size ?? undefined);
   });
 
   useEffect(() => {
@@ -62,14 +77,15 @@ export function useWait({
       finish();
       return;
     }
-    const startedAt = performance.now();
-    running.current = { key, startedAt };
-    const timer = setInterval(() => setElapsedMs(performance.now() - startedAt), TICK_MS);
+    const ran = startedAt === null ? 0 : Math.max(0, Date.now() - startedAt);
+    const began = performance.now() - ran;
+    running.current = { key, subject, began };
+    const timer = setInterval(() => setElapsedMs(performance.now() - began), TICK_MS);
     return () => {
       clearInterval(timer);
       setElapsedMs(0);
     };
-  }, [active, key]);
+  }, [active, key, subject, startedAt]);
 
   if (!active || elapsedMs < WAIT_DELAY_MS) return null;
   if (measured && measured.total > 0) {
@@ -78,7 +94,7 @@ export function useWait({
     const secondsLeft = fraction >= MIN_MEASURED ? (ran * (1 - fraction)) / fraction / 1000 : null;
     return { elapsedMs, fraction, secondsLeft, late: false };
   }
-  const expectedMs = expectedWait(key, size ?? undefined) ?? typicalMs ?? null;
+  const expectedMs = expectedWait(historyKey(key, size), size ?? undefined) ?? typicalMs ?? null;
   if (expectedMs === null) return { elapsedMs, fraction: null, secondsLeft: null, late: false };
   const late = elapsedMs >= expectedMs;
   return {

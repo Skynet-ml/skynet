@@ -28,6 +28,8 @@ export type UseDashboardAnalyticsReturn = {
   /** The data on hand is the answer of the filters before; the new answer is not in yet. */
   analyticsStale: boolean;
   analyticsError: boolean;
+  /** The filters of the newest request. */
+  analyticsQuery: string;
   fetchDashboardAnalytics: () => Promise<void>;
 };
 
@@ -153,6 +155,7 @@ export function useDashboardAnalytics({
       (activeTab === "analytics" && shown === null && !analyticsError),
     analyticsStale: shown !== null && shown.queryKey !== queryKey,
     analyticsError,
+    analyticsQuery: queryKey,
     fetchDashboardAnalytics,
   };
 }

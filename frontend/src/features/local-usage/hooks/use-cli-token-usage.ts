@@ -134,7 +134,9 @@ export function useAccountTokenUsage(
   const loading = query !== null && shown?.query !== query;
   const failed = !loading && shown !== null && shown.report === null;
   const wait = useWait({
-    key: `usage:tokens:${owner}:${period?.days}`,
+    key: `usage:tokens:${account?.cli}:${period?.days}`,
+    // The account and the dates; the key is stored, so they stay out of it.
+    subject: query,
     active: loading,
     // Without a query the read did not end: its time teaches nothing.
     failed: failed || query === null,
@@ -176,6 +178,8 @@ export function useCliTokenUsage(): {
   // The query of the report on screen: a custom 7-day range and the 7-day period have the same `days`.
   const heldQuery = React.useRef<string | null>(null);
 
+  const query = periodQuery({ days, customFrom, customTo })?.toString() ?? null;
+
   // The stored period is read after hydration, so the server render still matches.
   React.useLayoutEffect(() => {
     setDaysState(readPeriod());
@@ -184,7 +188,6 @@ export function useCliTokenUsage(): {
 
   React.useEffect(() => {
     if (!enabled || !ready) return;
-    const query = periodQuery({ days, customFrom, customTo })?.toString();
     // A half-set range reads nothing; the cleanup of a read in flight left `loading` on.
     if (!query) {
       setLoading(false);
@@ -217,14 +220,14 @@ export function useCliTokenUsage(): {
       current = false;
       read.stop();
     };
-  }, [enabled, ready, days, customFrom, customTo]);
+  }, [enabled, ready, query]);
 
-  // A half-set range stops the read before its end, so its time teaches nothing.
-  const halfSet = days === "custom" && (!customFrom || !customTo);
   const wait = useWait({
     key: `usage:tokens:${days}`,
+    subject: query,
     active: loading,
-    failed: failed || halfSet,
+    // A half-set range stops the read before its end, so its time teaches nothing.
+    failed: failed || query === null,
     measured,
   });
 

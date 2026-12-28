@@ -16,16 +16,18 @@ import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
+import { useWait } from "@/shared/hooks/use-wait";
 import { CountBadge } from "@/shared/ui/count-badge";
 import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
 import { SlidingRow } from "@/shared/ui/sliding-row";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { RowPresence, useRowMotion } from "@/shared/ui/list-motion";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { useInbox, type Inbox } from "../hooks/use-inbox";
 import { useNativeNotifications } from "../hooks/use-native-notifications";
@@ -56,6 +58,11 @@ const TABS: ReadonlyArray<{
     tip: "notifications.tab.everything_tip",
   },
 ];
+
+const EMPTY_TEXT = {
+  focused: "notifications.empty.focused",
+  everything: "notifications.empty.everything",
+} as const satisfies Record<NotificationTab, string>;
 
 function compactDuration(seconds: number): string {
   const locale = getActiveIntlLocale();
@@ -213,8 +220,37 @@ function SkeletonRow() {
   );
 }
 
-function SkeletonRows({ layoutKey }: { layoutKey: string }) {
+/** The error of a read that failed, with a new try. */
+function LoadErrorRow({ onRetry }: { onRetry: () => void }) {
+  return (
+    <InlineErrorRow
+      className="m-4"
+      message={msg("notifications.load_error")}
+      action={
+        <button
+          type="button"
+          onClick={onRetry}
+          className="shrink-0 cursor-pointer font-medium text-foreground underline-offset-4 hover:underline"
+        >
+          {msg("notifications.retry")}
+        </button>
+      }
+    />
+  );
+}
+
+function SkeletonRows({ layoutKey, tab }: { layoutKey: string; tab: NotificationTab }) {
   const rows = useSkeletonRows(layoutKey, 56, 16);
+  // The list was empty the last time, so its bone is the one line that it showed.
+  if (rows === 0) {
+    return (
+      <SkeletonStatus>
+        <p className="px-6 py-10 text-center text-sm">
+          <TextBone>{msg(EMPTY_TEXT[tab])}</TextBone>
+        </p>
+      </SkeletonStatus>
+    );
+  }
   return (
     // On a first visit, enough rows to fill the tallest panel (the phone sheet); the rest clip.
     <SkeletonStatus className="h-full overflow-hidden">
@@ -230,25 +266,33 @@ function SkeletonRows({ layoutKey }: { layoutKey: string }) {
 /** Asks for the next page once the end of the list scrolls into view. */
 function LoadMoreSentinel({ inbox }: { inbox: Inbox }) {
   const ref = React.useRef<HTMLDivElement>(null);
-  const { hasMore, loadMore } = inbox;
+  const { hasMore, loadingMore, loadMoreFailed, loadMore } = inbox;
+  const wait = useWait({
+    key: "notifications-page",
+    active: loadingMore,
+    failed: loadMoreFailed,
+  });
   React.useEffect(() => {
     const node = ref.current;
-    if (!node || !hasMore) return;
+    // After an error only the button asks again.
+    if (!node || !hasMore || loadMoreFailed) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) loadMore();
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, loadMore]);
+  }, [hasMore, loadMoreFailed, loadMore]);
   if (!hasMore) return null;
   return (
     // The height of a row in both states: the next page starts where its skeleton was.
     <div ref={ref} className="min-h-16 border-t border-border/30">
-      {inbox.loadingMore && (
+      {loadingMore && (
         <SkeletonStatus>
           <SkeletonRow />
         </SkeletonStatus>
       )}
+      <WaitProgress wait={wait} label={msg("share.loading")} className="mx-auto px-4 pb-3" />
+      {loadMoreFailed && <LoadErrorRow onRetry={loadMore} />}
     </div>
   );
 }
@@ -269,6 +313,13 @@ function PanelBody({
   const reduceMotion = useReducedMotion();
   const layoutKey = `notifications:${tab}`;
   useRememberedCount(layoutKey, inbox.status === "ready" ? inbox.items.length : null);
+  const wait = useWait({
+    key: "notifications",
+    subject: tab,
+    active: inbox.loadingSince !== null && inbox.status === "loading",
+    startedAt: inbox.loadingSince,
+    failed: inbox.status !== "ready",
+  });
   const unreadHere = tab === "focused" ? inbox.counts.focused : inbox.counts.everything;
   return (
     <div className="flex min-h-0 flex-1 flex-col [&_[role=tab]:focus-visible]:ring-ring [&_[role=tab]:focus-visible]:ring-offset-2 [&_[role=tab]:focus-visible]:ring-offset-background">
@@ -355,21 +406,12 @@ function PanelBody({
 
       <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto overscroll-contain edge-fade-y">
         {inbox.status === "loading" ? (
-          <SkeletonRows layoutKey={layoutKey} />
+          <div className="relative h-full">
+            <SkeletonRows layoutKey={layoutKey} tab={tab} />
+            <WaitProgress wait={wait} label={msg("share.loading")} floating />
+          </div>
         ) : inbox.status === "error" ? (
-          <InlineErrorRow
-            className="m-4"
-            message={msg("notifications.load_error")}
-            action={
-              <button
-                type="button"
-                onClick={inbox.retry}
-                className="shrink-0 cursor-pointer font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {msg("notifications.retry")}
-              </button>
-            }
-          />
+          <LoadErrorRow onRetry={inbox.retry} />
         ) : (
           <AnimatePresence mode="wait" initial={false}>
             {inbox.items.length === 0 ? (
@@ -380,11 +422,7 @@ function PanelBody({
                 transition={{ duration: reduceMotion ? 0 : 0.2 }}
                 className="px-6 py-10 text-center text-sm text-muted-foreground"
               >
-                {msg(
-                  tab === "focused"
-                    ? "notifications.empty.focused"
-                    : "notifications.empty.everything",
-                )}
+                {msg(EMPTY_TEXT[tab])}
               </motion.p>
             ) : (
               <motion.div

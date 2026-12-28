@@ -52,6 +52,42 @@ export interface CliCommandTexts {
   noControl: (command: string) => string;
 }
 
+/** The commands that open a screen of the app or another chat, so they do not touch the chat on view. */
+const NO_CHAT_COMMANDS: ReadonlySet<string> = new Set([
+  "settings",
+  "theme",
+  "sound",
+  "providers",
+  "usage",
+  "mcp",
+  "login",
+  "logout",
+  "new",
+  "resume",
+  "reload",
+  "quit",
+  "voice",
+]);
+
+/**
+ * The commands while a picked chat loads. The chat before it is still the one that they would act on,
+ * so each command that needs a chat only shows `notice`. Send stops a command that goes as a message.
+ *
+ * Args:
+ *   commands: The commands of the chat.
+ *   notice: Says that the chat still loads.
+ */
+export function commandsWhileOpening(
+  commands: readonly SlashCommand[],
+  notice: string,
+): SlashCommand[] {
+  return commands.map((c) =>
+    c.send || NO_CHAT_COMMANDS.has(c.as ?? c.name)
+      ? c
+      : { ...c, notice: c.notice ?? notice, options: undefined, current: undefined },
+  );
+}
+
 const groups = (names = "") =>
   names
     .split(" ")

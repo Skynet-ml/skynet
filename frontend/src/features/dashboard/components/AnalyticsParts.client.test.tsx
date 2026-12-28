@@ -168,6 +168,7 @@ void test("new filters dim the old charts, but give no empty state of the old fi
           analyticsLoading={stale}
           analyticsStale={stale}
           analyticsError={false}
+          analyticsQuery=""
           analyticsData={{ filtered_total: total } as TabData}
           chartData={total ? { ...empty, kpis } : empty}
           filters={useAnalyticsFilters()}

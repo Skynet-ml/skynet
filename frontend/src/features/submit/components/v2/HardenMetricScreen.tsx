@@ -77,6 +77,30 @@ const viewOptions = (t: T) =>
 // The job waits for the user only in these; the server stops no other status.
 const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "waiting_fix"]);
 const NOTE_MAX = 4000;
+// The statuses that end the worker's work with a result.
+const WORK_DONE: ReadonlySet<HardeningStatus> = new Set([
+  "waiting_review",
+  "waiting_fix",
+  "clean_stop",
+  "done",
+]);
+
+/**
+ * What a running job works on, or what it just ended. The worker stops for the
+ * user after each part, and each part takes its own time.
+ */
+function hardeningWork(job: HardeningJob): "round" | "fix" | "finish" {
+  if (job.status === "waiting_fix") return "fix";
+  if (job.status === "done") return "finish";
+  if (job.status !== "running") return "round";
+  const last = job.rounds_detail.at(-1);
+  if (last?.status === "running") {
+    // A round that the worker still judges has no user verdict yet.
+    return last.exploits?.some((e) => e.user_verdict === "confirmed") ? "fix" : "round";
+  }
+  // After the last round only the noise check is left.
+  return job.round >= job.rounds ? "finish" : "round";
+}
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
   return (
@@ -575,20 +599,22 @@ export function HardenMetricScreen({
     openedNode.current = drawerNode;
   }, [drawerNode, active]);
 
-  const working = job?.status === "preflight" || job?.status === "running";
+  const preflight = job?.status === "preflight";
+  const jobId = job?.id ?? null;
+  const preflightWait = useWait({
+    key: "harden-preflight",
+    active: preflight,
+    subject: jobId,
+    startedAt: preflight ? h.since : null,
+    failed: !h.timed || job?.status !== "running",
+  });
   const running = job?.status === "running";
-  // The screen can open in the middle of a job, so the estimate covers only the rounds
-  // that this wait sees: the ones left while it runs, the ones it saw when it ends.
-  const [watch, setWatch] = React.useState({ running: false, from: 1 });
-  if (watch.running !== running) {
-    setWatch({ running, from: running ? liveRoundIndex(job) : watch.from });
-  }
-  const jobWait = useWait({
-    key: job?.status === "preflight" ? "harden-preflight" : "harden-rounds",
-    active: working,
-    failed: job?.status === "failed" || job?.status === "stale",
-    size:
-      job && !working ? liveRoundIndex(job) - watch.from + 1 : job && job.rounds - watch.from + 1,
+  const workWait = useWait({
+    key: `harden-${job ? hardeningWork(job) : "round"}`,
+    active: running,
+    subject: jobId,
+    startedAt: running ? h.since : null,
+    failed: !h.timed || !job || !WORK_DONE.has(job.status),
   });
 
   if (h.loading || !job) {
@@ -685,7 +711,7 @@ export function HardenMetricScreen({
         </p>
       )}
       <WaitProgress
-        wait={jobWait}
+        wait={preflight ? preflightWait : workWait}
         label={
           job.status === "preflight"
             ? msg("submit.v2.harden.preflight_short")

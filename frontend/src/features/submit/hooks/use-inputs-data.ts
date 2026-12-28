@@ -107,15 +107,18 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
     if (rowsCache && rowsCache.key === cacheKey(inputs)) return rowsCache.rows;
     return casesToRows(inputs.cases);
   });
-  // The load on screen; the kind and size give its time estimate.
-  const [source, setSource] = React.useState<{ kind: "upload" | "library"; size?: number }>({
-    kind: "upload",
-  });
+  // The load on screen; the kind and size give its time estimate, and each load has its own number.
+  const [source, setSource] = React.useState<{
+    kind: "upload" | "library";
+    size?: number;
+    seq: number;
+  }>({ kind: "upload", seq: 0 });
   const [loading, setLoading] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const wait = useWait({
     key: `submit-inputs-${source.kind}`,
     active: loading,
+    subject: source.seq,
     failed,
     size: source.size,
   });
@@ -156,7 +159,7 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
       e.target.value = "";
       if (!file) return;
       const seq = ++loadSeq.current;
-      setSource({ kind: "upload", size: file.size });
+      setSource({ kind: "upload", size: file.size, seq });
       setFailed(false);
       setLoading(true);
       try {
@@ -182,7 +185,7 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
     async (dataset: DatasetSummary) => {
       setLibraryOpen(false);
       const seq = ++loadSeq.current;
-      setSource({ kind: "library" });
+      setSource({ kind: "library", seq });
       setFailed(false);
       setLoading(true);
       try {
@@ -222,6 +225,7 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
   const clear = React.useCallback(() => {
     // A load that still runs must not fill the table again.
     loadSeq.current++;
+    setFailed(true);
     setLoading(false);
     rowsCache = null;
     setRows([]);

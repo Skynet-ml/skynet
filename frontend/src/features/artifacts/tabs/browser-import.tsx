@@ -11,6 +11,7 @@ import * as React from "react";
 
 import { toast } from "react-toastify";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -34,6 +35,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import {
   defaultChecked,
@@ -109,7 +111,12 @@ export function ImportCard({
           <li>{msg("agent.browser.card_point_local")}</li>
         </ul>
         <div className="mt-5 grid grid-cols-2 gap-2">
-          <Button type="button" variant="outline" className="w-full justify-center" onClick={onSnooze}>
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full justify-center"
+            onClick={onSnooze}
+          >
             {msg("agent.browser.card_later")}
           </Button>
           <Button type="button" className="w-full justify-center" onClick={onImport}>
@@ -187,6 +194,12 @@ export function ImportDialog({
   const [records, setRecords] = React.useState<ImportRecord[]>(info.records ?? []);
 
   const source = sources.find((s) => s.id === sourceId) ?? null;
+  // The user's answer to the consent dialog is part of this wait, so it teaches nothing.
+  const wait = useWait({
+    key: "browser-import-sites",
+    active: open && screen === "loading",
+    failed: true,
+  });
 
   const listSites = async (from: ImportSource | null) => {
     if (!from || !bridge.importSites) {
@@ -316,7 +329,10 @@ export function ImportDialog({
         <DialogHeader>
           <DialogTitle>{msg("agent.browser.import_title")}</DialogTitle>
         </DialogHeader>
-        <LoadingState srLabel={msg("agent.browser.import_loading")} />
+        <div className="flex flex-col items-center gap-4 py-10">
+          <LoadingState srLabel={msg("agent.browser.import_loading")} className="py-0" />
+          <WaitProgress wait={wait} label={msg("agent.browser.import_loading")} />
+        </div>
       </>
     );
   } else if (screen === "waiting") {

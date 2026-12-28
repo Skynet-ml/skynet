@@ -7,7 +7,7 @@ import {
   ListPageSkeleton,
   type ListRowActionSlot,
 } from "@/shared/ui/list-page-skeleton";
-import { AppSkeletonTheme, Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { AppSkeletonTheme, Ghost, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 
@@ -33,8 +33,14 @@ export function DatasetsSkeleton() {
           aria-hidden="true"
         >
           <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
-          <Skeleton width={160} height={16} />
-          <Skeleton width={260} height={14} />
+          <div className="space-y-1 text-center">
+            <p className="text-base font-medium">
+              <TextBone>{msg("datasets.empty.title")}</TextBone>
+            </p>
+            <p className="max-w-xs text-sm">
+              <TextBone>{msg("datasets.empty.body")}</TextBone>
+            </p>
+          </div>
           <Skeleton width={110} height={32} borderRadius={8} containerClassName="leading-none" />
           <Skeleton width={110} height={32} borderRadius={8} containerClassName="leading-none" />
         </div>

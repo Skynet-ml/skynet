@@ -211,6 +211,7 @@ export function Sidebar() {
     shared: false,
   });
   const [loadingMore, setLoadingMore] = React.useState(false);
+  const [moreFailed, setMoreFailed] = React.useState(false);
   const [view, setView] = React.useState<RunView>(DEFAULT_RUN_VIEW);
   const paged = React.useMemo(() => pagedLists(view.owner, listsDone), [view.owner, listsDone]);
   const loadedAll = !paged.mine && !paged.shared;
@@ -452,6 +453,7 @@ export function Sidebar() {
     if (loadingMoreRef.current || loadedAll) return;
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    let complete = false;
     try {
       const pending = RUN_LISTS.filter((list) => paged[list]);
       // Each list, and each side in it, pages from its own loaded count.
@@ -479,10 +481,12 @@ export function Sidebar() {
       loadedItemsRef.current = landed.lists;
       setLists(landed.lists);
       setListsDone((was) => ({ ...was, ...landed.done }));
+      complete = pages.every((page) => page !== null);
     } catch (err) {
       console.warn("sidebar loadMore failed:", err);
     } finally {
       loadingMoreRef.current = false;
+      setMoreFailed(!complete);
       setLoadingMore(false);
     }
   }, [loadedAll, paged, lists, listPage, web, isCurrentSide]);
@@ -658,10 +662,19 @@ export function Sidebar() {
     RUN_LISTS.some((list) => paged[list] && failed[list]);
   const runsBones =
     swapping || (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0);
+  // Both waits run on while the section is closed: a reopen shows the true time.
+  const runsSubject = `${web}:${view.owner}`;
   const runsWait = useWait({
     key: "sidebar-runs",
-    active: runsOpen && runsBones,
-    failed: loadFailed || !runsOpen,
+    active: runsBones,
+    subject: runsSubject,
+    failed: loadFailed || moreFailed || hostedRetry.gaveUp,
+  });
+  const moreWait = useWait({
+    key: "sidebar-runs-more",
+    active: loadingMore && jobs.length > 0,
+    subject: runsSubject,
+    failed: moreFailed,
   });
   const retryLoad = () => {
     setRetrying(true);
@@ -944,8 +957,9 @@ export function Sidebar() {
               />
             )}
             {runsOpen && loadingMore && jobs.length > 0 && (
-              <div className="pb-2" aria-hidden="true">
+              <div className="relative pb-2">
                 <SidebarMoreSkeleton />
+                <WaitProgress wait={moreWait} label={msg("dashboard.jobs.loading")} floating />
               </div>
             )}
             {/* No paging during a Local/Web swap: the rows on hand belong to the other side. */}

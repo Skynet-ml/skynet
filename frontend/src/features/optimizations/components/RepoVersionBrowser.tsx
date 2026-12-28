@@ -309,7 +309,13 @@ function FileView({
   const blocked = [after, before].find((t) => t.state !== "ready" && t.state !== "loading");
   const loading = after.state === "loading" || before.state === "loading";
   const waiting = !movedTo && !blocked && (loading || !rows);
-  const wait = useWait({ key: "repo-file", active: waiting, failed: blocked != null });
+  const wait = useWait({
+    key: "repo-file",
+    active: waiting,
+    // Another version can read the same path from another base file.
+    subject: sides.basePath,
+    failed: blocked != null || movedTo != null,
+  });
   let body: ReactNode;
   if (movedTo) {
     body = (
@@ -462,8 +468,9 @@ export function RepoVersionBrowser({
 
   const treeLoading = tree?.status === "loading";
   const treeWait = useWait({
-    key: "repo-tree",
+    key: "run-repo-tree",
     active: treeLoading,
+    subject: optimizationId,
     failed: tree?.status === "error",
   });
   // Until the full listing comes, the explorer holds only the changed files; say so beside it.

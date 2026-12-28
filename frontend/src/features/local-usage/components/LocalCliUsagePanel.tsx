@@ -43,7 +43,12 @@ import { RangePicker } from "@/shared/ui/range-picker";
 import Skeleton from "react-loading-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { WaitProgress } from "@/shared/ui/wait-progress";
-import { postCliReset, postProviderAllow, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import {
+  postCliReset,
+  postProviderAllow,
+  quotaStartedAt,
+  useLocalCliUsage,
+} from "../hooks/use-local-cli-usage";
 import {
   CLI_QUOTA_WINDOWS,
   RESET_RESULT_KEYS,
@@ -623,10 +628,14 @@ export function LocalCliUsageView({
     usageKey && accounts.length > 1 ? { cli: usageKey, id: current.id } : null,
     tokens,
   );
+  const quotaStart = cli ? quotaStartedAt(cli, current.id) : undefined;
   const quotaWait = useWait({
     key: `usage:quota:${cli}`,
+    subject: current.id,
+    startedAt: quotaStart,
     active: cli !== null && (report ? current.quota?.status === "loading" : loading),
-    failed: failed || current.quota?.status === "unavailable",
+    // Only an answer with limits tells how long a read takes, and only when its start is known.
+    failed: current.quota?.status !== "ok" || quotaStart === undefined,
   });
   // The first answer of a mount can still carry the stored limits, which have no account.
   const accountPending = current.quota

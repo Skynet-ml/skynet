@@ -10,7 +10,7 @@ interface PaginationProps {
   size: number;
   total: number;
   onPageChange: (next: number) => void;
-  /** The next page is on its way: no second click until it lands. */
+  /** The next page is on its way: no second click until it lands. The buttons keep the focus. */
   busy?: boolean;
 }
 
@@ -38,7 +38,8 @@ export function Pagination({ page, size, total, onPageChange, busy = false }: Pa
         className="flex min-w-0 max-w-full items-center justify-center gap-1 lg:flex-wrap"
       >
         <PageNavButton
-          disabled={busy || page <= 1}
+          disabled={page <= 1}
+          busy={busy}
           onClick={() => onPageChange(page - 1)}
           aria="prev"
         >
@@ -60,7 +61,8 @@ export function Pagination({ page, size, total, onPageChange, busy = false }: Pa
           className="hidden lg:contents"
         />
         <PageNavButton
-          disabled={busy || page >= totalPages}
+          disabled={page >= totalPages}
+          busy={busy}
           onClick={() => onPageChange(page + 1)}
           aria="next"
         >
@@ -124,14 +126,14 @@ function PageNumber({
   return (
     <button
       type="button"
-      onClick={onClick}
-      disabled={busy}
+      onClick={busy ? undefined : onClick}
+      aria-disabled={busy || undefined}
       aria-label={formatMsg("explore.page.jump", { page: value })}
       aria-current={active ? "page" : undefined}
-      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-lg px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none lg:size-auto lg:h-8 lg:min-w-8 ${
+      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-lg px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:not-aria-disabled:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default lg:size-auto lg:h-8 lg:min-w-8 ${
         active
           ? "bg-foreground text-background"
-          : "text-foreground/65 hover:bg-accent hover:text-foreground"
+          : "text-foreground/65 not-aria-disabled:hover:bg-accent not-aria-disabled:hover:text-foreground"
       }`}
     >
       {value}
@@ -142,21 +144,24 @@ function PageNumber({
 function PageNavButton({
   children,
   disabled,
+  busy,
   onClick,
   aria,
 }: {
   children: React.ReactNode;
   disabled: boolean;
+  busy: boolean;
   onClick: () => void;
   aria: "prev" | "next";
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={busy ? undefined : onClick}
       disabled={disabled}
+      aria-disabled={busy || undefined}
       aria-label={msg(aria === "prev" ? "explore.page.prev" : "explore.page.next")}
-      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 motion-safe:enabled:active:scale-95 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-foreground/65 enabled:cursor-pointer lg:h-8"
+      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 motion-safe:enabled:not-aria-disabled:active:scale-95 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-foreground/65 enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-foreground/65 lg:h-8"
     >
       {children}
     </button>

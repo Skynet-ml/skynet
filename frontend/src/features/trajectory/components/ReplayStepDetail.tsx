@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { CaretDown, GitDiff, Hash } from "@/shared/ui/icons";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
@@ -186,29 +186,32 @@ function FileChanges({
     return hit ? { key, diff: hit, failed: false } : null;
   });
   const [openPath, setOpenPath] = useState<string | null | undefined>(undefined);
-  const alive = useRef(true);
 
   useEffect(() => {
-    alive.current = true;
+    let live = true;
     if (cache.has(key)) return;
     getReplayTreeDiff(optimizationId, base, head, source)
       .then((diff) => {
         cache.set(key, diff);
-        if (alive.current) setLoaded({ key, diff, failed: false });
+        if (live) setLoaded({ key, diff, failed: false });
       })
       .catch(() => {
-        if (alive.current) setLoaded({ key, diff: null, failed: true });
+        if (live) setLoaded({ key, diff: null, failed: true });
       });
     return () => {
-      alive.current = false;
+      live = false;
     };
   }, [base, cache, head, key, optimizationId, source]);
 
-  const current = loaded?.key === key ? loaded : null;
+  // A pair that is already in the cache starts no load, so it is read from there.
+  const hit = cache.get(key);
+  const current =
+    loaded?.key === key ? loaded : hit ? { key, diff: hit, failed: false } : null;
   const diff = current?.diff ?? null;
   const wait = useWait({
     key: "replay-files",
     active: current === null,
+    subject: key,
     failed: current?.failed,
   });
   useRememberedCount(FILES_LAYOUT_KEY, diff ? diff.files.length : null);

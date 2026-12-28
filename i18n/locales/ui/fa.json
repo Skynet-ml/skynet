@@ -5402,6 +5402,7 @@
   "settings.skills.title": "مهارت‌های شما",
   "settings.skills.load_failed": "مهارت‌ها بارگیری نشد.",
   "sidebar.chats.load_failed": "گفتگوها بارگیری نشد.",
+  "sidebar.chats.loading": "در حال بارگذاری گفتگوهای شما",
   "settings.skills.empty": "هنوز مهارتی نیست",
   "settings.skills.empty_description": "پوشهٔ یک مهارت یا فایل SKILL.md آن را اضافه کنید تا عامل بتواند در گفتگوهایتان از آن استفاده کند.",
   "settings.skills.add_folder": "افزودن پوشه",

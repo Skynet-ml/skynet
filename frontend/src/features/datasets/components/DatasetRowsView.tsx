@@ -186,7 +186,10 @@ export function DatasetRowsView({
                 </div>
               </div>
               <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
-                <Table className="table-fixed max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px]">
+                <Table
+                  className="table-fixed [--column-floor:6rem] max-lg:[--column-floor:9rem] any-pointer-coarse:[--column-floor:9rem] max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px]"
+                  style={{ minWidth: `calc(${boneColumns} * var(--column-floor))` }}
+                >
                   <TableHeader>
                     <TableRow>
                       {Array.from({ length: boneColumns }, (_, col) => (

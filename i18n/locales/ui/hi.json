@@ -5402,6 +5402,7 @@
   "settings.skills.title": "आपके स्किल",
   "settings.skills.load_failed": "स्किल लोड नहीं हो सके।",
   "sidebar.chats.load_failed": "आपकी चैट लोड नहीं हो सकीं।",
+  "sidebar.chats.loading": "आपकी चैट लोड हो रही हैं",
   "settings.skills.empty": "अभी कोई स्किल नहीं",
   "settings.skills.empty_description": "किसी स्किल का फ़ोल्डर या उसकी SKILL.md फ़ाइल जोड़ें। फिर एजेंट आपकी चैट में उसका उपयोग कर सकेगा।",
   "settings.skills.add_folder": "फ़ोल्डर जोड़ें",

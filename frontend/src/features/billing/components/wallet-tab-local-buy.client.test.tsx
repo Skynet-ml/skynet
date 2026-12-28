@@ -424,6 +424,37 @@ void test("closing the form with Escape polls the wallet until the late credit s
   }
 });
 
+void test("only a payment that lands teaches how long the credit takes", async () => {
+  const { layoutHint } = await import("@/shared/lib/layout-hint");
+  const learned = () => layoutHint<number[]>("wait:billing-sync")?.length ?? 0;
+  const before = learned();
+  const realTimeout = dom.window.setTimeout;
+  // The eight polls end in about 2 s instead of 12 s.
+  dom.window.setTimeout = ((run: () => void, ms?: number) =>
+    realTimeout.call(dom.window, run, ms === 1500 ? 250 : ms)) as never;
+  try {
+    for (const lands of [false, true]) {
+      hostedCents = 1000;
+      checkoutOptions = null;
+      const view = await renderAndBuy();
+      const syncing = () => view.container.querySelector(".animate-pulse") !== null;
+      try {
+        await waitFor(() => checkoutOptions?.onComplete !== undefined, "the Stripe checkout page");
+        await React.act(async () => checkoutOptions!.onComplete!());
+        await waitFor(syncing, "the sync");
+        await settle(1200);
+        if (lands) hostedCents = 5000;
+        await waitFor(() => !syncing(), "the end of the sync", 10_000);
+        assert.equal(learned() - before, lands ? 1 : 0, lands ? "landed" : "timed out");
+      } finally {
+        await view.cleanup();
+      }
+    }
+  } finally {
+    dom.window.setTimeout = realTimeout;
+  }
+});
+
 void test("a failed wallet read while the form is open keeps the form", async () => {
   checkoutStatus = 200;
   checkoutOptions = null;

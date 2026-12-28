@@ -207,6 +207,8 @@ export function ConnectorImportDialog({
   // True until the first listing: the list is not empty before the browse starts.
   const [browsing, setBrowsing] = React.useState(true);
   const [browseFailed, setBrowseFailed] = React.useState(false);
+  // When the listing's request left, if a hover sent it before the folder opened.
+  const [browseStartedAt, setBrowseStartedAt] = React.useState<number | null>(null);
   const [query, setQuery] = React.useState("");
   const [attempt, setAttempt] = React.useState(0);
 
@@ -224,6 +226,8 @@ export function ConnectorImportDialog({
   );
   const [name, setName] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+  // Kept from the start: the selection can change while the import runs.
+  const [importSize, setImportSize] = React.useState<number | null>(null);
   // Only a finished import teaches the estimate; a failed or closed one does not.
   const [imported, setImported] = React.useState(false);
   // Counts the closes, so an import that ends after its dialog closed leaves the next one alone.
@@ -231,47 +235,53 @@ export function ConnectorImportDialog({
   // Tied to the entry that failed, so picking another entry clears it.
   const [failure, setFailure] = React.useState<(ImportFailure & { ref: string }) | null>(null);
 
+  const location = path.at(-1)?.ref ?? "";
+  const trimmedQuery = query.trim();
+  // Only the root listing is searched server-side; inside a folder the
+  // listing is small enough to filter locally, so the query is not resent.
+  const serverQuery = location ? "" : trimmedQuery;
+
   const browseWait = useWait({
     key: `connector:browse:${provider}`,
+    subject: `${location}\n${serverQuery}`,
+    startedAt: browseStartedAt,
     active: open && selected === null && (!connected || browsing),
     failed: !open || selected !== null || browseFailed,
     typicalMs: 2000,
   });
   const previewWait = useWait({
     key: `connector:preview:${provider}`,
+    subject: selected?.ref,
     active: selected !== null && previewLoading,
-    failed: selected === null || preview?.columns.length === 0,
+    failed: selected === null || !preview?.columns.length,
     typicalMs: 3000,
   });
   const importWait = useWait({
     key: `connector:import:${provider}`,
     active: importing,
     failed: !imported,
-    size: selected?.size,
+    size: importSize,
     typicalMs: 10_000,
   });
-
-  const location = path.at(-1)?.ref ?? "";
-  const trimmedQuery = query.trim();
 
   // Listings are kept for the life of the dialog so going back, or into a
   // folder already hovered, shows its contents without waiting on the server.
   const listings = React.useRef(new Map<string, CachedListing>());
-  const inflight = React.useRef(new Map<string, Promise<Listing>>());
+  const inflight = React.useRef(new Map<string, { request: Promise<Listing>; at: number }>());
   const prefetchTimer = React.useRef<number | undefined>(undefined);
 
   const loadListing = React.useCallback(
     (at: string, search: string): Promise<Listing> => {
       const key = listingKey(provider, at, search);
       const pending = inflight.current.get(key);
-      if (pending) return pending;
+      if (pending) return pending.request;
       const request = browseConnector(provider, at, search)
         .then((listing) => {
           listings.current.set(key, { listing, at: Date.now() });
           return listing;
         })
         .finally(() => inflight.current.delete(key));
-      inflight.current.set(key, request);
+      inflight.current.set(key, { request, at: Date.now() });
       return request;
     },
     [provider],
@@ -323,13 +333,11 @@ export function ConnectorImportDialog({
     };
   }, [open]);
 
-  // Only the root listing is searched server-side; inside a folder the
-  // listing is small enough to filter locally, so the query is not resent.
   React.useEffect(() => {
     if (!open || !connected || selected) return;
     let cancelled = false;
-    const search = location ? "" : trimmedQuery;
-    const cached = listings.current.get(listingKey(provider, location, search));
+    const listing = listingKey(provider, location, serverQuery);
+    const cached = listings.current.get(listing);
     setBrowseFailed(false);
     if (cached) {
       setEntries(cached.listing.entries);
@@ -338,10 +346,11 @@ export function ConnectorImportDialog({
       if (attempt === 0 && Date.now() - cached.at < LISTING_FRESH_MS) return;
     } else {
       setBrowsing(true);
+      setBrowseStartedAt(inflight.current.get(listing)?.at ?? null);
     }
     const delay = location || cached ? 0 : SEARCH_DEBOUNCE_MS;
     const handle = window.setTimeout(() => {
-      loadListing(location, search)
+      loadListing(location, serverQuery)
         .then((res) => {
           if (cancelled) return;
           setEntries(res.entries);
@@ -359,7 +368,7 @@ export function ConnectorImportDialog({
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [open, connected, selected, provider, location, trimmedQuery, attempt, loadListing]);
+  }, [open, connected, selected, provider, location, serverQuery, attempt, loadListing]);
 
   React.useEffect(() => {
     if (!selected) return;
@@ -440,6 +449,7 @@ export function ConnectorImportDialog({
     }
     const opened = closes.current;
     setImporting(true);
+    setImportSize(selected.size ?? null);
     setImported(false);
     setFailure(null);
     try {

@@ -71,8 +71,12 @@ export interface Inbox {
   counts: NotificationUnreadCounts;
   items: NotificationItem[];
   status: InboxStatus;
+  /** When the first read of this list began. Null while no such read runs. */
+  loadingSince: number | null;
   hasMore: boolean;
   loadingMore: boolean;
+  /** The next page did not load. `loadMore` tries again. */
+  loadMoreFailed: boolean;
   loadMore: () => void;
   retry: () => void;
   markRead: (item: NotificationItem) => void;
@@ -132,8 +136,10 @@ export function useInbox({
   const [counts, setCounts] = React.useState<NotificationUnreadCounts>(NO_UNREAD);
   const [items, setItems] = React.useState<NotificationItem[]>([]);
   const [status, setStatus] = React.useState<InboxStatus>("loading");
+  const [loadingSince, setLoadingSince] = React.useState<number | null>(null);
   const [cursor, setCursor] = React.useState<string | null>(null);
   const [loadingMore, setLoadingMore] = React.useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = React.useState(false);
   // A ref too, so `loadMore` stays the same function when a page fails: a new
   // one makes the list ask again at once, without end while the server is down.
   const loadingMoreNow = React.useRef(false);
@@ -216,6 +222,7 @@ export function useInbox({
   const refreshHead = React.useCallback(() => {
     const requested = identity;
     const read = (listReads.current += 1);
+    if (!headLoaded.current) setLoadingSince((since) => since ?? Date.now());
     listNotifications(tab)
       .then((page) => {
         if (tabRef.current !== requested || read < listShown.current) return;
@@ -225,6 +232,7 @@ export function useInbox({
         // Once the user scrolled past the first page, keep the deeper cursor.
         if (!headLoaded.current) setCursor(page.next_cursor);
         headLoaded.current = true;
+        setLoadingSince(null);
         // A newer read may have failed: only the newest answer ends the retry.
         headDue.current = read !== listReads.current;
         setStatus("ready");
@@ -233,7 +241,10 @@ export function useInbox({
         if (tabRef.current !== requested || read < listShown.current) return;
         headDue.current = true;
         // A failed background poll keeps what is on screen.
-        if (!headLoaded.current) setStatus("error");
+        if (!headLoaded.current) {
+          setLoadingSince(null);
+          setStatus("error");
+        }
       });
   }, [tab, identity, withoutRemoving, withReading]);
 
@@ -258,6 +269,8 @@ export function useInbox({
     setCounts(NO_UNREAD);
     loadingMoreNow.current = false;
     setLoadingMore(false);
+    setLoadMoreFailed(false);
+    setLoadingSince(null);
     setItems([]);
     setCursor(null);
     setStatus("loading");
@@ -298,13 +311,16 @@ export function useInbox({
     const requested = identity;
     loadingMoreNow.current = true;
     setLoadingMore(true);
+    setLoadMoreFailed(false);
     listNotifications(tab, cursor)
       .then((page) => {
         if (tabRef.current !== requested) return;
         setItems((prev) => appendPage(prev, withReading(withoutRemoving(page.items))));
         setCursor(page.next_cursor);
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (tabRef.current === requested) setLoadMoreFailed(true);
+      })
       .finally(() => {
         if (tabRef.current !== requested) return;
         loadingMoreNow.current = false;
@@ -450,8 +466,10 @@ export function useInbox({
     counts: shownCounts,
     items: shownItems,
     status,
+    loadingSince,
     hasMore: cursor !== null && !allCleared,
     loadingMore,
+    loadMoreFailed,
     loadMore,
     retry,
     markRead,

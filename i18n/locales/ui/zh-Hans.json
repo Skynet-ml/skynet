@@ -5402,6 +5402,7 @@
   "settings.skills.title": "你的技能",
   "settings.skills.load_failed": "无法加载技能。",
   "sidebar.chats.load_failed": "无法加载您的聊天。",
+  "sidebar.chats.loading": "正在加载您的对话",
   "settings.skills.empty": "还没有技能",
   "settings.skills.empty_description": "添加技能的文件夹或其 SKILL.md 文件，智能体就能在你的对话中使用它。",
   "settings.skills.add_folder": "添加文件夹",

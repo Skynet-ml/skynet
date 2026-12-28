@@ -10,6 +10,7 @@ import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { setCodeAppearance } from "@/shared/lib/code-appearance";
+import { formatDuration } from "@/shared/lib/formatters";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { SETUP_POLL_MS, resetSetupsForTests } from "../hooks/use-local-cli-usage";
 import type { CliUpdate } from "../lib/cli-update";
@@ -745,7 +746,9 @@ void describe("CliTerminal waits", () => {
   const withWaitClock = async (steps: (pass: (ms: number) => Promise<void>) => Promise<void>) => {
     let now = performance.now();
     const ticks = new Set<() => void>();
+    const offset = Date.now() - now;
     const clock = mock.method(performance, "now", () => now);
+    const date = mock.method(Date, "now", () => now + offset);
     const start = mock.method(globalThis, "setInterval", (tick: () => void) => {
       ticks.add(tick);
       return tick;
@@ -764,6 +767,7 @@ void describe("CliTerminal waits", () => {
       );
     } finally {
       clock.mock.restore();
+      date.mock.restore();
       start.mock.restore();
       stop.mock.restore();
     }
@@ -784,6 +788,35 @@ void describe("CliTerminal waits", () => {
           );
           await pass(5000);
           assert.ok(bar(container, "localUsage.setup.step.installing"));
+        },
+        (backend) => (backend.installHangs = true),
+      ),
+    );
+  });
+
+  void it("shows the full time of an install after the terminal opens again", async () => {
+    const Reopen = () => {
+      const [open, setOpen] = React.useState(true);
+      return (
+        <>
+          <button onClick={() => setOpen(!open)}>{"reopen"}</button>
+          {open && <CliTerminal />}
+        </>
+      );
+    };
+    await withWaitClock((pass) =>
+      withSetup(
+        <Reopen />,
+        { claude: "not_installed", codex: "signed_in", antigravity: "signed_in" },
+        async ({ pick, click, container }) => {
+          await pick("claude");
+          await pass(60_000);
+          await click("reopen");
+          await click("reopen");
+          await pass(2000);
+          const label = "localUsage.setup.step.installing";
+          const line = bar(container, label)?.closest(".max-w-sm");
+          assert.ok(line?.textContent?.includes(formatDuration(62)), line?.textContent ?? "no bar");
         },
         (backend) => (backend.installHangs = true),
       ),

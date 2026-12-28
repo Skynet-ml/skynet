@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -183,7 +184,15 @@ void describe("while the result still loads", () => {
   const draw = (payloadPending: boolean) =>
     renderToStaticMarkup(
       <TooltipProvider>
-        <OverviewTab job={job} isActive={false} scorePoints={[]} payloadPending={payloadPending} />
+        <OverviewTab
+          job={job}
+          isActive={false}
+          scorePoints={[]}
+          payloadPending={payloadPending}
+          payloadWait={
+            payloadPending ? { elapsedMs: 3000, fraction: 0.5, secondsLeft: 3, late: false } : null
+          }
+        />
       </TooltipProvider>,
     );
 
@@ -191,6 +200,13 @@ void describe("while the result still loads", () => {
     assert.ok(draw(true).includes('role="status"'));
     assert.ok(!draw(true).includes("data-stage-tracker"));
     assert.ok(draw(false).includes("data-stage-tracker"));
+  });
+
+  void it("shows the long wait over the bones, outside the region that speaks", () => {
+    const page = new JSDOM(draw(true)).window.document;
+    assert.equal(page.querySelectorAll("[role=progressbar]").length, 1);
+    assert.ok(!page.querySelector("[role=status] [role=progressbar]"));
+    assert.ok(!draw(false).includes("progressbar"));
   });
 });
 

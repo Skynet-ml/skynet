@@ -1771,11 +1771,14 @@ void describe("the not-labeled filter and rows that have a label (SKY-1073)", ()
 /** Replace the wait clock; `pass` moves it and lets the wait line tick. */
 function waitClock() {
   let now = performance.now();
+  let date = Date.now();
   mock.timers.enable({ apis: ["setInterval"] });
   mock.method(performance, "now", () => now);
+  mock.method(Date, "now", () => date);
   return {
     pass: async (ms: number) => {
       now += ms;
+      date += ms;
       await act(async () => mock.timers.tick(ms));
     },
     restore: () => {
@@ -1830,6 +1833,27 @@ void it("a long first read shows the rows it has, and a failed one shows only it
     await act(async () => fail({ status: 500, code: "internal" }));
     assert.ok(!bar());
     assert.ok(text(view.host).includes(msg("artifacts.kit.load_failed")));
+  } finally {
+    clock.restore();
+    view.unmount();
+  }
+});
+
+void it("a return to a row whose AI question still runs shows the question's whole time", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () => new Promise(() => {});
+  const view = await mount(api);
+  const clock = waitClock();
+  try {
+    const label = msg("artifacts.kit.ai.asking");
+    const bar = () => !!view.host.querySelector(`[role="progressbar"][aria-label="${label}"]`);
+    await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+    await press(view.host, "j");
+    await clock.pass(5000);
+    assert.ok(!bar(), "the other row asked nothing");
+    await press(view.host, "k");
+    await clock.pass(500);
+    assert.ok(bar(), "the question is already 5 seconds old");
   } finally {
     clock.restore();
     view.unmount();

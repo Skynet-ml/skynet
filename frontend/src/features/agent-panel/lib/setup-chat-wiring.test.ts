@@ -1607,7 +1607,7 @@ test("the panel shows a ready kickoff or a held move as one working turn (SKY-12
   // While a picked chat loads, the thread shows its skeleton and not the old chat's turn.
   assert.equal(streamingProp("AgentThread"), "shownStreaming && !openingChat");
   assert.equal(streamingProp("ChatTranscript"), "shownStreaming");
-  assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
+  assert.match(text, /<PresenceStrip active=\{shownStreaming && !openingChat\}/);
 });
 
 function paneMove(options: {

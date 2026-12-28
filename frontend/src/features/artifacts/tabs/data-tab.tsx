@@ -8,14 +8,14 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Table } from "@/shared/ui/icons";
 import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
-import { LoadingState } from "@/shared/ui/loading-state";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import type { DatasetsViewState } from "@/features/datasets";
 
 import { titleDir } from "../components/ArtifactHeader";
 
-import { EmptyState, TabLoadError } from "./empty-state";
+import { CodeLoading, EmptyState, TabLoadError, useCodeWait } from "./empty-state";
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
 // Loaded on first render: the datasets feature pulls in the connectors and their
@@ -281,6 +281,17 @@ function DatasetsLoading() {
   );
 }
 
+/** The list's bones while its code loads. The list itself draws its read's progress. */
+function DatasetsCodeLoading() {
+  const wait = useCodeWait();
+  return (
+    <div className="relative">
+      <DatasetsLoading />
+      <WaitProgress floating wait={wait} label={msg("artifacts.loading")} />
+    </div>
+  );
+}
+
 /**
  * Draw the dataset list's loading, failed and empty states as the Tasks and Artifacts tabs
  * draw theirs.
@@ -303,7 +314,7 @@ function DataBody({ tab }: TabProps) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {/* The lazy view, and its read of the URL's search params, need a Suspense boundary. */}
-        <React.Suspense fallback={<DatasetsLoading />}>
+        <React.Suspense fallback={<DatasetsCodeLoading />}>
           <DatasetsView
             onOpen={openDataset}
             onListed={rememberNames}
@@ -318,7 +329,7 @@ function DataBody({ tab }: TabProps) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3">
       {/* The editor's own skeleton comes with its code, so its shape is not known before it. */}
-      <React.Suspense fallback={<LoadingState srLabel={msg("artifacts.loading")} />}>
+      <React.Suspense fallback={<CodeLoading />}>
         <DatasetEditorView
           key={ref}
           datasetId={ref}

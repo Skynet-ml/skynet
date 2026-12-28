@@ -105,6 +105,7 @@ let listsFail = false;
 let artifactsFail = false;
 let output = { text: "", offset: 0, next_offset: 0, total: 0 };
 let outputRead: "ok" | "pending" | "fail" = "ok";
+let outputGate: Promise<void> | null = null;
 async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
   calls.push({ url, method, body: typeof init.body === "string" ? init.body : undefined });
@@ -125,6 +126,7 @@ async function route(url: string, init: RequestInit): Promise<Response> {
     return messageStatus === 200
       ? Response.json(job("j1", { kind: "agent" }))
       : Response.json({ code: "artifacts.jobs.not_messageable" }, { status: messageStatus });
+  if (path.endsWith("/output") && outputGate) await outputGate;
   if (path.endsWith("/output") && outputRead === "pending") return new Promise<Response>(() => {});
   if (path.endsWith("/output") && outputRead === "fail") return fail();
   if (path.endsWith("/output")) return Response.json({ job_id: "j1", status: "running", ...output });
@@ -153,6 +155,7 @@ const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("./PaneHost");
 const { openPaneTab } = await import("../tabs/registry");
 const { JobsTab, jobReasonLabel } = await import("./JobsTab");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 const {
   endedSince,
   filterTasks,
@@ -188,6 +191,7 @@ async function mount(node: React.ReactNode) {
   }
   return {
     host,
+    render: (next: React.ReactNode) => act(async () => root.render(next)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -906,7 +910,8 @@ void it("says that a job has no output only after a read, and a failed read offe
   outputRead = "pending";
   const waiting = await mount(detail("j1"));
   await flush();
-  assert.equal(waiting.host.querySelector("pre")?.getAttribute("aria-busy"), "true");
+  const loading = (host: HTMLElement) => !!host.querySelector('[aria-busy="true"] [role="status"]');
+  assert.ok(loading(waiting.host));
   assert.ok(!waiting.host.textContent?.includes(msg("artifacts.jobs_tab.output_empty")));
   await waiting.unmount();
 
@@ -915,11 +920,45 @@ void it("says that a job has no output only after a read, and a failed read offe
   await flush();
   assert.ok(failed.host.textContent?.includes(msg("artifacts.jobs_tab.output_failed")));
   assert.equal(failed.host.querySelector("pre"), null);
+  const retry = () =>
+    [...failed.host.querySelectorAll("button")].find((b) => b.textContent === msg("artifacts.retry"));
+  outputRead = "fail";
+  assert.ok(retry());
+  let end: () => void = () => {};
+  outputGate = new Promise<void>((resolve) => (end = resolve));
+  await act(async () => retry()!.click());
+  assert.ok(loading(failed.host), "a retry shows the load, not the old error");
+  assert.ok(!retry());
+  await act(async () => end());
+  await flush();
+  outputGate = null;
   outputRead = "ok";
-  const retry = [...failed.host.querySelectorAll("button")].find((b) => b.textContent === msg("artifacts.retry"));
-  assert.ok(retry);
-  await act(async () => retry.click());
+  assert.ok(retry(), "the retry failed too");
+  await act(async () => retry()!.click());
   await flush();
   assert.equal(failed.host.querySelector("pre")?.textContent, msg("artifacts.jobs_tab.output_empty"));
   await failed.unmount();
+});
+
+void it("a tab that opens during the first read shows its progress and teaches no time", async () => {
+  const tab = (loaded: boolean) => (
+    <JobsTab only="jobs" jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded={loaded} error={false} />
+  );
+  let now = performance.now();
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  const view = await mount(tab(false));
+  try {
+    now += 3000;
+    await act(async () => mock.timers.tick(3000));
+    const bar = view.host.querySelector('[role="progressbar"]');
+    assert.ok(bar);
+    assert.ok(!bar.closest('[role="status"]'), "a live region must not read each tick");
+    await view.render(tab(true));
+    assert.ok(!view.host.querySelector('[role="progressbar"]'));
+    assert.equal(expectedWait("artifacts-tab:jobs"), null);
+  } finally {
+    mock.restoreAll();
+    await view.unmount();
+  }
 });

@@ -38,6 +38,7 @@ import {
 import { msg } from "@/shared/lib/messages";
 
 import { Button } from "@/shared/ui/primitives/button";
+import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AgentThread, CHAT_COLUMN } from "@/shared/ui/agent/agent-thread";
@@ -186,7 +187,7 @@ import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
-import { cliCommands, type CliCommandTexts } from "../lib/cli-commands";
+import { cliCommands, commandsWhileOpening, type CliCommandTexts } from "../lib/cli-commands";
 import { isCodeRun } from "../lib/code-run";
 import {
   autoReviewAvailable,
@@ -894,11 +895,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const activeBusy = streaming || agent.status === "queued";
 
   // These two reads give the chat only to the newest pick, so a late answer opens nothing.
-  const { loadingChat, loadOpened, asPick, getConversation, loadConversation, dropLoad } =
+  const { loadingChat, loadSubject, loadOpened, asPick, getConversation, loadConversation, dropLoad } =
     useLoadingChat(setupChat, loadSavedChat, draftOpsRef);
   const loadWait = useWait({
     key: "chat-open",
     active: loadingChat !== null,
+    subject: loadSubject,
     failed: !loadOpened,
   });
   // The link names the chat before the load starts, and the thread must not greet the user in between.
@@ -1640,7 +1642,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     restoreMedia: chatMedia.restore,
   });
   // A fork during a manual /compact would copy the rows without the summary.
-  const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
+  const canFork =
+    !setupChat && !openingChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
   // A confirmed upload card renders nothing, so the turn must drop it, or it
   // splits the steps around it (SKY-743). State, so the turn redraws.
@@ -2525,8 +2528,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               icon: Repeat,
               needsText: true,
               hidden: setupChat,
-              // As Send, it would start a new chat and not go to the one that loads.
-              notice: openingChat ? msg("shared.agent.ui_loading") : undefined,
             },
           ]),
       // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
@@ -2623,12 +2624,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stepKind,
       stepLabel: (call) => subagentRenderers.current.stepLabel(call),
       formatElapsed,
-      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      // While a picked chat loads, these are the subagents of the chat before it.
+      canStop: (call) => !openingChat && stoppableSubagents.split(" ").includes(call.id),
       isWaiting: (call) => waitingSubagents.split(" ").includes(call.id),
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
-      shells: shellItems,
+      shells: openingChat ? shellItems.map((s) => ({ ...s, canStop: false })) : shellItems,
       renderShell: (shell) => (
         <CommandBox
           command={shell.command}
@@ -2655,6 +2657,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     agentStopAllSubagents,
     subagentDefaults,
     shellItems,
+    openingChat,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
@@ -2666,60 +2669,66 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [setAgentModel],
   );
-  const [sharing, setSharing] = React.useState(false);
+  // The chat to share. The dialog closes when another chat opens, and does not go on to that chat.
+  const [sharing, setSharing] = React.useState<string | null>(null);
+  if (sharing !== null && (openingChat || sharing !== agent.conversationId)) setSharing(null);
   const [addingProvider, setAddingProvider] = React.useState(false);
   const addProvider = React.useCallback(() => setAddingProvider(true), []);
   const modelMenuNode = (
     <>
-      <ComposerModelMenu
-        openRef={modelMenuRef}
-        value={agent.model}
-        onChange={pickModel}
-        effort={agent.reasoningEffort}
-        onEffortChange={agent.setReasoningEffort}
-        fast={agent.fastMode}
-        onFastChange={agent.setFastMode}
-        ultrafast={agent.ultrafastMode}
-        onUltrafastChange={agent.setUltrafastMode}
-        models={localMenu.models}
-        allModels={localMenu.allModels}
-        keyModels={localMenu.side ? undefined : keyModels}
-        side={localMenu.side}
-        onAddProvider={localMenu.side === "local" ? addProvider : undefined}
-      cliModels={
-        // The Web side has no CLI list, but a running sign-in can still be cancelled there.
-        (localMenu.cliList || localMenu.cancelAntigravity) && {
-          state: localMenu.cliList ?? "ready",
-          onRetry: () => localMenu.reload?.(),
-          pickName: localMenu.pickName,
-          onCancelAntigravity: localMenu.cancelAntigravity,
-          onRetryAntigravity: localMenu.retryAntigravity,
-        }
-      }
-      accounts={
-        cliProvider && (cliAccount || cliAccountsFailed)
-          ? {
-              rows: (cliAccount?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
-              current: cliAccount?.current?.id ?? null,
-              note: !cliAccount
-                ? msg("cli_accounts.load_failed")
-                : cliAccount.unreadable
-                  ? msg("cli_accounts.menu.unreadable")
-                  : !cliAccount.current
-                    ? msg("cli_accounts.menu.removed")
-                    : cliAccount.switches
-                      ? msg("cli_accounts.menu.switch", {
-                          cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
-                          name: cliAccountName(cliAccount.current, cliAccount.rows),
-                        })
-                      : null,
-              onRetry: cliAccount ? undefined : chatAccounts.reload,
-              onPick: (id) => setCliAccount(cliProvider, id),
-              onManage: () => openSettingsTo("clis", cliProvider),
+      {openingChat ? (
+        <BarBone />
+      ) : (
+        <ComposerModelMenu
+          openRef={modelMenuRef}
+          value={agent.model}
+          onChange={pickModel}
+          effort={agent.reasoningEffort}
+          onEffortChange={agent.setReasoningEffort}
+          fast={agent.fastMode}
+          onFastChange={agent.setFastMode}
+          ultrafast={agent.ultrafastMode}
+          onUltrafastChange={agent.setUltrafastMode}
+          models={localMenu.models}
+          allModels={localMenu.allModels}
+          keyModels={localMenu.side ? undefined : keyModels}
+          side={localMenu.side}
+          onAddProvider={localMenu.side === "local" ? addProvider : undefined}
+          cliModels={
+            // The Web side has no CLI list, but a running sign-in can still be cancelled there.
+            (localMenu.cliList || localMenu.cancelAntigravity) && {
+              state: localMenu.cliList ?? "ready",
+              onRetry: () => localMenu.reload?.(),
+              pickName: localMenu.pickName,
+              onCancelAntigravity: localMenu.cancelAntigravity,
+              onRetryAntigravity: localMenu.retryAntigravity,
             }
-          : undefined
-      }
-      />
+          }
+          accounts={
+            cliProvider && (cliAccount || cliAccountsFailed)
+              ? {
+                  rows: (cliAccount?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
+                  current: cliAccount?.current?.id ?? null,
+                  note: !cliAccount
+                    ? msg("cli_accounts.load_failed")
+                    : cliAccount.unreadable
+                      ? msg("cli_accounts.menu.unreadable")
+                      : !cliAccount.current
+                        ? msg("cli_accounts.menu.removed")
+                        : cliAccount.switches
+                          ? msg("cli_accounts.menu.switch", {
+                              cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
+                              name: cliAccountName(cliAccount.current, cliAccount.rows),
+                            })
+                          : null,
+                  onRetry: cliAccount ? undefined : chatAccounts.reload,
+                  onPick: (id) => setCliAccount(cliProvider, id),
+                  onManage: () => openSettingsTo("clis", cliProvider),
+                }
+              : undefined
+          }
+        />
+      )}
       {localMenu.side === "local" && (
         <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />
       )}
@@ -2867,7 +2876,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           agent.compact(arg);
           return;
         case "share":
-          setSharing(true);
+          setSharing(agent.conversationId);
           return;
         case "chat":
           agent.syncCost();
@@ -2946,27 +2955,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     else toast.error(msg("sidebar.chats.delete_failed"));
   };
   const slash = React.useMemo(() => {
-    if (!cliProvider) return { commands: slashCommands, run: runSlash };
+    const ready = (commands: SlashCommand[]) =>
+      openingChat ? commandsWhileOpening(commands, msg("shared.agent.ui_loading")) : commands;
+    if (!cliProvider) return { commands: ready(slashCommands), run: runSlash };
     const cli = cliCommandList?.label ?? HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider;
     const rows = cliCommandList?.commands ?? [];
     const listed = cliCommands(slashCommands, cliProvider, cli, rows, cliCommandTexts(cli));
     const commands = rewoundText === null ? listed : againCommands(listed, rewoundText);
     return {
       // A CLI too old for plan mode refuses the turn, and as text "/plan" would only be a message.
-      // The mode of a new chat does not go along to the saved chat that loads.
-      commands: cliCaps?.has("plan_mode") && !openingChat
-        ? commands
-        : commands.map((c) =>
-            c.as === "plan"
-              ? {
-                  ...c,
-                  as: undefined,
-                  prefix: undefined,
-                  hidden: true,
-                  notice: formatMsg("agent.slash.unavailable", { command: `\u2066/${c.name}\u2069` }),
-                }
-              : c,
-          ),
+      commands: ready(
+        cliCaps?.has("plan_mode")
+          ? commands
+          : commands.map((c) =>
+              c.as === "plan"
+                ? {
+                    ...c,
+                    as: undefined,
+                    prefix: undefined,
+                    hidden: true,
+                    notice: formatMsg("agent.slash.unavailable", { command: `\u2066/${c.name}\u2069` }),
+                  }
+                : c,
+            ),
+      ),
       run: runSlash,
     };
   }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps, rewoundText, openingChat]);
@@ -2996,7 +3008,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       {chatFloat && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 text-[12.5px]">
           <span className="min-w-0 truncate font-medium">{msg("submit.agentic_ide.chat_tab")}</span>
-          {streaming && agent.statusLabel && (
+          {streaming && !openingChat && agent.statusLabel && (
             <span className="min-w-0 truncate text-muted-foreground">{agent.statusLabel}</span>
           )}
           <span className="ms-auto flex shrink-0 items-center gap-0.5">
@@ -3036,13 +3048,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       {agent.conversationId ? (
         <ChatShareDialog
           conversationId={agent.conversationId}
-          open={sharing}
-          onOpenChange={setSharing}
+          open={sharing !== null}
+          onOpenChange={(open) => !open && setSharing(null)}
         />
       ) : null}
 
       <ComputerUseBar
-        app={computer.using?.name}
+        // Stop ends every chat's access, so the bar stays while a chat loads, without the old chat's app.
+        app={openingChat ? null : computer.using?.name}
         access={computer.access}
         className={cn(CHAT_COLUMN, "mt-1.5 shrink-0")}
       />
@@ -3351,7 +3364,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           items: chatMedia.tiles,
           onRemove: chatMedia.remove,
           progress: (
-            <UploadProgress uploads={chatMedia.uploads(draftFiles)} restoring={chatMedia.restoring} />
+            <UploadProgress
+              // The composer keys the row of files beside it by the draft alone.
+              key={`uploads-${draftId}`}
+              uploads={chatMedia.uploads(draftFiles)}
+              restoring={chatMedia.restoring}
+            />
           ),
         }}
         chips={
@@ -3386,7 +3404,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         }
         barStart={
           // As in Claude, the project, place and branch stay in the bar for the whole chat, also with no project.
-          !setupChat && (
+          // While a picked chat loads, the chip and the model menu would still change the chat before it.
+          !setupChat &&
+          (openingChat ? (
+            <BarBone />
+          ) : (
             <WorkspaceChip
               value={shownWorkspace}
               onChange={changeWorkspace}
@@ -3402,12 +3424,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   : undefined
               }
             />
-          )
+          ))
         }
         barEnd={
           <>
-            <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
-            {inPlanMode && (
+            {!openingChat && <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />}
+            {inPlanMode && !openingChat && (
               <TooltipButton tooltip={msg("agent.plan.leave")}>
                 <button
                   type="button"
@@ -3446,7 +3468,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         stopAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.7")}
       />
 
-      <PresenceStrip active={shownStreaming} hue={hue} />
+      <PresenceStrip active={shownStreaming && !openingChat} hue={hue} />
     </div>
   );
 
@@ -3463,6 +3485,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <SubmitSplashOverlay show={submitSplash} />
     </>
   );
+}
+
+/** The place of a chip in the composer's bar, until the chat that it belongs to is there. */
+function BarBone() {
+  return <Bone className="h-7 w-28 rounded-lg [@media(hover:none)_and_(pointer:coarse)]:h-11" />;
 }
 
 /**

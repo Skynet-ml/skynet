@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import ts from "typescript";
 
+// Node cannot resolve the `@/` alias.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (!specifier.startsWith("@/")) return nextResolve(specifier, context);
+    return nextResolve(new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href, context);
+  },
+});
+
 const { useLoadingChat } = await import("./use-loading-chat.ts");
+const { cliCommands, commandsWhileOpening } = await import("../lib/cli-commands.ts");
+const { useWait } = await import("@/shared/hooks/use-wait");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 const { createRoot } = await import("react-dom/client");
 
 type Answer = Awaited<ReturnType<Parameters<typeof useLoadingChat>[1]>>;
@@ -27,6 +39,18 @@ function panelCallback(name: string, context: Record<string, unknown>) {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   return new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
+}
+
+/** The panel's own value of the variable `name`, as source. */
+function panelVariable(name: string): ts.Expression {
+  let found: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(panel) === name) found = node.initializer;
+    ts.forEachChild(node, visit);
+  };
+  visit(panel);
+  assert.ok(found, name);
+  return found;
 }
 
 /** What the panel's own expression that `find` picks gives, without the component around it. */
@@ -112,6 +136,13 @@ async function mount() {
   const seen = {} as { hook: ReturnType<typeof useLoadingChat> };
   function Panel({ inSetup }: { inSetup: boolean }) {
     const hook = useLoadingChat(inSetup, read, drafts);
+    panelValue(
+      (node) =>
+        ts.isVariableDeclaration(node) && node.name.getText(panel) === "loadWait"
+          ? node.initializer
+          : undefined,
+      { useWait, ...hook },
+    );
     React.useLayoutEffect(() => {
       seen.hook = hook;
     });
@@ -205,6 +236,114 @@ test("while a picked chat loads over an open one, no message can go to the open 
     });
     await p.unmount();
   }
+});
+
+test("while a picked chat loads, a slash command does nothing to the chat before it", () => {
+  const own = ["name", "compact", "clone", "share", "thinking", "new", "resume", "settings"].map(
+    (name) => ({ name, description: name, options: [{ value: "v", label: "v" }], current: "v" }),
+  );
+  const slash = (openingChat: boolean, cliProvider: string | null) => {
+    const texts = { described: {}, instead: {}, screens: { delete: "delete" }, terminalOnly: String, noControl: String };
+    const { commands } = panelCallback("slash", {
+      openingChat,
+      cliProvider,
+      cliCommands,
+      commandsWhileOpening,
+      slashCommands: own,
+      runSlash: () => {},
+      cliCommandList: null,
+      cliCommandTexts: () => texts,
+      cliCaps: new Set(["plan_mode"]),
+      HOST_CLI_PROVIDERS: {},
+      rewoundText: null,
+      msg: (key: string) => key,
+      formatMsg: (key: string) => key,
+    })() as { commands: ReturnType<typeof commandsWhileOpening> };
+    // The composer shows a command's notice in place of the command.
+    return (name: string) => {
+      const command = commands.find((c) => (c.as ?? c.name) === name);
+      assert.ok(command, name);
+      return { notice: command.notice, options: command.options?.length };
+    };
+  };
+  const blocked = { notice: "shared.agent.ui_loading", options: undefined };
+  const web = slash(true, null);
+  for (const name of ["name", "compact", "clone", "share", "thinking"])
+    assert.deepEqual(web(name), blocked, name);
+  for (const name of ["new", "resume", "settings"])
+    assert.deepEqual(web(name), { notice: undefined, options: 1 }, name);
+  assert.equal(slash(false, null)("name").notice, undefined);
+  // The CLI's own delete command opens the dialog that deletes the chat on view.
+  assert.deepEqual(slash(true, "codex-cli")("delete"), blocked);
+  assert.equal(slash(false, "codex-cli")("delete").notice, undefined);
+});
+
+test("while a picked chat loads, the bar has no chip or menu that changes the chat before it", () => {
+  const bar = (name: "barStart" | "barEnd", openingChat: boolean) => {
+    let found: ts.Expression | undefined;
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isJsxAttribute(node) &&
+        node.name.getText(panel) === name &&
+        node.initializer &&
+        ts.isJsxExpression(node.initializer)
+      )
+        found = node.initializer.expression;
+      ts.forEachChild(node, visit);
+    };
+    visit(panel);
+    const value = name === "barEnd" ? panelVariable("modelMenuNode") : found!;
+    const code = ts.transpileModule(`(${value.getText(panel)})`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+    }).outputText;
+    const parts = ["WorkspaceChip", "ComposerModelMenu", "BarBone", "ConfirmDialog", "AddProviderDialog"];
+    const context: Record<string, unknown> = {
+      React,
+      openingChat,
+      setupChat: false,
+      store: {},
+      environment: { of: () => null },
+      agent: {},
+      localMenu: {},
+      deletingChat: null,
+      msg: (key: string) => key,
+      isLocalMode: () => true,
+    };
+    for (const part of parts) context[part] = part;
+    const free = ["shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "addProvider", "cliProvider", "cliAccount", "cliAccountsFailed"];
+    for (const name of free) context[name] = undefined;
+    const node = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
+    const names: unknown[] = [];
+    const walk = (child: React.ReactNode) => {
+      if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return;
+      if (child.type !== React.Fragment) names.push(child.type);
+      React.Children.forEach(child.props.children, walk);
+    };
+    walk(node);
+    return names;
+  };
+  assert.deepEqual(bar("barStart", false), ["WorkspaceChip"]);
+  assert.deepEqual(bar("barStart", true), ["BarBone"]);
+  assert.deepEqual(bar("barEnd", false), ["ComposerModelMenu", "ConfirmDialog"]);
+  assert.deepEqual(bar("barEnd", true), ["BarBone", "ConfirmDialog"]);
+});
+
+test("a pick of another chat during a load teaches only the time of the chat that opened", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const p = await mount();
+  Object.assign(globalThis, { localStorage: window.localStorage });
+  await p.pick("a");
+  now = 10_000;
+  await p.pick("b");
+  now = 12_000;
+  await p.ok(2);
+  assert.equal(expectedWait("chat-open"), 2_000);
+  await p.pick("c");
+  now = 20_000;
+  await p.fail(3);
+  assert.equal(expectedWait("chat-open"), 2_000, "a failed load teaches nothing");
+  await p.unmount();
 });
 
 test("New chat while a picked chat loads frees the composer, and the late answer opens nothing", async () => {

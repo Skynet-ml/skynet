@@ -57,6 +57,8 @@ type AnalyticsTabProps = {
   /** The data on hand answers the filters before these. */
   analyticsStale: boolean;
   analyticsError: boolean;
+  /** The filters of the request on its way: a change starts a new wait. */
+  analyticsQuery: string;
   analyticsData: DashboardAnalytics | null;
   chartData: ChartData;
   filters: UseAnalyticsFiltersReturn;
@@ -68,6 +70,7 @@ function AnalyticsTabImpl({
   analyticsLoading,
   analyticsStale,
   analyticsError,
+  analyticsQuery,
   analyticsData,
   chartData,
   filters,
@@ -106,6 +109,7 @@ function AnalyticsTabImpl({
   const wait = useWait({
     key: "dashboard-analytics",
     active: loading || (analyticsLoading && analyticsStale),
+    subject: analyticsQuery,
     failed: analyticsError,
   });
   const waitProgress = (
@@ -233,128 +237,114 @@ function AnalyticsTabImpl({
 
           {/* No entry motion: the skeleton already draws this layout, and new filters
           update the charts in place. */}
-          <div>
-            <AnalyticsSection
-              title={msg("dashboard.analytics.section_distributions")}
-              className="@container border-border/60"
-            >
-              <div className="grid gap-6 @min-[48rem]:grid-cols-2">
-                <div className="min-w-0">
-                  <PanelHeading>{msg("dashboard.analytics.improvement_histogram")}</PanelHeading>
-                  <RangeHistogram
-                    data={chartData.improvementHistogram}
-                    unitLabel={msg("dashboard.analytics.axis_points")}
-                    emptyMessage={noSuccessMessage}
-                    onBucketClick={bucketFilter(setImprovement)}
-                  />
-                </div>
-                <div className="min-w-0">
-                  <PanelHeading>
-                    {msg("auto.features.dashboard.components.analyticstab.26")}
-                  </PanelHeading>
-                  <RangeHistogram
-                    data={chartData.runtimeHistogram}
-                    unitLabel={msg("dashboard.analytics.axis_minutes")}
-                    onBucketClick={bucketFilter(setRuntime)}
-                  />
-                </div>
+          <AnalyticsSection
+            title={msg("dashboard.analytics.section_distributions")}
+            className="@container border-border/60"
+          >
+            <div className="grid gap-6 @min-[48rem]:grid-cols-2">
+              <div className="min-w-0">
+                <PanelHeading>{msg("dashboard.analytics.improvement_histogram")}</PanelHeading>
+                <RangeHistogram
+                  data={chartData.improvementHistogram}
+                  unitLabel={msg("dashboard.analytics.axis_points")}
+                  emptyMessage={noSuccessMessage}
+                  onBucketClick={bucketFilter(setImprovement)}
+                />
               </div>
-            </AnalyticsSection>
-          </div>
+              <div className="min-w-0">
+                <PanelHeading>
+                  {msg("auto.features.dashboard.components.analyticstab.26")}
+                </PanelHeading>
+                <RangeHistogram
+                  data={chartData.runtimeHistogram}
+                  unitLabel={msg("dashboard.analytics.axis_minutes")}
+                  onBucketClick={bucketFilter(setRuntime)}
+                />
+              </div>
+            </div>
+          </AnalyticsSection>
 
-          <div>
+          <AnalyticsSection
+            title={
+              <HelpTip text={tip("analytics.submissions_per_day")}>
+                {msg("auto.features.dashboard.components.analyticstab.30")}
+              </HelpTip>
+            }
+            className="border-border/60"
+          >
+            <StackedTimeline
+              data={chartData.timeline}
+              granularity={chartData.timelineGranularity}
+              onSelect={setDateRange}
+            />
+          </AnalyticsSection>
+
+          {chartData.optimizerStats.length > 0 && (
             <AnalyticsSection
               title={
-                <HelpTip text={tip("analytics.submissions_per_day")}>
-                  {msg("auto.features.dashboard.components.analyticstab.30")}
+                <HelpTip text={tip("analytics.optimizer_comparison")}>
+                  {msg("dashboard.analytics.optimizer_comparison")}
                 </HelpTip>
               }
               className="border-border/60"
             >
-              <StackedTimeline
-                data={chartData.timeline}
-                granularity={chartData.timelineGranularity}
-                onSelect={setDateRange}
-              />
+              <OptimizerTable rows={chartData.optimizerStats} onSelect={setOptimizer} />
             </AnalyticsSection>
-          </div>
-
-          {chartData.optimizerStats.length > 0 && (
-            <div>
-              <AnalyticsSection
-                title={
-                  <HelpTip text={tip("analytics.optimizer_comparison")}>
-                    {msg("dashboard.analytics.optimizer_comparison")}
-                  </HelpTip>
-                }
-                className="border-border/60"
-              >
-                <OptimizerTable rows={chartData.optimizerStats} onSelect={setOptimizer} />
-              </AnalyticsSection>
-            </div>
           )}
 
-          <div>
-            <AnalyticsSection
-              title={msg("dashboard.analytics.section_breakdown")}
-              className="border-border/60"
-            >
-              <div className="min-w-0">
-                <PanelHeading>
-                  {msg("auto.features.dashboard.components.analyticstab.22")}
-                </PanelHeading>
-                <ShareBars
-                  bars={chartData.status}
-                  color={(bar) => STATUS_COLORS[bar.key] ?? "var(--color-chart-5)"}
-                  onSelect={setStatus}
-                />
-              </div>
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection
+            title={msg("dashboard.analytics.section_breakdown")}
+            className="border-border/60"
+          >
+            <div className="min-w-0">
+              <PanelHeading>
+                {msg("auto.features.dashboard.components.analyticstab.22")}
+              </PanelHeading>
+              <ShareBars
+                bars={chartData.status}
+                color={(bar) => STATUS_COLORS[bar.key] ?? "var(--color-chart-5)"}
+                onSelect={setStatus}
+              />
+            </div>
+          </AnalyticsSection>
 
           {chartData.modelStats.length > 0 && (
-            <div>
-              <AnalyticsSection
-                title={msg("auto.features.dashboard.components.analyticstab.33")}
-                className="border-border/60"
-              >
-                <ModelBars models={chartData.modelStats} onSelect={setModel} />
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection
+              title={msg("auto.features.dashboard.components.analyticstab.33")}
+              className="border-border/60"
+            >
+              <ModelBars models={chartData.modelStats} onSelect={setModel} />
+            </AnalyticsSection>
           )}
 
           {chartData.topJobs.length > 0 && (
-            <div>
-              <AnalyticsSection
-                title={
-                  <HelpTip text={tip("analytics.leaderboard")}>
-                    {msg("dashboard.analytics.leaderboard")}
-                  </HelpTip>
-                }
-                className="border-border/60"
-              >
-                <Leaderboard jobs={chartData.topJobs} onOpenJob={onOpenJob} />
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection
+              title={
+                <HelpTip text={tip("analytics.leaderboard")}>
+                  {msg("dashboard.analytics.leaderboard")}
+                </HelpTip>
+              }
+              className="border-border/60"
+            >
+              <Leaderboard jobs={chartData.topJobs} onOpenJob={onOpenJob} />
+            </AnalyticsSection>
           )}
 
           {(showOwners || showAccess) && (
-            <div>
-              <AnalyticsSection
-                title={msg("dashboard.analytics.sharing_breakdown")}
-                className="border-border/60"
-              >
-                <SharingBreakdown
-                  owners={chartData.ownerUsage}
-                  access={chartData.accessUsage}
-                  showOwners={showOwners}
-                  showAccess={showAccess}
-                  sessionUser={sessionUser}
-                  onOwnerSelect={setOwner}
-                  onAccessSelect={setAccess}
-                />
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection
+              title={msg("dashboard.analytics.sharing_breakdown")}
+              className="border-border/60"
+            >
+              <SharingBreakdown
+                owners={chartData.ownerUsage}
+                access={chartData.accessUsage}
+                showOwners={showOwners}
+                showAccess={showAccess}
+                sessionUser={sessionUser}
+                onOwnerSelect={setOwner}
+                onAccessSelect={setAccess}
+              />
+            </AnalyticsSection>
           )}
         </div>
       </div>

@@ -36,3 +36,27 @@ export function parseStartSteps(value: unknown): StartStep[] {
     ];
   });
 }
+
+/**
+ * Give each step the time at which it began.
+ *
+ * Args:
+ *   steps: The steps that just came.
+ *   before: The steps shown until now.
+ *   now: The time for a step that begins now; null when a replay brings the steps, as they began earlier.
+ *
+ * Returns:
+ *   The steps, each with its start when this device saw it.
+ */
+export function withStarts(
+  steps: readonly StartStep[],
+  before: readonly StartStep[] | undefined,
+  now: number | null,
+): StartStep[] {
+  return steps.map((step) => {
+    const old = before?.find((item) => item.id === step.id);
+    const begins = step.state === "active" && old?.state !== "active";
+    const startedAt = begins ? (now ?? undefined) : old?.startedAt;
+    return startedAt === undefined ? step : { ...step, startedAt };
+  });
+}

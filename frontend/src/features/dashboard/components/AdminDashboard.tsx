@@ -494,7 +494,7 @@ export function AdminDashboard({
   const wait = useWait({
     key: `admin-dashboard:${days}`,
     active: refreshing,
-    failed: dashboard.kind === "error",
+    failed: dashboard.kind !== "ready",
   });
 
   if (dashboard.kind === "forbidden") return null;

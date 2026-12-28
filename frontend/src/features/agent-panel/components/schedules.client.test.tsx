@@ -241,14 +241,21 @@ const call = (result: unknown): AgentToolCall =>
     payload: { arguments: { title: "Build check" }, result },
   }) as unknown as AgentToolCall;
 
-void test("a list that did not load offers to try again", async () => {
+void test("a list that did not load offers to try again", async (t) => {
   // This test is the first one: the store of the hosted side has no list yet.
   unreadable = true;
   const release = closeGate();
+  // Another view started the read 20 s before the dialog opens.
+  void refreshSchedules("hosted");
+  await tick();
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + 20_000);
   const { unmount } = await mount(
     <SchedulesDialog open onOpenChange={() => {}} source="hosted" onOpenChat={() => {}} />,
   );
   const dialog = document.querySelector("[role=dialog]")!;
+  await React.act(() => new Promise((r) => setTimeout(r, 600)));
+  assert.match(dialog.textContent ?? "", /0:20/, "the time counts from the start of the read");
   const bones = dialog.querySelector("[role=status]");
   assert.equal(bones?.querySelectorAll("dl").length, 2, "bones of two schedules");
   assert.ok(!bones?.querySelector("button"), "nothing to press in the bones");

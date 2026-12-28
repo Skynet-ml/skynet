@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
@@ -372,6 +372,57 @@ void describe("RepoPicker in a DOM", () => {
     const text = await render("gitlab", "team/missing");
     assert.match(text, /Looking for that repository on GitLab/);
     assert.doesNotMatch(text, /GitHub/);
+  });
+
+  void it("shows the lookup's wait outside the status, and only a good lookup teaches its time", async () => {
+    const { expectedWait } = await import("@/shared/lib/wait-estimate");
+    Object.assign(globalThis, { localStorage: dom.window.localStorage });
+    dom.window.localStorage.clear();
+    let now = 0;
+    const clock = mock.method(performance, "now", () => now);
+    const settle = (ms: number) =>
+      React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      });
+    try {
+      for (const [status, learned] of [
+        [500, null],
+        [200, 3000],
+      ] as const) {
+        let reply = () => {};
+        answer = (_path, search) =>
+          search
+            ? new Promise((resolve) => {
+                reply = () => resolve({ status, body: { repositories: [] } });
+              })
+            : { status: 200, body: { repositories: [] } };
+        const { container, unmount } = await mountPicker("gitlab", "");
+        try {
+          const input = container.querySelector("input")!;
+          const setValue = Object.getOwnPropertyDescriptor(
+            dom.window.HTMLInputElement.prototype,
+            "value",
+          )!.set!;
+          await React.act(async () => {
+            setValue.call(input, "team/missing");
+            input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+          });
+          now += 3000;
+          await settle(700);
+          const line = container.querySelector('[role="progressbar"]');
+          assert.ok(line, "the lookup shows no wait line");
+          assert.equal(line.closest('[role="status"]'), null);
+          reply();
+          await settle(20);
+          assert.equal(container.querySelector('[role="progressbar"]'), null);
+          assert.equal(expectedWait("submit-repo-lookup:gitlab"), learned, `status ${status}`);
+        } finally {
+          await unmount();
+        }
+      }
+    } finally {
+      clock.mock.restore();
+    }
   });
 
   void it("says that nothing matches after the lookup finds no repository", async () => {

@@ -1196,16 +1196,22 @@ void test("an upload shows its time left from the bytes of the uploads before it
   const pass = clock(t);
   const container = document.createElement("div");
   const root = createRoot(container);
-  const show = (files: Array<[string, number, boolean]>) =>
+  const show = (files: Array<[string, number, boolean]>, draft = "new") =>
     React.act(async () =>
       root.render(
         <UploadProgress
+          key={draft}
           uploads={files.map(([id, bytes, stored]) => ({ id, bytes, stored }))}
           restoring={false}
         />,
       ),
     );
   const percent = () => container.textContent?.match(/\d+%/)?.[0];
+
+  // An upload that began before its draft was on view shows only the rest of its time.
+  await show([["z", 1000, false]], "old");
+  await pass(4000);
+  await show([["z", 1000, true]], "old");
 
   // The first file fails, so its upload says nothing about the next one.
   await show([["a", 1000, false]]);

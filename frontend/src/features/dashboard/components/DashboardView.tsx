@@ -120,6 +120,7 @@ export function DashboardView() {
     swapping,
     pageLoading,
     error,
+    hostedGaveUp,
     pageOffset,
     setPageOffset,
     counts,
@@ -131,6 +132,7 @@ export function DashboardView() {
     analyticsLoading,
     analyticsStale,
     analyticsError,
+    analyticsQuery,
     fetchDashboardAnalytics,
   } = useDashboardAnalytics({
     source: web ? "hosted" : "local",
@@ -453,7 +455,9 @@ export function DashboardView() {
   const jobsWait = useWait({
     key: "dashboard-jobs",
     active: opening || jobsBones || pageLoading,
-    failed: error !== null,
+    // A failed page puts the pager back, so its wait ends on another subject.
+    subject: `${web}:${pageOffset}`,
+    failed: error !== null || hostedGaveUp,
   });
   const jobsProgress = (
     <WaitProgress wait={jobsWait} label={msg("dashboard.jobs.loading")} floating />
@@ -575,6 +579,7 @@ export function DashboardView() {
                   analyticsLoading={analyticsLoading}
                   analyticsStale={analyticsStale}
                   analyticsError={analyticsError}
+                  analyticsQuery={analyticsQuery}
                   analyticsData={analyticsData}
                   chartData={chartData}
                   filters={analyticsFilters}

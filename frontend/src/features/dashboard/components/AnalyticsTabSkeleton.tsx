@@ -162,7 +162,10 @@ export function AnalyticsTabSkeleton({
   if (shape.empty === "no-data" && !toolbar) {
     return (
       <div aria-hidden="true">
-        <EmptyCardSkeleton />
+        <EmptyCardSkeleton
+          title={msg("auto.features.dashboard.components.analyticsempty.literal.1")}
+          description={msg("dashboard.analytics.empty_body")}
+        />
       </div>
     );
   }
@@ -201,74 +204,60 @@ export function AnalyticsTabSkeleton({
             </div>
           )}
 
-          <div>
-            <AnalyticsSection title={<SectionTitle />} className="@container border-border/60">
-              <div className="grid gap-6 @min-[48rem]:grid-cols-2">
-                <ChartPanel height={240} />
-                <ChartPanel height={240} />
-              </div>
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection title={<SectionTitle />} className="@container border-border/60">
+            <div className="grid gap-6 @min-[48rem]:grid-cols-2">
+              <ChartPanel height={240} />
+              <ChartPanel height={240} />
+            </div>
+          </AnalyticsSection>
 
-          <div>
-            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <Skeleton
-                height={heightWithLegend(220)}
-                borderRadius={10}
-                containerClassName="block leading-none"
-              />
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+            <Skeleton
+              height={heightWithLegend(220)}
+              borderRadius={10}
+              containerClassName="block leading-none"
+            />
+          </AnalyticsSection>
 
           {shape.optimizers > 0 && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <Ghost>
-                  <OptimizerTable rows={placeholderOptimizers(shape.optimizers)} onSelect={noop} />
-                </Ghost>
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <Ghost>
+                <OptimizerTable rows={placeholderOptimizers(shape.optimizers)} onSelect={noop} />
+              </Ghost>
+            </AnalyticsSection>
           )}
 
-          <div>
-            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <BarColumn rows={shape.status} />
-            </AnalyticsSection>
-          </div>
+          <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+            <BarColumn rows={shape.status} />
+          </AnalyticsSection>
 
           {shape.models > 0 && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <div className="space-y-3">
-                  {Array.from({ length: shape.models }).map((_, i) => (
-                    <BarRowBone
-                      key={i}
-                      rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0"
-                      barClass="ms-6 w-auto"
-                      lineClass="flex items-center justify-between gap-2 text-sm"
-                    />
-                  ))}
-                </div>
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <div className="space-y-3">
+                {Array.from({ length: shape.models }).map((_, i) => (
+                  <BarRowBone
+                    key={i}
+                    rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0"
+                    barClass="ms-6 w-auto"
+                    lineClass="flex items-center justify-between gap-2 text-sm"
+                  />
+                ))}
+              </div>
+            </AnalyticsSection>
           )}
 
           {shape.leaders > 0 && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <Ghost>
-                  <Leaderboard jobs={placeholderJobs(shape.leaders)} onOpenJob={noop} />
-                </Ghost>
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <Ghost>
+                <Leaderboard jobs={placeholderJobs(shape.leaders)} onOpenJob={noop} />
+              </Ghost>
+            </AnalyticsSection>
           )}
 
           {shape.sharing && (
-            <div>
-              <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-                <Skeleton height={260} borderRadius={10} containerClassName="block leading-none" />
-              </AnalyticsSection>
-            </div>
+            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
+              <Skeleton height={260} borderRadius={10} containerClassName="block leading-none" />
+            </AnalyticsSection>
           )}
         </div>
       </div>

@@ -13,9 +13,10 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import type { ConnectorProvider, DatasetSummary } from "@/shared/lib/api";
 import { useWait } from "@/shared/hooks/use-wait";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
-import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useSettingsActions } from "@/features/settings";
 import { useConnectors, useMcpConnections } from "../hooks/use-connectors";
@@ -32,6 +33,8 @@ export interface ImportFromMenuProps {
   className?: string;
   "data-telemetry"?: string;
 }
+
+const LAYOUT_KEY = "import-menu";
 
 /**
  * "Import from…" button that fans out to the connected dataset connectors. It
@@ -54,18 +57,36 @@ export function ImportFromMenu({
   const links = useConnectors(menuOpened);
   const settingsModal = useSettingsActions();
   const ready = importProviders(connections, links.byProvider);
-  const groups = IMPORT_GROUPS.map((group) => ({
-    ...group,
-    providers: group.providers.filter((id) => ready.has(id)),
-  })).filter((group) => group.providers.length > 0);
 
   // Hugging Face shows at once; the linked providers come after both reads.
   const loading = own.loading || links.loading;
   const failed = own.error || own.hostedFailed || links.error;
   const loaded = !loading && !failed && links.connectors.length > 0;
-  useRememberedCount("import-menu", loaded ? ready.size : null);
-  const pending = Math.max(0, useSkeletonRows("import-menu", 32, 2) - ready.size);
-  const wait = useWait({ key: "mcp:import-menu", active: loading, failed, typicalMs: 2000 });
+  React.useEffect(() => {
+    if (loaded) rememberLayout(LAYOUT_KEY, [...ready]);
+  });
+  const hint = useLayoutHint<unknown>(LAYOUT_KEY);
+  const remembered = Array.isArray(hint) ? hint : null;
+  // A provider that showed last time keeps its place, in its own group, until the reads end.
+  const isPending = (id: ConnectorProvider) =>
+    loading && !ready.has(id) && !!remembered?.includes(id);
+  const groups = IMPORT_GROUPS.map((group) => ({
+    ...group,
+    providers: group.providers.filter((id) => ready.has(id) || isPending(id)),
+  })).filter((group) => group.providers.length > 0);
+  const firstPending = groups.flatMap((group) => group.providers).find(isPending);
+  const wait = useWait({
+    key: "mcp:import-menu",
+    // Each open of the menu reads the lists again.
+    subject: `${own.request}:${links.request}`,
+    active: loading,
+    failed,
+    typicalMs: 2000,
+  });
+  // The card starts at the top of the place that it covers.
+  const waitLine = (
+    <WaitProgress floating wait={wait} label={msg("share.loading")} className="-mt-5" />
+  );
 
   const choose = (provider: ConnectorProvider) => {
     if (provider !== "huggingface") setBrowseProvider(provider);
@@ -93,8 +114,41 @@ export function ImportFromMenu({
           {groups.map((group, index) => (
             <React.Fragment key={group.category}>
               {index > 0 && <DropdownMenuSeparator />}
-              <DropdownMenuLabel>{categoryLabel(group.category)}</DropdownMenuLabel>
+              {group.providers.every(isPending) ? (
+                <DropdownMenuLabel aria-hidden="true">
+                  <Skeleton width={72} />
+                </DropdownMenuLabel>
+              ) : (
+                <DropdownMenuLabel>{categoryLabel(group.category)}</DropdownMenuLabel>
+              )}
               {group.providers.map((id) => {
+                if (isPending(id))
+                  return (
+                    <div key={id} className="relative">
+                      {id === firstPending && (
+                        <>
+                          <span role="status" className="sr-only">
+                            {msg("share.loading")}
+                          </span>
+                          {waitLine}
+                        </>
+                      )}
+                      <div
+                        aria-hidden="true"
+                        className="flex items-center gap-2.5 px-2.5 py-2 text-sm"
+                      >
+                        <Skeleton
+                          width={20}
+                          height={20}
+                          borderRadius={5}
+                          containerClassName="shrink-0 leading-none"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <Skeleton width="50%" />
+                        </div>
+                      </div>
+                    </div>
+                  );
                 const meta = providerMeta(id);
                 return (
                   <DropdownMenuItem key={id} onSelect={() => choose(id)} className="gap-2.5">
@@ -107,10 +161,11 @@ export function ImportFromMenu({
               })}
             </React.Fragment>
           ))}
-          {loading && pending > 0 && (
+          {/* Before the first full read, nothing says which providers come. */}
+          {loading && remembered === null && (
             <div className="relative">
-              <WaitProgress floating wait={wait} label={msg("share.loading")} />
-              <RowsSkeleton rows={pending} rowClassName="gap-2.5 px-2.5 py-2" icon={20} />
+              {waitLine}
+              <LoadingState className="py-4" />
             </div>
           )}
           <DropdownMenuSeparator />

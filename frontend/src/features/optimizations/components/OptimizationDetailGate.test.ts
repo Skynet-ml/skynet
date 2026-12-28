@@ -71,6 +71,7 @@ function stub(id: string, exports: Record<string, unknown>) {
   module.loaded = true;
   jiti.cache[resolved] = module;
 }
+// Another id in each test: the client keeps a read for some seconds.
 let id = "run-1";
 // One object, as in Next: the page probes again when the router changes.
 const router = { push: () => {}, replace: () => {} };
@@ -82,13 +83,16 @@ stub("next/navigation", {
   useSearchParams: () => new URLSearchParams({ tab }),
 });
 stub("next-auth/react", { useSession: () => ({ data: null, status: "authenticated" }) });
+stub("./OverviewTab", {
+  OverviewTab: ({ payloadWait }: { payloadWait: unknown }) =>
+    React.createElement("p", null, `the OverviewTab${payloadWait ? " waits" : ""}`),
+});
 for (const name of [
   "BestVersionTab",
   "CodeTab",
   "ConfigTab",
   "ContinuousTab",
   "LogsTab",
-  "OverviewTab",
   "RunCostChip",
   "ShareDialog",
 ]) {
@@ -97,20 +101,27 @@ for (const name of [
 const { OptimizationDetailGate } = await jiti.import<{
   OptimizationDetailGate: React.ComponentType;
 }>("./OptimizationDetailGate");
+const { layoutHint } = await jiti.import<{
+  layoutHint: (key: string) => number[] | null;
+}>("@/shared/lib/layout-hint");
+/** The times that this kind of wait taught so far, in all tests. */
+const learned = (key: string) => layoutHint(`wait:${key}`) ?? [];
 const { createRoot } = await import("react-dom/client");
 
 /** Requests for a run by path after its id, and the answers that wait. */
 let sent: string[] = [];
 let held: Array<() => void> = [];
 let hold = (_at: string) => false;
+/** The caller cannot read the run, but the public corpus has it. */
+let isPublic = false;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const { pathname } = new URL(String(input), "https://example.test");
   const [, run, at] = /\/(run-\d+)(.*)$/.exec(pathname) ?? [];
   if (run === undefined) return Response.json({}, { status: 404 });
   sent.push(`${run}${at}`);
   if (hold(at!)) await new Promise<void>((resolve) => held.push(resolve));
-  if (at !== "") return Response.json({}, { status: 404 });
-  return Response.json({
+  if (at !== (isPublic ? "/public" : "")) return Response.json({}, { status: 404 });
+  const job = {
     optimization_id: run,
     optimization_type: "blackbox",
     name: `Name of ${run}`,
@@ -118,7 +129,12 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     logs: [],
     progress_events: [],
     latest_metrics: {},
-  });
+  };
+  return Response.json(
+    isPublic
+      ? { optimization_id: run, role: "viewer", owner: null, status: job, payload: {} }
+      : job,
+  );
 }) as typeof fetch;
 
 const settle = () =>
@@ -146,6 +162,7 @@ beforeEach(() => {
   hold = () => false;
   id = "run-1";
   tab = "overview";
+  isPublic = false;
   container = document.createElement("div");
   const root = createRoot(container);
   show = async () => {
@@ -184,8 +201,54 @@ void it("never shows the last run under the address of another", async () => {
   assert.match(text(), /Name of run-2/);
 });
 
+void it("another run starts the wait again, and only its own time is learned", async () => {
+  const before = learned("run-page");
+  id = "run-3";
+  hold = (at) => at === "";
+  await show();
+  await pass(20_000);
+  id = "run-4";
+  await show();
+  await pass(500);
+  assert.ok(!container.querySelector("[role=progressbar]"), "the clock starts again");
+  await pass(3500);
+  assert.ok(container.querySelector("[role=progressbar]"));
+  await release();
+  assert.match(text(), /Name of run-4/);
+  assert.deepEqual(learned("run-page"), [...before, 4000]);
+});
+
+void it("a run that only the public corpus has teaches no time and leaves with its address", async () => {
+  const before = learned("run-page");
+  id = "run-5";
+  isPublic = true;
+  hold = (at) => at === "";
+  await show();
+  await pass(4000);
+  await release();
+  assert.match(text(), /Name of run-5/);
+  assert.deepEqual(learned("run-page"), before);
+  id = "run-6";
+  await show();
+  assert.doesNotMatch(text(), /Name of run-5/);
+  await release();
+});
+
+void it("the Overview gets the wait for the payload", async () => {
+  id = "run-7";
+  hold = (at) => at.startsWith("/payload");
+  await show();
+  assert.match(text(), /the OverviewTab$/);
+  await pass(3000);
+  assert.match(text(), /the OverviewTab waits/);
+  await release();
+  assert.doesNotMatch(text(), /waits/);
+  assert.deepEqual(learned("run-payload"), [], "a payload that did not load teaches nothing");
+});
+
 void it("the config tab shows bones, not an empty config, until its payload comes", async () => {
   tab = "config";
+  id = "run-8";
   hold = (at) => at.startsWith("/payload");
   await show();
   assert.doesNotMatch(text(), /the ConfigTab/);

@@ -279,6 +279,46 @@ void test("a failed list read is repaired by the next poll", async () => {
   assert.deepEqual(await tick(), ["counts"]);
 });
 
+void test("a next page that fails says so, and a new try loads it", async () => {
+  nextCursor = "next";
+  try {
+    await render();
+    assert.equal(inbox.hasMore, true);
+    listDown = true;
+    await React.act(async () => inbox.loadMore());
+    await settle();
+    assert.equal(inbox.loadMoreFailed, true);
+    assert.equal(inbox.loadingMore, false);
+
+    listDown = false;
+    ids = ["two"];
+    nextCursor = null;
+    await React.act(async () => inbox.loadMore());
+    await settle();
+    assert.equal(inbox.loadMoreFailed, false);
+    assert.deepEqual(shown(), ["one", "two"]);
+  } finally {
+    nextCursor = null;
+  }
+});
+
+void test("the first read has a start, and a poll or an error has none", async () => {
+  let release = () => {};
+  holdList = new Promise((resolve) => (release = resolve));
+  await render();
+  assert.equal(inbox.loadingSince, start);
+  release();
+  await settle();
+  assert.equal(inbox.loadingSince, null);
+  await tick();
+  assert.equal(inbox.loadingSince, null);
+
+  listDown = true;
+  await render({ account: "b@example.test" });
+  assert.equal(inbox.status, "error");
+  assert.equal(inbox.loadingSince, null);
+});
+
 /** Show the messages next to the inbox, press "Clear all", and give the message back. */
 async function clear() {
   const host = document.createElement("div");

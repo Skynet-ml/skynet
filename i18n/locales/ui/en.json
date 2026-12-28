@@ -5410,6 +5410,7 @@
   "settings.skills.title": "Your skills",
   "settings.skills.load_failed": "Could not load your skills.",
   "sidebar.chats.load_failed": "Couldn't load your chats.",
+  "sidebar.chats.loading": "Loading your chats",
   "settings.skills.empty": "No skills yet",
   "settings.skills.empty_description": "Add a skill's folder or its SKILL.md file. The agent can then use it in your chats.",
   "settings.skills.add_folder": "Add folder",

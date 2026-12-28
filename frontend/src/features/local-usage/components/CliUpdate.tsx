@@ -3,14 +3,14 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
-import { formatDuration, formatTimeLeft } from "@/shared/lib/formatters";
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { DownloadSimple, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { waitText } from "@/shared/ui/wait-progress";
 import { formatPercent } from "../lib/cli-usage";
 import {
   formatMegabytes,
@@ -24,7 +24,7 @@ import {
   readUpdates,
   runUpdate,
   subscribeUpdates,
-  updateElapsedMs,
+  updateStartedAt,
 } from "../lib/update-store";
 
 // The check mark stays, then fades out in the last 300 ms.
@@ -103,14 +103,8 @@ export function CliUpdateButton({
             percent: formatPercent(fraction * 100, locale),
           });
   }
-  const time =
-    running && wait
-      ? wait.late
-        ? msg("shared.wait.late")
-        : wait.secondsLeft === null
-          ? formatDuration(wait.elapsedMs / 1000)
-          : formatMsg("shared.wait.time_left", { time: formatTimeLeft(wait.secondsLeft, locale) })
-      : null;
+  const percent = fraction === null ? null : formatPercent(fraction * 100, locale);
+  const time = running && wait ? waitText(wait).time : null;
   const button = (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -148,12 +142,15 @@ export function CliUpdateButton({
   return (
     <>
       {/* In the button's row, so the settings under it do not move. */}
-      {running && (fraction !== null || time) && (
-        <span className="flex gap-2 text-xs tabular-nums text-muted-foreground">
-          {/* The button's name has the percent too. */}
-          {fraction !== null && (
-            <span aria-hidden="true">{formatPercent(fraction * 100, locale)}</span>
-          )}
+      {running && (percent || time) && (
+        <span
+          role="progressbar"
+          aria-label={msg("localUsage.updating", { cli: name })}
+          aria-valuenow={fraction === null ? undefined : Math.round(fraction * 100)}
+          aria-valuetext={[percent, time].filter(Boolean).join(", ")}
+          className="flex gap-2 text-xs tabular-nums text-muted-foreground"
+        >
+          {percent && <span>{percent}</span>}
           {time && <span>{time}</span>}
         </span>
       )}
@@ -252,13 +249,16 @@ export function useCliUpdate(
   const progress = state.progress[id];
   const done = progress?.status === "updated";
   const running = progress?.status === "running";
+  const startedAt = updateStartedAt(id);
   const wait = useWait({
     key: `cli-update:${id}`,
     active: running,
-    failed: !done,
+    startedAt,
+    failed: !done || startedAt === null,
+    // Without the start, the bytes give no rate.
     measured:
-      progress && progress.bytes !== null && progress.total
-        ? { done: progress.bytes, total: progress.total, elapsedMs: updateElapsedMs(id) }
+      startedAt !== null && progress && progress.bytes !== null && progress.total
+        ? { done: progress.bytes, total: progress.total }
         : null,
   });
   useEffect(() => {

@@ -546,12 +546,22 @@ function clock(t: TestContext) {
 
 void test("the step at work shows its progress, and a step that ends teaches the next start", async (t) => {
   const pass = clock(t);
-  const step = (state: "active" | "done") => (
-    <StartSteps streaming steps={[{ id: "sandbox", state }]} />
+  const startedAt = Date.now();
+  const step = (state: "active" | "done", key = "live") => (
+    <StartSteps
+      key={key}
+      streaming
+      steps={[{ id: "sandbox", state, ...(key === "live" ? { startedAt } : {}) }]}
+    />
   );
   const text = () => document.body.textContent ?? "";
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
+  // A chat that opens in the middle of a step does not see its whole time, so it teaches nothing.
+  await React.act(async () => root.render(step("active", "joined")));
+  await pass(3000);
+  await React.act(async () => root.render(step("done", "joined")));
+  // The first step of a live start is at work from the first event, and its start is known.
   await React.act(async () => root.render(step("active")));
   await pass(8000);
   assert.match(text(), /0:08/);

@@ -73,6 +73,8 @@ import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useAccountExport } from "../hooks/use-account-export";
 import { accountDeletionConfirmed } from "../lib/account-delete-confirmation";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 /** Localize a data-action failure: semantic backend codes when present. */
@@ -143,13 +145,14 @@ const ACCOUNT_EXPORT_FORMATS: ReadonlyArray<{
 ];
 
 const MODEL_PRIVACY_KEY = "settings:model-privacy";
+const readModelPrivacy = timedRead(MODEL_PRIVACY_KEY, getModelPrivacy);
 // A signed-out tab reads nothing, under its own key, so it never shows an account's policy.
 const SIGNED_OUT_KEY = "settings:model-privacy:signed-out";
 const readNothing = () => Promise.resolve(null);
 
 /** Start the model policy read before the tab opens, so the tab shows it at once. */
 export function prefetchModelPrivacy(): void {
-  void prefetchResource(MODEL_PRIVACY_KEY, getModelPrivacy).catch(() => undefined);
+  void prefetchResource(MODEL_PRIVACY_KEY, readModelPrivacy).catch(() => undefined);
 }
 
 /** Privacy & data settings: telemetry opt-out, cache clearing, data export, and account deletion. */
@@ -166,9 +169,10 @@ export function PrivacyTab() {
   const exportExpiry = accountExport.status?.expires_at;
   const exporting = accountExport.busy || exportState === "building";
   const exportWait = useWait({
-    key: "account-export",
+    // Only a build that began here has a known start, so only that one has an estimate and teaches it.
+    key: accountExport.started ? "account-export" : "account-export:joined",
     active: exportState === "building",
-    failed: exportState === "failed",
+    failed: exportState !== "ready" || !accountExport.started,
   });
   const {
     data: modelPolicyRead,
@@ -178,7 +182,12 @@ export function PrivacyTab() {
     set: setModelPolicyRead,
   } = useCachedResource<{ data_policy: ModelDataPolicy } | null>(
     signedOut ? SIGNED_OUT_KEY : MODEL_PRIVACY_KEY,
-    signedOut ? readNothing : getModelPrivacy,
+    signedOut ? readNothing : readModelPrivacy,
+  );
+  const modelPolicyWait = useFirstLoadWait(
+    MODEL_PRIVACY_KEY,
+    !signedOut && modelPolicyRead === undefined && !modelPolicyLoadError,
+    modelPolicyLoadError,
   );
   const [modelPolicy, setModelPolicy] = React.useState<ModelDataPolicy | null>(
     modelPolicyRead?.data_policy ?? null,
@@ -307,34 +316,36 @@ export function PrivacyTab() {
             }
           />
         )}
-        <div data-setup="model-privacy" className="flex items-start gap-3 pt-3">
-          <ShieldCheck
-            className="size-4 mt-0.5 text-muted-foreground shrink-0"
-            aria-hidden="true"
-          />
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-sm font-medium text-foreground">
-                {msg("settings.model_privacy.label")}
-              </span>
-              <span className={SETTINGS_DESCRIPTION_CLASS}>
-                {msg("settings.model_privacy.description")}
-              </span>
-            </div>
-            <Segmented<ModelDataPolicy>
-              value={modelPolicy}
-              onChange={(policy) => {
-                if (policy !== modelPolicy) void saveModelPolicy(policy);
-              }}
-              options={modelPolicyOptions}
-              label={msg("settings.model_privacy.label")}
-              size="sm"
-              iconOnly
-              segmentClassName="px-4"
-              className="w-auto"
+        <LoadingArea wait={modelPolicyWait}>
+          <div data-setup="model-privacy" className="flex items-start gap-3 pt-3">
+            <ShieldCheck
+              className="size-4 mt-0.5 text-muted-foreground shrink-0"
+              aria-hidden="true"
             />
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-sm font-medium text-foreground">
+                  {msg("settings.model_privacy.label")}
+                </span>
+                <span className={SETTINGS_DESCRIPTION_CLASS}>
+                  {msg("settings.model_privacy.description")}
+                </span>
+              </div>
+              <Segmented<ModelDataPolicy>
+                value={modelPolicy}
+                onChange={(policy) => {
+                  if (policy !== modelPolicy) void saveModelPolicy(policy);
+                }}
+                options={modelPolicyOptions}
+                label={msg("settings.model_privacy.label")}
+                size="sm"
+                iconOnly
+                segmentClassName="px-4"
+                className="w-auto"
+              />
+            </div>
           </div>
-        </div>
+        </LoadingArea>
       </div>
 
       <Separator className="bg-border/40" />

@@ -5402,6 +5402,7 @@
   "settings.skills.title": "あなたのスキル",
   "settings.skills.load_failed": "スキルを読み込めませんでした。",
   "sidebar.chats.load_failed": "チャットを読み込めませんでした。",
+  "sidebar.chats.loading": "チャットを読み込み中",
   "settings.skills.empty": "スキルはまだありません",
   "settings.skills.empty_description": "スキルのフォルダーまたはSKILL.mdファイルを追加すると、エージェントがチャットで使えるようになります。",
   "settings.skills.add_folder": "フォルダーを追加",

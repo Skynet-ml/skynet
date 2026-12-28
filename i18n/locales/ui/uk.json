@@ -5402,6 +5402,7 @@
   "settings.skills.title": "Ваші навички",
   "settings.skills.load_failed": "Не вдалося завантажити навички.",
   "sidebar.chats.load_failed": "Не вдалося завантажити чати.",
+  "sidebar.chats.loading": "Завантаження ваших чатів",
   "settings.skills.empty": "Навичок поки немає",
   "settings.skills.empty_description": "Додайте папку навички або її файл SKILL.md. Агент зможе використовувати її у ваших чатах.",
   "settings.skills.add_folder": "Додати папку",

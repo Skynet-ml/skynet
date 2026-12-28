@@ -5410,6 +5410,7 @@
   "settings.skills.title": "המיומנויות שלך",
   "settings.skills.load_failed": "לא ניתן לטעון את המיומנויות.",
   "sidebar.chats.load_failed": "לא הצלחנו לטעון את השיחות.",
+  "sidebar.chats.loading": "השיחות שלך נטענות",
   "settings.skills.empty": "אין עדיין מיומנויות",
   "settings.skills.empty_description": "אפשר להוסיף תיקייה של מיומנות או את קובץ ה־SKILL.md שלה, והסוכן יוכל להשתמש בה בשיחות.",
   "settings.skills.add_folder": "הוספת תיקייה",

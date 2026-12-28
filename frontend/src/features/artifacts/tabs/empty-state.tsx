@@ -7,13 +7,17 @@
 
 import * as React from "react";
 
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { EmptyState as SharedEmptyState } from "@/shared/ui/empty-state";
 import type { Icon } from "@/shared/ui/icons";
 import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 /**
  * Show an icon tile, one line and an optional action, centered in the tab as the Data tab shows its
@@ -55,6 +59,88 @@ export function EmptyState({
 }
 
 /**
+ * Follow a list tab's first read.
+ *
+ * Args:
+ *   key: What the tab reads.
+ *   active: True until the first read ends.
+ *   failed: The last read failed.
+ *   subject: The chat whose list it is, when one mounted tab shows several chats.
+ *
+ * Returns:
+ *   The wait for `TabLoading`.
+ */
+export function useTabWait(
+  key: string,
+  active: boolean,
+  failed: boolean,
+  subject?: string | null,
+): Wait | null {
+  // The pane reads the lists before the tab opens, so a tab that opens during the read
+  // does not know when it began.
+  const [joined] = React.useState(active);
+  return useWait({ key, active, subject, failed: joined || failed, typicalMs: 2000 });
+}
+
+type LoadingVariant = "titles" | "tasks" | "runs" | "background";
+
+/** The bones of one row, with the parts and sizes of the tab's real row. */
+function RowBones({ variant, short }: { variant: LoadingVariant; short: boolean }) {
+  const name = <Skeleton width={short ? "42%" : "58%"} containerClassName="min-w-0 flex-1" />;
+  if (variant === "titles")
+    return (
+      <div className="flex items-baseline gap-2 text-sm">
+        {name}
+        <Skeleton width={48} containerClassName="shrink-0 text-xs" />
+      </div>
+    );
+  if (variant === "background")
+    return (
+      <div className="flex items-center gap-2 text-sm">
+        <Bone className="size-2.5 rounded-full" />
+        <Bone className="size-3.5 rounded-sm" />
+        {name}
+        <Skeleton width={56} containerClassName="shrink-0 text-xs" />
+      </div>
+    );
+  return (
+    <>
+      <div className="flex items-center gap-2 text-sm">
+        <Bone className={variant === "runs" ? "size-2 rounded-full" : "size-4 rounded-full"} />
+        {name}
+        <Ghost>
+          <Badge variant="secondary" size="sm">
+            {msg(
+              variant === "runs"
+                ? "artifacts.jobs_tab.chip.optimization"
+                : "artifacts.jobs_tab.chip.job",
+            )}
+          </Badge>
+        </Ghost>
+        {variant === "runs" ? (
+          <Skeleton width={56} containerClassName="shrink-0 text-xs" />
+        ) : (
+          <Ghost>
+            <Badge variant="meta" size="sm">
+              {msg("artifacts.jobs_tab.chip.agent")}
+            </Badge>
+          </Ghost>
+        )}
+        <span className="flex size-7 shrink-0 items-center justify-center">
+          <Bone className="size-3.5 rounded-sm" />
+        </span>
+      </div>
+      {variant === "tasks" && (
+        <div className="flex gap-3 text-xs">
+          <Skeleton width="34%" containerClassName="min-w-0 flex-1" />
+          <Skeleton width={32} containerClassName="shrink-0" />
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
  * Show the row bones a list tab shows before its first read ends.
  *
  * Args:
@@ -62,47 +148,64 @@ export function EmptyState({
  *   variant: `titles` for one-line rows (Artifacts), `tasks` for the Tasks tab's sort button and
  *     rows with a menu and a small second line, `runs` for the same with no second line
  *     (Optimizations), and `background` for the plain rows of the Background tasks tab.
+ *   wait: The read's progress, from `useTabWait`.
  */
 export function TabLoading({
   rows,
   variant,
+  wait,
 }: {
   rows: number;
-  variant: "titles" | "tasks" | "runs" | "background";
+  variant: LoadingVariant;
+  wait: Wait | null;
 }) {
-  const menu = variant === "tasks" || variant === "runs";
   const plain = variant === "background";
   return (
-    <div role="status">
-      <span data-loading className="sr-only">
-        {msg("artifacts.loading")}
-      </span>
-      {rows > 0 && (
-        <div aria-hidden="true" className="space-y-3 p-3">
-          {menu && (
-            <div className="flex h-7 items-center justify-end px-2">
-              <Skeleton width={72} height={12} containerClassName="leading-none" />
-            </div>
-          )}
-          <ul className={plain ? undefined : "space-y-2"}>
-            {Array.from({ length: rows }, (_, row) => (
-              <li key={row} className={plain ? "px-2 py-1.5" : cn("space-y-1.5", PANE_ROW_CLASS)}>
-                <div className={cn("flex items-center gap-2 text-sm", menu && "h-7")}>
-                  {(menu || plain) && (
-                    <Skeleton width={14} height={14} containerClassName="shrink-0 leading-none" />
-                  )}
-                  <Skeleton width={row % 2 ? "42%" : "58%"} containerClassName="min-w-0 flex-1" />
-                </div>
-                {variant === "tasks" && (
-                  <div className="text-xs">
-                    <Skeleton width="34%" />
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+    <div className="relative min-h-24">
+      <div role="status">
+        <span data-loading className="sr-only">
+          {msg("artifacts.loading")}
+        </span>
+        {rows > 0 && (
+          <div aria-hidden="true" className="space-y-3 p-3">
+            {(variant === "tasks" || variant === "runs") && (
+              <div className="flex h-7 items-center justify-end gap-1 px-2">
+                <Bone className="size-3 rounded-sm" />
+                <Skeleton width={56} height={12} containerClassName="leading-none" />
+              </div>
+            )}
+            <ul className={plain ? undefined : "space-y-2"}>
+              {Array.from({ length: rows }, (_, row) => (
+                <li
+                  key={row}
+                  className={
+                    plain ? "px-2 py-1.5" : cn(variant === "tasks" && "space-y-1.5", PANE_ROW_CLASS)
+                  }
+                >
+                  <RowBones variant={variant} short={row % 2 === 1} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+      <WaitProgress floating wait={wait} label={msg("artifacts.loading")} />
+    </div>
+  );
+}
+
+/** Follow the load of a tab's code. Its boundary unmounts at the end, so it uses a fixed estimate. */
+export function useCodeWait(): Wait | null {
+  return useWait({ key: "artifact-tab-code", active: true, typicalMs: 2000 });
+}
+
+/** Show the spinner of a tab whose code loads, where the code itself has the skeleton. */
+export function CodeLoading({ className }: { className?: string }) {
+  const wait = useCodeWait();
+  return (
+    <div className={cn("flex flex-col items-center justify-center gap-4 px-4 py-10", className)}>
+      <LoadingState srLabel={msg("artifacts.loading")} className="py-0" />
+      <WaitProgress wait={wait} label={msg("artifacts.loading")} />
     </div>
   );
 }

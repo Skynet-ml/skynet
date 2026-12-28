@@ -76,14 +76,15 @@ testWindow.__APP_ENV__ = { localMode: true };
 
 type Call = { method: string; path: string; body: unknown };
 const calls: Call[] = [];
-/** The server's answers by method and path. A route that is not here answers 404. */
+/** The server's answers by method and path, or a function. A route that is not here answers 404. */
 let answers: Record<string, unknown> = {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
   const method = init?.method ?? "GET";
   const path = url.pathname + url.search;
   calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null });
-  const answer = answers[`${method} ${path}`];
+  const found = answers[`${method} ${path}`];
+  const answer = typeof found === "function" ? await found() : found;
   if (answer instanceof Blob) return new Response(answer);
   return new Response(JSON.stringify(answer ?? { detail: "no" }), {
     status: answer === undefined ? 404 : 200,
@@ -94,6 +95,8 @@ const changes = () => calls.filter(({ method }) => method !== "GET");
 
 const { createRoot } = await import("react-dom/client");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+const { msg } = await import("@/shared/lib/messages");
+const { rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { LocalSkills, SKILLS } = await import("./InstalledSkills");
 
 const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 0)));
@@ -217,6 +220,19 @@ void test("a skill opens in the editor and in the file manager on a Mac and on W
     await unmount!();
     unmount = null;
     document.body.replaceChildren();
+  }
+});
+
+void test("a list that was empty waits as its one empty line", async () => {
+  rememberLayout(SKILLS, 0);
+  answers["GET /local/skills/installed"] = () => new Promise(() => {});
+  try {
+    await mount(<LocalSkills />);
+    assert.ok(!document.querySelector("[aria-hidden] li"));
+    assert.ok(document.body.textContent!.includes(msg("settings.skills.empty")));
+  } finally {
+    localStorage.clear();
+    resetLayoutHintsForTests();
   }
 });
 
