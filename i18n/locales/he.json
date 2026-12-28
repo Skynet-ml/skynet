@@ -612,7 +612,10 @@
     "agent.conversation.extra_twice": "אפשר להוסיף כל מאגר פעם אחת בלבד. {repository} כבר נמצא בשיחה.",
     "agent.follow_up.busy": "סבב אחר של השיחה הזאת פועל עכשיו.",
     "agent.follow_up.message": "קרה משהו ב-pull request ‎#{number} של {repository}. יש לבדוק ולתקן את הקוד אם צריך.",
-    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי."
+    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי.",
+    "ai_consent.required": "יש לאשר שימוש בשירותי AI חיצוניים לפני הפעולה הזו.",
+    "ai_consent.text_outdated": "נוסח ההסכמה השתנה. יש לקרוא את הנוסח החדש ולבחור שוב.",
+    "content_reports.message_not_found": "תשובת ה-AI הזו לא נמצאה."
   },
   "backend": {
     "sampleDatasets": {

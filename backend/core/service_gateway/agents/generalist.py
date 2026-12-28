@@ -138,6 +138,7 @@ from .browser_tools import (
     read_control,
 )
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
+from .chat_box_hold import PHONE_BALANCE_RULE, phone_balance_text
 from .chat_environment import repository_config_of_chat
 from .chat_network_request import (
     ALLOW_HOST_PROMPT,
@@ -984,6 +985,9 @@ class _TurnAuthoringFlag:
         # Fields ``update_wizard_state`` wrote this turn, so a later
         # ``continue_to_next_screen`` judges the screen as it now stands.
         self.wizard_patch: dict[str, Any] = {}
+        # Saves a ``wizard_state`` patch in the chat's draft and tells what it saved. Only a phone's turn has
+        # it: the open page of any other turn applies the patch.
+        self.save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None
         # A dataset patch lets the page derive the data mode from the rows and
         # roles (use-unified-wizard.tsx), so the mode the snapshot or an
         # earlier write holds is unknown until this turn writes it again.
@@ -1298,6 +1302,40 @@ def _serialize_tool_result(v: Any) -> Any:
         return json.loads(s)
     except (ValueError, TypeError):
         return s
+
+
+def _with_setup_draft(result: Any, saved: dict[str, Any]) -> Any:
+    """Add what a phone turn's save did to the tool result that the model reads.
+
+    Args:
+        result: The tool's result: a dict, or the JSON text of an MCP tool.
+        saved: The save's answer.
+
+    Returns:
+        The result in the same form, with ``setup_draft`` first, so a cut of
+        a long result does not hide it.
+    """
+    if isinstance(result, dict):
+        return {"setup_draft": saved, **result}
+    return json.dumps({"setup_draft": saved, **json.loads(str(result))}, ensure_ascii=False)
+
+
+def _saved_fields(fields: dict[str, Any], saved: dict[str, Any] | None) -> dict[str, Any]:
+    """Drop the fields that a phone turn's save left out, so a second try is not "no change".
+
+    Args:
+        fields: The fields of the write.
+        saved: The save's answer, or ``None`` when the open page saves.
+
+    Returns:
+        The fields that the setup holds now.
+    """
+    if saved is None:
+        return dict(fields)
+    if "reason" in saved:
+        return {}
+    skipped = saved.get("skipped", ())
+    return {key: value for key, value in fields.items() if key not in skipped}
 
 
 # The Metric agent writes the metric from real values, so it reads a few rows of
@@ -2005,26 +2043,35 @@ class _ApprovalGatedTool:
                     approved_host.reset(host_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
+            if self._tool_name == GITHUB_CREATE_REPO_TOOL and isinstance(shown, dict) and shown.get("full_name"):
+                shown = {
+                    **shown,
+                    "wizard_state": {"repository": shown["full_name"], "repo_created_by_skynet": True},
+                }
+            saved = await self._save_setup(shown)
+            if saved is not None:
+                shown = {**shown, "setup_draft": saved}
+                result = _with_setup_draft(result, saved)
             if self._tool_name == "update_wizard_state":
-                self._note_source_change(kwargs.get("repository"), kwargs.get("repo_branch"))
+                written = _saved_fields(kwargs, saved)
+                self._note_source_change(written.get("repository"), written.get("repo_branch"))
                 if isinstance(shown, dict):
                     shown = {**shown, "previous": self._previous_values(kwargs)}
-                self._authoring_flag.wizard_patch.update(kwargs)
-                if "data_mode" in kwargs:
+                self._authoring_flag.wizard_patch.update(written)
+                if "data_mode" in written:
                     self._authoring_flag.data_mode_unknown = False
-                if str(kwargs.get("job_name") or "").strip():
+                if str(written.get("job_name") or "").strip():
                     self._authoring_flag.job_named = True
             elif self._tool_name == GITHUB_CREATE_REPO_TOOL and isinstance(shown, dict) and shown.get("full_name"):
-                self._note_source_change(shown["full_name"])
-                created = {"repository": shown["full_name"], "repo_created_by_skynet": True}
-                shown = {**shown, "wizard_state": created}
+                created = _saved_fields(shown["wizard_state"], saved)
+                self._note_source_change(created.get("repository"))
                 self._authoring_flag.wizard_patch.update(created)
             elif (
                 self._tool_name in _WIZARD_PATCH_TOOLS
                 and isinstance(shown, dict)
                 and isinstance(shown.get("wizard_state"), dict)
             ):
-                applied = dict(shown["wizard_state"])
+                applied = _saved_fields(shown["wizard_state"], saved)
                 if "staged_dataset_id" in applied:
                     # The page skips a staged sample's old DSPy metric_code
                     # (use-unified-wizard.tsx), so the form keeps its own.
@@ -2062,6 +2109,20 @@ class _ApprovalGatedTool:
                 }
             )
             raise
+
+    async def _save_setup(self, shown: Any) -> dict[str, Any] | None:
+        """Save the result's ``wizard_state`` patch for a phone's turn.
+
+        Args:
+            shown: The JSON-friendly tool result.
+
+        Returns:
+            What the save did, or ``None`` for any other turn and for a result
+            with nothing to save.
+        """
+        save = self._authoring_flag.save_setup
+        patch = shown.get("wizard_state") if isinstance(shown, dict) else None
+        return await save(patch) if save is not None and isinstance(patch, dict) else None
 
     def _other_checkout(self) -> dict[str, str] | None:
         """Refuse a command or pull request after this turn changed the chat's repository.
@@ -2239,6 +2300,57 @@ class _ApprovalGatedTool:
         # The snapshot's ``repo_branch`` is the pinned commit when there is one, and a branch write clears it.
         if branch is not None and str(branch).strip() != str(current.get("repo_branch") or ""):
             self._authoring_flag.source_changed = True
+
+
+def _phone_tool(call: Callable[..., Any]) -> Callable[..., Any]:
+    """Make a tool of a phone turn answer with the phone's balance texts.
+
+    Args:
+        call: The tool's function.
+
+    Returns:
+        The function, whose result and error hold no advice to add credit.
+    """
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        """Call the tool.
+
+        Args:
+            *args: The call's positional arguments.
+            **kwargs: The call's named arguments.
+
+        Returns:
+            The tool's result.
+        """
+        try:
+            return phone_balance_text(call(*args, **kwargs))
+        except Exception as error:
+            # The same error, so a caller still knows its type.
+            error.args = tuple(phone_balance_text(part) for part in error.args)
+            raise
+
+    return run
+
+
+def _phone_events(emit: Callable[[dict], None]) -> Callable[[dict], None]:
+    """Make a phone turn show and store its tool results with the phone's balance texts.
+
+    Args:
+        emit: Sends one stream event.
+
+    Returns:
+        The sender, which changes only the results and the output of tools.
+    """
+
+    def send(event: dict) -> None:
+        """Send one event.
+
+        Args:
+            event: The event.
+        """
+        emit(phone_balance_text(event) if event.get("event") in ("tool_end", "tool_output") else event)
+
+    return send
 
 
 def _with_plugin_skills(skills: list[Skill]) -> list[Skill]:
@@ -6970,6 +7082,7 @@ async def _drive_generalist_agent(
     auto_review: AutoReviewer | None = None,
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
+    save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     cli_model: str | None = None,
     cli_settings: CliTurnSettings | None = None,
     context_window: int | None = None,
@@ -6993,6 +7106,7 @@ async def _drive_generalist_agent(
     sole_author: Callable[[], str | None] | None = None,
     own_count_key: str | None = None,
     command_variables: bool,
+    phone: bool = False,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -7038,6 +7152,8 @@ async def _drive_generalist_agent(
             which read its attached files; ``None`` leaves them out.
         change_environment: Stores the chat's new folder or repository
             binding for ``set_environment``; ``None`` leaves the tool out.
+        save_setup: Saves a tool's ``wizard_state`` patch in a phone's turn
+            before the model reads the result; ``None`` for any other turn.
         cli_model: A ``<provider_id>/<model>`` host CLI pick: the turn runs on the
             user's own coding CLI instead of Pi, and ``lm`` is unused.
         cli_settings: The composer's options and files for a host CLI turn, or ``None``.
@@ -7074,6 +7190,8 @@ async def _drive_generalist_agent(
         own_count_key: The user's own key for that count, or ``None`` for a managed turn.
         command_variables: Whether the turn's commands get the saved
             variables of the chat's environment.
+        phone: Whether the turn comes from a phone session, so no text may
+            tell the user to add credit (:data:`PHONE_BALANCE_RULE`).
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -7088,6 +7206,9 @@ async def _drive_generalist_agent(
     # A CLI turn takes the chat's own mode, and its ``SessionConfig`` applies the same rule.
     chat_mode = ChatMode(trust_mode)
     trust_mode = turn_mode(chat_mode, "plan" if planning else "default").value
+    if phone:
+        emit = _phone_events(emit)
+        chat_history = [turn if turn.get("role") == "user" else phone_balance_text(turn) for turn in chat_history]
     async with _mcp_session(mcp_url, auth_header=auth_header) as session, AsyncExitStack() as stack:
         listing = await session.list_tools()
         allowed_names = screen_tools(tools_for(wizard_state), wizard_state)
@@ -7103,6 +7224,7 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
+        authoring_flag.save_setup = save_setup
         authoring_flag.away = (
             away
             or follow_up is not None
@@ -7885,6 +8007,10 @@ async def _drive_generalist_agent(
             # The turn reads text of other people with no user there, so it gets the sandbox and the one branch only:
             # no connector, no other repository, no setting and no paid work.
             dspy_tools = [tool for tool in dspy_tools if tool.name in {*follow_up_tools, TODO_WRITE_TOOL}]
+        if phone:
+            # The subagents copy these tools when they start, so theirs change too.
+            for tool in dspy_tools:
+                tool.func = _phone_tool(tool.func)
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
         # consumes this event and writes the recorded values into
@@ -7910,6 +8036,8 @@ async def _drive_generalist_agent(
                 complete=_screen_complete(wizard_state),
             )
         )
+        if phone:
+            signature = signature.with_instructions(phone_balance_text(signature.instructions))
         built = signature.instructions
         blocks = [PromptBlock("shared", built)]
 
@@ -7926,6 +8054,9 @@ async def _drive_generalist_agent(
             signature = signature.with_instructions(f"{signature.instructions}{gap}{text}")
             blocks.append(PromptBlock(kind, text))
 
+        if phone:
+            add_block("shared", PHONE_BALANCE_RULE)
+            subagent_notes.append(PHONE_BALANCE_RULE)
         # Codex refuses its list tool in plan mode.
         if own_list and not (planning and host_cli[0].provider_id == CODEX_PROVIDER_ID):
             add_block("shared", _CLI_TODO_RULE, gap="\n")
@@ -7994,13 +8125,14 @@ async def _drive_generalist_agent(
                 The refusal for the agent, or ``None``.
             """
             refusal = screen_guard(outputs) if screen_guard is not None else None
-            return refusal or (tagged.refuse() if tagged is not None else None) or runs.late_results()
+            refusal = refusal or (tagged.refuse() if tagged is not None else None) or runs.late_results()
+            return phone_balance_text(refusal) if phone else refusal
 
         react = AgentProgram(
             signature,
             tools=dspy_tools,
             max_iters=_METRIC_MAX_ITERS if screen == "metric" else 12,
-            submit_guard=reply_guard if has_subagents else screen_guard,
+            submit_guard=reply_guard if has_subagents or (phone and screen_guard is not None) else screen_guard,
             owed=tagged.refuse if tagged is not None else None,
         )
         inbox = (
@@ -8030,6 +8162,8 @@ async def _drive_generalist_agent(
         )
         ended = subagent_notices(subagents.notices) if subagents is not None and has_subagents else ""
         lead = notices + ("" if bare else ended + helpers) + browser_note
+        if phone:
+            lead = phone_balance_text(lead)
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
@@ -8454,6 +8588,7 @@ async def run_generalist_agent(
     auto_review_send: Callable[[dict[str, Any]], bytes] | None = None,
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
+    save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     cli_settings: CliTurnSettings | None = None,
     context_window: int | None = None,
     max_output_tokens: int | None = None,
@@ -8473,6 +8608,7 @@ async def run_generalist_agent(
     follow_up: FollowedPull | None = None,
     sole_author: Callable[[], str | None] | None = None,
     command_variables: bool,
+    phone: bool = False,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -8549,6 +8685,7 @@ async def run_generalist_agent(
         file_tools: The chat's tools that read its attached files, or ``None``.
         change_environment: Stores the chat's new binding for
             ``set_environment``, or ``None``.
+        save_setup: Saves the setup patches of a phone's turn, or ``None``.
         cli_settings: The composer's options and files for a host CLI turn;
             other turns ignore it.
         context_window: The model's context window, or ``None`` when unknown.
@@ -8583,6 +8720,8 @@ async def run_generalist_agent(
         command_variables: Whether the turn's commands get the saved variables
             of the chat's environment. The caller also builds ``file_tools``
             by it.
+        phone: Whether the turn comes from a phone session, so no text may tell
+            the user to add credit.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -8700,6 +8839,7 @@ async def run_generalist_agent(
             auto_review=reviewer,
             file_tools=file_tools,
             change_environment=change_environment,
+            save_setup=save_setup,
             cli_model=cli_model,
             cli_settings=cli_settings,
             context_window=context_window,
@@ -8723,6 +8863,7 @@ async def run_generalist_agent(
             sole_author=sole_author if vendor_may_count else None,
             own_count_key=own_count_key,
             command_variables=command_variables,
+            phone=phone,
         )
     )
     if turn_context is not None:

@@ -23,6 +23,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,14 @@ from ...error_reporting import configure_error_reporting
 from ...remote_control import pairing, protocol, registry, relay, session
 from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...remote_control.tests.test_pairing import vectors
-from ...storage.models import Base, DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
+from ...storage.models import (
+    AiConsentModel,
+    Base,
+    DesktopLinkModel,
+    RemoteAuditModel,
+    RemoteComputerModel,
+    RemotePhoneModel,
+)
 from .. import phone_auth
 from ..auth import refuse_phone_off_list
 from ..errors import DomainError
@@ -1293,11 +1301,18 @@ async def test_model_work_needs_consent_and_stop_does_not(home: Home, monkeypatc
     results = Counter(result for _, result in home.audit())
     assert results == {"ai_consent.required": len(needed) + 2, "ok": len(free)}
 
-    asked: list[str] = []
-    monkeypatch.setattr(phone_auth, "require_ai_consent", lambda _request, username: asked.append(username))
+    def accept(username: str, version: int) -> None:
+        """Store the consent of an account to a version of the text."""
+        with Session(home.engine) as session, session.begin():
+            session.merge(AiConsentModel(username=username, text_version=version, accepted_at=datetime.now(UTC)))
+
+    # Neither the consent of another person nor an old text counts.
+    accept(BOB, phone_auth.AI_CONSENT_TEXT_VERSION)
+    accept(ALICE, phone_auth.AI_CONSENT_TEXT_VERSION - 1)
+    assert await home.command(home.channel.seal("chats.send", "hello")) == refusal
+    accept(ALICE, phone_auth.AI_CONSENT_TEXT_VERSION)
     assert await home.command(home.channel.seal("chats.send", "hello")) == (200, 1)
     assert await home.got(computer, 1) == ["hello"]
-    assert asked == [ALICE]
 
 
 @needs_redis

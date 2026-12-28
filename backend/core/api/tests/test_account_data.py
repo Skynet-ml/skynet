@@ -59,6 +59,7 @@ from ...storage.models import (
     AgentFeedbackReportModel,
     AgentMessageModel,
     AgentStepModel,
+    AiConsentModel,
     ApiTokenModel,
     AppThemePreferenceModel,
     Base,
@@ -69,6 +70,7 @@ from ...storage.models import (
     ChatPullRequestModel,
     ChatScheduleModel,
     ChatWorkspaceModel,
+    ContentReportModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     DatasetModel,
@@ -688,6 +690,50 @@ def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace
     with Session(harness.engine) as session:
         owners = session.scalars(select(AgentFeedbackReportModel.username)).all()
     assert owners == [_OTHER]
+
+
+def test_export_and_delete_include_the_ai_consent_and_the_content_reports(harness: SimpleNamespace) -> None:
+    """The person gets and loses their own consent and reports; other people keep theirs (SKY-1740).
+
+    A report also goes with its chat, whoever wrote it.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        for owner in (_EMAIL, _OTHER):
+            session.add(AiConsentModel(username=owner, text_version=1, accepted_at=now))
+            session.add(AgentConversationModel(id=f"chat-{owner}", username=owner, title="t"))
+        session.flush()
+        for message_id, (chat, person) in enumerate(
+            [(_EMAIL, _EMAIL), (_OTHER, _EMAIL), (_EMAIL, _OTHER), (_OTHER, _OTHER)], 1
+        ):
+            session.add(
+                ContentReportModel(
+                    username=person,
+                    conversation_id=f"chat-{chat}",
+                    message_id=message_id,
+                    reason="harmful",
+                    note=f"by {person}",
+                    created_at=now + timedelta(seconds=message_id),
+                )
+            )
+        session.commit()
+
+    exported = harness.client.get("/account/export").json()
+    assert exported["ai_consent"]["text_version"] == 1
+    assert exported["ai_consent"]["accepted_at"]
+    assert [(r["conversation_id"], r["message_id"], r["reason"], r["note"]) for r in exported["content_reports"]] == [
+        (f"chat-{_EMAIL}", 1, "harmful", f"by {_EMAIL}"),
+        (f"chat-{_OTHER}", 2, "harmful", f"by {_EMAIL}"),
+    ]
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AiConsentModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ContentReportModel.message_id)).all() == [4]
 
 
 @pytest.mark.parametrize(
