@@ -1,7 +1,8 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-let cmark: [Package.Dependency] = [
+let common: [Package.Dependency] = [
+    .package(path: "../SkynetCore"),
     .package(url: "https://github.com/swiftlang/swift-cmark", exact: "0.9.0"),
 ]
 let markdown: [Target.Dependency] = [
@@ -11,10 +12,10 @@ let markdown: [Target.Dependency] = [
 
 // The views build only for iPhone. The Linux tests must not download the icons.
 #if os(Linux)
-let packages = cmark
+let packages = common
 let libraries = markdown
 #else
-let packages = cmark + [
+let packages = common + [
     .package(url: "https://github.com/phosphor-icons/swift", exact: "2.1.0"),
 ]
 let libraries = markdown + [
@@ -30,6 +31,8 @@ let package = Package(
     dependencies: packages,
     targets: [
         .target(name: "SkynetUI", dependencies: libraries),
-        .testTarget(name: "SkynetUITests", dependencies: ["SkynetUI"]),
+        // Only the tests know SkynetCore: they check its chat rows with the real Markdown document.
+        .testTarget(
+            name: "SkynetUITests", dependencies: ["SkynetUI", .product(name: "SkynetCore", package: "SkynetCore")]),
     ]
 )

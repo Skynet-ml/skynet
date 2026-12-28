@@ -141,6 +141,7 @@ const approvals = () => calls.filter(({ call }) => call === "POST /desktop/link/
 void test("a request for phone control sends nothing before Allow", async () => {
   await mounted(<DesktopLinkConsent query={query("identity remote")} />, async (box) => {
     assert.match(box.textContent ?? "", /Allow phone control\?Studio Mac asks for phone control/);
+    assert.match(box.textContent ?? "", /fixture@example\.test/, "the person sees which account approves");
     assert.equal(approvals().length, 0);
     await React.act(async () => button(box, "Allow")!.click());
     await settle();
@@ -239,21 +240,39 @@ void test("a person removes a computer after a confirmation", async () => {
   });
 });
 
-void test("a computer that signed out does not show phone control as on", async () => {
-  computers = [{ ...mac("c1", "Old Mac", []), enabled: false, signed_out: true }];
-  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
-    assert.match(box.textContent ?? "", /Old MacSigned out · Last used 2026-12-02/);
-    assert.ok(button(box, "Remove Old Mac"));
-  });
-});
+const REMOVED = "Removed. To stop a direct connection now, turn off phone control on the computer.";
+const PHONE_SIGNED_OUT = "This phone is signed out. To use it again, pair it again.";
+const on = { enabled: true, signed_out: false, removed: false };
+const off = { ...on, enabled: false };
+const signedOut = { ...off, signed_out: true };
+const gone = { ...off, removed: true };
+const LAST_USED = " · Last used 2026-12-02";
 
-void test("a removed computer has no button and says how to stop a direct connection", async () => {
-  computers = [{ ...mac("c1", "Old Mac", [phone("p1", "Ada's phone", true)]), enabled: false, removed: true }];
-  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
-    const text = box.textContent ?? "";
-    assert.ok(text.includes(OFFLINE));
-    assert.ok(text.includes("Removed. To stop a direct connection now, turn off phone control on the computer."));
-    assert.equal(button(box, "Remove Old Mac"), undefined);
-    assert.equal(button(box, "Remove Ada's phone"), undefined);
+/**
+ * One row for each state: the computer, its phone (removed, signed out), the text of the computer line, the text
+ * below the phone, and which of the two has a "Remove" button.
+ *
+ * The web cannot know if a computer is online. A computer that hears of a removed phone confirms it, and the phone
+ * leaves the list. So the offline text is only for a computer that can still confirm it. A removed computer cannot,
+ * online or not, and a computer with a new key is a removed one here.
+ */
+const STATES: Array<[string, typeof on, [boolean, boolean], string, string, [boolean, boolean]]> = [
+  ["on", on, [false, false], `Phone control is on${LAST_USED}`, "", [true, true]],
+  ["off", off, [false, false], `Phone control is off${LAST_USED}`, "", [true, true]],
+  ["computer signed out", signedOut, [false, false], `Signed out${LAST_USED}`, "", [true, true]],
+  ["phone removed", on, [true, false], `Phone control is on${LAST_USED}`, OFFLINE, [true, false]],
+  ["off, phone removed", off, [true, false], `Phone control is off${LAST_USED}`, OFFLINE, [true, false]],
+  ["phone signed out", on, [false, true], `Phone control is on${LAST_USED}`, PHONE_SIGNED_OUT, [true, true]],
+  ["computer signed out, phone removed", signedOut, [true, false], `Signed out${LAST_USED}`, OFFLINE, [true, false]],
+  ["computer removed or with a new key", gone, [true, false], REMOVED, "", [false, false]],
+];
+for (const [state, computer, [removed, phoneSignedOut], line, note, buttons] of STATES) {
+  void test(`each text is true: ${state}`, async () => {
+    computers = [{ ...mac("c1", "Old Mac", [phone("p1", "Ada's phone", removed, phoneSignedOut)]), ...computer }];
+    await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+      const rows = [...box.querySelectorAll("li")].map((row) => row.textContent);
+      assert.deepEqual(rows, [`Ada's phonePaired with Old Mac on 2026-12-01${note}`, `Old Mac${line}`]);
+      assert.deepEqual([button(box, "Remove Old Mac"), button(box, "Remove Ada's phone")].map(Boolean), buttons);
+    });
   });
-});
+}
