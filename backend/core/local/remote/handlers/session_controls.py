@@ -12,6 +12,7 @@ The methods block on the disk, so call them from a worker thread, with one excep
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -21,14 +22,16 @@ from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from threading import RLock
-from typing import Any, Literal, Protocol
+from threading import Lock, RLock
+from typing import Any, Protocol
 
 from ....api.routers.agent_history import ConversationMessage
 from ....api.routers.generalist_agent import GeneralistAgentRequest
 from ....service_gateway.agents.attachment_sandbox import local_workspace
 from ....service_gateway.agents.cli_turn import _SESSION_ALLOWED
-from ...chat_providers.base import LEGACY_TRUST_MODES, ApprovalDecision, ChatMode
+from ...chat_providers.base import LEGACY_TRUST_MODES, ChatMode
+from ..requests import SessionReach
+from ..requests import session_reach as card_reach
 
 logger = logging.getLogger(__name__)
 
@@ -36,18 +39,6 @@ logger = logging.getLogger(__name__)
 PLAN_PROMPT = "PLEASE IMPLEMENT THIS PLAN:\n"
 _FIELDS = frozenset({"model", "effort", "fast", "mode", "plan"})
 _MODES = tuple(ChatMode)
-
-SessionReach = Literal["action", "kind"]
-# How much one "accept for session" allows in each CLI: only the same action again, or every action of its
-# kind. A CLI that is not here gets no such answer from a phone: an ACP agent and fx take it as
-# ``allow_always``, which can stay after the session, and Kiro saves it for the whole folder.
-_SESSION_REACH: dict[str, SessionReach] = {
-    "claude-code": "kind",
-    "codex-cli": "kind",
-    "muse": "kind",
-    "opencode": "action",
-    "pi": "action",
-}
 
 
 class ControlRefusedError(Exception):
@@ -102,6 +93,9 @@ class ChatSettings:
     mode: ChatMode = ChatMode.SUPERVISED
     plan: bool = False
     version: int = 0
+    # Only the desktop window sets these two. A turn that a phone starts keeps them.
+    ultrafast: bool = False
+    account: str | None = None
 
     def request_fields(self) -> dict[str, Any]:
         """Return the fields of ``GeneralistAgentRequest`` that these settings set.
@@ -113,6 +107,8 @@ class ChatSettings:
             "model": self.model,
             "reasoning_effort": self.effort,
             "fast_mode": self.fast,
+            "ultrafast_mode": self.ultrafast,
+            "cli_account": self.account,
             "trust_mode": self.mode.value,
             "interaction_mode": "plan" if self.plan else "default",
         }
@@ -166,11 +162,7 @@ def session_reach(request: WaitingApproval) -> SessionReach | None:
         ``action`` for only the same action, ``kind`` for every action of its kind, or ``None`` when the request
         does not offer it or its CLI does not end it with the session.
     """
-    card = request.card
-    offered = card.get("native") and card.get("session_scope")
-    if not offered or ApprovalDecision.ACCEPT_FOR_SESSION.value not in card.get("options", ()):
-        return None
-    return _SESSION_REACH.get(request.provider_id)
+    return card_reach(request.card, request.provider_id)
 
 
 class SessionControls:
@@ -188,6 +180,8 @@ class SessionControls:
         self._chats = _load(path)
         self._answering: set[str] = set()
         self._allowed: dict[str, set[tuple[Any, ...]]] = {}
+        # Another lock, because the event loop takes it, and the first one is held during a write to the disk.
+        self._allowed_lock = Lock()
 
     def settings(self, chat_id: str) -> ChatSettings:
         """Return what the next turn of a chat runs with.
@@ -200,6 +194,34 @@ class SessionControls:
         """
         with self._lock:
             return self._chats.get(chat_id, ChatSettings())
+
+    def kept(self, chat_id: str) -> ChatSettings | None:
+        """Return the settings that are kept for a chat.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The settings, or ``None`` when no message and no phone set them here.
+        """
+        with self._lock:
+            return self._chats.get(chat_id)
+
+    def start_from(self, chat_id: str, present: ChatSettings) -> None:
+        """Give a chat with no kept settings the ones of its last message, so that a change starts from them.
+
+        Args:
+            chat_id: The chat.
+            present: The settings of the last message.
+        """
+        with self._lock:
+            self._chats.setdefault(chat_id, present)
+
+    def forget(self) -> None:
+        """Forget all settings. While phone control is off, nobody tells this object what the desk sends."""
+        with self._lock:
+            self._chats = {}
+            self._path.unlink(missing_ok=True)
 
     def desk_message(self, chat_id: str, request: GeneralistAgentRequest) -> None:
         """Keep the settings of a message that the person sends in the desktop window.
@@ -219,6 +241,8 @@ class SessionControls:
                 fast=request.fast_mode,
                 mode=ChatMode(request.trust_mode),
                 plan=request.interaction_mode == "plan",
+                ultrafast=request.ultrafast_mode,
+                account=request.cli_account,
             )
             try:
                 self._save(chat_id, new)
@@ -280,7 +304,7 @@ class SessionControls:
                 refusal of the mode.
         """
         with self._answer(chat_id):
-            plan = _same_plan(read_plan(), plan_id)
+            plan = _same_plan(await asyncio.to_thread(read_plan), plan_id)
             fields = {"mode": mode, "plan": False}
             return await self._start(chat_id, PLAN_PROMPT + plan.markdown, fields, models, limits, start)
 
@@ -315,7 +339,7 @@ class SessionControls:
         if not isinstance(feedback, str) or not feedback.strip():
             raise ControlRefusedError("invalid")
         with self._answer(chat_id):
-            _same_plan(read_plan(), plan_id)
+            _same_plan(await asyncio.to_thread(read_plan), plan_id)
             return await self._start(chat_id, feedback, {"plan": True}, models, limits, start)
 
     def approve_for_session(
@@ -346,7 +370,7 @@ class SessionControls:
         if session_reach(request) is None:
             raise ControlRefusedError("not_offered")
         action = tuple(request.card.get(name) for name in ("kind", "title", "detail"))
-        with self._lock:
+        with self._allowed_lock:
             # Noted before the answer: the turn can end at once.
             self._allowed.setdefault(chat_id, set()).add(action)
         if not resolve():
@@ -361,7 +385,7 @@ class SessionControls:
         Args:
             chat_id: The chat.
         """
-        with self._lock:
+        with self._allowed_lock:
             actions = self._allowed.pop(chat_id, set())
         folder = local_workspace(chat_id)
         for session, allowed in _SESSION_ALLOWED.items():
@@ -411,11 +435,16 @@ class SessionControls:
         Returns:
             The settings of the turn.
         """
-        with self._lock:
-            old = self.settings(chat_id)
-            new = _changed(old, fields, models)
-            _check_mode(new.mode, limits)
-            new = self._save(chat_id, new)
+
+        def prepare() -> tuple[ChatSettings, ChatSettings]:
+            """Store the settings of the turn, and return the old and the new ones."""
+            with self._lock:
+                old = self.settings(chat_id)
+                new = _changed(old, fields, models)
+                _check_mode(new.mode, limits)
+                return old, self._save(chat_id, new)
+
+        old, new = await asyncio.to_thread(prepare)
         try:
             await start(text, new)
         except BaseException:
@@ -521,6 +550,8 @@ def _changed(old: ChatSettings, fields: Mapping[str, Any], models: Sequence[Mode
     typed = isinstance(effort, str | None) and isinstance(fast, bool) and isinstance(plan, bool)
     if not fields or not fields.keys() <= _FIELDS or not typed or mode is None:
         raise ControlRefusedError("invalid")
+    # Another model may not have it, and a phone that sets the fast answers means the usual ones.
+    ultrafast = old.ultrafast and not fields.keys() & {"model", "fast"}
     choice = next((choice for choice in models if choice.value == model), None)
     if choice is None:
         # The computer can still take a stricter mode, or turn things off, when it does not know the model. A chat
@@ -528,7 +559,7 @@ def _changed(old: ChatSettings, fields: Mapping[str, Any], models: Sequence[Mode
         wider = model is not None and _MODES.index(mode) > _MODES.index(old.mode)
         if wider or "model" in fields or any(fields.get(name) for name in ("effort", "fast", "plan")):
             raise ControlRefusedError("model_not_found")
-        return replace(old, effort=effort, fast=fast, plan=plan, mode=mode)
+        return replace(old, effort=effort, fast=fast, plan=plan, mode=mode, ultrafast=ultrafast)
     if effort is not None and effort not in choice.efforts:
         if "effort" in fields:
             raise ControlRefusedError("effort_not_supported")
@@ -545,7 +576,7 @@ def _changed(old: ChatSettings, fields: Mapping[str, Any], models: Sequence[Mode
         if "mode" in fields or _MODES.index(strictest) > _MODES.index(mode):
             raise ControlRefusedError("mode_not_supported")
         mode = strictest
-    return ChatSettings(model, effort, fast, mode, plan, old.version)
+    return replace(old, model=model, effort=effort, fast=fast, mode=mode, plan=plan, ultrafast=ultrafast)
 
 
 def _load(path: Path) -> dict[str, ChatSettings]:

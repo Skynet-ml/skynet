@@ -14,12 +14,25 @@ import pytest
 
 from ...api.routers.agent_history import ConversationMessage
 from ...api.routers.generalist_agent import GeneralistAgentRequest
+from ...remote_control.protocol import approval_hash
 from ...service_gateway.agents import cli_turn, generalist
 from ...service_gateway.agents.approval_choices import post_approval_choice
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.generalist import ApprovalRegistry, approval_key
-from ..chat_providers.base import ApprovalDecision, ApprovalRequested, ChatMode, ChatProvider
-from ..remote.handlers import session_controls
+from ...storage.models import RemoteControlCommandModel
+from ..chat_providers.base import (
+    ApprovalDecision,
+    ApprovalRequested,
+    ChatMode,
+    ChatProvider,
+    ProposedPlan,
+    TextDelta,
+    TurnCompleted,
+)
+from ..remote import requests
+from ..remote.capabilities import Model
+from ..remote.handlers import controls as controls_module
+from ..remote.handlers import new_chat, session_controls
 from ..remote.handlers.session_controls import (
     ChatSettings,
     ControlRefusedError,
@@ -30,7 +43,22 @@ from ..remote.handlers.session_controls import (
     open_plan,
     session_reach,
 )
+from ..remote.turns import live_turns
+from . import test_remote_bridge
+from .test_remote_bridge import (
+    CHAT,
+    World,
+    answer_ids,
+    finish_turn,
+    holding,
+    put,
+    queue_of,
+    replace_part,
+    until,
+    waiting_approval,
+)
 
+world = test_remote_bridge.world
 _OWNER = "alice@example.com"
 _CODEX = ModelChoice("codex-cli/gpt", efforts=("low", "high"), fast=True, plan=True)
 _CLAUDE = ModelChoice("claude-code/opus", efforts=("high",), plan=True)
@@ -789,3 +817,235 @@ def test_a_late_session_approval_is_refused(controls: SessionControls) -> None:
     assert approve(None) == approve(request) == "not_waiting"
     wide = replace(request, mode=ChatMode.AUTO)
     assert approve(wide, _Limits(session_approvals=True)) == "mode_above_limit"
+
+
+_PLAN = "# Clean the build"
+
+
+async def _plans(_config: Any, _provider: Any) -> Any:
+    """Propose a plan and end, as a turn in plan mode does."""
+    yield TextDelta("Here is the plan.")
+    yield ProposedPlan(_PLAN)
+    yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+
+def _row(name: str) -> Model:
+    """Describe a model of the fake CLI.
+
+    Args:
+        name: The end of the value. It is also the id for the phone.
+
+    Returns:
+        The model.
+    """
+    modes = tuple(mode.value for mode in ChatMode)
+    return Model(name, f"fake/{name}", name, "cli_plan", ("low", "high"), None, True, modes, True, cli_id="fake")
+
+
+@pytest.fixture
+def real_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build the bridge of the test with the real controls, and with the new chats, which know the models.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    stub, real = test_remote_bridge.stub_module, {"controls": controls_module, "new_chat": new_chat}
+    monkeypatch.setattr(test_remote_bridge, "stub_module", lambda name: real.get(name) or stub(name))
+    monkeypatch.setitem(requests._SESSION_REACH, "fake", "kind")
+
+
+@pytest.fixture
+def computer(real_groups: None, world: World) -> World:
+    """Give the computer of the bridge tests two models of the fake CLI.
+
+    Args:
+        real_groups: The real handlers.
+        world: The computer.
+
+    Returns:
+        The computer.
+    """
+    handler = world.bridge.handlers["controls"]
+    assert isinstance(handler, controls_module.Handler)
+    rows = {name: _row(name) for name in ("m1", "m2")}
+    handler.read_choices = lambda _limits: cast(Any, type("Choices", (), {"models": rows}))
+    first = handler.settings
+    replace_part(handler, "settings", lambda chat: controls_module.Handler.settings(handler, chat) or first(chat))
+    return world
+
+
+async def _idle() -> None:
+    """Wait for the end of the turn."""
+    await until(lambda: not live_turns.running(CHAT))
+
+
+async def _plan_of(computer: World, phone: Any) -> dict[str, Any]:
+    """Let the desk ask for a plan, and read it on the phone.
+
+    Args:
+        computer: The computer.
+        phone: The phone.
+
+    Returns:
+        The field ``plan``.
+    """
+    computer.script = _plans
+    await computer.desk(interaction_mode="plan").task
+    await _idle()
+    computer.script = finish_turn
+    return (await phone.ask("controls.read", chat=CHAT))["body"]["plan"]
+
+
+async def test_the_phone_changes_what_the_next_turn_runs_with(computer: World) -> None:
+    """Each command reaches the next turn, the answer of ``controls.read`` and the snapshot of the chat."""
+    await computer.change(max_mode="auto")
+    phone = await computer.phone()
+    await computer.desk(reasoning_effort="high").task
+    await _idle()
+    for command, body in (
+        ("controls.model", {"model": "m2", "effort": "low"}),
+        ("controls.fast", {"fast": True}),
+        ("controls.permission_mode", {"permission_mode": "auto"}),
+        ("controls.plan_mode", {"plan_mode": True}),
+    ):
+        assert (await phone.ask(command, body, chat=CHAT))["code"] == "ok", command
+    read = (await phone.ask("controls.read", chat=CHAT))["body"]
+    assert [row["model"] for row in read["models"]] == ["m1", "m2"]
+    shown = {"permission_mode": "auto", "plan_mode": True, "fast": True, "model": "m2", "effort": "low"}
+    assert {name: read[name] for name in shown} == shown
+    snapshot = (await phone.ask("chats.open", chat=CHAT))["body"]
+    assert (snapshot["permission_mode"], snapshot["plan_mode"], snapshot["effort"]) == ("auto", True, "low")
+    assert (await phone.ask("chats.send", {"text": "go", "client_turn_id": "phone-1"}, chat=CHAT))["code"] == "ok"
+    await until(lambda: len(computer.calls) == 2)
+    await _idle()
+    call = computer.calls[-1]
+    assert (call["trust_mode"], call["cli_settings"].effort, call["cli_settings"].fast_mode) == ("auto", "low", True)
+    log = [row.detail for row in computer.rows(RemoteControlCommandModel) if row.command == "controls.permission_mode"]
+    assert log == [{"mode": "auto"}]
+
+
+async def test_the_desk_decides_again_with_its_next_message(computer: World) -> None:
+    """The newest of the desk and the phone wins, and nothing stays after phone control went off."""
+    phone = await computer.phone()
+    assert (await phone.ask("controls.effort", {"effort": "low"}, chat=CHAT))["code"] == "ok"
+    await computer.desk(reasoning_effort="high").task
+    await _idle()
+    assert (await phone.ask("controls.read", chat=CHAT))["body"]["effort"] == "high"
+    assert (await phone.ask("controls.effort", {}, chat=CHAT))["code"] == "ok"
+    assert "effort" not in (await phone.ask("controls.read", chat=CHAT))["body"], "no effort is the default"
+    handler = cast(controls_module.Handler, computer.bridge.handlers["controls"])
+    assert handler.controls.kept(CHAT) is not None
+    await computer.change(enabled=False)
+    assert handler.controls.kept(CHAT) is None
+
+
+@pytest.mark.parametrize(
+    ("limits", "mode", "reason"),
+    [
+        ({}, "auto", "mode_above_limit"),
+        ({}, "full_access", "full_access_off"),
+        ({"max_mode": "auto"}, "full_access", "full_access_off"),
+    ],
+)
+async def test_a_mode_above_the_limit_says_why(computer: World, limits: Any, mode: str, reason: str) -> None:
+    """The computer refuses the mode, and changes nothing."""
+    await computer.change(**limits)
+    phone = await computer.phone()
+    answer = await phone.ask("controls.permission_mode", {"permission_mode": mode}, chat=CHAT)
+    assert (answer["code"], answer["reason"]) == ("not_allowed", reason)
+    assert (await phone.ask("controls.read", chat=CHAT))["body"]["permission_mode"] == "supervised"
+
+
+async def test_an_unknown_model_or_another_account_is_refused(computer: World) -> None:
+    """A phone picks only a model of the list, and cannot change the account."""
+    phone = await computer.phone()
+    for body in ({"model": "m9"}, {"model": "m2", "account_id": "a"}):
+        assert (await phone.ask("controls.model", body, chat=CHAT))["reason"] == "model_not_found"
+
+
+async def test_a_change_reaches_no_running_turn_and_no_queued_message(computer: World) -> None:
+    """A wider mode does not widen the turn that runs, or a message that waits since before the change."""
+    await computer.change(max_mode="auto")
+    phone = await computer.phone()
+    release = asyncio.Event()
+    computer.script = holding(release)
+    window = computer.desk(mode="supervised")
+    await until(lambda: "working" in window.text)
+    await put(phone, "two")
+    assert (await phone.ask("controls.permission_mode", {"permission_mode": "auto"}, chat=CHAT))["code"] == "ok"
+    assert (await computer.turn()).settings.mode == ChatMode.SUPERVISED
+    assert queue_of(computer).messages[0].settings.mode == ChatMode.SUPERVISED
+    computer.script = finish_turn
+    release.set()
+    await until(lambda: len(computer.calls) == 2)
+    await _idle()
+    assert computer.calls[-1]["trust_mode"] == "supervised"
+    assert (await phone.ask("controls.read", chat=CHAT))["body"]["permission_mode"] == "auto"
+
+
+async def test_a_phone_approves_a_plan_one_time(computer: World) -> None:
+    """The work starts in the picked mode with no plan mode, and the plan is then old for each phone."""
+    await computer.change(max_mode="auto_accept_edits")
+    phone = await computer.phone()
+    plan = await _plan_of(computer, phone)
+    assert plan["text"] == _PLAN
+    assert (await phone.ask("chats.open", chat=CHAT))["body"]["plan"] == plan
+    ids = {"chat": CHAT, "turn": plan["turn_id"]}
+    body = {"plan_id": plan["plan_id"], "decision": "approve", "permission_mode": "auto_accept_edits"}
+    wide = await phone.ask("controls.answer_plan", {**body, "permission_mode": "auto"}, **ids)
+    assert (wide["code"], wide["reason"]) == ("not_allowed", "mode_above_limit")
+    old = await phone.ask("controls.answer_plan", {**body, "plan_id": "another"}, **ids)
+    assert (old["code"], old["reason"]) == ("failed", "old_plan")
+    assert (await phone.ask("controls.answer_plan", body, **ids))["code"] == "ok"
+    await until(lambda: len(computer.calls) == 2)
+    await _idle()
+    call = computer.calls[-1]
+    assert (call["trust_mode"], call["user_message"]) == ("auto_accept_edits", session_controls.PLAN_PROMPT + _PLAN)
+    assert (await phone.ask("controls.answer_plan", body, **ids))["reason"] == "old_plan"
+    read = (await phone.ask("controls.read", chat=CHAT))["body"]
+    assert (read["plan_mode"], "plan" in read, len(computer.calls)) == (False, False, 2)
+
+
+async def test_feedback_keeps_plan_mode_on_the_computer(computer: World) -> None:
+    """The text of the person is the next message, and the chat still plans."""
+    phone = await computer.phone()
+    plan = await _plan_of(computer, phone)
+    body = {"plan_id": plan["plan_id"], "decision": "feedback", "text": "Keep the cache."}
+    assert (await phone.ask("controls.answer_plan", body, chat=CHAT, turn=plan["turn_id"]))["code"] == "ok"
+    await until(lambda: len(computer.calls) == 2)
+    await _idle()
+    assert computer.calls[-1]["user_message"] == "Keep the cache."
+    assert (await phone.ask("controls.read", chat=CHAT))["body"]["plan_mode"] is True
+
+
+async def test_a_phone_approves_for_the_session_only_when_the_switch_is_on(computer: World) -> None:
+    """The request offers it and names its reach. The computer checks its switch and the hash again."""
+    phone = await computer.phone()
+    approval = await waiting_approval(computer, phone)
+    assert ("accept_for_session" in approval["choices"], approval["session_reach"]) == (True, "kind")
+    ids, good = answer_ids(approval), {"request_hash": approval_hash(approval)}
+    off = await phone.ask("controls.approve_session", good, **ids)
+    assert (off["code"], off["reason"]) == ("not_allowed", "session_off")
+    await computer.change(session_approval=True)
+    wrong = await phone.ask("controls.approve_session", {"request_hash": "A" * 43}, **ids)
+    assert wrong["code"] == "request_changed"
+    assert (await phone.ask("controls.approve_session", good, **ids))["code"] == "ok"
+    await _idle()
+    assert computer.factory.sessions[0].answers == {"r1": ApprovalDecision.ACCEPT_FOR_SESSION}
+    assert (await phone.ask("controls.approve_session", good, **ids))["code"] == "not_waiting"
+    handler = cast(controls_module.Handler, computer.bridge.handlers["controls"])
+    await until(lambda: not handler.controls._allowed)
+
+
+async def test_a_cli_that_keeps_the_answer_offers_no_session(computer: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone gets no button, and a command that comes anyway is refused and answers nothing."""
+    monkeypatch.delitem(requests._SESSION_REACH, "fake")
+    await computer.change(session_approval=True)
+    phone = await computer.phone()
+    approval = await waiting_approval(computer, phone)
+    assert "accept_for_session" not in approval["choices"]
+    assert "session_reach" not in approval
+    ids, good = answer_ids(approval), {"request_hash": approval_hash(approval)}
+    answer = await phone.ask("controls.approve_session", good, **ids)
+    assert (answer["code"], answer["reason"]) == ("failed", "not_offered")
+    assert computer.factory.sessions[0].answers == {}

@@ -390,7 +390,9 @@ APPROVAL = _object(
         "session_warning": SHOWN,
         "complete": BOOL,
     },
-    _SUBAGENT,
+    # What ``accept_for_session`` allows: only the same action again, or every action of its kind. The hash does not
+    # cover it, because the computer finds it again from the request.
+    {**_SUBAGENT, "session_reach": _one_of("action", "kind")},
 )
 QUESTIONS = _object(
     {
@@ -770,7 +772,8 @@ COMMANDS: dict[str, CommandSpec] = {
     ),
     "controls.read": _device("chat", result=CONTROLS),
     "controls.model": _person("chat", _object({"model": MODEL}, {"effort": EFFORT, "account_id": OPAQUE_ID})),
-    "controls.effort": _person("chat", _object({"effort": EFFORT})),
+    # No effort is the default of the model.
+    "controls.effort": _person("chat", _object({}, {"effort": EFFORT})),
     "controls.fast": _person("chat", _object({"fast": BOOL})),
     "controls.permission_mode": _person("chat", _object({"permission_mode": MODE})),
     "controls.plan_mode": _person("chat", _object({"plan_mode": BOOL})),

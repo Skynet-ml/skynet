@@ -192,7 +192,7 @@ class Handler(GroupHandler):
             The result with the turn.
         """
         chat_id = context.command.chat_id
-        if self._works(chat_id):
+        if self.works(chat_id):
             return _BUSY
         try:
             # From here on, because another phone can send while this one waits.
@@ -204,6 +204,32 @@ class Handler(GroupHandler):
             self._start_next(chat_id)
         return Result(Code.OK, {"turn_id": turn.id})
 
+    async def start_text(self, context: CommandContext, text: str, settings: TurnSettings) -> LiveTurn | None:
+        """Start a turn with a text that another group wrote, such as the answer to a plan.
+
+        Args:
+            context: The command.
+            text: The message.
+            settings: What the turn runs with.
+
+        Returns:
+            The turn, or ``None`` when the chat works already.
+        """
+        chat_id = context.command.chat_id
+        if self.works(chat_id):
+            return None
+        try:
+            with self._working(chat_id):
+                message = QueuedMessage(
+                    phone_id=context.phone_id,
+                    device=context.device,
+                    text=text,
+                    settings=await asyncio.to_thread(self._with_account, settings, chat_id),
+                )
+                return await self._start(chat_id, message, partial(context.commit, message.settings.mode.value))
+        finally:
+            self._start_next(chat_id)
+
     async def _queue(self, context: CommandContext) -> Result:
         """Put a text at the end of the queue, or start it when nothing is before it.
 
@@ -214,7 +240,7 @@ class Handler(GroupHandler):
             The result with the queued message or the turn.
         """
         chat_id = context.command.chat_id
-        if not self._works(chat_id) and not self.queues.get(chat_id).messages:
+        if not self.works(chat_id) and not self.queues.get(chat_id).messages:
             return await self._send(context)
         message = await self._message(context)
 
@@ -355,7 +381,7 @@ class Handler(GroupHandler):
             message = self._waiting(self.queues.get(chat_id), message_id)
         except _StartedError:
             return _ALREADY_STARTED
-        if self._works(chat_id):
+        if self.works(chat_id):
             turn = context.turn
             if turn is None:
                 return _OTHER_TURN
@@ -468,7 +494,7 @@ class Handler(GroupHandler):
         if not self._busy[chat_id]:
             del self._busy[chat_id]
 
-    def _works(self, chat_id: str) -> bool:
+    def works(self, chat_id: str) -> bool:
         """Tell whether a new text must wait.
 
         Args:
@@ -551,7 +577,7 @@ class Handler(GroupHandler):
             chat_id: The chat.
         """
         queue = self.queues.get(chat_id)
-        if not queue.messages or queue.held or self._works(chat_id):
+        if not queue.messages or queue.held or self.works(chat_id):
             return
         if any(message.id in self._starting for message in queue.messages):
             return
@@ -672,7 +698,7 @@ class Handler(GroupHandler):
         """
         turn = context.turn
         if turn is None:
-            return _OTHER_TURN if self._works(context.command.chat_id) else NOT_WAITING
+            return _OTHER_TURN if self.works(context.command.chat_id) else NOT_WAITING
         return await self._put_into(turn, context, await self._message(context)) or Result(Code.OK)
 
     async def _put_into(self, turn: LiveTurn, context: CommandContext, message: QueuedMessage) -> Result | None:
@@ -736,7 +762,7 @@ class Handler(GroupHandler):
             The result after the compaction.
         """
         chat_id = context.command.chat_id
-        if self._works(chat_id):
+        if self.works(chat_id):
             return failed("busy", FixedText("The chat works now. Try again after its turn."))
         if is_host_cli_model(context.settings.model):
             return failed("not_for_cli", FixedText("This CLI compacts its own chat."))

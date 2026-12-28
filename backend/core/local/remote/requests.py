@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from ...remote_control.pairing import RemoteControlError
 from ...remote_control.protocol import APPROVAL, QUESTIONS, _check, approval_to_show
@@ -19,6 +19,17 @@ logger = logging.getLogger(__name__)
 
 _KINDS = ("command", "file_change", "file_read", "mcp_tool", "other")
 _CHOICES = ("accept", "accept_for_session", "decline", "cancel")
+SessionReach = Literal["action", "kind"]
+# How much one "accept for session" allows in each CLI: only the same action again, or every action of its
+# kind. A CLI that is not here gets no such answer from a phone: an ACP agent and fx take it as
+# ``allow_always``, which can stay after the session, and Kiro saves it for the whole folder.
+_SESSION_REACH: dict[str, SessionReach] = {
+    "claude-code": "kind",
+    "codex-cli": "kind",
+    "muse": "kind",
+    "opencode": "action",
+    "pi": "action",
+}
 _NAME_CHARS = 256
 _SHOWN_CHARS = 4096
 _MAX_QUESTIONS_CHARS = 200_000
@@ -57,6 +68,23 @@ def _text(value: object) -> str:
         return ""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2, default=str)
     return text.encode("utf-8", "replace").decode()
+
+
+def session_reach(card: Mapping[str, Any], provider_id: str | None) -> SessionReach | None:
+    """Tell what "Allow for this session" would allow when a phone answers a card with it.
+
+    Args:
+        card: The data of the ``pending_approval`` event.
+        provider_id: The CLI that asks, or ``None`` for Skynet's own agent.
+
+    Returns:
+        ``action`` for only the same action, ``kind`` for every action of its kind, or ``None`` when the request does
+        not offer it or its CLI does not end it with the session.
+    """
+    offered = card.get("native") and card.get("session_scope")
+    if not offered or "accept_for_session" not in card.get("options", ()):
+        return None
+    return _SESSION_REACH.get(provider_id or "")
 
 
 def approval_of(turn_id: str, folder: tuple[str, str], card: Mapping[str, Any]) -> dict[str, Any] | None:

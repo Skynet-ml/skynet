@@ -488,6 +488,17 @@ class Topics:
             row = session.get(AgentConversationModel, chat_id)
             return row is not None and chat_turns.may_run(row)
 
+    def messages(self, chat_id: str) -> Sequence[Any]:
+        """Read the messages of a chat. It blocks.
+
+        Args:
+            chat_id: The chat. The caller asked the limits.
+
+        Returns:
+            The ``ConversationMessage`` values, oldest first.
+        """
+        return self._read_chat(chat_id, self._user).messages
+
     async def snapshot(self, chat_id: str) -> tuple[dict[str, Any], int]:
         """Read a chat with its running turn and the requests that wait.
 

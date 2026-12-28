@@ -495,6 +495,13 @@
                       "maxLength": 256
                     }
                   }
+                },
+                "session_reach": {
+                  "type": "string",
+                  "enum": [
+                    "action",
+                    "kind"
+                  ]
                 }
               }
             },
@@ -1043,6 +1050,13 @@
                           "maxLength": 256
                         }
                       }
+                    },
+                    "session_reach": {
+                      "type": "string",
+                      "enum": [
+                        "action",
+                        "kind"
+                      ]
                     }
                   }
                 },
@@ -2604,9 +2618,7 @@
       "body": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "effort"
-        ],
+        "required": [],
         "properties": {
           "effort": {
             "type": "string",
@@ -4804,6 +4816,13 @@
                   "maxLength": 256
                 }
               }
+            },
+            "session_reach": {
+              "type": "string",
+              "enum": [
+                "action",
+                "kind"
+              ]
             }
           }
         }
@@ -5510,6 +5529,13 @@
                         "maxLength": 256
                       }
                     }
+                  },
+                  "session_reach": {
+                    "type": "string",
+                    "enum": [
+                      "action",
+                      "kind"
+                    ]
                   }
                 }
               },

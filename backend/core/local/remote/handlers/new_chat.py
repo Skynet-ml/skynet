@@ -421,7 +421,7 @@ class Handler(GroupHandler):
             return super().limit_refused(error, command)
         return limit_refused(error, command.body)
 
-    def _read(self, limits: Limits) -> Choices:
+    def read_choices(self, limits: Limits) -> Choices:
         """Collect what this computer can run.
 
         Args:
@@ -466,7 +466,7 @@ class Handler(GroupHandler):
         return Result(
             Code.OK,
             capabilities.report(
-                self._read(context.limits),
+                self.read_choices(context.limits),
                 name=computer.name(),
                 app_version=computer.app_version,
                 limits=computer.limits(context.limits),
@@ -524,7 +524,7 @@ class Handler(GroupHandler):
             check_limits=check_limits,
             has_branch=has_branch,
             tell=tell,
-            read=lambda: self._read(policy.read_limits(engine, username)),
+            read=lambda: self.read_choices(policy.read_limits(engine, username)),
             is_stored=partial(is_stored, engine, username),
             sync_keys=partial(sync_keys, engine, username),
             start=start,

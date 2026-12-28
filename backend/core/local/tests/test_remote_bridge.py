@@ -2387,8 +2387,9 @@ async def test_the_phone_approves_what_it_shows(world: World) -> None:
     assert world.rows(AgentApprovalModel) == []
 
 
-async def test_a_later_handler_can_approve_for_the_session(world: World) -> None:
+async def test_a_later_handler_can_approve_for_the_session(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The handler of the controls gets the hooks of the turns, and approves with the same check for the session."""
+    monkeypatch.setitem(requests._SESSION_REACH, "fake", "kind")
     seen: list[Any] = []
     controls = world.bridge.handlers["controls"]
     replace_part(controls, "desk_message", lambda chat, request: seen.append((chat, request.trust_mode)))

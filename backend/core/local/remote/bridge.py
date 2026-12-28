@@ -287,6 +287,9 @@ class Bridge:
         self._chats = self.handlers["chats"]
         assert isinstance(self._chats, chats.Handler)
         self._chats.topics = self._topics
+        controls_handler, new_chat_handler = self.handlers["controls"], self.handlers["new_chat"]
+        if isinstance(controls_handler, controls.Handler) and isinstance(new_chat_handler, new_chat.Handler):
+            controls_handler.chats, controls_handler.read_choices = self._chats, new_chat_handler.read_choices
         self._commands = {name: run for handler in self.handlers.values() for name, run in handler.commands().items()}
         self._topics.settings_of = self._settings_of
         self._topics.limits_now = lambda: self._limits
