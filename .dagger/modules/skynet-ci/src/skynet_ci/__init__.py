@@ -98,7 +98,9 @@ SOURCE_EXCLUDE = [
 # Pytest rewrites and compiles each test file at its first import, which takes
 # longer than the collection itself. Collect the files here once, in parallel, so
 # that no shard does it again. The result of a collection does not count here:
-# the checks report a broken test file. Six processes of about 1 GB fit in the VM.
+# the checks report a broken test file. Six processes of about 1 GB fit in the VM,
+# because the core shards wait for this step. The provider checks skip it: they
+# run few files, and they can start while the core shards fill the memory.
 WARM_BYTECODE = """
 set -euo pipefail
 python3 -m compileall -q -j 0 . >/dev/null 2>&1 || true
@@ -222,7 +224,7 @@ class SkynetCi:
         """
         flags = [flag for extra in ("dev", *extras) for flag in ("--extra", extra)]
         backend = self.source.directory("backend")
-        return (
+        synced = (
             core()
             .container()
             .from_(PYTHON_IMAGE)
@@ -286,8 +288,8 @@ class SkynetCi:
             .with_new_file(f"{SITE_PACKAGES}/skynet-ci-gc.pth", GC_THRESHOLDS)
             .with_directory("/src", self.source)
             .with_exec(["uv", "sync", *flags, "--frozen"])
-            .with_exec(["bash", "-c", WARM_BYTECODE])
         )
+        return synced if extras else synced.with_exec(["bash", "-c", WARM_BYTECODE])
 
     def _pi(self) -> Directory:
         """Install the pinned Pi of the Mac app, as desktop/scripts/bundle-resources.mjs does."""
