@@ -143,6 +143,23 @@ def test_a_bad_gitignore_line_is_skipped_as_git_does(tmp_path: Path) -> None:
     assert _names(root) == [".gitignore", "z"]
 
 
+def test_a_byte_order_mark_does_not_hide_the_first_rule(tmp_path: Path) -> None:
+    """Git skips a byte order mark at the start of a ``.gitignore``, so the rule on the first line holds."""
+    root = _write(
+        tmp_path / "app",
+        {
+            ".gitignore": "\ufeffsecrets.json\n*.log\n",
+            "a.log": "1\n",
+            "secrets.json": "1\n",
+            "sub/.gitignore": "\ufefflocal.txt\n",
+            "sub/local.txt": "1\n",
+            "sub/secrets.json": "1\n",
+        },
+    )
+
+    assert _names(root) == [".gitignore", "sub", "sub/.gitignore"]
+
+
 def test_an_escaped_trailing_space_stays_in_the_pattern(tmp_path: Path) -> None:
     """``foo\\ `` matches ``foo `` only; a plain trailing space is dropped."""
     root = _write(tmp_path / "app", {".gitignore": "foo\\ \nbar   \n", "foo ": "1\n", "foo": "1\n", "bar": "1\n"})

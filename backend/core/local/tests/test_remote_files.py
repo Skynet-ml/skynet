@@ -344,6 +344,26 @@ def test_an_approved_folder_inside_a_repository_follows_the_rules_above_it(tmp_p
     assert _refusal(lambda: computer.read("secrets.json")) == "not_found"
 
 
+def test_a_byte_order_mark_does_not_show_an_ignored_file(tmp_path: Path) -> None:
+    """The first rule holds after a byte order mark, in the approved folder and in a folder above it."""
+    _write(
+        tmp_path / "repo",
+        {
+            ".git/HEAD": "ref",
+            ".gitignore": "\ufeffsecrets.json\n",
+            "app/.gitignore": "\ufefflocal.json\n",
+            "app/local.json": "1",
+            "app/main.py": "1",
+            "app/secrets.json": "1",
+        },
+    )
+    computer = Computer(tmp_path / "repo/app")
+    assert computer.names() == [".gitignore", "main.py"]
+    for path in ("secrets.json", "local.json"):
+        assert _refusal(lambda path=path: computer.read(path)) == "not_found"
+        assert computer.found(path) == []
+
+
 @pytest.mark.parametrize(
     "folder", ["secrets", "secrets/app", "SECRETS/app", "node_modules/lib", ".git/hooks", ".env.d/app", ".ssh/app"]
 )
