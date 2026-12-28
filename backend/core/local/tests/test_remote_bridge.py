@@ -502,9 +502,17 @@ async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
     )
     await bridge.start()
     yield made
-    for turn in live_turns.all_running():
-        turn.stop()
-    await until(lambda: not live_turns.all_running())
+
+    def is_idle() -> bool:
+        """Stop each turn. A message that starts now has no turn yet, and its turn would stay for the next test."""
+        for turn in live_turns.all_running():
+            turn.stop()
+        return not starts and not live_turns.all_running()
+
+    handler = bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    starts = handler._tasks
+    await until(is_idle)
     await bridge.stop()
     engine.dispose()
 
@@ -1275,6 +1283,7 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
         assert (await phone.ask("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id))["code"] == "ok"
         await remove()
     else:
+        posted = asyncio.Event()
         real = asyncio.to_thread
 
         async def slow(call: Any, *args: Any, **named: Any) -> Any:
@@ -1282,12 +1291,14 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
             found = await real(call, *args, **named)
             if getattr(call, "__name__", "") == "post" and turn.steer_device(MARKER):
                 monkeypatch.setattr(asyncio, "to_thread", real)
+                posted.set()
                 await remove()
             return found
 
         monkeypatch.setattr(asyncio, "to_thread", slow)
         phone.command("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id)
-        await until(lambda: turn.steer_device(MARKER))
+        # A poll can miss the text, because the removal takes it away at once.
+        await asyncio.wait_for(posted.wait(), 10)
     await until(lambda: turn.steer_device(MARKER) is None)
     left, _ = store.withdraw(USER, turn.steer_key, None)
     assert left == list(turn.steer_ids)
