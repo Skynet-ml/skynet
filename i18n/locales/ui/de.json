@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "Die Nachricht ist zu lang. Erlaubt sind höchstens 20.000 Zeichen.",
   "mobile.computer_git.problem.long_text": "Der Text ist zu lang. Erlaubt sind höchstens 60.000 Zeichen.",
   "mobile.computer_git.problem.long_title": "Der Titel ist zu lang. Erlaubt sind höchstens 256 Zeichen.",
+  "mobile.computer_git.problem.no_answer": "Dein Telefon hat keine Antwort von deinem Computer erhalten. Versuche es erneut.",
   "mobile.computer_git.problem.no_branch": "Dieser Ordner ist auf keinem Branch. Wechsle auf deinem Computer zu einem Branch.",
   "mobile.computer_git.problem.no_commit": "Dieser Branch hat noch keinen Commit. Erstelle den ersten Commit auf deinem Computer.",
   "mobile.computer_git.problem.no_connection": "Die Verbindung von deinem Computer zum Remote-Repository ist fehlgeschlagen. Prüfe seine Internetverbindung und versuche es dann erneut.",

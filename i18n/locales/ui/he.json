@@ -2198,6 +2198,7 @@
   "mobile.computer_git.problem.long_message": "ההודעה ארוכה מדי. אפשר לכתוב עד 20,000 תווים.",
   "mobile.computer_git.problem.long_text": "הטקסט ארוך מדי. אפשר לכתוב עד 60,000 תווים.",
   "mobile.computer_git.problem.long_title": "הכותרת ארוכה מדי. אפשר לכתוב עד 256 תווים.",
+  "mobile.computer_git.problem.no_answer": "הטלפון לא קיבל תשובה מהמחשב. אפשר לנסות שוב.",
   "mobile.computer_git.problem.no_branch": "התיקייה הזאת לא נמצאת על ענף. צריך לעבור לענף במחשב.",
   "mobile.computer_git.problem.no_commit": "בענף הזה אין עדיין קומיט. צריך לעשות את הקומיט הראשון במחשב.",
   "mobile.computer_git.problem.no_connection": "החיבור מהמחשב למאגר המרוחק נכשל. צריך לבדוק את חיבור האינטרנט של המחשב ולנסות שוב.",

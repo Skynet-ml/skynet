@@ -223,6 +223,32 @@ final class FakeGitRelay: ComputerRelay {
         #expect(git.statusProblem == .other)
     }
 
+    @Test(arguments: [RelayFailure.answerLost, .sessionEnded])
+    func aReadWithNoAnswerDoesNotSayThatNothingWasSent(failure: RelayFailure) async {
+        relay.failures = [.gitStatus: failure, .gitBranches: failure, .gitDiff: failure]
+        await git.load()
+        await git.loadBranches()
+        #expect(relay.types == [.gitStatus, .gitBranches])
+        #expect(git.statusProblem == .noAnswer && git.branchesProblem == .noAnswer)
+
+        relay.failures = [.gitDiff: failure, .gitReadPullRequest: failure]
+        await git.load()
+        await git.showDiff(of: "a.py")
+        #expect(git.status != nil && git.pullRequestProblem == .noAnswer && git.openDiff?.problem == .noAnswer)
+    }
+
+    @Test func aStatusWithNoAnswerLoadsAgainWhenTheConnectionComesBack() async throws {
+        relay.failures[.gitStatus] = .answerLost
+        await git.load()
+        #expect(git.status == nil && relay.types == [.gitStatus])
+        relay.failures = [:]
+        panels.update(connection: .connecting)
+        #expect(relay.types == [.gitStatus])
+        panels.update(connection: .connected)
+        for _ in 0..<200 where git.status == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(git.status?.folderID == "f1" && git.statusProblem == nil)
+    }
+
     @Test func noFolderSendsNothing() async {
         panels.update(status: ComputerChatStatus(mode: .supervised))
         await git.load()

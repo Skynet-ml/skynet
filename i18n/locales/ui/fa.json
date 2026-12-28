@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "پیام بیش از حد طولانی است. حداکثر ۲۰٬۰۰۰ نویسه مجاز است.",
   "mobile.computer_git.problem.long_text": "متن بیش از حد طولانی است. حداکثر ۶۰٬۰۰۰ نویسه مجاز است.",
   "mobile.computer_git.problem.long_title": "عنوان بیش از حد طولانی است. حداکثر ۲۵۶ نویسه مجاز است.",
+  "mobile.computer_git.problem.no_answer": "تلفن شما پاسخی از رایانهٔ شما دریافت نکرد. دوباره تلاش کنید.",
   "mobile.computer_git.problem.no_branch": "این پوشه روی هیچ شاخه‌ای نیست. در رایانه به یک شاخه بروید.",
   "mobile.computer_git.problem.no_commit": "این شاخه هیچ کامیتی ندارد. اولین کامیت را در رایانه خود بسازید.",
   "mobile.computer_git.problem.no_connection": "اتصال رایانهٔ شما به مخزن راه دور ناموفق بود. اتصال اینترنت آن را بررسی کنید و دوباره تلاش کنید.",

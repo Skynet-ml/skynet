@@ -107,12 +107,12 @@ struct ComputerGitStepsSection: View {
     }
 
     @ViewBuilder private func state(_ state: ComputerGit.Step.State) -> some View {
+        let text = LocalizedStringKey(state.textKey)
         switch state {
-        case .waiting: Text("mobile.computer_git.step.waiting")
-        case .running: ProgressView().accessibilityLabel(Text("mobile.computer_git.step.running"))
-        case .done: Label("mobile.computer_git.step.done", systemImage: "checkmark").foregroundStyle(.green)
-        case .failed(.answerLost): Text("mobile.computer_git.step.not_known").foregroundStyle(.orange)
-        case .failed: Text("mobile.computer_git.step.failed").foregroundStyle(.red)
+        case .waiting: Text(text)
+        case .running: ProgressView().accessibilityLabel(Text(text))
+        case .done: Label(text, systemImage: "checkmark").foregroundStyle(.green)
+        case .failed: Text(text).foregroundStyle(state.isResultUnknown ? .orange : .red)
         }
     }
 }

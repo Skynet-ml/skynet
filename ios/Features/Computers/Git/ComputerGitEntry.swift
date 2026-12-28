@@ -20,8 +20,8 @@ final class ComputerGitEntry: ComputerPanelEntry {
     func contextChanged() {
         git.chatTitle = context.title
         git.limitsChanged(isAllowed: context.policy?.allowedGroups.contains(.git) == true)
-        guard git.status != nil || git.statusProblem == .notSent, context.connection == .connected,
-            context.unlock.isOpen(context.computer.id)
+        guard git.status != nil || git.statusProblem == .notSent || git.statusProblem == .noAnswer,
+            context.connection == .connected, context.unlock.isOpen(context.computer.id)
         else { return }
         Task { [git] in await git.load() }
     }
@@ -105,8 +105,7 @@ private struct ComputerGitLink: ComputerGitCommanding {
         do {
             return try ComputerGitWire.decode(await send(command, timeout: .seconds(120)))
         } catch ComputerGitError.answerLost {
-            // A read changes nothing, so there is no work that can be done or not done.
-            throw ComputerGitError.notSent
+            throw ComputerGitError.refused(.noAnswer)
         } catch ComputerGitError.refused(.answerLost), ComputerGitError.refused(.pullRequestNotConfirmed) {
             throw ComputerGitError.refused(.other)
         } catch is DecodingError {

@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "メッセージが長すぎます。最大20,000文字です。",
   "mobile.computer_git.problem.long_text": "テキストが長すぎます。最大60,000文字です。",
   "mobile.computer_git.problem.long_title": "タイトルが長すぎます。最大256文字です。",
+  "mobile.computer_git.problem.no_answer": "スマートフォンはコンピューターからの応答を受信できませんでした。もう一度試してください。",
   "mobile.computer_git.problem.no_branch": "このフォルダはブランチ上にありません。コンピューターでブランチに切り替えてください。",
   "mobile.computer_git.problem.no_commit": "このブランチにはコミットがありません。コンピューターで最初のコミットを作成してください。",
   "mobile.computer_git.problem.no_connection": "コンピューターからリモートリポジトリへの接続に失敗しました。インターネット接続を確認してから、もう一度お試しください。",

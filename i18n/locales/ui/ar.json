@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "الرسالة طويلة جدًا. الحد الأقصى 20,000 حرف.",
   "mobile.computer_git.problem.long_text": "النص طويل جدًا. الحد الأقصى 60,000 حرف.",
   "mobile.computer_git.problem.long_title": "العنوان طويل جدًا. الحد الأقصى 256 حرفًا.",
+  "mobile.computer_git.problem.no_answer": "لم يتلقَّ هاتفك ردًا من حاسوبك. حاول مرة أخرى.",
   "mobile.computer_git.problem.no_branch": "هذا المجلد ليس على فرع. انتقل إلى فرع على حاسوبك.",
   "mobile.computer_git.problem.no_commit": "لا يحتوي هذا الفرع على أي إيداع. أنشئ الإيداع الأول على حاسوبك.",
   "mobile.computer_git.problem.no_connection": "فشل اتصال حاسوبك بالمستودع البعيد. تحقق من اتصاله بالإنترنت ثم حاول مرة أخرى.",

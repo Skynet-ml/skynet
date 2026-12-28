@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "Сообщение слишком длинное. Допустимо не более 20 000 символов.",
   "mobile.computer_git.problem.long_text": "Текст слишком длинный. Допустимо не более 60 000 символов.",
   "mobile.computer_git.problem.long_title": "Заголовок слишком длинный. Допустимо не более 256 символов.",
+  "mobile.computer_git.problem.no_answer": "Телефон не получил ответа от компьютера. Повторите попытку.",
   "mobile.computer_git.problem.no_branch": "Эта папка не на ветке. Переключитесь на ветку на компьютере.",
   "mobile.computer_git.problem.no_commit": "В этой ветке нет коммитов. Сделайте первый коммит на компьютере.",
   "mobile.computer_git.problem.no_connection": "Не удалось соединение компьютера с удалённым репозиторием. Проверьте его подключение к интернету и повторите попытку.",

@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "메시지가 너무 깁니다. 최대 20,000자까지 쓸 수 있습니다.",
   "mobile.computer_git.problem.long_text": "텍스트가 너무 깁니다. 최대 60,000자까지 쓸 수 있습니다.",
   "mobile.computer_git.problem.long_title": "제목이 너무 깁니다. 최대 256자까지 쓸 수 있습니다.",
+  "mobile.computer_git.problem.no_answer": "휴대폰이 컴퓨터에서 응답을 받지 못했습니다. 다시 시도하세요.",
   "mobile.computer_git.problem.no_branch": "이 폴더는 브랜치에 있지 않습니다. 컴퓨터에서 브랜치로 전환하세요.",
   "mobile.computer_git.problem.no_commit": "이 브랜치에는 커밋이 없습니다. 컴퓨터에서 첫 커밋을 만드세요.",
   "mobile.computer_git.problem.no_connection": "컴퓨터에서 원격 저장소로의 연결에 실패했습니다. 컴퓨터의 인터넷 연결을 확인한 다음 다시 시도하세요.",

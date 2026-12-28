@@ -2,6 +2,8 @@
 enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
     case notSent
     case answerLost
+    /// The answer of a read did not come. A read changes nothing, so no work can be done or not done.
+    case noAnswer
     case notConfirmed
     case noPasscode
     case notAllowed

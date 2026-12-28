@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "Mesaj çok uzun. En fazla 20.000 karakter olabilir.",
   "mobile.computer_git.problem.long_text": "Metin çok uzun. En fazla 60.000 karakter olabilir.",
   "mobile.computer_git.problem.long_title": "Başlık çok uzun. En fazla 256 karakter olabilir.",
+  "mobile.computer_git.problem.no_answer": "Telefonun bilgisayarından yanıt almadı. Yeniden dene.",
   "mobile.computer_git.problem.no_branch": "Bu klasör bir dalda değil. Bilgisayarında bir dala geç.",
   "mobile.computer_git.problem.no_commit": "Bu dalda hiç commit yok. İlk commit’i bilgisayarında yap.",
   "mobile.computer_git.problem.no_connection": "Bilgisayarının uzak depoyla bağlantısı başarısız oldu. İnternet bağlantısını kontrol et, sonra yeniden dene.",

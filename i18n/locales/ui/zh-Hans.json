@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "消息太长。最多 20,000 个字符。",
   "mobile.computer_git.problem.long_text": "文本太长。最多 60,000 个字符。",
   "mobile.computer_git.problem.long_title": "标题太长。最多 256 个字符。",
+  "mobile.computer_git.problem.no_answer": "您的手机未收到电脑的回复。请重试。",
   "mobile.computer_git.problem.no_branch": "此文件夹不在任何分支上。请在电脑上切换到一个分支。",
   "mobile.computer_git.problem.no_commit": "此分支还没有提交。请在电脑上创建第一个提交。",
   "mobile.computer_git.problem.no_connection": "您的电脑与远程仓库的连接失败。请检查电脑的互联网连接，然后重试。",

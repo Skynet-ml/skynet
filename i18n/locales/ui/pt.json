@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "A mensagem é longa demais. Ela pode ter no máximo 20.000 caracteres.",
   "mobile.computer_git.problem.long_text": "O texto é longo demais. Ele pode ter no máximo 60.000 caracteres.",
   "mobile.computer_git.problem.long_title": "O título é longo demais. Ele pode ter no máximo 256 caracteres.",
+  "mobile.computer_git.problem.no_answer": "O telefone não recebeu uma resposta do computador. Tente de novo.",
   "mobile.computer_git.problem.no_branch": "Esta pasta não está em uma branch. Mude para uma branch no computador.",
   "mobile.computer_git.problem.no_commit": "Esta branch não tem commits. Faça o primeiro commit no computador.",
   "mobile.computer_git.problem.no_connection": "A conexão do seu computador com o repositório remoto falhou. Verifique a conexão dele com a internet e tente de novo.",

@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "संदेश बहुत लंबा है। इसमें ज़्यादा से ज़्यादा 20,000 वर्ण हो सकते हैं।",
   "mobile.computer_git.problem.long_text": "टेक्स्ट बहुत लंबा है। इसमें ज़्यादा से ज़्यादा 60,000 वर्ण हो सकते हैं।",
   "mobile.computer_git.problem.long_title": "शीर्षक बहुत लंबा है। इसमें ज़्यादा से ज़्यादा 256 वर्ण हो सकते हैं।",
+  "mobile.computer_git.problem.no_answer": "आपके फ़ोन को आपके कंप्यूटर से जवाब नहीं मिला। दोबारा कोशिश करें।",
   "mobile.computer_git.problem.no_branch": "यह फ़ोल्डर किसी ब्रांच पर नहीं है। अपने कंप्यूटर पर किसी ब्रांच पर जाएँ।",
   "mobile.computer_git.problem.no_commit": "इस ब्रांच में कोई कमिट नहीं है। पहला कमिट अपने कंप्यूटर पर करें।",
   "mobile.computer_git.problem.no_connection": "आपके कंप्यूटर का रिमोट रिपॉज़िटरी से कनेक्शन विफल हुआ। उसका इंटरनेट कनेक्शन जाँचें, फिर दोबारा कोशिश करें।",

@@ -1959,6 +1959,7 @@
   "mobile.computer_git.problem.long_message": "Повідомлення задовге. Дозволено щонайбільше 20 000 символів.",
   "mobile.computer_git.problem.long_text": "Текст задовгий. Дозволено щонайбільше 60 000 символів.",
   "mobile.computer_git.problem.long_title": "Заголовок задовгий. Дозволено щонайбільше 256 символів.",
+  "mobile.computer_git.problem.no_answer": "Телефон не отримав відповіді від комп’ютера. Спробуйте ще раз.",
   "mobile.computer_git.problem.no_branch": "Ця папка не на гілці. Перейдіть на гілку на комп’ютері.",
   "mobile.computer_git.problem.no_commit": "У цій гілці немає комітів. Зробіть перший коміт на комп’ютері.",
   "mobile.computer_git.problem.no_connection": "Не вдалося з’єднати комп’ютер із віддаленим репозиторієм. Перевірте його підключення до інтернету й спробуйте ще раз.",

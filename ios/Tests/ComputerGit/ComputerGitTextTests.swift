@@ -43,4 +43,12 @@ import Testing
         let keys = ComputerGitProblem.allCases.map(\.textKey)
         #expect(Set(keys).count == keys.count)
     }
+
+    @Test func aStepWithAnUnknownResultDoesNotSayThatItFailed() {
+        for problem in ComputerGitProblem.allCases {
+            let isUnknown = problem == .answerLost || problem == .pullRequestNotConfirmed
+            let key = ComputerGit.Step.State.failed(problem).textKey
+            #expect(key == "mobile.computer_git.step." + (isUnknown ? "not_known" : "failed"), "\(problem)")
+        }
+    }
 }

@@ -5,6 +5,7 @@ extension ComputerGitProblem {
         switch self {
         case .notSent: "mobile.computer_git.problem.not_sent"
         case .answerLost: "mobile.computer_git.problem.answer_lost"
+        case .noAnswer: "mobile.computer_git.problem.no_answer"
         case .notConfirmed: "mobile.computer_git.problem.not_confirmed"
         case .noPasscode: "mobile.computer_git.problem.no_passcode"
         case .notAllowed: "mobile.computer_git.problem.not_allowed"
@@ -61,6 +62,20 @@ extension ComputerGitProblem {
         case .tooLarge: "mobile.computer_git.problem.too_large"
         }
     }
+}
+
+extension ComputerGit.Step.State {
+    var textKey: String {
+        switch self {
+        case .waiting: "mobile.computer_git.step.waiting"
+        case .running: "mobile.computer_git.step.running"
+        case .done: "mobile.computer_git.step.done"
+        case .failed: isResultUnknown ? "mobile.computer_git.step.not_known" : "mobile.computer_git.step.failed"
+        }
+    }
+
+    /// The computer can have done the work of these problems.
+    var isResultUnknown: Bool { self == .failed(.answerLost) || self == .failed(.pullRequestNotConfirmed) }
 }
 
 extension ComputerGitFile.Change {

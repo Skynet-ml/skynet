@@ -2198,6 +2198,7 @@
   "mobile.computer_git.problem.long_message": "The message is too long. It can have 20,000 characters at most.",
   "mobile.computer_git.problem.long_text": "The text is too long. It can have 60,000 characters at most.",
   "mobile.computer_git.problem.long_title": "The title is too long. It can have 256 characters at most.",
+  "mobile.computer_git.problem.no_answer": "Your phone did not get an answer from your computer. Try again.",
   "mobile.computer_git.problem.no_branch": "This folder is not on a branch. Switch to a branch on your computer.",
   "mobile.computer_git.problem.no_commit": "This branch has no commit. Make the first commit on your computer.",
   "mobile.computer_git.problem.no_connection": "The connection from your computer to the remote repository failed. Check its internet connection, then try again.",
