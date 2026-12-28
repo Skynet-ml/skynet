@@ -193,7 +193,9 @@ def test_token_usage_route_passes_one_account(monkeypatch: pytest.MonkeyPatch) -
     client = _client()
     assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 200
     assert client.get("/local/cli-usage/tokens").status_code == 200
-    assert asked == [("codex", "first"), None]
+    for cli in ("pi", "opencode"):
+        assert client.get(f"/local/cli-usage/tokens?cli={cli}&account=first").status_code == 200
+    assert asked == [("codex", "first"), None, ("pi", "first"), ("opencode", "first")]
     assert client.get("/local/cli-usage/tokens?cli=fx&account=first").status_code == 422
 
 

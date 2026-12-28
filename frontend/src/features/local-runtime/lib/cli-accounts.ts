@@ -86,7 +86,7 @@ export function noteSignIn(login: string, usable: boolean): void {
 export const FIRST_ACCOUNT = "first";
 
 /** The CLIs that can have several accounts. */
-export const ACCOUNT_CLIS = ["claude-code", "codex-cli"] as const;
+export const ACCOUNT_CLIS = ["claude-code", "codex-cli", "pi", "opencode", "fx"] as const;
 
 /** A pick that says "not known": nothing goes out on it until the user chooses an account. */
 export const ASK_ACCOUNT = "";
@@ -168,8 +168,15 @@ export function listAccountsOf(data: CliAccounts | null, picks: Readonly<Record<
   const query = new URLSearchParams();
   const codex = picks["codex-cli"] || data?.chat["codex-cli"];
   if (codex && (!data || (data.accounts["codex-cli"]?.length ?? 0) > 1)) query.set("codex_account", codex);
-  const claude = picks["claude-code"] || data?.chat["claude-code"];
-  if (claude && (data?.accounts["claude-code"]?.length ?? 0) > 1) query.set("claude_account", claude);
+  for (const [cli, param] of [
+    ["claude-code", "claude_account"],
+    ["pi", "pi_account"],
+    ["opencode", "opencode_account"],
+    ["fx", "fx_account"],
+  ] as const) {
+    const account = picks[cli] || data?.chat[cli];
+    if (account && (data?.accounts[cli]?.length ?? 0) > 1) query.set(param, account);
+  }
   return query.toString();
 }
 

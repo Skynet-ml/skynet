@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "Varias cuentas",
   "cli_accounts.number": "Cuenta {n}",
   "cli_accounts.order_hint": "Arrastra para definir el orden. La cuenta de arriba se usa primero, hasta su límite.",
+  "cli_accounts.opencode_first": "Las ejecuciones y las pestañas de terminal siempre usan {name}.",
   "cli_accounts.paused": "En pausa",
   "cli_accounts.add": "Añadir cuenta",
   "cli_accounts.duplicate": "Otra cuenta de esta lista ya tiene la sesión iniciada como {name}.",

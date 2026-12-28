@@ -908,8 +908,22 @@ def _read_codex_account(account: CliAccount) -> dict[str, Any]:
     return {**quota, "credits": None}
 
 
+def _codex_vendor_id(read: dict[str, Any]) -> str:
+    """Read OpenAI's id of the signed-in account, which each Codex session file also names.
+
+    Args:
+        read: The ``account/read`` result.
+
+    Returns:
+        The id, or an empty string when Codex gives none.
+    """
+    routing = read.get("workspaceRouting")
+    vendor_id = routing.get("chatgptAccountId") if isinstance(routing, dict) else None
+    return vendor_id if isinstance(vendor_id, str) else ""
+
+
 def keep_codex_email(account: CliAccount) -> None:
-    """Ask the user's own ``codex`` for the email of a signed-in account, and save it with the account.
+    """Ask the user's own ``codex`` for the email and the id of a signed-in account, and save them with the account.
 
     ``codex login status`` tells only whether the account is signed in.
 
@@ -934,7 +948,13 @@ def keep_codex_email(account: CliAccount) -> None:
         return
     info = read.get("account")
     known = _account(info.get("email"), None) if isinstance(info, dict) else None
-    cli_accounts.keep_email(account.provider_id, account.id, (known or {}).get("email") or "", generation)
+    email = (known or {}).get("email") or ""
+    if vendor_id := _codex_vendor_id(read):
+        cli_accounts.keep_vendor_id(account.provider_id, account.id, vendor_id, generation)
+    elif email != account.email:
+        # Another sign-in without an id must not count under the id of the earlier one.
+        cli_accounts.keep_vendor_id(account.provider_id, account.id, "", generation)
+    cli_accounts.keep_email(account.provider_id, account.id, email, generation)
 
 
 def _read_claude_account(account: CliAccount) -> dict[str, Any]:

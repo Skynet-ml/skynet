@@ -1,7 +1,7 @@
 "use client";
 
 /*
- * The accounts of Claude Code and Codex on this Mac, in Settings → CLI providers.
+ * The accounts of the coding CLIs on this Mac, in Settings → CLI providers.
  * Each account signs in through the CLI's own login in the shared sign-in
  * terminal; Skynet never sees or copies a credential.
  */
@@ -296,6 +296,7 @@ function CliAccountGroup({
     dragOrder?.length === savedIds.length && dragOrder.every((id) => savedIds.includes(id));
   const ids = dragOrder && sameAccounts ? dragOrder : savedIds;
   const accounts = ids.flatMap((id) => saved.find((account) => account.id === id) ?? []);
+  const firstAccount = accounts.find((account) => account.id === FIRST_ACCOUNT);
   const latest = React.useRef(ids);
   React.useEffect(() => {
     latest.current = ids;
@@ -392,6 +393,11 @@ function CliAccountGroup({
           ))}
         </RowPresence>
       </Reorder.Group>
+      {provider.id === "opencode" && firstAccount && accounts.length > 1 && (
+        <p className="ps-7 text-xs text-muted-foreground">
+          {msg("cli_accounts.opencode_first", { name: cliAccountNumber(firstAccount, accounts) })}
+        </p>
+      )}
       <span role="status" aria-live="polite" className="sr-only">
         {moved}
       </span>

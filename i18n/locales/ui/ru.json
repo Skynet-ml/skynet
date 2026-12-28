@@ -1896,6 +1896,7 @@
   "cli_accounts.title": "Несколько аккаунтов",
   "cli_accounts.number": "Аккаунт {n}",
   "cli_accounts.order_hint": "Перетащите, чтобы задать порядок. Сначала используется верхний аккаунт, пока не достигнет лимита.",
+  "cli_accounts.opencode_first": "Запуски и вкладки терминала всегда используют {name}.",
   "cli_accounts.paused": "Приостановлен",
   "cli_accounts.add": "Добавить аккаунт",
   "cli_accounts.duplicate": "Другой аккаунт в этом списке уже вошёл как {name}.",

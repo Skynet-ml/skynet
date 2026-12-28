@@ -345,7 +345,9 @@ function CliQuota({
 /** Every account of a CLI in the order of the settings: the usage report keeps the CLI's own account apart. */
 function allAccounts(
   entry: CliUsageEntry | undefined,
+  added?: ProviderUsageEntry | null,
 ): Array<Pick<CliAccountUsage, "id" | "name"> & { quota?: CliAccountUsage["quota"] }> {
+  if (added?.accounts?.length) return added.accounts;
   const accounts = [
     { id: FIRST_ACCOUNT, name: entry?.account_name ?? "", quota: entry?.quota },
     ...(entry?.accounts ?? []),
@@ -589,13 +591,14 @@ export function LocalCliUsageView({
   const cli = isCli(shown) ? shown : null;
   const added = cli ? null : providerEntry;
   const entry = cli ? report?.clis.find((item) => item.cli === cli) : undefined;
-  const accounts = allAccounts(entry);
+  const accounts = allAccounts(entry, added);
   const choices = accountChoices(accounts);
   const current = choices.find((item) => item.id === picked[shown]) ?? choices[0]!;
   const shownEntry = entry && current.quota ? { ...entry, quota: current.quota } : undefined;
   const account = current.quota?.status === "reconnect" ? null : current.quota?.account;
+  const usageKey = cli ?? added?.usage_key;
   const accountTokens = useAccountTokenUsage(
-    cli && accounts.length > 1 ? { cli, id: current.id } : null,
+    usageKey && accounts.length > 1 ? { cli: usageKey, id: current.id } : null,
     tokens,
   );
   // A failed read has no account, but the app can know the email from an earlier one.
@@ -639,6 +642,11 @@ export function LocalCliUsageView({
               id: item.id,
               name: item.name,
               logo: <ProviderLogo slug={item.id} size={20} />,
+              accounts: item.accounts?.map((row) => ({
+                id: row.id,
+                name: cliAccountName(row, item.accounts!),
+                short: cliAccountNumber(row, item.accounts!),
+              })),
             })),
             ...extra.map((provider) => ({
               id: provider,
@@ -702,7 +710,8 @@ export function LocalCliUsageView({
             )}
           </motion.div>
         )}
-        {added && (
+        {/* The limits of an added provider come from the sign-in of its first account. */}
+        {added && current.id === FIRST_ACCOUNT && (
           <div
             key={`provider-${added.id}`}
             className="flex flex-col gap-4 animate-in fade-in duration-150 motion-reduce:animate-none"
@@ -714,7 +723,7 @@ export function LocalCliUsageView({
           <TokenParts
             provider={added ? (added.usage_key ?? added.id) : shown}
             name={added?.name}
-            tokens={cli && accounts.length > 1 ? { ...tokens, ...accountTokens } : tokens}
+            tokens={usageKey && accounts.length > 1 ? { ...tokens, ...accountTokens } : tokens}
             periodReady={tokens.report !== null}
             locale={locale}
           />

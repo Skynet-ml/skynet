@@ -154,6 +154,8 @@ async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded | Notice]]
     Yields:
         The ends that each provider's chat hears.
     """
+    # The count is global, and a test in another file can leave one.
+    kept_clis.sign_outs.clear()
     ends: dict[str, list[BackgroundEnded | Notice]] = {"muse": [], "codex-cli": []}
     for provider_id, heard in ends.items():
         kept_clis.kept[provider_id] = kept_clis.KeptCli(
@@ -205,7 +207,7 @@ async def test_a_new_login_stops_the_kept_clis_of_its_provider(
 
 @pytest.mark.parametrize("how", ["done", "failed", "cancelled"])
 @pytest.mark.parametrize("who", ["bare", "first", "added"])
-@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli"])
+@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli", "pi", "opencode", "fx"])
 async def test_only_a_completed_login_clears_the_limit_of_its_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vendor: str, who: str, how: str
 ) -> None:

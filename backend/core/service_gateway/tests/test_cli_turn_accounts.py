@@ -143,6 +143,18 @@ async def test_only_the_first_account_gets_skynets_claude_token(
     assert added.env == cli_accounts.folder_env(provider, work)
 
 
+async def test_a_turn_on_an_added_fx_account_keeps_off_the_shared_keychain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The turn gets the account's folder and the variable that keeps its sign-in there; the first account gets none."""
+    factory = _install(monkeypatch, "fx")
+    work = cli_accounts.add("fx").id
+    await _send("fx", tmp_path / "a", tmp_path)
+    await _send("fx", tmp_path / "b", tmp_path, account=work)
+    folder = str(cli_accounts.folder("fx", work))
+    assert [config.env for config in _configs(factory)] == [{}, {"FX_HOME": folder, "FX_DISABLE_KEYCHAIN": "1"}]
+
+
 @_BOTH
 async def test_a_switch_starts_a_new_session_with_the_chats_text(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
@@ -487,6 +499,24 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     assert cli_accounts.recorded("claude-code", tmp_path / "chat") == FIRST
     # The next new chat goes to the account that can work.
     assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == work
+
+
+@pytest.mark.parametrize("provider", ["pi", "opencode"])
+async def test_a_limit_of_an_added_pi_or_opencode_account_offers_the_first_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
+) -> None:
+    """The turn runs on the account's own folder, and its limit offers the other account."""
+    factory = _install(
+        monkeypatch, provider, _events(UsageLimitReached(4102444800.0), TurnCompleted("s-1", "end_turn"))
+    )
+    work = cli_accounts.add(provider).id
+    events: list[dict[str, Any]] = []
+    await _send(provider, tmp_path / "chat", tmp_path, events=events, account=work)
+    assert _configs(factory)[0].env == cli_accounts.folder_env(provider, work)
+    [offer] = [event["data"]["limit"] for event in events if event["event"] == "provider_notice"]
+    assert (offer["account"], offer["others"]) == ({"id": work}, [{"id": FIRST}])
+    assert cli_accounts.find(provider, work).limited
+    assert not cli_accounts.find(provider, FIRST).limited
 
 
 @pytest.mark.parametrize("later_first", [False, True])
