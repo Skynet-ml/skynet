@@ -42,6 +42,7 @@ from .models import (
     JobModel,
     LogEntryModel,
     ProgressEventModel,
+    RemoteControlQueueModel,
     RunCallModel,
     SetupDraftModel,
     TreeObjectModel,
@@ -208,11 +209,19 @@ def sweep_unsent_chat_media(engine: Engine, username: str) -> None:
         username: The owner, already normalized.
     """
     with Session(engine) as session:
+        queued: list[str] = []
+        if settings.local_mode:
+            # A message of a phone that waits for its turn uses its files, but no chat holds them yet (SKY-1734).
+            waiting = session.scalars(
+                select(RemoteControlQueueModel.messages).where(RemoteControlQueueModel.username == username)
+            )
+            queued = [media_id for messages in waiting for message in messages for media_id, _name in message["media"]]
         session.execute(
             delete(ChatMediaModel).where(
                 ChatMediaModel.username == username,
                 ChatMediaModel.conversation_id.is_(None),
                 ChatMediaModel.created_at < datetime.now(UTC) - UNSENT_MEDIA_RETENTION,
+                ChatMediaModel.id.not_in(queued),
             )
         )
         session.commit()

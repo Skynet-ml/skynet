@@ -4,16 +4,20 @@ A phone begins a transfer, sends its parts in order and ends it. The bytes stay
 in a temporary file until the size and the hash are correct. Then the present
 chat media route stores them, so its limits and types also apply here.
 
-The bridge decodes and checks each command first. It then calls
-``AttachmentTransfers`` with the id of the phone. The calls block on the disk
-and the database, so call them from a worker thread.
+The bridge checks the form and the limits of each command first. ``Handler``
+then calls ``AttachmentTransfers`` with the id of the phone. The calls block on
+the disk and the database, so they run in a worker thread.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
-from collections.abc import Callable
+import shutil
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -23,6 +27,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from fastapi.routing import APIRoute
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 
 from ....api.auth import AuthenticatedUser
@@ -32,10 +38,24 @@ from ....api.routers.chat_media import (
     create_chat_media_router,
     sniff_media,
 )
+from ....config import settings
+from ....remote_control.pairing import RemoteControlError, read_base64
+from ....remote_control.protocol import Code, Result
+from ....storage.models import ChatMediaModel
+from ....storage.usage import sweep_unsent_chat_media
+from .base import CommandContext, GroupHandler, PhoneEnd, Run, Services, failed
+
+logger = logging.getLogger(__name__)
 
 MAX_PART_BYTES = 128 * 1024
+# An open transfer goes away this long after its last part. A lost connection does not end it, so the phone can continue.
 TRANSFER_SECONDS = 600
+# After this time with no part, another file can take the place of a transfer that the phone left behind.
+BUSY_SECONDS = 30
+# The database writes the file one more time in its journal, and the disk must not get full for the other programs.
+MIN_FREE_BYTES = 200 * 1024 * 1024
 _FOLDER = "remote-attachments"
+_SENT = "sent.json"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _STORE_CODES = {409: "storage_full", 413: "too_large", 415: "unsupported_type", 429: "rate_limited"}
 
@@ -47,7 +67,7 @@ class AttachmentRefusedError(Exception):
         """Keep the code.
 
         Args:
-            code: ``busy``, ``invalid``, ``invalid_part``, ``not_found``, ``not_saved``,
+            code: ``busy``, ``disk_full``, ``invalid``, ``invalid_part``, ``not_found``, ``not_saved``,
                 ``rate_limited``, ``storage_full``, ``too_large``, ``unsupported_type``,
                 ``wrong_hash``, ``wrong_part`` or ``wrong_size``.
         """
@@ -75,11 +95,12 @@ class _Transfer:
     offer: _Offer
     file: BinaryIO
     timer: Timer
-    id: str = field(default_factory=lambda: str(uuid4()))
+    id: str
     original: bool = True
     received: int = 0
     next_part: int = 0
     last_part: bytes = b""
+    last_seen: float = field(default_factory=time.monotonic)
     digest: Any = field(default_factory=hashlib.sha256)
     stored: dict[str, Any] | None = None
 
@@ -118,7 +139,7 @@ class AttachmentTransfers:
             ``transfer_id``, and ``next_part``: the number of the part to send next.
 
         Raises:
-            AttachmentRefusedError: ``invalid``, ``too_large`` or ``busy``.
+            AttachmentRefusedError: ``invalid``, ``too_large``, ``busy`` or ``disk_full``.
         """
         texts = isinstance(name, str) and isinstance(mime_type, str) and isinstance(sha256, str)
         if not texts or type(size) is not int or size < 0 or not _SHA256.fullmatch(sha256):
@@ -128,11 +149,11 @@ class AttachmentTransfers:
         offer = _Offer(name, mime_type, size, sha256)
         with self._lock:
             transfer = self._transfers.get(phone_id)
-            if transfer is None or transfer.stored is not None:
+            if transfer is None or transfer.stored is not None or transfer.offer != offer:
+                if transfer and transfer.stored is None and time.monotonic() - transfer.last_seen < BUSY_SECONDS:
+                    raise AttachmentRefusedError("busy")
                 self.drop(phone_id)
                 transfer = self._open(phone_id, offer)
-            elif transfer.offer != offer:
-                raise AttachmentRefusedError("busy")
             return {"transfer_id": transfer.id, "next_part": transfer.next_part}
 
     def part(self, phone_id: str, transfer_id: str, *, index: int, data: bytes) -> dict[str, Any]:
@@ -180,6 +201,9 @@ class AttachmentTransfers:
             transfer.last_part = hashlib.sha256(data).digest()
             transfer.received += len(data)
             transfer.next_part += 1
+            transfer.last_seen = time.monotonic()
+            transfer.timer.cancel()
+            transfer.timer = self._timer(phone_id, transfer.id)
             return {"next_part": transfer.next_part}
 
     def end(self, phone_id: str, transfer_id: str) -> dict[str, Any]:
@@ -209,9 +233,11 @@ class AttachmentTransfers:
                 transfer.stored = self._store(transfer.file, transfer.offer, transfer.original)
             except HTTPException as error:
                 raise self._stop(phone_id, _STORE_CODES.get(error.status_code, "not_saved")) from error
-            except Exception:
-                self.drop(phone_id)
-                raise
+            except Exception as error:
+                # A full disk comes from the database as one of many errors. The text can hold the file, so only the
+                # type goes to the log.
+                logger.warning("Did not store a file from a phone: %s", type(error).__name__)
+                raise self._stop(phone_id, "not_saved") from error
             transfer.file.close()
             return transfer.stored
 
@@ -228,7 +254,7 @@ class AttachmentTransfers:
                 self.drop(phone_id)
 
     def drop(self, phone_id: str) -> None:
-        """Delete the transfer of a phone that disconnects or that the person removes.
+        """Delete the transfer of a phone.
 
         Args:
             phone_id: The phone.
@@ -250,21 +276,37 @@ class AttachmentTransfers:
             The transfer.
 
         Raises:
-            AttachmentRefusedError: ``not_saved`` when the computer cannot make the file.
+            AttachmentRefusedError: ``disk_full`` with too little free space, or ``not_saved`` when the computer
+                cannot make the file.
         """
         try:
-            self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self._folder.chmod(0o700)
+            _make_private(self._folder)
+            # One copy for the temporary file, one for the database and one for its journal.
+            if shutil.disk_usage(self._folder).free < MIN_FREE_BYTES + 3 * offer.size:
+                raise AttachmentRefusedError("disk_full")
             # The file has no name, or the system deletes it with the process. A crash leaves nothing.
             file = TemporaryFile(dir=self._folder)  # noqa: SIM115 - closed in drop() and end()
         except OSError as error:
             raise AttachmentRefusedError("not_saved") from error
-        timer = Timer(TRANSFER_SECONDS, lambda: self.cancel(phone_id, transfer.id))
-        timer.daemon = True
-        transfer = _Transfer(offer, file, timer)
+        transfer_id = str(uuid4())
+        transfer = _Transfer(offer, file, self._timer(phone_id, transfer_id), transfer_id)
         self._transfers[phone_id] = transfer
-        timer.start()
         return transfer
+
+    def _timer(self, phone_id: str, transfer_id: str) -> Timer:
+        """Start the time limit of a transfer.
+
+        Args:
+            phone_id: The phone that sends.
+            transfer_id: The transfer.
+
+        Returns:
+            The running timer.
+        """
+        timer = Timer(TRANSFER_SECONDS, self.cancel, (phone_id, transfer_id))
+        timer.daemon = True
+        timer.start()
+        return timer
 
     def _find(self, phone_id: str, transfer_id: str) -> _Transfer:
         """Return the transfer of this phone.
@@ -298,6 +340,85 @@ class AttachmentTransfers:
         return AttachmentRefusedError(code)
 
 
+def _make_private(folder: Path) -> None:
+    """Make a folder that only this user can open.
+
+    Args:
+        folder: The folder.
+    """
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.chmod(0o700)
+
+
+class SentFiles:
+    """The media ids that each phone sent, on the disk, so that a draft still works after a restart of the app."""
+
+    def __init__(self, folder: Path) -> None:
+        """Keep the folder.
+
+        Args:
+            folder: The private folder of the attachments.
+        """
+        self._folder = folder
+        self._lock = RLock()
+
+    def has(self, phone_id: str, media_id: str) -> bool:
+        """Tell whether a phone sent a file.
+
+        Args:
+            phone_id: The phone.
+            media_id: The id that it names.
+        """
+        with self._lock:
+            return media_id in self._read().get(phone_id, ())
+
+    def add(self, phone_id: str, media_id: str, is_stored: Callable[[list[str]], set[str]]) -> None:
+        """Record a file, and leave out the files that are gone.
+
+        Args:
+            phone_id: The phone.
+            media_id: The new file.
+            is_stored: Returns those of some ids that the media store still has.
+        """
+        with self._lock:
+            sent = self._read()
+            stored = is_stored([file for files in sent.values() for file in files])
+            kept = {phone: [file for file in files if file in stored] for phone, files in sent.items()}
+            files = kept.setdefault(phone_id, [])
+            if media_id not in files:
+                files.append(media_id)
+            self._write({phone: files for phone, files in kept.items() if files})
+
+    def forget(self, phone_id: str) -> None:
+        """Forget the files of a phone that the person removed.
+
+        Args:
+            phone_id: The phone.
+        """
+        with self._lock:
+            sent = self._read()
+            if sent.pop(phone_id, None) is not None:
+                self._write(sent)
+
+    def _read(self) -> dict[str, list[str]]:
+        """Read the record. With no record that can be read, no phone has a file."""
+        try:
+            return json.loads((self._folder / _SENT).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, sent: Mapping[str, list[str]]) -> None:
+        """Replace the record in one step.
+
+        Args:
+            sent: The ids of each phone.
+        """
+        _make_private(self._folder)
+        new = self._folder / f"{_SENT}.new"
+        new.write_text(json.dumps(sent), encoding="utf-8")
+        new.replace(self._folder / _SENT)
+
+
 def attachment_transfers(job_store: Any, user: AuthenticatedUser, state_dir: Path) -> AttachmentTransfers:
     """Build the transfers of this computer over the present chat media store.
 
@@ -329,3 +450,145 @@ def attachment_transfers(job_store: Any, user: AuthenticatedUser, state_dir: Pat
         return upload(user, UploadFile(file, headers=headers), original, offer.name).model_dump()
 
     return AttachmentTransfers(store, state_dir / _FOLDER)
+
+
+class Handler(GroupHandler):
+    """The handler of the group ``attachments``."""
+
+    group = "attachments"
+
+    def __init__(self, services: Services) -> None:
+        """Prepare the transfers. Nothing goes to the disk before a phone sends a file.
+
+        Args:
+            services: The services.
+        """
+        super().__init__(services)
+        state_dir = Path(settings.local_state_dir)
+        self._transfers = attachment_transfers(services.job_store, services.user, state_dir)
+        self._sent = SentFiles(state_dir / _FOLDER)
+
+    def commands(self) -> Mapping[str, Run]:
+        """Return the commands of this group."""
+        return {
+            "attachments.begin": self._begin,
+            "attachments.part": self._part,
+            "attachments.end": self._end,
+            "attachments.cancel": self._cancel,
+        }
+
+    def phone_ended(self, phone_id: str, reason: PhoneEnd) -> None:
+        """Delete the open transfer, but keep it after a lost connection so that the phone can continue.
+
+        Args:
+            phone_id: The phone.
+            reason: Why it is gone.
+        """
+        if reason == "ended":
+            return
+        self._transfers.drop(phone_id)
+        if reason == "removed":
+            self._sent.forget(phone_id)
+
+    def is_own_file(self, phone_id: str, media_id: str) -> bool:
+        """Tell whether a phone sent a file itself since it was paired, and the media store still has it.
+
+        Args:
+            phone_id: The phone.
+            media_id: The id that the phone names.
+        """
+        return self._sent.has(phone_id, media_id) and bool(self._stored([media_id]))
+
+    def _stored(self, media_ids: list[str]) -> set[str]:
+        """Return those of some ids that the media store still has for the local user.
+
+        Args:
+            media_ids: The ids.
+        """
+        with Session(self.services.engine) as session:
+            return set(
+                session.scalars(
+                    select(ChatMediaModel.id).where(
+                        ChatMediaModel.id.in_(media_ids), ChatMediaModel.username == self.services.user.username
+                    )
+                )
+            )
+
+    def _begin(self, context: CommandContext) -> Result:
+        """Open or continue a transfer. The old files that no message used go first, so they take no space.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The id of the transfer, or the reason of the refusal.
+        """
+        body = context.body
+        if not settings.local_state_dir:
+            return failed("not_saved")
+        try:
+            sha256 = read_base64(body["sha256"]).hex()
+            with context.commit():
+                sweep_unsent_chat_media(self.services.engine, self.services.user.username)
+                begun = self._transfers.begin(
+                    context.phone_id, name=body["name"], mime_type=body["media_type"], size=body["size"], sha256=sha256
+                )
+        except RemoteControlError:
+            return failed("invalid")
+        except AttachmentRefusedError as error:
+            return failed(error.code)
+        return Result(Code.OK, {"transfer_id": begun["transfer_id"]})
+
+    def _part(self, context: CommandContext) -> Result:
+        """Add a part.
+
+        Args:
+            context: The command.
+
+        Returns:
+            An empty result, or the reason of the refusal.
+        """
+        body = context.body
+        try:
+            data = read_base64(body["data"])
+            with context.commit():
+                self._transfers.part(context.phone_id, body["transfer_id"], index=body["index"], data=data)
+        except RemoteControlError:
+            self._transfers.cancel(context.phone_id, body["transfer_id"])
+            return failed("invalid_part")
+        except AttachmentRefusedError as error:
+            return failed(error.code)
+        return Result(Code.OK)
+
+    def _end(self, context: CommandContext) -> Result:
+        """Store the complete file, and record that this phone sent it.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The media id, or the reason of the refusal.
+        """
+        try:
+            with context.commit():
+                media_id = self._transfers.end(context.phone_id, context.body["transfer_id"])["id"]
+                try:
+                    self._sent.add(context.phone_id, media_id, self._stored)
+                except OSError:
+                    # The transfer stays, so the phone can end it again. With no record it could not send the file.
+                    return failed("not_saved")
+        except AttachmentRefusedError as error:
+            return failed(error.code)
+        return Result(Code.OK, {"media_id": media_id})
+
+    def _cancel(self, context: CommandContext) -> Result:
+        """Delete a transfer.
+
+        Args:
+            context: The command.
+
+        Returns:
+            An empty result, also when the transfer is gone.
+        """
+        self._transfers.cancel(context.phone_id, context.body["transfer_id"])
+        return Result(Code.OK)

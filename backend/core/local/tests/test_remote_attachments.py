@@ -6,33 +6,44 @@ The transfers run against the real chat media store over in-memory SQLite.
 from __future__ import annotations
 
 import hashlib
+import shutil
 import stat
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import fakeredis
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import Engine, create_engine, delete, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...api.auth import AuthenticatedUser
 from ...api.routers import chat_media
 from ...api.routers.chat_media import MAX_ATTACHMENT_BYTES, MAX_MEDIA_BYTES
-from ...storage.models import Base, ChatMediaModel
+from ...remote_control.pairing import to_base64
+from ...storage.models import Base, ChatMediaModel, RemoteControlQueueModel
 from ...storage.remote import RemoteDBJobStore
+from ...storage.usage import UNSENT_MEDIA_RETENTION
+from ..remote import policy
 from ..remote.handlers import attachments
 from ..remote.handlers.attachments import (
     MAX_PART_BYTES,
     AttachmentRefusedError,
     AttachmentTransfers,
+    Handler,
     attachment_transfers,
 )
+from . import test_remote_bridge
+from .fake_phone import FakePhone
+from .test_remote_bridge import CHAT, USER, World, on_thread, other_phone, until
 
+world = test_remote_bridge.world
 _USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
 _JPEG = b"\xff\xd8\xff\xe0" + bytes(range(256)) * 1600
 _TEXT = b"notes for the build\n" * 40
@@ -41,9 +52,13 @@ _TEXT = b"notes for the build\n" * 40
 class _SQLiteJobStore(RemoteDBJobStore):
     """RemoteDBJobStore on in-memory SQLite (skips the pgvector bootstrap)."""
 
-    def __init__(self) -> None:
-        """Build an in-memory SQLite engine and create the ORM tables."""
-        self._engine = create_engine(
+    def __init__(self, engine: Engine | None = None) -> None:
+        """Take an engine, or build an in-memory one, and create the ORM tables.
+
+        Args:
+            engine: The engine of another fixture.
+        """
+        self._engine = engine or create_engine(
             "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
         )
         Base.metadata.create_all(self._engine)
@@ -349,7 +364,7 @@ def test_a_phone_cannot_touch_the_transfer_of_another_phone(computer: SimpleName
 
 @pytest.mark.parametrize("stop", ["cancel", "drop"])
 def test_a_stopped_transfer_leaves_no_file(computer: SimpleNamespace, stop: str) -> None:
-    """Delete the file on a cancel, and on a disconnect or a removal of the phone."""
+    """Delete the file on a cancel, and on a removal of the phone."""
     begun = _begin(computer.transfers, _JPEG)
     computer.transfers.part("phone-a", begun["transfer_id"], index=0, data=_JPEG[:MAX_PART_BYTES])
     if stop == "cancel":
@@ -373,6 +388,54 @@ def test_a_transfer_that_is_not_complete_in_time_leaves_no_file(
         time.sleep(0.01)
     _assert_nothing_left(computer)
     assert _refused(lambda: computer.transfers.end("phone-a", begun["transfer_id"])) == "not_found"
+
+
+def test_each_part_starts_the_time_limit_again(computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow transfer lives as long as parts come."""
+    monkeypatch.setattr(attachments, "TRANSFER_SECONDS", 60)
+    begun = _begin(computer.transfers, _JPEG)
+    transfer = computer.transfers._transfers["phone-a"]
+    first = transfer.timer
+    computer.transfers.part("phone-a", begun["transfer_id"], index=0, data=_JPEG[:MAX_PART_BYTES])
+    assert transfer.timer is not first
+    assert first.finished.is_set()
+    assert not transfer.timer.finished.is_set()
+
+
+def test_another_file_replaces_a_transfer_that_the_phone_left(
+    computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A phone that lost its cancel does not wait ten minutes."""
+    left = _begin(computer.transfers, _JPEG)["transfer_id"]
+    monkeypatch.setattr(attachments, "BUSY_SECONDS", 0)
+    assert _begin(computer.transfers, _TEXT, name="notes.txt")["transfer_id"] != left
+    assert [file.closed for file in computer.files] == [True, False]
+
+
+def test_a_full_disk_is_refused_before_the_first_part(
+    computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the free space that the other programs need."""
+    free = attachments.MIN_FREE_BYTES + 3 * len(_TEXT)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _folder: SimpleNamespace(free=free - 1))
+    assert _refused(lambda: _begin(computer.transfers, _TEXT)) == "disk_full"
+    assert computer.files == []
+    monkeypatch.setattr(shutil, "disk_usage", lambda _folder: SimpleNamespace(free=free))
+    assert _begin(computer.transfers, _TEXT)["next_part"] == 0
+
+
+def test_a_disk_that_fails_at_the_end_has_a_code(computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone gets a reason, and nothing stays."""
+    begun = _begin(computer.transfers, _TEXT, name="notes.txt")
+    _send(computer.transfers, begun["transfer_id"], _TEXT)
+
+    def full(*_args: Any) -> int:
+        """Fail as a full disk does."""
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(RemoteDBJobStore, "get_effective_user_storage_quota", full)
+    assert _refused(lambda: computer.transfers.end("phone-a", begun["transfer_id"])) == "not_saved"
+    _assert_nothing_left(computer)
 
 
 def test_two_ends_at_one_time_store_one_file(computer: SimpleNamespace) -> None:
@@ -419,3 +482,165 @@ def test_a_refusal_of_the_media_store_leaves_no_file(
         with pytest.raises(AttachmentRefusedError, match=code):
             computer.transfers.end("phone-a", transfer_id)
     _assert_nothing_left(computer)
+
+
+# Over the bridge
+
+
+@pytest.fixture
+def files(world: World, monkeypatch: pytest.MonkeyPatch) -> Handler:
+    """Give the computer of the bridge tests the real handler of this group.
+
+    Args:
+        world: The computer.
+        monkeypatch: Swaps in a fake Redis.
+
+    Returns:
+        The handler.
+    """
+    redis = fakeredis.FakeStrictRedis(decode_responses=True)
+    monkeypatch.setattr(chat_media, "shared_redis_client", lambda: redis)
+    services = replace(world.bridge.handlers["attachments"].services, job_store=_SQLiteJobStore(world.engine))
+    handler = Handler(services)
+    world.bridge.handlers["attachments"] = handler
+    world.bridge._commands.update(handler.commands())
+    return handler
+
+
+def _offer(data: bytes, name: str = "notes.txt") -> dict[str, Any]:
+    """Make the body of a begin.
+
+    Args:
+        data: The file.
+        name: Its name.
+
+    Returns:
+        The body.
+    """
+    digest = to_base64(hashlib.sha256(data).digest())
+    return {"name": name, "media_type": "text/plain", "size": len(data), "sha256": digest}
+
+
+async def _upload(phone: FakePhone, data: bytes = _TEXT) -> str:
+    """Send a file over the relay.
+
+    Args:
+        phone: The phone.
+        data: The file, in one part.
+
+    Returns:
+        The media id.
+    """
+    begun = await phone.ask("attachments.begin", _offer(data))
+    transfer = {"transfer_id": begun["body"]["transfer_id"]}
+    assert (await phone.ask("attachments.part", {**transfer, "index": 0, "data": to_base64(data)}))["code"] == "ok"
+    ended = await phone.ask("attachments.end", transfer)
+    assert ended["code"] == "ok"
+    return ended["body"]["media_id"]
+
+
+def _state_files() -> list[str]:
+    """Return the names of the files in the private folder of the attachments."""
+    folder = Path(attachments.settings.local_state_dir) / "remote-attachments"
+    return [path.name for path in folder.rglob("*") if path.is_file()]
+
+
+async def test_a_file_of_the_phone_reaches_the_turn(world: World, files: Handler) -> None:
+    """The phone sends a file and then a text with its id. The turn gets the file."""
+    phone = await world.phone()
+    media_id = await _upload(phone)
+    body = {"client_turn_id": "1", "text": "read it", "media_ids": [media_id]}
+    assert (await phone.ask("chats.send", body, chat=CHAT))["code"] == "ok"
+    await until(lambda: world.calls)
+    with Session(world.engine) as session:
+        row = session.scalars(select(ChatMediaModel)).one()
+    assert (row.id, row.data, row.conversation_id) == (media_id, _TEXT, CHAT)
+    assert _state_files() == ["sent.json"]
+
+
+async def test_the_bridge_refuses_a_name_with_a_path_and_a_wrong_hash(world: World, files: Handler) -> None:
+    """Nothing of a refused file stays on the computer."""
+    phone = await world.phone()
+    for name in ("../x.txt", "/etc/x.txt", "a\\b.txt"):
+        assert (await phone.ask("attachments.begin", _offer(_TEXT, name)))["code"] != "ok"
+    begun = await phone.ask("attachments.begin", _offer(b"other"))
+    transfer = {"transfer_id": begun["body"]["transfer_id"]}
+    await phone.ask("attachments.part", {**transfer, "index": 0, "data": to_base64(b"OTHER")})
+    ended = await phone.ask("attachments.end", transfer)
+    assert (ended["code"], ended["reason"]) == ("failed", "wrong_hash")
+    assert _state_files() == []
+    with Session(world.engine) as session:
+        assert session.scalars(select(ChatMediaModel)).all() == []
+
+
+async def test_only_the_phone_that_sent_a_file_can_use_it(world: World, files: Handler) -> None:
+    """A restart keeps the file of the draft. Another phone, a removal and a deleted file end it."""
+    phone = await world.phone()
+    second = await world.phone(other_phone(world.relay))
+    media_id = await _upload(phone)
+    body = {"client_turn_id": "1", "text": "read it", "media_ids": [media_id]}
+    refused = await second.ask("chats.send", body, chat=CHAT)
+    assert (refused["code"], refused["reason"]) == ("failed", "unknown_file")
+    restarted = Handler(files.services)
+    assert await on_thread(restarted.is_own_file, phone.id, media_id)
+    await on_thread(files.phone_ended, phone.id, "ended")
+    assert await on_thread(files.is_own_file, phone.id, media_id)
+
+    other = await _upload(phone, b"more notes")
+    with Session(world.engine) as session, session.begin():
+        session.execute(delete(ChatMediaModel).where(ChatMediaModel.id == media_id))
+    assert not await on_thread(files.is_own_file, phone.id, media_id)
+    assert await on_thread(files.is_own_file, phone.id, other)
+
+    await on_thread(policy.remove_phone, world.engine, USER, phone.id)
+    await on_thread(world.bridge.limits_changed)
+    await until(lambda: not files._sent.has(phone.id, other))
+
+
+@pytest.mark.parametrize("reason", ["ended", "removed", "off", "quit"])
+async def test_only_a_lost_connection_keeps_an_open_transfer(world: World, files: Handler, reason: Any) -> None:
+    """The phone continues after a network change, and nothing stays when the phone or the switch is gone."""
+    phone = await world.phone()
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    await on_thread(files.phone_ended, phone.id, reason)
+    assert (phone.id in files._transfers._transfers) == (reason == "ended")
+    again = await phone.ask("attachments.begin", _offer(_TEXT))
+    assert (again["body"] == begun["body"]) == (reason == "ended")
+    await phone.ask("attachments.cancel", again["body"])
+    assert files._transfers._transfers == {}
+
+
+async def test_a_file_that_no_message_used_goes_after_a_day(world: World, files: Handler) -> None:
+    """The next transfer deletes it, but not a file that waits in the queue."""
+    phone = await world.phone()
+    unused, queued = await _upload(phone, b"unused"), await _upload(phone, b"queued")
+    message = {"media": [[queued, "notes.txt"]]}
+    with Session(world.engine) as session, session.begin():
+        for row in session.scalars(select(ChatMediaModel)):
+            row.created_at = datetime.now(UTC) - UNSENT_MEDIA_RETENTION - timedelta(hours=1)
+        session.add(RemoteControlQueueModel(conversation_id=CHAT, username=USER, held=False, messages=[message]))
+    await phone.ask("attachments.begin", _offer(_TEXT))
+    with Session(world.engine) as session:
+        assert session.scalars(select(ChatMediaModel.id)).all() == [queued]
+    assert not await on_thread(files.is_own_file, phone.id, unused)
+
+
+async def test_a_record_that_does_not_save_keeps_the_transfer(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The phone can end the transfer again, and gets the one stored file."""
+    phone = await world.phone()
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    await phone.ask("attachments.part", {**begun["body"], "index": 0, "data": to_base64(_TEXT)})
+
+    def full(*_args: Any) -> None:
+        """Fail as a full disk does."""
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files._sent, "_write", full)
+        ended = await phone.ask("attachments.end", begun["body"])
+        assert (ended["code"], ended["reason"]) == ("failed", "not_saved")
+    ended = await phone.ask("attachments.end", begun["body"])
+    with Session(world.engine) as session:
+        assert session.scalars(select(ChatMediaModel.id)).all() == [ended["body"]["media_id"]]
