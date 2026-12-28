@@ -2,8 +2,8 @@
 
 A phone names a file by the id of an approved folder and a path below it. Each
 folder on the way is opened from the open folder above it, and only when the
-listing of ``folder_tree`` holds its exact name. So a link, a ``..``, an
-ignored file or a second name of a file never leads to a read.
+listing of ``folder_tree`` holds its exact name. So a symbolic link, a
+``..``, an ignored file or a short Windows name never leads to a read.
 
 The bridge decodes, logs and checks each command first, and asks the limits
 again before it sends the answer. The calls block on the disk, so they run in a
