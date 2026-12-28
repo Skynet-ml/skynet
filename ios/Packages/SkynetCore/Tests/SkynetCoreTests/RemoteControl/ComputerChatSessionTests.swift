@@ -116,6 +116,19 @@ struct ComputerChatSessionTests {
         #expect(follows.first == "{}")
     }
 
+    @Test func aSecondReaderEndsTheFirstOne() async {
+        relay.write("a", topic: topic)
+        let first = await open()
+        await eventually("snapshot") { first.texts == ["a"] }
+        let second = Reader(await session.contents())
+        await eventually("the first one ends") { first.hasEnded }
+        await eventually("the second one reads") { second.texts == ["a"] }
+        relay.write("b", topic: topic)
+        await eventually("event") { second.texts == ["a", "b"] }
+        #expect(first.texts == ["a"])
+        #expect(!second.hasEnded)
+    }
+
     @Test func expiredContentGivesANewSnapshotWithNoGap() async {
         relay.write("a", topic: topic)
         let reader = await open()

@@ -239,6 +239,17 @@ struct ComputerChatModelTests {
         #expect(model.draft == "first\nlater")
     }
 
+    /// The draft cannot hold the files of the message, so a take-back would lose them.
+    @Test func aMessageWithFilesStaysInTheQueue() async {
+        let model = await open()
+        let message = ComputerChatQueuedMessage(id: "m2", text: "look", mediaNames: ["a.png"])
+        #expect(!model.canTakeBack(message))
+        #expect(model.canTakeBack(Self.queued))
+        await model.takeBack(message)
+        #expect(link.sent.isEmpty)
+        #expect(model.draft.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func aLostTakeBackLosesNoText(_ isGone: Bool) async {
         let model = await open()
@@ -453,9 +464,9 @@ struct ComputerChatModelTests {
         func approval(detail: String) -> ComputerChatApproval {
             ComputerChatApproval(
                 id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "ls", folder: "web",
-                title: "Run", detail: detail, reason: "")
+                title: "Run", detail: detail, reason: "", sessionWarning: "All tools")
         }
-        #expect(approval(detail: "all").explanations == ["Run", "all"])
+        #expect(approval(detail: "all").explanations == ["Run", "all", "All tools"])
         #expect(!approval(detail: "all").hasHiddenCharacters)
         #expect(approval(detail: "a\u{202E}b").hasHiddenCharacters)
         #expect(approval(detail: String(repeating: "a", count: 33 * 1024)).shownCommand == nil)
@@ -463,12 +474,19 @@ struct ComputerChatModelTests {
 
     @Test func anApprovalNamesItsFolder() async {
         let model = await open()
+        let request = ComputerChatApproval(
+            id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "ls", folder: "web", folderName: "Shop")
         #expect(model.folderName(Self.approval) == "web")
+        #expect(model.folderName(request) == "Shop")
+        #expect(model.otherFolderName(request) == nil)
         link.policy.continuation.yield(
             ComputerPolicy(
                 highestMode: .supervised, supportedGroups: [.chats], allowedGroups: [.chats],
                 folders: [.init(id: "web", name: "Shop front")]))
         await eventually("folders") { model.folderName(Self.approval) == "Shop front" }
+        #expect(model.folderName(request) == "Shop front")
+        #expect(model.otherFolderName(request) == "Shop")
+        #expect(model.otherFolderName(Self.approval) == nil)
     }
 
     @Test func stopWorksWhileATextIsOnItsWay() async {
@@ -636,6 +654,7 @@ struct ComputerChatModelTests {
         files.mediaIDs = ["f1"]
         files.isReady = false
         model.panels.context.draftFiles = files
+        model.draft = "look"
         #expect(model.waitsForFiles)
         await model.sendDraft(.send)
         #expect(link.sent.isEmpty)
@@ -644,8 +663,24 @@ struct ComputerChatModelTests {
         await model.sendDraft(.send)
         #expect(files.mediaIDs == ["f1"])
         await model.sendDraft(.send)
-        #expect(link.sent.last == .send(ComputerChatText("", mediaIDs: ["f1"])))
+        #expect(link.sent.last == .send(ComputerChatText("look", mediaIDs: ["f1"])))
         #expect(files.mediaIDs.isEmpty)
+    }
+
+    /// The computer refuses a message with no text.
+    @Test(arguments: ["", " \n"], [ComputerChatModel<[String]>.Delivery.send, .queue, .steer])
+    func filesWithNoTextDoNotGo(_ draft: String, _ delivery: ComputerChatModel<[String]>.Delivery) async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        model.panels.context.draftFiles = files
+        model.draft = draft
+        #expect(!model.canSendDraft)
+        await model.sendDraft(delivery)
+        #expect(link.sent.isEmpty)
+        #expect(files.mediaIDs == ["f1"])
+        model.draft = "a"
+        #expect(model.canSendDraft)
     }
 
     @Test func aFileThatComesDuringTheSendStaysInTheDraft() async {

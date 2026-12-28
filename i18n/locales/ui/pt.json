@@ -6741,6 +6741,8 @@
   "mobile.computer_chat.question.skip": "Pular",
   "mobile.computer_chat.question.open_link": "Abrir o link",
   "mobile.computer_chat.question.on_computer": "Responda a esta pergunta no seu computador",
+  "mobile.computer_chat.approval.request_folder": "Nome da pasta na solicitação",
+  "mobile.computer_chat.queue.has_files": "Esta mensagem tem arquivos. Retire-a no computador.",
   "mobile.computer_chat.question.send": "Enviar a resposta",
   "mobile.computer_chat.composer.request_waits": "O agente espera pelo pedido acima. O seu texto não responde ao pedido: “Orientar” adiciona-o a este turno e “Pôr na fila” envia-o depois.",
   "mobile.computer_chat.queue.held": "A fila está em pausa depois da paragem.",

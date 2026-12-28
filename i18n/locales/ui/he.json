@@ -6724,6 +6724,8 @@
   "mobile.computer_chat.question.skip": "דילוג",
   "mobile.computer_chat.question.open_link": "פתיחת הקישור",
   "mobile.computer_chat.question.on_computer": "יש לענות על השאלה הזו במחשב",
+  "mobile.computer_chat.approval.request_folder": "שם התיקייה בבקשה",
+  "mobile.computer_chat.queue.has_files": "בהודעה הזאת יש קבצים. אפשר לבטל את השליחה שלה במחשב.",
   "mobile.computer_chat.question.send": "שליחת התשובה",
   "mobile.computer_chat.queue.waiting": "ממתינה לסוף התור הנוכחי",
   "mobile.computer_chat.composer.request_waits": "הסוכן ממתין לבקשה שלמעלה. הטקסט שלך לא עונה עליה: ״הכוונה״ מוסיפה אותו לתור הנוכחי, ״הוספה לתור״ שולחת אותו אחריו.",

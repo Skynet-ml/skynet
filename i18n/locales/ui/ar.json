@@ -6741,6 +6741,8 @@
   "mobile.computer_chat.question.skip": "تخطٍّ",
   "mobile.computer_chat.question.open_link": "فتح الرابط",
   "mobile.computer_chat.question.on_computer": "أجب عن هذا السؤال على الكمبيوتر",
+  "mobile.computer_chat.approval.request_folder": "اسم المجلد في الطلب",
+  "mobile.computer_chat.queue.has_files": "تحتوي هذه الرسالة على ملفات. اسحبها من الكمبيوتر.",
   "mobile.computer_chat.question.send": "إرسال الإجابة",
   "mobile.computer_chat.composer.request_waits": "ينتظر الوكيل الرد على الطلب أعلاه. نصك لا يجيب عنه: «توجيه» يضيفه إلى هذه الجولة، و«إضافة إلى الانتظار» يرسله بعدها.",
   "mobile.computer_chat.queue.held": "قائمة الانتظار متوقفة بعد الإيقاف.",

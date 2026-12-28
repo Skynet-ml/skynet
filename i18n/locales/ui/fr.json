@@ -6741,6 +6741,8 @@
   "mobile.computer_chat.question.skip": "Ignorer",
   "mobile.computer_chat.question.open_link": "Ouvrir le lien",
   "mobile.computer_chat.question.on_computer": "Répondez à cette question sur votre ordinateur",
+  "mobile.computer_chat.approval.request_folder": "Nom du dossier dans la demande",
+  "mobile.computer_chat.queue.has_files": "Ce message contient des fichiers. Reprenez-le sur votre ordinateur.",
   "mobile.computer_chat.question.send": "Envoyer la réponse",
   "mobile.computer_chat.composer.request_waits": "L’agent attend la demande ci-dessus. Votre texte n’y répond pas : « Orienter » l’ajoute à ce tour, « Mettre en file » l’envoie après.",
   "mobile.computer_chat.queue.held": "La file est en pause après l’arrêt.",

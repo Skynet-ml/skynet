@@ -70,7 +70,7 @@ extension ComputerChatApproval {
     }
 
     /// What the computer says about the request, next to the command.
-    var explanations: [String] { [title, detail, reason].filter { !$0.isEmpty } }
+    var explanations: [String] { [title, detail, reason, sessionWarning].filter { !$0.isEmpty } }
 
     var hasHiddenCharacters: Bool {
         ([command ?? ""] + explanations).contains(where: ComputerText.hasMarks)

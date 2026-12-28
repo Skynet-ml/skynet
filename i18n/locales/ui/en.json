@@ -6724,6 +6724,8 @@
   "mobile.computer_chat.question.skip": "Skip",
   "mobile.computer_chat.question.open_link": "Open the link",
   "mobile.computer_chat.question.on_computer": "Answer this question on your computer",
+  "mobile.computer_chat.approval.request_folder": "Folder name in the request",
+  "mobile.computer_chat.queue.has_files": "This message has files. Take it back on your computer.",
   "mobile.computer_chat.question.send": "Send the answer",
   "mobile.computer_chat.queue.waiting": "Waits for the end of this turn",
   "mobile.computer_chat.composer.request_waits": "The agent waits for the request above. Your text does not answer it: Steer adds the text to this turn, Queue sends it after the turn.",

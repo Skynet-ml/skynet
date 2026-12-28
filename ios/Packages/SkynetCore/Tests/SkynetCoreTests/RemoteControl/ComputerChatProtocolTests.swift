@@ -6,11 +6,13 @@ import Testing
 struct ComputerChatProtocolTests {
     private let encoder = ComputerChatEncoder(chatID: "c1")
 
-    private static func approval(_ id: String, arguments: String = "ls", complete: Bool = true) -> String {
+    private static func approval(
+        _ id: String, arguments: String = "ls", complete: Bool = true, extra: String = ""
+    ) -> String {
         """
         {"turn_id":"t1","call_id":"\(id)","kind":"command","tool":"bash","title":"Run","detail":"In the folder",\
         "reason":"","arguments":"\(arguments)","folder_id":"f1","folder_name":"web","choices":["allow","deny"],\
-        "session_warning":"","complete":\(complete)}
+        "session_warning":"All \(id)","complete":\(complete)\(extra)}
         """
     }
 
@@ -23,8 +25,8 @@ struct ComputerChatProtocolTests {
     }
 
     private static let queue = """
-        {"held":true,"messages":[{"queued_message_id":"m1","text":"later","media_names":[],"permission_mode":"ask",\
-        "plan_mode":false,"queued_at":1}]}
+        {"held":true,"messages":[{"queued_message_id":"m1","text":"later","media_names":["a.png"],\
+        "permission_mode":"ask","plan_mode":false,"queued_at":1}]}
         """
 
     private static func text(_ value: String) -> String {
@@ -82,7 +84,8 @@ struct ComputerChatProtocolTests {
         let item = try #require(reducer.status.questions.first?.items.first)
         #expect(item.allowsSeveral && item.isOptional && item.options == [.init(label: "A", details: "first")])
         try apply(#"{"type":"chat.queue","queue":\#(Self.queue)}"#, to: &reducer)
-        #expect(reducer.status.queue == [ComputerChatQueuedMessage(id: "m1", text: "later")])
+        #expect(
+            reducer.status.queue == [ComputerChatQueuedMessage(id: "m1", text: "later", mediaNames: ["a.png"])])
         #expect(reducer.status.isQueueHeld)
         try apply(#"{"type":"chat.new_kind"}"#, to: &reducer)
     }
@@ -222,6 +225,20 @@ struct ComputerChatProtocolTests {
         #expect(approval.command == nil)
         #expect(throws: RemoteControlError.tooLargeToShow) { try encoder.command(for: .approve(approval)) }
         #expect(try encoder.command(for: .deny(approval)).type == .chatsDeny)
+    }
+
+    /// The computer sends an empty name when it knows only the id.
+    @Test(arguments: [("", "s1"), ("Helper", "Helper")])
+    func anApprovalNamesTheSubagentThatAsks(_ name: String, _ shown: String) throws {
+        var reducer = try loaded()
+        #expect(reducer.status.approvals.first?.subagent == nil)
+        let subagent = #","subagent":{"id":"s1","name":"\#(name)"}"#
+        try apply(#"{"type":"chat.approval","approval":\#(Self.approval("a1", extra: subagent))}"#, to: &reducer)
+        #expect(reducer.status.approvals.first?.subagent == shown)
+    }
+
+    @Test func anApprovalHasItsSessionWarning() throws {
+        #expect(try loaded().status.approvals.first?.sessionWarning == "All a1")
     }
 
     // MARK: Limits

@@ -22,6 +22,11 @@ struct ComputerApprovalCard<Transcript: Sendable>: View {
                 Text(verbatim: ComputerText.path(model.folderName(approval)))
                     .environment(\.layoutDirection, .leftToRight)
             }
+            if let name = model.otherFolderName(approval) {
+                LabeledContent("mobile.computer_chat.approval.request_folder") {
+                    Text(verbatim: ComputerText.path(name)).environment(\.layoutDirection, .leftToRight)
+                }
+            }
             LabeledContent("mobile.computer_chat.approval.tool") {
                 Text(verbatim: ComputerText.path(approval.tool)).environment(\.layoutDirection, .leftToRight)
             }

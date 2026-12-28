@@ -6741,6 +6741,8 @@
   "mobile.computer_chat.question.skip": "Salta",
   "mobile.computer_chat.question.open_link": "Apri il link",
   "mobile.computer_chat.question.on_computer": "Rispondi a questa domanda sul computer",
+  "mobile.computer_chat.approval.request_folder": "Nome della cartella nella richiesta",
+  "mobile.computer_chat.queue.has_files": "Questo messaggio contiene file. Ritiralo sul computer.",
   "mobile.computer_chat.question.send": "Invia la risposta",
   "mobile.computer_chat.composer.request_waits": "L’agente attende la richiesta qui sopra. Il tuo testo non risponde alla richiesta: «Indirizza» lo aggiunge a questo turno, «Metti in coda» lo invia dopo.",
   "mobile.computer_chat.queue.held": "La coda è in pausa dopo l’arresto.",

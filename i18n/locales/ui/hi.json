@@ -6741,6 +6741,8 @@
   "mobile.computer_chat.question.skip": "छोड़ें",
   "mobile.computer_chat.question.open_link": "लिंक खोलें",
   "mobile.computer_chat.question.on_computer": "इस सवाल का जवाब अपने कंप्यूटर पर दें",
+  "mobile.computer_chat.approval.request_folder": "अनुरोध में फ़ोल्डर का नाम",
+  "mobile.computer_chat.queue.has_files": "इस संदेश में फ़ाइलें हैं। इसे अपने कंप्यूटर पर वापस लें।",
   "mobile.computer_chat.question.send": "जवाब भेजें",
   "mobile.computer_chat.composer.request_waits": "एजेंट ऊपर के अनुरोध का इंतज़ार कर रहा है। आपका टेक्स्ट उसका जवाब नहीं है: “दिशा दें” उसे इस टर्न में जोड़ता है, “कतार में लगाएँ” उसे टर्न के बाद भेजता है।",
   "mobile.computer_chat.queue.held": "रोकने के बाद कतार रुकी हुई है।",

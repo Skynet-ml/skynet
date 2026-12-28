@@ -157,6 +157,8 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
                 return contents.finish(throwing: error)
             }
         }
+        // A new reader replaced this one.
+        contents.finish()
     }
 
     private func read(_ number: Int, _ contents: Contents.Continuation) async throws {

@@ -242,7 +242,7 @@ public struct ComputerChatReducer: ComputerChatReducing {
     }
 
     private static func queue(_ queue: RemoteQueue) -> [ComputerChatQueuedMessage] {
-        queue.messages.map { ComputerChatQueuedMessage(id: $0.id, text: $0.text) }
+        queue.messages.map { ComputerChatQueuedMessage(id: $0.id, text: $0.text, mediaNames: $0.mediaNames) }
     }
 }
 
@@ -252,7 +252,8 @@ extension ComputerChatApproval {
             id: request.callID, turnID: request.turnID, kind: Kind(rawValue: request.kind) ?? .other,
             tool: request.tool, command: request.canBeShown ? request.arguments : nil, folder: request.folderID,
             folderName: request.folderName, title: request.title, detail: request.detail, reason: request.reason,
-            choices: request.choices, subagent: request.subagent?.name, request: request)
+            choices: request.choices, sessionWarning: request.sessionWarning,
+            subagent: request.subagent.map { $0.name.isEmpty ? $0.id : $0.name }, request: request)
     }
 }
 

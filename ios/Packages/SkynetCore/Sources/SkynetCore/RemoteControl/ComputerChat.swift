@@ -84,7 +84,9 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
     public let title, detail, reason: String
     /// The choices that the request offers. The hash covers them.
     public let choices: [String]
-    /// The name of the subagent that asks. It is empty when the computer knows no name.
+    /// What an approval for the whole session would allow. It can be empty.
+    public let sessionWarning: String
+    /// The name of the subagent that asks, or its id when the computer knows no name.
     public let subagent: String?
     /// The request of the computer. An approval covers its hash.
     public let request: RemoteApproval?
@@ -92,7 +94,7 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
     public init(
         id: String, turnID: String, kind: Kind, tool: String, command: String?, folder: String,
         folderName: String = "", title: String = "", detail: String = "", reason: String = "",
-        choices: [String] = [], subagent: String? = nil, request: RemoteApproval? = nil
+        choices: [String] = [], sessionWarning: String = "", subagent: String? = nil, request: RemoteApproval? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -105,6 +107,7 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         self.detail = detail
         self.reason = reason
         self.choices = choices
+        self.sessionWarning = sessionWarning
         self.subagent = subagent
         self.request = request
     }
@@ -183,10 +186,13 @@ public struct ComputerChatQuestion: Identifiable, Equatable, Sendable {
 public struct ComputerChatQueuedMessage: Identifiable, Equatable, Sendable {
     public let id: String
     public let text: String
+    /// The names of the files of the message.
+    public let mediaNames: [String]
 
-    public init(id: String, text: String) {
+    public init(id: String, text: String, mediaNames: [String] = []) {
         self.id = id
         self.text = text
+        self.mediaNames = mediaNames
     }
 }
 

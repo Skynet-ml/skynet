@@ -124,8 +124,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     var waitsForFiles: Bool { panels.context.draftFiles?.isReady == false }
 
     var canSendDraft: Bool {
-        obstacle == nil && !isWorking && !waitsForFiles
-            && !(text.isEmpty && (panels.context.draftFiles?.mediaIDs ?? []).isEmpty)
+        // The computer refuses files with no text.
+        obstacle == nil && !isWorking && !waitsForFiles && !text.isEmpty
     }
 
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -320,8 +320,12 @@ final class ComputerChatModel<Transcript: Sendable> {
         _ = await work(.resumeQueue)
     }
 
+    /// The draft cannot hold the files of a message, so a take-back would lose them.
+    func canTakeBack(_ message: ComputerChatQueuedMessage) -> Bool { message.mediaNames.isEmpty }
+
     /// Puts a queued message back into the draft.
     func takeBack(_ message: ComputerChatQueuedMessage) async {
+        guard canTakeBack(message) else { return }
         switch await work(.takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }) {
         case nil where !isClosed: returnToDraft(message.text)
         case .refused(let code, _) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
@@ -333,6 +337,11 @@ final class ComputerChatModel<Transcript: Sendable> {
     func folderName(_ approval: ComputerChatApproval) -> String {
         if let folder = panels.context.policy?.folders.first(where: { $0.id == approval.folder }) { return folder.name }
         return approval.folderName.isEmpty ? approval.folder : approval.folderName
+    }
+
+    /// The folder name in the request, when the card shows another name for the folder.
+    func otherFolderName(_ approval: ComputerChatApproval) -> String? {
+        approval.folderName.isEmpty || approval.folderName == folderName(approval) ? nil : approval.folderName
     }
 
     /// Approves the request one time. The value is the one that the card shows.

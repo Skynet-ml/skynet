@@ -95,10 +95,13 @@ struct ComputerQueuedMessageRow<Transcript: Sendable>: View {
             VStack(alignment: .leading) {
                 Text("mobile.computer_chat.queue.waiting").font(.footnote).foregroundStyle(.secondary)
                 Text(verbatim: message.text)
+                if !model.canTakeBack(message) {
+                    Text("mobile.computer_chat.queue.has_files").font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("mobile.computer_chat.queue.take_back") { Task { await model.takeBack(message) } }
-                .disabled(!model.canStop || model.isWorking)
+                .disabled(!model.canStop || model.isWorking || !model.canTakeBack(message))
         }
         .computerCard()
     }
