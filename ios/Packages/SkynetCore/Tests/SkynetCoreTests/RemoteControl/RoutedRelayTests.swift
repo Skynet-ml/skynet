@@ -795,11 +795,10 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
-    @Test(arguments: [("failed", "no_address"), ("not_allowed", "")])
-    func aComputerThatDoesNotAllowItLosesItsAddresses(code: String, reason: String) async {
+    @Test func aComputerThatDoesNotAllowItLosesItsAddresses() async {
         home.set(Self.wifi.host, .silent)
         let relay = makeRelay()
-        home.access = .failure(.refused(code: code, reason: reason))
+        home.access = .failure(.refused(code: "not_allowed"))
         await relay.start()
         await reaches(.server, relay)
         await eventually("forgotten") { saved.last.map { $0.access == nil } ?? false }
@@ -807,7 +806,10 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
-    @Test(arguments: [("not_allowed", "busy"), ("failed", "error"), ("failed", "cancelled"), ("expired", "")])
+    @Test(arguments: [
+        ("failed", "no_address"), ("not_allowed", "busy"), ("failed", "error"), ("failed", "cancelled"),
+        ("expired", ""),
+    ])
     func aRefusalForNowKeepsTheAddresses(code: String, reason: String) async {
         let relay = makeRelay()
         home.access = .failure(.refused(code: code, reason: reason))
@@ -822,6 +824,92 @@ struct RoutedRelayTests {
         #expect(await status(relay).kind == .direct)
         #expect(await status(relay).hasLocalAddress)
         #expect(saved.last == nil)
+        await relay.stop()
+    }
+
+    /// Reaches the server route of a computer whose port is not open, and waits for the first answer.
+    private func startWithoutPort() async -> RoutedRelay {
+        home.set(Self.wifi.host, .silent)
+        let relay = makeRelay()
+        home.access = .failure(.refused(code: "failed", reason: "no_address"))
+        await relay.start()
+        await reaches(.server, relay)
+        await waitsForQuestion(RoutedRelay.addressWaits[0])
+        #expect(home.accessQuestions == 1)
+        return relay
+    }
+
+    private func waitsForQuestion(_ wait: Duration, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await eventually("wait of \(wait)", sourceLocation: sourceLocation) { clock.delays.contains(wait) }
+    }
+
+    @Test func aPortThatOpensLaterIsFound() async {
+        let relay = await startWithoutPort()
+        #expect(await status(relay).hasLocalAddress)
+        #expect(saved.last == nil)
+        home.access = .success(DirectAccess(addresses: [Self.tailscale], keyHash: FakeHome.keyHash))
+        await pass(RoutedRelay.addressWaits[0])
+        await reaches(.privateNetwork, relay)
+        #expect(saved.last?.access?.addresses == [Self.tailscale])
+        await relay.stop()
+    }
+
+    @Test func thePhoneAsksForAClosedPortOnlySomeTimes() async {
+        let relay = await startWithoutPort()
+        for (index, wait) in RoutedRelay.addressWaits.enumerated() {
+            await pass(wait)
+            await eventually("question \(index + 2)") { home.accessQuestions == index + 2 }
+        }
+        let last = home.accessQuestions
+        // One more question would need some time to come.
+        try? await Task.sleep(for: .milliseconds(100))
+        clock.advance(by: .seconds(600))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(home.accessQuestions == last)
+        #expect(await status(relay).hasLocalAddress)
+        // The person comes back, so the phone asks again.
+        await relay.leaveForeground()
+        await relay.enterForeground()
+        await eventually("new question") { home.accessQuestions == last + 1 }
+        await waitsForQuestion(RoutedRelay.addressWaits[0])
+        await relay.stop()
+    }
+
+    enum End: CaseIterable { case background, pairingRemoved, stop }
+
+    @Test(arguments: End.allCases)
+    func noQuestionWaitsAfterTheEnd(_ end: End) async {
+        let relay = await startWithoutPort()
+        switch end {
+        case .background:
+            await relay.leaveForeground()
+            await relay.enterBackground()
+        case .pairingRemoved:
+            home.serverFailure = .removed
+            home.drop("server")
+            await relay.start()
+            await eventually("stopped") { await status(relay).state == .stopped(.removed) }
+        case .stop:
+            await relay.stop()
+        }
+        await eventually("no wait") { !clock.delays.contains(RoutedRelay.addressWaits[0]) }
+        clock.advance(by: RoutedRelay.addressWaits[0])
+        #expect(home.accessQuestions == 1)
+        await relay.stop()
+    }
+
+    @Test func anAnswerWhileTheAppIsAwayStartsNoQuestion() async {
+        home.set(Self.wifi.host, .silent)
+        let relay = makeRelay()
+        home.access = .failure(.refused(code: "failed", reason: "no_address"))
+        home.holdsAccess = true
+        await relay.start()
+        await eventually("question") { home.heldAccessCount == 1 }
+        await relay.leaveForeground()
+        home.releaseAccess()
+        // A wait would need some time to start.
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(!clock.delays.contains(RoutedRelay.addressWaits[0]))
         await relay.stop()
     }
 

@@ -56,6 +56,7 @@ final class FakeHome: @unchecked Sendable {
     private var _losesAnswers: Set<String> = []
     private var _serverFailure: RelayFailure?
     private var _access: Result<DirectAccess, RelayFailure> = .failure(.refused(code: "failed", reason: "no_address"))
+    private var _accessQuestions = 0
     private var _holdsAccess = false
     private var heldAccess: [() -> Void] = []
     private var _holdsNextProof = false
@@ -87,6 +88,8 @@ final class FakeHome: @unchecked Sendable {
         get { lock.withLock { _access } }
         set { lock.withLock { _access = newValue } }
     }
+    /// How many times a phone asked for the addresses.
+    var accessQuestions: Int { lock.withLock { _accessQuestions } }
     /// Keeps the answers to `route.addresses` back. Each keeps the value of the time of its question.
     var holdsAccess: Bool {
         get { lock.withLock { _holdsAccess } }
@@ -209,6 +212,7 @@ final class FakeHome: @unchecked Sendable {
             return emit(.refusal(commandID: command.id, failure: failure), to: channel)
         }
         if command.type == .routeAddresses {
+            _accessQuestions += 1
             let message: RelayMessage = switch _access {
             case .success(let access): .answer(commandID: command.id, body: Self.body(of: access))
             case .failure(let failure): .refusal(commandID: command.id, failure: failure)

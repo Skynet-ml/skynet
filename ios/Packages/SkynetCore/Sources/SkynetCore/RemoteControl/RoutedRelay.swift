@@ -134,6 +134,9 @@ public actor RoutedRelay: ComputerRelay {
     /// The question of iOS opens right after the first refused try and makes the app inactive. An
     /// app that is still active after this time has no open question.
     static let questionTime = Duration.seconds(5)
+    /// After a sleep or a new network, the computer needs some seconds to open its port again. The
+    /// phone asks for the addresses again after these times, then not before the next opening.
+    static let addressWaits: [Duration] = [.seconds(6), .seconds(18), .seconds(54)]
 
     private let setup: RouteSetup
     private let clock: any Clock<Duration>
@@ -149,6 +152,8 @@ public actor RoutedRelay: ComputerRelay {
     private var sinceRefusal: (@Sendable () -> Duration)?
     /// True when the question of iOS about the local network cannot be open any more.
     private var isQuestionAnswered = false
+    /// Waits until the phone asks for the addresses again.
+    private var addressWait: Task<Void, Never>?
     private var links: [Int: Link] = [:]
     /// The direct connections that still close, each for `closeTime` at most. The computer keeps
     /// only the connection that proves its phone last, so an old one must not prove it after a new one.
@@ -205,7 +210,10 @@ public actor RoutedRelay: ComputerRelay {
     }
 
     /// The app is not active, for example because iOS asks a question. The routes stay open.
-    public func leaveForeground() { isAppActive = false }
+    public func leaveForeground() {
+        isAppActive = false
+        addressWait?.cancel()
+    }
 
     /// Closes the direct route. Topics continue after `enterForeground`.
     public func enterBackground() { feed(.background) }
@@ -291,6 +299,7 @@ public actor RoutedRelay: ComputerRelay {
 
     private func end(_ result: Result<Void, RelayFailure>) {
         isRunning = false
+        addressWait?.cancel()
         _ = chooser.handle(.stop)
         for id in links.keys { close(id) }
         for timer in timers.values { timer.task.cancel() }
@@ -516,16 +525,20 @@ public actor RoutedRelay: ComputerRelay {
         }
     }
 
-    private func readAccess(over link: Link, _ id: Int) {
+    private func readAccess(over link: Link, _ id: Int, waits: ArraySlice<Duration> = addressWaits[...]) {
+        addressWait?.cancel()
         Task { [client = link.client] in
             let result: DirectAccess?
             do {
                 result = try await DirectAccess.read(from: client)
             } catch RelayFailure.refused(Self.serverNeededCode, _) {
                 return serverNeeded(id)
-            } catch RelayFailure.refused("failed", "no_address"), RelayFailure.refused("not_allowed", "") {
-                // The computer has no direct route, or the person turned it off there.
+            } catch RelayFailure.refused("not_allowed", "") {
+                // The person turned the direct route off on the computer.
                 result = nil
+            } catch RelayFailure.refused("failed", "no_address") {
+                // The port is not open now. The saved addresses can work again later.
+                return readAccessLater(id, waits)
             } catch {
                 // For example a busy computer. The saved addresses can still work.
                 return
@@ -535,6 +548,18 @@ public actor RoutedRelay: ComputerRelay {
             record.access = result
             setup.save(record)
             updateAddresses()
+        }
+    }
+
+    private func readAccessLater(_ id: Int, _ waits: ArraySlice<Duration>) {
+        guard isAppActive, chooser.active?.id == id, links[id]?.target == .server, let wait = waits.first
+        else { return }
+        addressWait?.cancel()
+        addressWait = Task { [clock] in
+            guard (try? await clock.sleep(for: wait)) != nil, !Task.isCancelled,
+                chooser.active?.id == id, let link = links[id]
+            else { return }
+            readAccess(over: link, id, waits: waits.dropFirst())
         }
     }
 
