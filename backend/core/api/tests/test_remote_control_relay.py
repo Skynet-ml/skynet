@@ -1000,6 +1000,23 @@ async def test_30_pushes_in_an_hour_and_then_one_summary(signals: Home, pushes: 
     assert {push["event"] for push in pushes[:-1]} == {"computer_done"}
 
 
+async def test_each_full_hour_gets_its_own_summary(engine: Engine, pushes: list[dict[str, Any]]) -> None:
+    """The first summary comes late in its hour, and does not hold back the one of the next hour."""
+    now = [1_000_000.0]
+    copy = Copy(relay_app(engine, MemoryStore(lambda: now[0])))
+    async with http() as client:
+        home = Home(engine, client, copy.url, copy.url)
+        for hour, full_after in enumerate((3500, 0)):
+            for number in range(relay.PUSHES_PER_HOUR + 5):
+                if number == relay.PUSHES_PER_HOUR:
+                    now[0] += full_after
+                assert await home.signal(home.signed("done", f"e{hour}-{number}")) == 204
+            now[0] += 100
+    copy.stop()
+    hour_events = ["computer_done"] * relay.PUSHES_PER_HOUR + ["computer_more"]
+    assert [push["event"] for push in pushes] == hour_events * 2
+
+
 @pytest.mark.parametrize(
     ("off", "sent"),
     [

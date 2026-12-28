@@ -2131,13 +2131,14 @@ class Relay:
         links = {link for link, phone in access.paired.items() if phone.phone_id not in skipped}
         if not links or not await run_in_threadpool(computer_push_wanted, username, kind):
             return
-        is_summary = await store.take([Limit("", _box("pushes", username, computer), 1, PUSHES_PER_HOUR, 3600)])
+        refused = await store.take([Limit("", _box("pushes", username, computer), 1, PUSHES_PER_HOUR, 3600)])
         # A summary has no event, and only a request gets a removal.
-        reached = json.dumps(sorted(links) if kind == "needs_you" and is_summary is None else [])
+        reached = json.dumps(sorted(links) if kind == "needs_you" and refused is None else [])
         # After an error before this step, a repeat of the signal still gets out.
         if not await store.remember(pushed, reached, PUSH_EVENT_SECONDS, name=event_id, only_new=True):
             return
-        if is_summary is None or (await store.mark([_box("push-summary", username, computer)], 3600))[0]:
+        # The mark ends with the hour that is full, so that the next full hour gets its own summary.
+        if refused is None or (await store.mark([_box("push-summary", username, computer)], refused[1]))[0]:
             await run_in_threadpool(
                 notify_computer,
                 username,
@@ -2147,7 +2148,7 @@ class Relay:
                 name=name,
                 chat_id=chat_id,
                 event_id=event_id,
-                is_summary=is_summary is not None,
+                is_summary=refused is not None,
             )
 
     async def send_commands(
