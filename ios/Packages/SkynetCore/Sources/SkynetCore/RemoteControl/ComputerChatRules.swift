@@ -21,7 +21,7 @@ extension ComputerChatAction {
     /// True when the action starts or continues work of the agent.
     public var startsWork: Bool {
         switch self {
-        case .send, .steer, .queue, .compact, .approve, .answer: true
+        case .send, .steer, .queue, .resumeQueue, .compact, .approve, .answer, .skip: true
         case .takeBack, .stop, .deny: false
         }
     }
@@ -29,8 +29,8 @@ extension ComputerChatAction {
     public func confirmation(in mode: ComputerChatMode) -> ComputerChatConfirmation {
         switch self {
         case .stop, .deny: .none
-        case .approve: .askAgain
-        case .send, .steer, .queue, .answer: mode == .supervised ? .openKey : .askAgain
+        case .approve, .resumeQueue: .askAgain
+        case .send, .steer, .queue, .answer, .skip: mode == .supervised ? .openKey : .askAgain
         case .takeBack, .compact: .openKey
         }
     }

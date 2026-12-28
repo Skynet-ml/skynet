@@ -186,6 +186,7 @@ def _assert_hosted_only(resp: Any, tab: str) -> None:
 def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every tool refuses the security and billing areas in an unlinked Mac app, and opens the Keys tab."""
     client, calls = _mac_client(monkeypatch, linked=False)
+    monkeypatch.setattr(agent_settings_module.sys, "platform", "linux")
     _assert_hosted_only(client.get("/agent/settings/security"), "security")
     _assert_hosted_only(client.get("/agent/settings/payment_methods"), "billing")
     _assert_hosted_only(client.post("/agent/settings/payment_methods", json={"values": {"a": 1}}), "billing")
@@ -206,6 +207,7 @@ def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.Mon
 def test_tools_refuse_only_security_in_a_linked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
     """A linked Mac app opens billing again, but still refuses the security area."""
     client, _ = _mac_client(monkeypatch, linked=True)
+    monkeypatch.setattr(agent_settings_module.sys, "platform", "linux")
     assert client.post("/agent/open-page", json={"tab": "billing"}).json() == {
         "navigate": {"kind": "settings", "tab": "billing"}
     }
@@ -215,6 +217,29 @@ def test_tools_refuse_only_security_in_a_linked_mac_app(monkeypatch: pytest.Monk
         client.post("/agent/protected-settings", json={"action": "security.remove_passkey", "target": "cred-1"}),
         "security",
     )
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_desktop_app_only_opens_the_tab_of_phone_control(
+    monkeypatch: pytest.MonkeyPatch, platform: str, linked: bool
+) -> None:
+    """The Security tab opens on macOS and Windows, but no tool lists, reads or changes a thing in it."""
+    client, calls = _mac_client(monkeypatch, linked=linked)
+    monkeypatch.setattr(agent_settings_module.sys, "platform", platform)
+    assert client.post("/agent/open-page", json={"tab": "security"}).json() == {
+        "navigate": {"kind": "settings", "tab": "security"}
+    }
+    rows = client.get("/agent/settings").json()["settings"]
+    assert "security" not in {row["tab"] for row in rows}
+    assert "phone" not in str(rows)
+    _assert_hosted_only(client.get("/agent/settings/security"), "security")
+    _assert_hosted_only(client.post("/agent/settings/security", json={"values": {"a": 1}}), "security")
+    _assert_hosted_only(
+        client.post("/agent/protected-settings", json={"action": "security.remove_passkey", "target": "c"}),
+        "security",
+    )
+    assert calls == []
 
 
 def test_get_setting_forwards_auth_and_masks_secrets() -> None:

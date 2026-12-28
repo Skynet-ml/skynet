@@ -12,7 +12,7 @@ final class ComputerChatsModel {
         case open
     }
 
-    let computer: PairedComputer
+    let computer: SavedComputer
     private(set) var access = Access.locked
     private(set) var connection = RelayState.connecting
     /// Nothing before the first list arrives. The list stays when the computer goes offline.
@@ -25,7 +25,7 @@ final class ComputerChatsModel {
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var isClosed = false
 
-    init(computer: PairedComputer, services: ComputerServices) {
+    init(computer: SavedComputer, services: ComputerServices) {
         self.computer = computer
         self.services = services
     }
@@ -65,6 +65,14 @@ final class ComputerChatsModel {
         if link == nil { connect() }
     }
 
+    /// Nothing when the computer is locked or closed.
+    func makeChat(_ chat: ComputerChat, hasConsent: Bool) -> ComputerChatModel<ChatTranscript>? {
+        guard access == .open, let link = link?.chat(chat.id) else { return nil }
+        return ComputerChatModel(
+            computer: computer, chatID: chat.id, title: chat.title, link: link, unlock: services.unlock,
+            hasConsent: hasConsent)
+    }
+
     /// Opening a computer from the list asks again when the last answer is too old.
     func lockIfExpired() {
         if !services.unlock.isOpen(computer.id) { access = .locked }
@@ -79,6 +87,9 @@ final class ComputerChatsModel {
             await link?.start()
         }
     }
+
+    /// Looks at the connection at once, because iOS can stop it in the background.
+    func returnToFront() async { await link?.returnToFront() }
 
     /// Ends the use of this model, for example after a removal or a sign-out.
     func close() {

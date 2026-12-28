@@ -1378,7 +1378,7 @@ def test_linked_macs_list_and_remove(harness: Any) -> None:
     assert listed.status_code == 200
     rows = listed.json()
     assert {row["link_id"] for row in rows} == {first["link_id"], second["link_id"]}
-    assert set(rows[0]) == {"link_id", "device_name", "scopes", "created_at", "last_used_at"}
+    assert set(rows[0]) == {"link_id", "device_name", "scopes", "created_at", "last_used_at", "client_kind"}
 
     session_user.username = "mallory@example.test"
     assert client.get("/settings/desktop-links").json() == []
@@ -1638,6 +1638,7 @@ def test_account_export_lists_desktop_links_without_secrets(harness: Any) -> Non
         "last_used_at",
         "revoked_at",
         "absolute_expires_at",
+        "client_kind",
     }
     assert rows[first["link_id"]]["device_name"] == "Alice's MacBook Pro"
     assert rows[first["link_id"]]["scopes"] == ALL_SCOPES.split()
@@ -1738,6 +1739,19 @@ def _verify_email(client: TestClient, email: str, code: str, **extra: Any) -> tu
     }
     body.update(extra)
     return client.post("/desktop/link/email/verify", json=body), verifier
+
+
+def test_the_email_code_never_gives_the_remote_scope(harness: Any, mailbox: Mailbox) -> None:
+    """Phone control needs a browser approval. The refusal comes first, so the code still signs the Mac in."""
+    client, _, _ = harness
+    code = _start_email(client, mailbox, "alice@example.test")
+    for scope in ("remote", f"{ALL_SCOPES} remote"):
+        response, _ = _verify_email(client, "alice@example.test", code, scope=scope)
+        assert response.status_code == 403
+        assert _code(response) == "desktop.browser_approval_required"
+    response, verifier = _verify_email(client, "alice@example.test", code)
+    pair = _exchange(client, response.json()["code"], verifier, redirect_uri=APP_REDIRECT).json()
+    assert pair["scope"] == ALL_SCOPES
 
 
 def test_email_code_signs_in_an_existing_account(harness: Any, mailbox: Mailbox) -> None:

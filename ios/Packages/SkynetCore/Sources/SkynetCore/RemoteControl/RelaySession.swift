@@ -1,50 +1,33 @@
 import Foundation
 
-/// One command for the computer. A repeat uses the same value, so it has the same id.
-public struct RelayCommand: Equatable, Sendable {
-    public let id: String
-    public let type: String
-    /// The encoded command. The relay client does not read it.
-    public let body: Data
-
-    public init(id: String = UUID().uuidString.lowercased(), type: String, body: Data) {
-        self.id = id
-        self.type = type
-        self.body = body
-    }
-}
-
-/// One decrypted and verified message from the computer.
+/// What one text of the computer means for the connection.
 public enum RelayMessage: Equatable, Sendable {
-    /// The computer accepted the session. The keys are valid for `lifetime`.
-    case ready(lifetime: Duration)
+    /// The computer starts a session. The client posts this answer.
+    case hello(answer: Data)
+    /// The computer accepted the session. Commands work now.
+    case ready
+    /// What the computer allows. It comes after `ready`, and again after each change.
+    case limits(RemoteLimits)
     /// The answer to a command.
     case answer(commandID: String, body: Data)
     /// The computer refused a command.
     case refusal(commandID: String, failure: RelayFailure)
     /// The present content of a topic. Events after `lastEventID` follow.
     case snapshot(topic: String, lastEventID: String?, body: Data)
-    /// One change in a topic.
-    case event(topic: String, id: String, body: Data)
-    /// A message of an older session of this phone. The client skips it.
-    case otherSession
+    /// One change in a topic. With no id it is a complete state, and it can come again.
+    case event(topic: String, id: String?, body: Data)
 }
 
-/// The encrypted session. The pairing and protocol types fill it; the client has no crypto.
+/// The encrypted session with one computer. `PairedRelaySession` is the real one.
 ///
-/// The client makes a new value for each session.
-public protocol RemoteSession: AnyObject, Sendable {
-    /// Makes the one-time keys and returns the first message, signed by the device key.
-    /// It throws `.keyChanged` when the computer is not the paired one.
-    func start() throws -> Data
+/// The client makes a new value after each `end`.
+public protocol RelaySession: AnyObject, Sendable {
+    /// Signs a command with the key that its type needs, and encrypts it.
+    func seal(_ command: RemoteCommand) async throws -> Data
 
-    /// Signs a command with the key that its type needs, and encrypts it. It never asks the
-    /// person: the command key must be unlocked before.
-    func seal(_ command: RelayCommand) throws -> Data
-
-    /// Verifies and decrypts a message. It throws `.badEvent`, `.sessionEnded`, `.keyChanged`
-    /// or `.updateNeeded`.
-    func open(_ body: Data) throws -> RelayMessage
+    /// Verifies and decrypts a text. It throws `.badEvent`, `.sessionEnded`, `.keyChanged`
+    /// or `.updateNeeded`. A text of an older session gives nothing.
+    func open(_ body: Data) async throws -> [RelayMessage]
 
     /// Deletes the session keys.
     func end()

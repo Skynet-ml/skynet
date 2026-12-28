@@ -63,4 +63,29 @@ private struct ConnectionLost: Error {}
         do { try checkEventStreamResponse(response) } catch { thrown = error as? EventStreamError }
         #expect(thrown == expected)
     }
+
+    @Test(arguments: [
+        (#"{"detail":"Server text","code":"agent.schedule.running","params":{}}"#, "agent.schedule.running"),
+        (#"{"detail":"Server text"}"#, nil), (#"{"code":7}"#, nil), ("<html>", nil), ("", nil),
+    ] as [(String, String?)])
+    func aRefusalTakesOnlyTheCodeOfItsBody(body: String, code: String?) {
+        #expect(EventStreamError.status(409).with(body: Data(body.utf8)) == .status(409, code: code))
+    }
+
+    @Test func aShortAnswerKeepsItsBody() {
+        let body = Data(#"{"state":"finished"}"#.utf8)
+        #expect(EventStreamError.contentType("application/json").with(body: body)
+            == .contentType("application/json", body: body))
+    }
+
+    /// A short body can end before the caller has the stream.
+    @Test(.timeLimit(.minutes(1))) func theEndOfAShortStreamIsReported() async throws {
+        for _ in 0..<2000 {
+            let (ended, end) = AsyncStream.makeStream(of: Void.self)
+            for try await _ in eventStream(from: AsyncStream<[UInt8]> { $0.finish() }, onEnd: { end.yield() }) {}
+            var ends = ended.makeAsyncIterator()
+            // A lost handler gives `nil`: nothing holds `end` then.
+            #expect(await ends.next() != nil)
+        }
+    }
 }

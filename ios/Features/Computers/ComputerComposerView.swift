@@ -5,16 +5,24 @@ import SwiftUI
 /// The draft and its buttons: send, or steer, queue and stop while a turn runs.
 struct ComputerComposerView<Transcript: Sendable>: View {
     @Bindable var model: ComputerChatModel<Transcript>
+    /// Asks the person to allow the use of AI.
+    let askConsent: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let key = model.obstacle?.textKey {
                 Label(LocalizedStringKey(key), systemImage: "lock")
+                if model.obstacle == .noConsent {
+                    Button("mobile.consent.allow", action: askConsent).accessibilityIdentifier("computer-allow-ai")
+                }
                 if model.isRunning { stopButton }
             } else {
                 TextField("mobile.computer_chat.composer.placeholder", text: $model.draft, axis: .vertical)
                     .lineLimit(1...6)
                     .disabled(model.isWorking)
+                if model.status?.waitingIDs.isEmpty == false {
+                    Text("mobile.computer_chat.composer.request_waits").font(.footnote).foregroundStyle(.secondary)
+                }
                 if model.waitsForFiles {
                     Text("mobile.computer_chat.composer.files_not_ready").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -61,6 +69,22 @@ struct ComputerComposerView<Transcript: Sendable>: View {
     }
 }
 
+/// The queue after a stop. The next message does not start before the person says so.
+struct ComputerHeldQueueRow<Transcript: Sendable>: View {
+    let model: ComputerChatModel<Transcript>
+
+    var body: some View {
+        HStack {
+            Text("mobile.computer_chat.queue.held")
+            Spacer()
+            Button("mobile.computer_chat.queue.resume") { Task { await model.resumeQueue() } }
+                .buttonStyle(.bordered)
+                .disabled(model.obstacle != nil || model.isWorking)
+        }
+        .computerCard()
+    }
+}
+
 /// A message that waits for the end of the turn.
 struct ComputerQueuedMessageRow<Transcript: Sendable>: View {
     let model: ComputerChatModel<Transcript>
@@ -71,10 +95,13 @@ struct ComputerQueuedMessageRow<Transcript: Sendable>: View {
             VStack(alignment: .leading) {
                 Text("mobile.computer_chat.queue.waiting").font(.footnote).foregroundStyle(.secondary)
                 Text(verbatim: message.text)
+                if !model.canTakeBack(message) {
+                    Text("mobile.computer_chat.queue.has_files").font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("mobile.computer_chat.queue.take_back") { Task { await model.takeBack(message) } }
-                .disabled(!model.canStop || model.isWorking)
+                .disabled(!model.canStop || model.isWorking || !model.canTakeBack(message))
         }
         .computerCard()
     }

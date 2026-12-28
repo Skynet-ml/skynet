@@ -1,1 +1,1 @@
-"""Remote control of this computer by a paired phone."""
+"""Phone control of the local chats: its limits, the proof of the person's answer, and the command log."""
