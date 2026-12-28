@@ -20,7 +20,7 @@ private final class FakeComputer: ComputerTasksControlling {
     private(set) var loads = 0
     private var waiting: CheckedContinuation<Void, Never>?
 
-    func list() async throws -> ComputerTaskList {
+    func list(asks: Bool) async throws -> ComputerTaskList {
         loads += 1
         let answer = ComputerTaskList(tasks: tasks, isCut: false)
         if holdsLists { await withCheckedContinuation { lists.append($0) } }

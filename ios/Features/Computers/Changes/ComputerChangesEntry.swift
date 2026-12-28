@@ -90,7 +90,7 @@ private struct ComputerChangesLink: ComputerChangesReading {
         guard context.connection == .connected else { throw ComputerChangesError.connectionLost }
         guard asks || context.unlock.isOpen(context.computer.id) else { throw ComputerChangesError.keyClosed }
         do {
-            try await context.unlock.unlock(context.computer.id)
+            if asks { try await context.unlock.unlock(context.computer.id) }
         } catch {
             throw ComputerChangesError.locked(error as? UnlockFailure ?? .cancelled)
         }

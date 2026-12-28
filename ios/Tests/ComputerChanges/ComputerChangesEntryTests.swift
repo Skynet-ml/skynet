@@ -27,15 +27,15 @@ private actor FakeRelay: ComputerRelay {
     private var failure: RelayFailure?
     private var text: String?
 
-    private var holdsChanges = false
+    private var heldType: RemoteCommandType?
     private var held: [CheckedContinuation<Void, Never>] = []
 
-    /// Each list of the changes waits for `release`.
-    func holdChanges() { holdsChanges = true }
+    /// Each command of this type waits for `release`.
+    func hold(_ type: RemoteCommandType) { heldType = type }
     func isHeld() -> Bool { !held.isEmpty }
     func release() {
-        holdsChanges = false
-        for list in held { list.resume() }
+        heldType = nil
+        for command in held { command.resume() }
         held = []
     }
 
@@ -44,7 +44,7 @@ private actor FakeRelay: ComputerRelay {
 
     func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data {
         sent.append(command.type)
-        if holdsChanges, command.type == .changesList { await withCheckedContinuation { held.append($0) } }
+        if command.type == heldType { await withCheckedContinuation { held.append($0) } }
         if let failure { throw failure }
         return Data((text ?? Self.answers[command.type] ?? "").utf8)
     }
@@ -229,7 +229,7 @@ private actor FakeRelay: ComputerRelay {
         let diff = try #require(entry.changes.diff)
         #expect(world.key.questions == 1)
 
-        await relay.holdChanges()
+        await relay.hold(.changesList)
         panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
         while await !relay.isHeld() { await Task.yield() }
         world.unlock.lock()
@@ -247,7 +247,7 @@ private actor FakeRelay: ComputerRelay {
         panels.update(connection: .connected)
         let (entry, _) = try entries()
         await entry.changes.load()
-        await relay.holdChanges()
+        await relay.hold(.changesList)
         panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
         while await !relay.isHeld() { await Task.yield() }
         await relay.fail(.locked)
@@ -266,6 +266,39 @@ private actor FakeRelay: ComputerRelay {
         #expect(entry.badge == 1 && world.key.questions == 1)
         await entry.tasks.load()
         #expect(!entry.tasks.isPaused && world.key.questions == 2)
+    }
+
+    @Test func aBackgroundReadThatFindsTheKeyClosedKeepsTheTasks() async throws {
+        panels.update(connection: .connected)
+        let entry = ComputerTasksEntry(context: panels.context, interval: .milliseconds(20))
+        await entry.tasks.load()
+        let list = try #require(entry.tasks.list)
+        await relay.hold(.tasksList)
+        while await !relay.isHeld() { await Task.yield() }
+        await relay.fail(.locked)
+        await relay.release()
+        await eventually("the panel says it") { entry.tasks.isPaused }
+        #expect(entry.tasks.list == list && entry.tasks.listFailure == nil && entry.badge == 1)
+
+        // The count follows the computer again when the key is open.
+        await relay.fail(nil)
+        await eventually("the tasks load") { !entry.tasks.isPaused }
+        #expect(entry.badge == 1 && world.key.questions == 1)
+    }
+
+    @Test func aKeyThatClosesDuringAStopAsksForNoFaceID() async throws {
+        panels.update(connection: .connected)
+        let (_, entry) = try entries()
+        await entry.tasks.load()
+        let task = try #require(entry.tasks.list?.tasks.first)
+        await relay.hold(.tasksStop)
+        let stop = Task { await entry.tasks.stop(task) }
+        while await !relay.isHeld() { await Task.yield() }
+        world.unlock.lock()
+        await relay.release()
+        await stop.value
+        #expect(world.key.questions == 1)
+        #expect(entry.tasks.list?.tasks.first?.state == .done && entry.tasks.listFailure == nil)
     }
 
     @Test func aTaskThatEndsAfterItsTurnStopsToRun() async throws {

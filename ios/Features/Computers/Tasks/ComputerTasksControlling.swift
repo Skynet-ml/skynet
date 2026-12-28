@@ -33,11 +33,14 @@ enum ComputerTasksError: Error, Equatable {
     case refused(String)
     /// The person did not open the command key, so nothing was sent.
     case locked(UnlockFailure)
+    /// The key is closed, and this read may not ask the person. The phone keeps what it shows.
+    case keyClosed
 }
 
 /// Lists and stops the tasks of one chat on the computer. Each error is a `ComputerTasksError`.
+/// A list with `asks: false` never asks for Face ID. With a closed key it throws `keyClosed`.
 protocol ComputerTasksControlling: Sendable {
-    func list() async throws -> ComputerTaskList
+    func list(asks: Bool) async throws -> ComputerTaskList
     /// Stops one task and returns how it ended. A task that ended before keeps its own end.
     func stop(_ id: String) async throws -> ComputerTask.State
 }

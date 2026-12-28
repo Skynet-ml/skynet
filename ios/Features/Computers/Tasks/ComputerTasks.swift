@@ -28,7 +28,7 @@ final class ComputerTasks {
                 case .refused("cannot_stop"): .cannotStop
                 case .refused("not_confirmed"): .notConfirmed
                 case .refused("not_found"): .notFound
-                case .refused, nil: .other
+                case .refused, .keyClosed, nil: .other
                 }
         }
     }
@@ -67,17 +67,21 @@ final class ComputerTasks {
     }
 
     /// Reads the list. Call it again when the chat starts or ends a task.
-    func load() async {
+    /// A load that the person did not start has `asks: false`, and it never asks for Face ID.
+    func load(asks: Bool = true) async {
         request += 1
         let request = request
         do {
-            let list = try await computer.list()
+            let list = try await computer.list(asks: asks)
             guard request > answer else { return }
             answer = request
             self.list = list
             isPaused = false
             showEnds()
             listFailure = nil
+        } catch ComputerTasksError.keyClosed {
+            if request > answer { isPaused = runningCount > 0 }
+            return
         } catch {
             guard request > answer else { return }
             answer = request
@@ -86,7 +90,7 @@ final class ComputerTasks {
                 listFailure = .offline
                 return
             case .locked(let reason): listFailure = .locked(reason)
-            case .refused, nil: listFailure = .other
+            case .refused, .keyClosed, nil: listFailure = .other
             }
             list = nil
             isPaused = false
@@ -96,11 +100,6 @@ final class ComputerTasks {
         if let id = toConfirm?.id, !canStop(id) { toConfirm = nil }
         // The row of an ended task shows its end. In each other case the person must still see the reason.
         stopFailures = stopFailures.filter { listed($0.key).map { $0.state == .running } ?? true }
-    }
-
-    /// Call this when the key is closed.
-    func pause() {
-        isPaused = runningCount > 0
     }
 
     /// Shows the confirmation. It stops nothing.
@@ -132,7 +131,8 @@ final class ComputerTasks {
             }
         }
         stopping.remove(task.id)
-        await load()
+        // The key can close during the stop, and the person did not ask for this list.
+        await load(asks: false)
     }
 
     private func showEnds() {

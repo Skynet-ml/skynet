@@ -38,8 +38,7 @@ final class ComputerTasksEntry: ComputerPanelEntry {
 
     private func load() async {
         guard context.connection == .connected else { return }
-        guard context.unlock.isOpen(context.computer.id) else { return tasks.pause() }
-        await tasks.load()
+        await tasks.load(asks: false)
     }
 
     #if canImport(SwiftUI)
@@ -52,20 +51,20 @@ final class ComputerTasksEntry: ComputerPanelEntry {
 private struct ComputerTasksLink: ComputerTasksControlling {
     let context: ComputerPanelContext
 
-    func list() async throws -> ComputerTaskList {
-        try await openKey()
-        let answer: ListAnswer = try await send(.tasksList)
+    func list(asks: Bool) async throws -> ComputerTaskList {
+        try await openKey(asks: asks)
+        let answer: ListAnswer = try await send(.tasksList, asks: asks)
         return ComputerTaskList(tasks: answer.tasks.map(\.task), isCut: answer.truncated ?? false)
     }
 
     func stop(_ id: String) async throws -> ComputerTask.State {
-        try await openKey()
-        let answer: StopAnswer = try await send(.tasksStop, body: ["task_id": id])
+        try await openKey(asks: true)
+        let answer: StopAnswer = try await send(.tasksStop, body: ["task_id": id], asks: true)
         return answer.state
     }
 
     private func send<Answer: Decodable>(
-        _ type: RemoteCommandType, body: [String: String] = [:]
+        _ type: RemoteCommandType, body: [String: String] = [:], asks: Bool
     ) async throws -> Answer {
         do {
             let command = try RemoteCommand(type, chatID: context.chatID, body: body)
@@ -76,17 +75,18 @@ private struct ComputerTasksLink: ComputerTasksControlling {
         } catch RelayFailure.refused(let code, let reason) {
             throw ComputerTasksError.refused(reason.isEmpty ? code : reason)
         } catch RelayFailure.locked {
-            throw ComputerTasksError.locked(.cancelled)
+            throw asks ? ComputerTasksError.locked(.cancelled) : .keyClosed
         } catch {
             // After a stop, an answer that the phone cannot read is also an unknown end.
             throw ComputerTasksError.connectionLost
         }
     }
 
-    private func openKey() async throws {
+    private func openKey(asks: Bool) async throws {
         guard context.connection == .connected else { throw ComputerTasksError.connectionLost }
+        guard asks || context.unlock.isOpen(context.computer.id) else { throw ComputerTasksError.keyClosed }
         do {
-            try await context.unlock.unlock(context.computer.id)
+            if asks { try await context.unlock.unlock(context.computer.id) }
         } catch {
             throw ComputerTasksError.locked(error as? UnlockFailure ?? .cancelled)
         }
