@@ -293,10 +293,13 @@ function CodexCredits({
 function CliQuota({
   entry,
   locale,
+  opens,
   onCodexReset,
 }: {
   entry: CliUsageEntry;
   locale: string;
+  /** The next visit starts on this account, so its rows give the next bones. */
+  opens: boolean;
   onCodexReset?: () => Promise<CliResetOutcome>;
 }) {
   const name = cliLabel(entry.cli);
@@ -308,7 +311,7 @@ function CliQuota({
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   useRememberedCount(
     `usage:quota:${entry.cli}`,
-    quota.status === "ok" ? windows.length + models.length : null,
+    opens && quota.status === "ok" ? windows.length + models.length : null,
   );
   return (
     <div className="flex flex-col gap-4">
@@ -499,12 +502,15 @@ function TokenParts({
   name,
   tokens,
   locale,
+  firstAccount,
 }: {
   provider: string;
   /** The added provider's own name; absent uses the token report's name for `provider`. */
   name?: string;
   tokens: TokenUsageState;
   locale: string;
+  /** The next visit starts on this account. */
+  firstAccount: boolean;
 }) {
   const { report } = tokens;
   const malformed = (report?.sources ?? [])
@@ -513,7 +519,8 @@ function TokenParts({
   const usage = report && providerUsage(report, provider);
   const layoutKey = `usage:models:${provider}`;
   // A new visit starts on the stored period, and a custom range is not stored.
-  const opens = tokens.reportDays === tokens.days && tokens.days !== "custom";
+  const opens =
+    firstAccount && tokens.reportDays === tokens.days && tokens.days !== "custom";
   useRememberedCount(
     layoutKey,
     report && !tokens.loading && opens ? (usage?.models.length ?? 0) : null,
@@ -628,6 +635,7 @@ export function LocalCliUsageView({
   const accounts = allAccounts(entry, added);
   const choices = accountChoices(accounts);
   const current = choices.find((item) => item.id === picked[shown]) ?? choices[0]!;
+  const firstAccount = current.id === choices[0]!.id;
   const shownEntry = entry && current.quota ? { ...entry, quota: current.quota } : undefined;
   const account = current.quota?.status === "reconnect" ? null : current.quota?.account;
   const usageKey = cli ?? added?.usage_key;
@@ -752,6 +760,7 @@ export function LocalCliUsageView({
                     <CliQuota
                       entry={shownEntry}
                       locale={locale}
+                      opens={firstAccount}
                       // The reset works on the CLI's own account only.
                       onCodexReset={current.id === FIRST_ACCOUNT ? onCodexReset : undefined}
                     />
@@ -778,6 +787,7 @@ export function LocalCliUsageView({
             name={added?.name}
             tokens={usageKey && accounts.length > 1 ? { ...tokens, ...accountTokens } : tokens}
             locale={locale}
+            firstAccount={firstAccount}
           />
         )}
       </div>

@@ -38,6 +38,11 @@ Object.assign(globalThis, {
     unobserve() {}
     disconnect() {}
   },
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
@@ -68,9 +73,10 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { DatasetsView } = await import("./DatasetsView");
 const { DatasetPickerDialog } = await import("./DatasetPickerDialog");
+const { DatasetPreviewPanel } = await import("./DatasetPreviewPanel");
 const { DatasetRowsView } = await import("./DatasetRowsView");
 const { DatasetUsageButton } = await import("./DatasetUsageButton");
-const { rememberLayout } = await import("@/shared/lib/layout-hint");
+const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
 const { msg } = await import("@/shared/lib/messages");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
@@ -283,6 +289,33 @@ void test("the loading rows take this dataset's own counts, not the ones of the 
     await show({ columns: 2, rows: 0 });
     assert.equal(container.querySelector("table"), null);
     assert.ok(container.textContent!.includes(msg("datasets.detail.rows_empty")));
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+void test("only an import preview sets the size of the next loading table", async () => {
+  const size = () => ["columns", "rows"].map((part) => layoutHint(`dataset-rows:${part}`));
+  rememberLayout("dataset-rows:columns", 6);
+  rememberLayout("dataset-rows:rows", 7);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = (table: React.ReactNode) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <TooltipProvider>{table}</TooltipProvider>
+        </LocaleProvider>,
+      ),
+    );
+  const rows = { columns: ["a", "b"], rows: [{ a: "1", b: "2" }] };
+  try {
+    await show(<DatasetRowsView rows={rows} readerIndex={null} setReaderIndex={() => {}} />);
+    assert.ok(container.querySelector("tbody tr"));
+    assert.deepEqual(size(), [6, 7]);
+    await show(<DatasetPreviewPanel rows={rows} />);
+    assert.deepEqual(size(), [2, 1]);
   } finally {
     await React.act(async () => root.unmount());
   }

@@ -480,7 +480,8 @@ export function DashboardView() {
     <>
       <div className="flex flex-col gap-6 -mt-2 md:-mt-4 pb-16">
         <Card className="gap-0 p-0">
-          <DashboardHeader stats={stats} opens={activeTab === "jobs"} />
+          {/* Without the counts the strip knows only the runs of this page. */}
+          <DashboardHeader stats={stats} opens={activeTab === "jobs" && counts !== null} />
           <WorkspaceStrip />
         </Card>
         <QueueStatusAlert queueStatus={queueStatus} />

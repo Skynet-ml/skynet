@@ -115,8 +115,11 @@ const { useInbox } = await import("./use-inbox");
 type Props = Parameters<typeof useInbox>[0];
 const CLOSED: Props = { account: "a@example.test", enabled: true, open: false, tab: "focused" };
 let inbox: ReturnType<typeof useInbox>;
+/** Each render: the tab it asked for, and the state and items it got. */
+let renders: string[] = [];
 function Probe(props: Props) {
   inbox = useInbox(props);
+  renders.push(`${props.tab} ${inbox.status} ${inbox.items.map((item) => item.id).join()}`.trim());
   return null;
 }
 
@@ -481,6 +484,16 @@ void test("another tab or another account starts over, also with equal counts", 
     "list",
   ]);
   assert.deepEqual(shown(), ["theirs"]);
+});
+
+void test("no render shows the items of the last tab as the ready list of the new one", async () => {
+  await render();
+  assert.equal(renders.at(-1), "focused ready one");
+  renders = [];
+  ids = ["two"];
+  await render({ tab: "everything" });
+  assert.equal(renders.at(-1), "everything ready two");
+  assert.deepEqual([...new Set(renders)], ["everything loading", "everything ready two"]);
 });
 
 const unread = () => inbox.items.filter((item) => !item.read_at).map((item) => item.id);

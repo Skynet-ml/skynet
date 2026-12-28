@@ -43,6 +43,7 @@ export function DatasetRowsView({
   toolbarActions,
   emptyTitle,
   bones,
+  remember = false,
 }: {
   rows: Pick<ParsedDataset, "columns" | "rows"> | null;
   filename?: string;
@@ -53,6 +54,8 @@ export function DatasetRowsView({
   emptyTitle?: string;
   /** This dataset's own counts for the loading table, when known; else the last shown table's. */
   bones?: { columns: number; rows: number } | null;
+  /** Keep the size of this table for the next one that loads without `bones`. */
+  remember?: boolean;
   readerIndex: number | null;
   setReaderIndex: React.Dispatch<React.SetStateAction<number | null>>;
 }) {
@@ -142,8 +145,8 @@ export function DatasetRowsView({
   const lastRows = useSkeletonRows("dataset-rows:rows", 37, 8);
   const boneColumns = Math.min(bones?.columns ?? lastColumns, 8);
   const boneRows = bones ? Math.min(bones.rows, screenRows(37)) : lastRows;
-  useRememberedCount("dataset-rows:columns", columns.length > 0 ? columns.length : null);
-  useRememberedCount("dataset-rows:rows", allRows.length > 0 ? allRows.length : null);
+  useRememberedCount("dataset-rows:columns", remember && columns.length > 0 ? columns.length : null);
+  useRememberedCount("dataset-rows:rows", remember && allRows.length > 0 ? allRows.length : null);
 
   const readerRow = readerIndex === null ? null : (filtered[readerIndex] ?? null);
 

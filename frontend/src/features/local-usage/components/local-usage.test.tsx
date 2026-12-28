@@ -1968,6 +1968,9 @@ void describe("LocalCliUsageView CLI dropdown", () => {
         await show(props);
         await React.act(async () => {});
         assert.match(container.textContent ?? "", /model-of-first/);
+        const keys = ["usage:quota:claude", "usage:models:claude"];
+        assert.deepEqual(keys.map((key) => layoutHint(key)), [1, 1]);
+        for (const key of keys) rememberLayout(key, 9);
 
         await openPicker();
         const accounts = await pick("subscription.cli.claude");
@@ -1977,6 +1980,8 @@ void describe("LocalCliUsageView CLI dropdown", () => {
         assert.deepEqual(bars(container), [37]);
         assert.match(container.textContent ?? "", /model-of-work/);
         assert.doesNotMatch(container.textContent ?? "", /model-of-first/);
+        // The next visit opens on the first account, so the second one leaves its bones alone.
+        assert.deepEqual(keys.map((key) => layoutHint(key)), [9, 9]);
         assert.ok(reads.every((read) => read.startsWith("GET ")), reads.join());
         assert.deepEqual(reads.filter((read) => read.includes("/local/")), [
           "GET /local/cli-usage/tokens claude first",

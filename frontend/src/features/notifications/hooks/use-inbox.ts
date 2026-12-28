@@ -136,6 +136,8 @@ export function useInbox({
   const [counts, setCounts] = React.useState<NotificationUnreadCounts>(NO_UNREAD);
   const [items, setItems] = React.useState<NotificationItem[]>([]);
   const [status, setStatus] = React.useState<InboxStatus>("loading");
+  // The list that `items` and `status` are of. The render that changes the list still holds the old ones.
+  const [listOf, setListOf] = React.useState(identity);
   const [loadingSince, setLoadingSince] = React.useState<number | null>(null);
   const [cursor, setCursor] = React.useState<string | null>(null);
   const [loadingMore, setLoadingMore] = React.useState(false);
@@ -274,6 +276,7 @@ export function useInbox({
     setItems([]);
     setCursor(null);
     setStatus("loading");
+    setListOf(identity);
   }, [identity]);
 
   const refresh = () => {
@@ -462,11 +465,12 @@ export function useInbox({
     });
   };
 
+  const own = listOf === identity;
   return {
     counts: shownCounts,
-    items: shownItems,
-    status,
-    loadingSince,
+    items: own ? shownItems : [],
+    status: own ? status : "loading",
+    loadingSince: own ? loadingSince : null,
     hasMore: cursor !== null && !allCleared,
     loadingMore,
     loadMoreFailed,
