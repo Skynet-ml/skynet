@@ -32,6 +32,7 @@ APPROVAL_NEEDED: Final = "approval_needed"
 QUESTION: Final = "question"
 ANSWER_READY: Final = "answer_ready"
 PRODUCT_NEWS: Final = "product_news"
+PHONE_PAIRED: Final = "phone_paired"
 
 EVENT_TYPES: Final[tuple[str, ...]] = (
     BUDGET_NEAR,
@@ -44,6 +45,7 @@ EVENT_TYPES: Final[tuple[str, ...]] = (
     QUESTION,
     ANSWER_READY,
     PRODUCT_NEWS,
+    PHONE_PAIRED,
 )
 
 # What a chat sends; :func:`core.notifications.dispatch.notify_chat` is their only sender. Their text is fixed.
@@ -51,11 +53,14 @@ CHAT_EVENTS: Final[frozenset[str]] = frozenset({APPROVAL_NEEDED, QUESTION, ANSWE
 # The app path of a chat, before its id.
 CHAT_PATH: Final = "/chat?chat="
 # The inbox's Focused tab: what the user has to act on or wants to know at once.
-FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED}) | CHAT_EVENTS
+FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED, PHONE_PAIRED}) | CHAT_EVENTS
 # Urgent events skip the hold and go out at once on every enabled channel. An approval waits only 15 minutes.
 URGENT_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, APPROVAL_NEEDED})
 # Events that only ever land in the inbox, whatever the grid says.
 INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS})
+# Security notices. They always land in the inbox and have no grid row, so no preference can hide them.
+# The caller sends the security email itself.
+SECURITY_EVENTS: Final[frozenset[str]] = frozenset({PHONE_PAIRED})
 # The closed list of the events that a phone may get, with the message prefix of their
 # fixed texts: ``.headline`` (with ``{title}`` for a name), ``.status`` without a name, and
 # ``.button`` without a score. A chat event always shows ``.status`` over ``.headline``.

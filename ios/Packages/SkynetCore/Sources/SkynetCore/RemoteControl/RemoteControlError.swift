@@ -22,4 +22,22 @@ public enum RemoteControlError: String, Error, Sendable, CaseIterable {
     case sessionFull = "session_full"
     case updatePhone = "update_phone"
     case updateComputer = "update_computer"
+    case used
+    case tooManyTries = "too_many_tries"
+    case removed
+    case unknownCommand = "unknown_command"
+    case wrongKey = "wrong_key"
+    case badExpiry = "bad_expiry"
+    case commandChanged = "command_changed"
+    case inProgress = "in_progress"
+    case resultUnknown = "result_unknown"
+    case requestChanged = "request_changed"
+    case notWaiting = "not_waiting"
+    case tooLargeToShow = "too_large_to_show"
+    case eventsMissing = "events_missing"
+    case notAllowed = "not_allowed"
+    case notSupported = "not_supported"
+    case serverNeeded = "server_needed"
+    case notFound = "not_found"
+    case failed
 }

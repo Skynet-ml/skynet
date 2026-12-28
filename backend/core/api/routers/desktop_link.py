@@ -45,6 +45,7 @@ from ..desktop_auth import (
     DESKTOP_SCOPES,
     LINK_ABSOLUTE_TTL,
     REFRESH_TOKEN_IDLE_TTL,
+    REMOTE_SCOPE,
     TOKEN_KIND_ACCESS,
     TOKEN_KIND_REFRESH,
     DesktopPrincipal,
@@ -802,7 +803,8 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             The link code and its lifetime.
 
         Raises:
-            DomainError: 403 ``desktop.session_required`` for a PAT caller,
+            DomainError: 403 ``desktop.session_required`` for a PAT caller, or
+                for a link that asks for the ``remote`` scope,
                 400 ``desktop.invalid_redirect`` or ``desktop.invalid_scope``,
                 401 ``auth.invalid_token`` when the account is gone, or 429.
         """
@@ -811,6 +813,9 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         client = LINK_CLIENTS[body.client_id]
         _check_redirect(body.redirect_uri, client)
         scopes = _canonical_scopes(body.scope, client)
+        # The session token of a chat on a linked Mac is no person in a browser.
+        if REMOTE_SCOPE in scopes.split() and user.desktop:
+            raise DomainError("desktop.session_required", status=403)
         device_name = body.device_name.strip()
         if not device_name:
             raise DomainError("desktop.invalid_device_name", status=400)
@@ -906,7 +911,8 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 ``desktop.invalid_code``, ``desktop.invalid_scope``,
-                ``desktop.invalid_redirect`` or ``desktop.invalid_device_name``; 401
+                ``desktop.invalid_redirect`` or ``desktop.invalid_device_name``; 403
+                ``desktop.browser_approval_required`` for the ``remote`` scope; 401
                 ``desktop.two_factor_required`` or
                 ``accounts.invalid_second_factor``; 429; 503 when sign-ups or monthly users are at their cap.
         """
@@ -917,6 +923,9 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         redirect_uri = client.default_redirect if body.redirect_uri is None else body.redirect_uri
         _check_redirect(redirect_uri, client)
         scopes = _canonical_scopes(body.scope, client)
+        # This route has no approval page, and access to a mailbox must not open a computer.
+        if REMOTE_SCOPE in scopes.split():
+            raise DomainError("desktop.browser_approval_required", status=403)
         device_name = body.device_name.strip()
         if not device_name:
             raise DomainError("desktop.invalid_device_name", status=400)
