@@ -231,12 +231,14 @@ struct RouteChooserTests {
         run.works(.server)
         run.works(.computer(Self.home))
         run.fails(.computer(Self.home))
-        #expect(run.timers == [.search: .seconds(300)])
         #expect(run.open.values.contains(.server))
-        // An opened app does not end the wait.
-        let count = run.opened.count
         run.works(.server)
+        #expect(run.timers == [.search: .seconds(300)])
+        // An opened app does not end the wait, and does not start it again.
+        let count = run.opened.count
         run.send(.start)
+        run.works(.server)
+        #expect(run.last.isEmpty)
         run.send(.background)
         run.send(.start)
         #expect(run.timers == [.search: .seconds(300)])
@@ -244,6 +246,39 @@ struct RouteChooserTests {
         // Another network does.
         run.send(.networkChanged("other"))
         #expect(run.opened.last == .computer(Self.home))
+    }
+
+    @Test(arguments: [RouteChooser.Event.start, .foreground])
+    func withNoServerARouteThatDropsSoonIsTriedAgain(event: RouteChooser.Event) {
+        var run = Run([Self.home])
+        run.send(.start)
+        run.works(.computer(Self.home))
+        run.fails(.computer(Self.home))
+        #expect(run.timers == [.search: .seconds(1)])
+        run.send(.timer(.search))
+        run.works(.computer(Self.home))
+        run.fails(.computer(Self.home))
+        #expect(run.timers == [.search: .seconds(2)])
+        // An opened app and "Try again" do not wait, and the delay starts again.
+        let count = run.opened.count
+        run.send(event)
+        #expect(run.opened.dropFirst(count) == [.computer(Self.home)])
+        run.send(.timer(.attempt))
+        #expect(run.timers == [.search: .seconds(1)])
+    }
+
+    @Test func aLostServerEndsTheFiveMinutes() {
+        var run = Run([Self.home])
+        run.send(.start)
+        run.works(.computer(Self.home))
+        run.fails(.computer(Self.home))
+        run.works(.server)
+        #expect(run.timers == [.search: .seconds(300)])
+        run.fails(.server)
+        #expect(run.opened.last == .computer(Self.home))
+        #expect(run.timers == [.attempt: .seconds(2)])
+        run.send(.timer(.attempt))
+        #expect(run.timers == [.search: .seconds(2)])
     }
 
     @Test func aDirectRouteThatWasSettledIsTriedSoonAgain() {
@@ -275,9 +310,9 @@ struct RouteChooserTests {
         run.works(.computer(Self.home))
         run.send(.serverNeeded(run.id(.computer(Self.home))))
         #expect(run.active == nil)
-        #expect(run.timers == [.search: .seconds(300)])
         run.works(.server)
         #expect(run.active == .server)
+        #expect(run.timers == [.search: .seconds(300)])
     }
 
     @Test func aNetworkThatChangesFastLeavesOneTryOpen() {

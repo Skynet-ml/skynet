@@ -523,10 +523,11 @@ public actor RoutedRelay: ComputerRelay {
                 result = try await DirectAccess.read(from: client)
             } catch RelayFailure.refused(Self.serverNeededCode, _) {
                 return serverNeeded(id)
-            } catch RelayFailure.refused {
-                // The computer has no direct route.
+            } catch RelayFailure.refused("failed", "no_address"), RelayFailure.refused("not_allowed", "") {
+                // The computer has no direct route, or the person turned it off there.
                 result = nil
             } catch {
+                // For example a busy computer. The saved addresses can still work.
                 return
             }
             // A late answer of an old route must not replace the answer of the present one.

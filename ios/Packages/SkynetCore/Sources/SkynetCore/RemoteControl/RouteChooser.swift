@@ -89,8 +89,9 @@ struct RouteChooser {
     /// route comes and goes, so an open server route must not make it shorter.
     private var waitsAfterLoss = false
     private var isSettled = false
-    /// True while the phone stays on the server because the direct route came and went. Only a
-    /// change of the network or of the addresses ends this wait.
+    /// True after the direct route came and went. The phone then stays on the server for a longer
+    /// time, but only while the server route is open. A change of the network or of the addresses
+    /// ends this wait too.
     private var isFlapping = false
     /// True after a change of the network. The loss of the direct route then says nothing about it.
     private var isNetworkNew = false
@@ -118,7 +119,7 @@ struct RouteChooser {
                 actions.append(.probe(active.id))
             } else {
                 openServer(isNewNetwork: wasPaused)
-                if !isFlapping { search() }
+                if !isFlapping || !isServerOpen { search() }
             }
             wasPaused = false
         case .networkChanged(let new):
@@ -206,6 +207,7 @@ struct RouteChooser {
 
     private mutating func opened(_ id: Int) {
         if id == server?.id {
+            let wasOpen = isServerOpen
             isServerOpen = true
             // An active direct route stays. The server then takes only the commands that need it.
             guard !isDirect else { return }
@@ -213,7 +215,10 @@ struct RouteChooser {
                 actions.append(.use(id))
                 active = server
             }
-            if attempt == nil, !waitsAfterLoss, !addresses.isEmpty {
+            guard attempt == nil, !addresses.isEmpty else { return }
+            if isFlapping, !wasOpen {
+                actions.append(.schedule(.search, Self.flapTime))
+            } else if !waitsAfterLoss {
                 actions.append(.schedule(.search, Self.searchTime))
             }
         } else if let link = attempt, id == link.id, case .computer(let address) = link.target {
@@ -240,14 +245,14 @@ struct RouteChooser {
             let wasOpen = isServerOpen
             isServerOpen = false
             if active == server { active = nil }
-            if wasOpen, isRunning, !isDirect, attempt == nil, !waitsAfterLoss { search() }
+            if wasOpen, isRunning, !isDirect, attempt == nil, isFlapping || !waitsAfterLoss { search() }
         } else if id == active?.id {
             leaveDirect()
             guard attempt == nil else { return }
             if isNetworkNew { return search() }
             waitsAfterLoss = true
             isFlapping = !isSettled
-            actions.append(.schedule(.search, isFlapping ? Self.flapTime : backoff.next()))
+            actions.append(.schedule(.search, isFlapping && isServerOpen ? Self.flapTime : backoff.next()))
         }
     }
 
@@ -271,6 +276,7 @@ struct RouteChooser {
     /// Tries all addresses now.
     private mutating func search() {
         waitsAfterLoss = false
+        isFlapping = false
         isSearching = true
         actions.append(.cancel(.search))
         if let attempt { actions.append(.close(attempt.id)) }

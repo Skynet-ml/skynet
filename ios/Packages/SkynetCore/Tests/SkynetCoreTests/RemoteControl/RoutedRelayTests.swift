@@ -530,6 +530,18 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
+    @Test func aDirectRouteThatDropsWithNoServerComesBackAtOnce() async {
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        home.set("server", .silent)
+        home.drop(Self.wifi.host)
+        await reaches(nil, relay)
+        await relay.start()
+        await reaches(.direct, relay)
+        #expect(home.count("try \(Self.wifi.host)") == 2)
+        await relay.stop()
+    }
+
     // MARK: Commands that need the server
 
     @Test func aCommandWithTextUsesTheServerFromTheStart() async throws {
@@ -777,14 +789,31 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
-    @Test func aComputerThatDoesNotAllowItLosesItsAddresses() async {
+    @Test(arguments: [("failed", "no_address"), ("not_allowed", "")])
+    func aComputerThatDoesNotAllowItLosesItsAddresses(code: String, reason: String) async {
         home.set(Self.wifi.host, .silent)
         let relay = makeRelay()
-        home.access = .failure(.refused(code: "failed", reason: "no_address"))
+        home.access = .failure(.refused(code: code, reason: reason))
         await relay.start()
         await reaches(.server, relay)
         await eventually("forgotten") { saved.last.map { $0.access == nil } ?? false }
         #expect(await status(relay).hasLocalAddress == false)
+        await relay.stop()
+    }
+
+    @Test(arguments: [("not_allowed", "busy"), ("failed", "error"), ("failed", "cancelled"), ("expired", "")])
+    func aRefusalForNowKeepsTheAddresses(code: String, reason: String) async {
+        let relay = makeRelay()
+        home.access = .failure(.refused(code: code, reason: reason))
+        home.holdsAccess = true
+        await startOnDirect(relay)
+        await eventually("question") { home.heldAccessCount == 1 }
+        home.releaseAccess()
+        // A forgotten address closes the direct route, so this waits longer than that takes.
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await status(relay).kind == .direct)
+        #expect(await status(relay).hasLocalAddress)
+        #expect(saved.last?.access != nil)
         await relay.stop()
     }
 
