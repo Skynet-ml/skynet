@@ -69,6 +69,11 @@ struct ChatRoot: View {
                         }
                     }
                 }
+                .navigationDestination(for: ComputerChat.self) { chat in
+                    if let computer = session.computers.current {
+                        ComputerChatScreen(computer: computer, chat: chat, consent: session.consent)
+                    }
+                }
                 .sheet(item: $pairing, onDismiss: pairedAgain) { AddComputerView(model: $0) }
                 .closesForNewScreen(Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } }))
         }

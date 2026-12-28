@@ -56,6 +56,8 @@ protocol ComputerConnection {
     func states() async -> AsyncStream<RelayState>
     /// Gives the complete list at the start and after each change.
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error>
+    /// One chat over this connection. Nothing when the connection cannot read a chat.
+    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)?
     /// Connects, or tries again at once.
     func start() async
     /// The app is in front again, so the open stream can be dead.

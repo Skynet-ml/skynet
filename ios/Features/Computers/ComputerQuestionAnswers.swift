@@ -38,6 +38,12 @@ struct ComputerQuestionAnswers: Equatable {
         return answers
     }
 
+    /// All that the person typed.
+    var typedText: String {
+        typed.sorted { $0.key < $1.key }.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
     private func answer(to item: ComputerChatQuestion.Item) -> [String] {
         let text = typedText(item)
         let labels = picked[item.id] ?? []

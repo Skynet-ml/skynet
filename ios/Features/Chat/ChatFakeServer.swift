@@ -13,6 +13,10 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
     /// Nil when the app runs with the real server.
     static let launched = ProcessInfo.processInfo.arguments.contains("-fakeServer") ? ChatFakeServer() : nil
 
+    #if DEBUG
+    private let computer = ComputerFakeServer.make()
+    #endif
+
     private var messages: [[String: Any]] = []
     private var turnID: String?
     /// The turn of each send, by its `client_turn_id`. A repeat starts no other one.
@@ -21,6 +25,9 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
     private var streams: [EventStream.Continuation] = []
 
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        #if DEBUG
+        if let computer, Self.isForComputer(request) { return try await computer.send(request) }
+        #endif
         let chat = "/agent/conversations/chat"
         switch request.url?.path {
         case "/agent/conversations":
@@ -42,6 +49,9 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
     }
 
     func open(_ request: URLRequest) async throws -> EventStream {
+        #if DEBUG
+        if let computer, Self.isForComputer(request) { return try await computer.open(request) }
+        #endif
         if request.httpMethod == "POST" {
             let fields = Self.fields(request)
             let sendID = fields["client_turn_id"] as? String ?? ""
@@ -95,6 +105,12 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
         log.append(event)
         streams.forEach { $0.yield(event) }
     }
+
+    #if DEBUG
+    private static func isForComputer(_ request: URLRequest) -> Bool {
+        request.url?.path.hasPrefix("/remote-control/") == true
+    }
+    #endif
 
     private static func fields(_ request: URLRequest) -> [String: Any] {
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) }

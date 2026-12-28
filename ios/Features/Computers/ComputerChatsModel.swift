@@ -65,6 +65,14 @@ final class ComputerChatsModel {
         if link == nil { connect() }
     }
 
+    /// Nothing when the computer is locked or closed.
+    func makeChat(_ chat: ComputerChat, hasConsent: Bool) -> ComputerChatModel<ChatTranscript>? {
+        guard access == .open, let link = link?.chat(chat.id) else { return nil }
+        return ComputerChatModel(
+            computer: computer, chatID: chat.id, title: chat.title, link: link, unlock: services.unlock,
+            hasConsent: hasConsent)
+    }
+
     /// Opening a computer from the list asks again when the last answer is too old.
     func lockIfExpired() {
         if !services.unlock.isOpen(computer.id) { access = .locked }

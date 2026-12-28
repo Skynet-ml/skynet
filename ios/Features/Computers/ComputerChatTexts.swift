@@ -51,9 +51,18 @@ extension ComputerChatApproval {
     /// The complete command with visible marks. Nothing when it is too large to show in full:
     /// then the phone cannot approve it.
     var shownCommand: String? {
-        guard let command, command.utf8.count <= Self.maxShownBytes else { return nil }
+        guard let command else { return nil }
+        let size = ([command] + explanations).reduce(0) { $0 + $1.utf8.count }
+        guard size <= Self.maxShownBytes else { return nil }
         let text = ComputerText.command(command)
         return text.utf8.count <= Self.maxShownBytes ? text : nil
+    }
+
+    /// What the computer says about the request, next to the command.
+    var explanations: [String] { [title, detail, reason].filter { !$0.isEmpty } }
+
+    var hasHiddenCharacters: Bool {
+        ([command ?? ""] + explanations).contains(where: ComputerText.hasMarks)
     }
 }
 

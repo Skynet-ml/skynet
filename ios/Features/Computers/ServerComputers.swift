@@ -160,9 +160,48 @@ final class RelayComputerConnection: ComputerConnection {
         }
     }
 
+    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { RelayChatLink(client: client, chatID: id) }
+
     func start() async { await client.start() }
     func returnToFront() async { await client.start(isNewNetwork: true) }
     func stop() async { await client.stop() }
+}
+
+/// One chat over the connection of its computer.
+@MainActor
+private final class RelayChatLink: ComputerChatLink {
+    private let client: RelayClient
+    private let session: ComputerChatSession<ComputerChatReducer>
+
+    init(client: RelayClient, chatID: String) {
+        self.client = client
+        session = ComputerChatSession(
+            relay: client, encoder: ComputerChatEncoder(chatID: chatID), reducer: ComputerChatReducer())
+    }
+
+    var relay: any ComputerRelay { client }
+
+    func states() async -> AsyncStream<RelayState> { await client.states() }
+
+    func policies() async -> AsyncStream<ComputerPolicy> {
+        let updates = await client.limitUpdates()
+        return AsyncStream { continuation in
+            let task = Task {
+                for await limits in updates { continuation.yield(ComputerPolicy(limits)) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func contents() async -> AsyncThrowingStream<ComputerChatContent<ChatTranscript>, any Error> {
+        await session.contents()
+    }
+
+    func reload() async -> Int { await session.reload() }
+    func send(_ action: ComputerChatAction) async throws { try await session.send(action) }
+    // The person is back on the screen, or wants a new try, and the open stream can be dead.
+    func start() async { await client.start(isNewNetwork: true) }
 }
 
 /// The saved keys cannot be read any more, so the person must pair again.
@@ -172,6 +211,7 @@ private struct UnreadableConnection: ComputerConnection {
         AsyncStream { $0.yield(.stopped(.keyChanged)) }
     }
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error> { AsyncThrowingStream { $0.finish() } }
+    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { nil }
     func start() async {}
     func returnToFront() async {}
     func stop() async {}

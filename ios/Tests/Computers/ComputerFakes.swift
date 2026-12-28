@@ -119,6 +119,9 @@ final class FakeComputerConnection: ComputerConnection {
 
     func states() async -> AsyncStream<RelayState> { state.stream }
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error> { list.stream }
+    /// The chats that this connection can read.
+    var links: [String: any ComputerChatLink<ChatTranscript>] = [:]
+    func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { links[id] }
     func start() async { starts += 1 }
     func stop() async { stops += 1 }
     func returnToFront() async { returns += 1 }

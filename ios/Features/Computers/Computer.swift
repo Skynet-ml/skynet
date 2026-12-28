@@ -23,7 +23,7 @@ struct SavedComputer: Codable, Equatable, Sendable {
 }
 
 /// One chat in the list of a computer.
-struct ComputerChat: Identifiable, Equatable, Sendable {
+struct ComputerChat: Identifiable, Hashable, Sendable {
     enum Mark: CaseIterable, Sendable { case working, needsYou, done, failed }
 
     let id: String

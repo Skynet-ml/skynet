@@ -69,6 +69,38 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(confirm.exists)
     }
 
+    /// The computer is `Features/Computers/ComputerFakeServer.swift`. It has real keys and encryption.
+    @MainActor func testAPersonPairsAComputerAndApprovesACommand() {
+        let app = launch()
+        signIn(app)
+        app.tabBars.buttons["Chat"].tap()
+        app.scrollUntilHittable("Add a computer").tap()
+        XCTAssertTrue(app.buttons["Type the code"].waitForExistence(timeout: Self.wait))
+        app.buttons["Type the code"].tap()
+        type("00000000000000000000000000", in: app)
+        tapWhenEnabled("Pair", in: app)
+        tapWhenEnabled("Yes, the same", in: app)
+        tapWhenEnabled("Done", in: app)
+
+        let computer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio")).firstMatch
+        XCTAssertTrue(computer.waitForExistence(timeout: Self.wait))
+        computer.tap()
+        tapWhenEnabled("computer-chat", in: app)
+        XCTAssertTrue(app.element(saying: "Clean up").waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.element(saying: "rm -rf build").waitForExistence(timeout: Self.wait))
+        // With no consent for AI, the phone can read and deny, but not approve.
+        let approve = app.buttons["Approve once"]
+        XCTAssertTrue(approve.waitForExistence(timeout: Self.wait))
+        XCTAssertFalse(approve.isEnabled)
+        tapWhenEnabled("computer-allow-ai", in: app)
+        XCTAssertTrue(app.buttons["not-now-ai"].waitForExistence(timeout: Self.wait))
+        app.scrollUntilHittable("allow-ai").tap()
+
+        tapWhenEnabled("Approve once", in: app)
+        XCTAssertTrue(app.element(saying: "The build folder is gone.").waitForExistence(timeout: Self.wait))
+        XCTAssertFalse(approve.exists)
+    }
+
     /// The answers come from `Features/RunSetup/RunSetupFakeServer.swift` and from the fake chat server.
     @MainActor func testAPersonGoesFromARepositoryToAStartedRun() {
         let app = launch()

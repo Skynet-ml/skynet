@@ -52,7 +52,7 @@ struct ChatFeedRow: View {
     private func indent(_ depth: Int) -> CGFloat { SpacingTokens.lg * CGFloat(depth + 1) }
 
     private func retry(_ ending: ChatEnding) -> (() -> Void)? {
-        guard isNewest else { return nil }
+        guard isNewest, !store.isMirror else { return nil }
         switch ending.retry {
         case .load: return { Task { await store.model.refresh() } }
         case .send: return store.onSendAgain
@@ -69,7 +69,15 @@ private struct ChatAnswerBlock: View {
     var body: some View {
         // SwiftUI shows no menu that has no item.
         MarkdownBlockView(part.block).contextMenu {
-            ContentReportMenuItem(messageID: part.messageID, target: Bindable(store).reportTarget)
+            if store.isMirror {
+                if let id = part.messageID {
+                    Button { store.mailReport = String(id) } label: {
+                        Label("mobile.computer_chat.report", systemImage: "flag")
+                    }
+                }
+            } else {
+                ContentReportMenuItem(messageID: part.messageID, target: Bindable(store).reportTarget)
+            }
         }
     }
 }

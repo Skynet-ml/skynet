@@ -27,7 +27,7 @@ enum ComputerPanel: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class ComputerPanelContext {
-    let computer: PairedComputer
+    let computer: SavedComputer
     let chatID: String
     let relay: any ComputerRelay
     let unlock: ComputerUnlock
@@ -53,7 +53,7 @@ final class ComputerPanelContext {
     @ObservationIgnored fileprivate var openPanel: (ComputerPanel, String?, String?) -> Void = { _, _, _ in }
 
     init(
-        computer: PairedComputer, chatID: String, title: String = "", relay: any ComputerRelay,
+        computer: SavedComputer, chatID: String, title: String = "", relay: any ComputerRelay,
         unlock: ComputerUnlock, hasConsent: Bool
     ) {
         self.computer = computer

@@ -6,14 +6,14 @@ struct ComputerQuestionCard<Transcript: Sendable>: View {
     let model: ComputerChatModel<Transcript>
     let question: ComputerChatQuestion
 
-    @State private var answers = ComputerQuestionAnswers()
+    private var answers: ComputerQuestionAnswers { model.answers(to: question) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(question.items) { item in
                 Text(verbatim: ComputerText.name(item.text)).font(.headline)
                 ForEach(item.options, id: \.label) { option in
-                    Button { answers.toggle(option.label, in: item) } label: {
+                    Button { change { $0.toggle(option.label, in: item) } } label: {
                         ComputerOptionRow(option: option, isPicked: answers.isPicked(option.label, in: item))
                     }
                     .buttonStyle(.plain)
@@ -36,7 +36,13 @@ struct ComputerQuestionCard<Transcript: Sendable>: View {
     }
 
     private func typed(_ id: String) -> Binding<String> {
-        Binding(get: { answers.typed[id] ?? "" }, set: { answers.typed[id] = $0 })
+        Binding(get: { answers.typed[id] ?? "" }, set: { text in change { $0.typed[id] = text } })
+    }
+
+    private func change(_ edit: (inout ComputerQuestionAnswers) -> Void) {
+        var new = answers
+        edit(&new)
+        model.setAnswers(new, to: question)
     }
 }
 

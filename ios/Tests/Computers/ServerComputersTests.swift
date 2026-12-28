@@ -144,6 +144,37 @@ struct ServerComputersTests {
         await connection.stop()
     }
 
+    @Test func aPhoneReadsAChatAndApprovesItsCommand() async throws {
+        let studio = try #require(ComputerFakeServer.make())
+        let server = RemoteControlServer(requests: studio, streams: studio)
+        let pairing = ServerComputerPairing(server: server, account: "person@example.com", maker: .software)
+        _ = try await pairing.start(code: ComputerFakeServer.code)
+        pairing.confirm(true)
+        let computer = try await pairing.waitForAllow()
+        try saved().save(computer)
+        let services = ComputerServices.live(
+            server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
+            item: item, maker: .software)
+        let chats = ComputerChatsModel(computer: computer, services: services)
+        let row = ComputerChat(id: "chat", title: "Clean the build", mark: .needsYou)
+        #expect(chats.makeChat(row, hasConsent: true) == nil)
+        await chats.open()
+
+        let model = try #require(chats.makeChat(row, hasConsent: true))
+        model.open()
+        await eventually("The approval and the limits arrive") {
+            model.status?.approvals.isEmpty == false && model.obstacle == nil
+        }
+        let approval = try #require(model.status?.approvals.first)
+        #expect(approval.command == ComputerFakeServer.command)
+        #expect(model.folderName(approval) == "web")
+        await model.approve(approval)
+        await eventually("The computer goes on") {
+            model.status?.approvals.isEmpty == true
+                && model.transcript.map { String(describing: $0).contains("The build folder is gone.") } == true
+        }
+    }
+
     @Test func aPairingWithUnreadableKeysAsksToPairAgain() async throws {
         let services = ComputerServices.live(
             server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),

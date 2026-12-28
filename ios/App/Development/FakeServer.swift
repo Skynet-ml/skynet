@@ -29,12 +29,17 @@ actor FakeServer: SessionTransport {
         )
         let session = PhoneSession(transport: server, store: MemoryStore(), install: MemoryStore())
         let client = PhoneClient(redirectURI: AppConfiguration.current.signInRedirect, deviceName: "iPhone")
-        return AppEnvironment(
+        var environment = AppEnvironment(
             transport: server,
             session: session,
             makeSignInFlow: { SignInFlow(transport: server, session: session, client: client) },
             appVersion: Bundle.main.shortVersion
         )
+        environment.computerStore = MemoryStore()
+        #if DEBUG
+        environment.computerKeys = .software
+        #endif
+        return environment
     }
 
     private init(minimumVersion: String?, walletErrors: [(code: String, status: Int)]) {
