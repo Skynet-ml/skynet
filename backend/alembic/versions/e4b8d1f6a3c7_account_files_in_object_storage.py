@@ -1,7 +1,7 @@
 """Keep skill archives and account exports in the object store.
 
 Revision ID: e4b8d1f6a3c7
-Revises: d8f3a6c1e5b9
+Revises: d7a4c1e8b2f5
 Create Date: 2026-12-27 15:00:00.000000
 
 SKY-1756: ``account_skills`` gets ``storage_key``, and ``archive`` can be null.
@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "e4b8d1f6a3c7"
-down_revision: str | None = "d8f3a6c1e5b9"
+down_revision: str | None = "d7a4c1e8b2f5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

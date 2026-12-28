@@ -184,6 +184,7 @@ from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
 from .routers.optimizations_meta import create_optimizations_meta_router
 from .routers.registry import create_registry_router
+from .routers.remote_control import create_remote_control_router
 from .routers.saved_secrets import create_saved_secrets_router
 from .routers.scorer_dependencies import create_scorer_dependencies_router
 from .routers.setup_billing import create_setup_billing_router
@@ -1706,6 +1707,7 @@ def create_app(
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])
+    app.include_router(create_remote_control_router(job_store=job_store), tags=["Phone control"])
     app.include_router(create_desktop_updates_router(), tags=["Desktop link"])
     app.include_router(create_mcp_oauth_router(job_store=job_store), tags=["MCP connection"])
     app.include_router(create_billing_router(job_store=job_store), tags=["Billing"])

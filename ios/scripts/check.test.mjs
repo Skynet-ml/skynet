@@ -26,7 +26,7 @@ async function freePort() {
 }
 
 /** A machine with fake tools. `hook` is bash code that each fake runs with its command in $CALL. */
-async function machine(t, { devices = DEVICES, tools = ["xcodebuild", "xcrun", "xcodegen"], hook = "" } = {}) {
+async function machine(t, { devices = DEVICES, tools = ["xcodebuild", "xcrun", "xcodegen", "swift"], hook = "" } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ios-check-"));
   const bin = path.join(root, "bin");
   const logFile = path.join(root, "log");
@@ -91,6 +91,7 @@ test("it generates, builds, starts the newest iPhone, tests and shuts it down", 
   assert.deepEqual(calls, [
     "xcrun simctl list devices available --json",
     "xcodegen generate",
+    "swift test --package-path Packages/SkynetAPI",
     "xcodebuild build-for-testing NEW",
     BOOT,
     "xcodebuild test-without-building NEW",
