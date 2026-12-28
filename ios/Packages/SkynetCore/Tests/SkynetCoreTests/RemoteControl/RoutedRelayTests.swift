@@ -575,7 +575,10 @@ struct RoutedRelayTests {
     @Test func aStaleListMovesEachCommandToTheServer() async throws {
         let relay = makeRelay()
         await startOnDirect(relay)
-        home.refusal = { route, _ in route == "server" ? nil : Self.stale }
+        // The question for the addresses can still be on the way. Its refusal would end "a" too.
+        home.refusal = { route, command in
+            route == "server" || command.type == .routeAddresses ? nil : Self.stale
+        }
         #expect(try await relay.send(command("a")) == Data("result 1".utf8))
         await reaches(.server, relay)
         #expect(await status(relay).problem == .serverNeeded)
