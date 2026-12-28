@@ -33,15 +33,22 @@ struct ComputerChatProtocolTests {
         #"{\"event\":\"message_patch\",\"data\":{\"chunk\":\""# + value + #"\"}}"#
     }
 
-    private static func snapshot(turn: Bool = true, mode: String = "supervised") -> Data {
+    /// `message` has more fields of the first message, and `extra` more fields of the snapshot.
+    private static func snapshot(
+        turn: Bool = true, mode: String = "supervised", hasOlder: Bool = false, message: String = "",
+        turnCut: Bool = false, extra: String = ""
+    ) -> Data {
         let running =
-            #","turn":{"turn_id":"t1","started_at":2000,"data":"{\"events\":["# + text("Hel") + #"]}"}"#
+            #","turn":{"turn_id":"t1","started_at":2000,"data":"{\"events\":["# + text("Hel")
+            + #"],\"cut\":\#(turnCut)}"}"#
         return Data(
             """
             {"chat":{"chat_id":"c1","title":"Fix","state":"working","updated_at":1,"folder_id":"f1"},"log_id":"log",\
-            "messages":[{"message_id":"7","data":"{\\"role\\":\\"user\\",\\"content\\":\\"hello\\"}"}],\
-            "has_older":false,"approvals":[\(approval("a1"))],"questions":[],"queue":{"held":false,"messages":[]},\
-            "permission_mode":"\(mode)","plan_mode":false,"fast":false,"last_event_id":"log:4"\(turn ? running : "")}
+            "messages":[{"message_id":"7","data":"{\\"role\\":\\"user\\",\\"content\\":\\"hello\\"\(message)}"}],\
+            "has_older":\(hasOlder),"approvals":[\(approval("a1"))],"questions":[],\
+            "queue":{"held":false,"messages":[]},\
+            "permission_mode":"\(mode)","plan_mode":false,"fast":false,\
+            "last_event_id":"log:4"\(turn ? running : "")\(extra)}
             """.utf8)
     }
 
@@ -136,6 +143,29 @@ struct ComputerChatProtocolTests {
         model.mirror(reducer.transcript)
         #expect(!model.state.isWorking && model.state.turnID == nil)
         #expect(model.state.rows.count < rows)
+    }
+
+    @MainActor @Test func aTurnThatWasLostWithTheAppSaysThatItWasCut() throws {
+        var reducer = ComputerChatReducer()
+        let ended = #","ended":{"turn_id":"7","state":"lost","reason":"app_restarted"}"#
+        try reducer.load(Self.snapshot(turn: false, extra: ended))
+        let model = ChatModel(mirror: reducer.transcript)
+        #expect(model.state.rows.last?.content == .ending(.cut))
+        #expect(!model.state.isWorking && reducer.status.turnID == nil)
+        #expect(reducer.transcript.messages.first?.text == "hello")
+    }
+
+    @Test func aSnapshotSaysWhatIsOnlyOnTheComputer() throws {
+        var reducer = try loaded()
+        #expect(!reducer.status.hasOlder && !reducer.status.isCut)
+        try reducer.load(Self.snapshot(hasOlder: true))
+        #expect(reducer.status.hasOlder && !reducer.status.isCut)
+        try reducer.load(Self.snapshot(message: #",\"cut\":true"#))
+        #expect(!reducer.status.hasOlder && reducer.status.isCut)
+        try reducer.load(Self.snapshot(turnCut: true))
+        #expect(reducer.status.isCut)
+        try reducer.load(Self.snapshot())
+        #expect(!reducer.status.isCut)
     }
 
     // MARK: Commands

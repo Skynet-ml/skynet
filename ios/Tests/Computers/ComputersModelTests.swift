@@ -263,6 +263,11 @@ struct ComputersModelTests {
         world.store.saved = [World.studio]
         let model = ComputersModel(services: world.services)
         await model.select("c1")?.open()
+        // The end of the question for Face ID also makes the app active.
+        await model.returnedToFront()
+        #expect(world.connections.map(\.returns) == [0])
+        model.enteredBackground()
+        await model.returnedToFront()
         await model.returnedToFront()
         #expect(world.connections.map(\.returns) == [1])
         #expect(world.key.questions == 1)

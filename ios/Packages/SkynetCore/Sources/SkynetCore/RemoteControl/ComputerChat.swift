@@ -212,11 +212,16 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var isQueueHeld: Bool
     /// The name of the device that answered a request, by call id.
     public var answeredBy: [String: String]
+    /// True when the chat has messages before the first one here.
+    public var hasOlder: Bool
+    /// True when a message or the turn is too large, and a part of it is only on the computer.
+    public var isCut: Bool
 
     public init(
         mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
         turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
-        queue: [ComputerChatQueuedMessage] = [], isQueueHeld: Bool = false, answeredBy: [String: String] = [:]
+        queue: [ComputerChatQueuedMessage] = [], isQueueHeld: Bool = false, answeredBy: [String: String] = [:],
+        hasOlder: Bool = false, isCut: Bool = false
     ) {
         self.mode = mode
         self.folderID = folderID
@@ -228,6 +233,8 @@ public struct ComputerChatStatus: Equatable, Sendable {
         self.queue = queue
         self.isQueueHeld = isQueueHeld
         self.answeredBy = answeredBy
+        self.hasOlder = hasOlder
+        self.isCut = isCut
     }
 
     /// The call ids of all requests that wait.

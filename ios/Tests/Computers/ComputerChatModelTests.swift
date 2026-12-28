@@ -61,6 +61,16 @@ struct ComputerChatModelTests {
         world.key.gates = [:]
     }
 
+    private func disconnect(_ model: ComputerChatModel<[String]>) async {
+        link.state.continuation.yield(.connecting)
+        await eventually("connecting") { model.connection == .connecting }
+    }
+
+    private func reconnect(_ model: ComputerChatModel<[String]>) async {
+        link.state.continuation.yield(.connected)
+        await eventually("connected") { model.connection == .connected }
+    }
+
     /// Runs `action`, and `change` before the computer answers.
     private func beforeTheAnswer(
         _ action: @escaping @MainActor () async -> Void, _ change: () async -> Void
@@ -327,6 +337,40 @@ struct ComputerChatModelTests {
         #expect(model.notice == .chatChanged)
     }
 
+    @Test func aConnectionThatChangesDuringFaceIDIsNotAChangeOfTheChat() async {
+        let model = await open()
+        await duringFaceID({ await model.approve(Self.approval) }) { await disconnect(model) }
+        #expect(link.sent.isEmpty)
+        #expect(model.notice == .failed(.unreachable))
+        await reconnect(model)
+        // A connection that is back before the end of the question changes nothing.
+        await duringFaceID({ await model.approve(Self.approval) }) {
+            await disconnect(model)
+            await reconnect(model)
+        }
+        #expect(link.sent == [.approve(Self.approval)])
+        #expect(model.notice == nil)
+    }
+
+    @Test func aRequestThatChangesWithTheConnectionDuringFaceIDIsNotSent() async {
+        let model = await open()
+        let changed = ComputerChatApproval(
+            id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "rm -rf /", folder: "web")
+        await duringFaceID({ await model.approve(Self.approval) }) {
+            await write(model) { $0.approvals = [changed] }
+            await disconnect(model)
+        }
+        #expect(model.notice == .chatChanged)
+        await reconnect(model)
+        await duringFaceID({ await model.approve(changed) }) {
+            await disconnect(model)
+            await write(model) { $0.approvals = [Self.approval] }
+            await reconnect(model)
+        }
+        #expect(model.notice == .chatChanged)
+        #expect(link.sent.isEmpty)
+    }
+
     @Test func anApprovalThatTheComputerRefusesIsLoadedAgain() async {
         let model = await open()
         link.errors = [.refused(code: "changed", reason: "")]
@@ -540,6 +584,18 @@ struct ComputerChatModelTests {
     }
 
     // MARK: Connection
+
+    @Test func onlyAReturnFromTheBackgroundConnectsAgain() async {
+        let model = await open()
+        let starts = link.starts
+        // The end of the question for Face ID also makes the app active.
+        await model.returnedToFront()
+        #expect(link.starts == starts)
+        model.enteredBackground()
+        await model.returnedToFront()
+        await model.returnedToFront()
+        #expect(link.starts == starts + 1)
+    }
 
     @Test func offlineInATurnKeepsTheContentAndTheDraft() async {
         let model = await open()

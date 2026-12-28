@@ -6,10 +6,13 @@ enum ComputerText {
     /// A path, always left to right.
     static func path(_ text: String) -> String { leftToRight(marked(text)) }
 
-    /// A name or a sentence, with the direction of its own first letter. The joiners and the
+    /// A name on one line, with the direction of its own first letter. The joiners and the
     /// variation selectors stay, because Persian words and emoji need them.
-    static func name(_ text: String) -> String {
-        "\u{2068}" + marked(text) { isHidden($0) && !isJoiner($0) } + "\u{2069}"
+    static func name(_ text: String) -> String { "\u{2068}" + marked(text, isMarked: isHiddenInName) + "\u{2069}" }
+
+    /// A text that can have more lines. It is a name that keeps its line breaks and its tabs.
+    static func sentence(_ text: String) -> String {
+        "\u{2068}" + marked(text, isMarked: isHiddenInSentence) + "\u{2069}"
     }
 
     /// A command, always left to right. Each line has its own mark at the end, so that a wrapped
@@ -27,6 +30,18 @@ enum ComputerText {
     /// True when a command has a character that shows as a code.
     static func hasMarks(_ command: String) -> Bool {
         command.unicodeScalars.contains { $0 != "\n" && $0 != "\t" && isHidden($0) }
+    }
+
+    /// True when a name has a character that shows as a code.
+    static func hasMarks(name: String) -> Bool { name.unicodeScalars.contains(where: isHiddenInName) }
+
+    /// True when a sentence has a character that shows as a code.
+    static func hasMarks(sentence: String) -> Bool { sentence.unicodeScalars.contains(where: isHiddenInSentence) }
+
+    private static func isHiddenInName(_ scalar: Unicode.Scalar) -> Bool { isHidden(scalar) && !isJoiner(scalar) }
+
+    private static func isHiddenInSentence(_ scalar: Unicode.Scalar) -> Bool {
+        scalar != "\n" && scalar != "\t" && isHiddenInName(scalar)
     }
 
     private static func marked(

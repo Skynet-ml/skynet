@@ -36,6 +36,7 @@ final class ComputersModel {
     @ObservationIgnored private var startedLoad = 0
     @ObservationIgnored private var shownLoad = 0
     @ObservationIgnored private var signOuts = 0
+    @ObservationIgnored private var wasInBackground = false
     @ObservationIgnored private weak var adding: AddComputerModel?
 
     init(services: ComputerServices) {
@@ -119,9 +120,18 @@ final class ComputersModel {
     }
 
     /// The command keys end with the move to the background, so the next use asks again.
-    func enteredBackground() { services.unlock.lock() }
+    func enteredBackground() {
+        wasInBackground = true
+        services.unlock.lock()
+    }
 
-    func returnedToFront() async { await current?.returnToFront() }
+    /// The app is active again. After a question for Face ID or the passcode it was not in the background,
+    /// and the connection stays.
+    func returnedToFront() async {
+        guard wasInBackground else { return }
+        wasInBackground = false
+        await current?.returnToFront()
+    }
 
     /// The link of the account ended, but the same person can come back. The pairings stay.
     func disconnect() {

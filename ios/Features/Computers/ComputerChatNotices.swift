@@ -46,6 +46,25 @@ struct ComputerModeMark: View {
     }
 }
 
+/// Says which parts of the chat the computer did not send.
+struct ComputerMissingParts: View {
+    let status: ComputerChatStatus
+
+    var body: some View {
+        if status.hasOlder || status.isCut {
+            VStack(alignment: .leading) {
+                if status.hasOlder { Text("mobile.computer_chat.missing.older") }
+                if status.isCut { Text("mobile.computer_chat.missing.cut") }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+    }
+}
+
 /// The results that the person must know. Each one stays until the person closes it or acts again.
 struct ComputerChatNotices<Transcript: Sendable>: View {
     let model: ComputerChatModel<Transcript>
