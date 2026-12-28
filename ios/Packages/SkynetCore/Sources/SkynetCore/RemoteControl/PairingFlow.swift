@@ -10,7 +10,7 @@ public struct PairingFlow: Sendable {
         public let needsConfirmation: Bool
     }
 
-    /// A computer that shows a code is connected, so its offer comes at once.
+    /// A computer that shows a code is connected, so its offer comes at once. So do its digits after the answer.
     static let offerTimeout = Duration.seconds(30)
 
     private let server: RemoteControlServer
@@ -46,16 +46,31 @@ public struct PairingFlow: Sendable {
     ) async throws -> PairedComputer {
         let code = try text.hasPrefix("skynet-pair:") ? PairingCode(scanned: text) : PairingCode(typed: text)
         let (offers, found) = AsyncStream.makeStream(of: Void.self)
+        let (reveals, revealed) = AsyncStream.makeStream(of: Void.self)
         return try await withThrowingTaskGroup(of: PairedComputer?.self) { group in
             defer { group.cancelAll() }
-            group.addTask { try await pair(code, compare: compare) { found.yield() } }
+            group.addTask {
+                try await pair(code) { offer in
+                    revealed.yield()
+                    return try await compare(offer)
+                } found: {
+                    found.yield()
+                }
+            }
             group.addTask {
                 try await sleep(Self.offerTimeout)
                 found.finish()
                 // The stream keeps an offer that came before.
-                for await _ in offers { return nil }
+                guard await offers.first(where: { true }) != nil else {
+                    try Task.checkCancellation()
+                    throw code.computerID == nil ? RemoteControlError.badCode : .expired
+                }
+                // The computer can stop, or refuse the request and send nothing.
+                try await sleep(Self.offerTimeout)
+                revealed.finish()
+                for await _ in reveals { return nil }
                 try Task.checkCancellation()
-                throw code.computerID == nil ? RemoteControlError.badCode : .expired
+                throw RemoteControlError.expired
             }
             while let result = try await group.next() {
                 if let result { return result }

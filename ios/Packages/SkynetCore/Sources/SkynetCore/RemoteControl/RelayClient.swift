@@ -81,6 +81,9 @@ public actor RelayClient {
     private var isPosting = false
     /// Goes up at each new session. A late result of an older one must not touch the present one.
     private var epoch = 0
+    /// Goes up each time the server says that the computer is offline. The commands of that time are lost,
+    /// but the session and the stream stay good.
+    private var offlineCount = 0
 
     public init(
         route: any RemoteRoute,
@@ -217,6 +220,7 @@ public actor RelayClient {
             case .computerOnline(false):
                 // The stream stays open, so the phone sees at once when the computer comes back.
                 if !isReady { sessionTimer?.cancel() }
+                offlineCount += 1
                 losePending()
                 set(.waiting(.offline))
             case .message(let id, let body):
@@ -358,6 +362,7 @@ public actor RelayClient {
         guard isReady, state == .connected, let topic = topics[name], !topic.isFollowed else { return }
         topics[name]?.isFollowed = true
         let current = epoch
+        let offlineBefore = offlineCount
         Task {
             do {
                 _ = try await send(topic.command(topic.lastEventID))
@@ -368,6 +373,11 @@ public actor RelayClient {
                     topics.removeValue(forKey: name)?.updates.finish(throwing: refusal)
                 case let failure:
                     topics[name]?.isFollowed = false
+                    guard offlineCount == offlineBefore else {
+                        // `connected` follows the topic again. If it already ran, this call does it.
+                        sendFollow(name)
+                        return
+                    }
                     drop(failure == .answerLost ? .sessionEnded : failure)
                 }
             }
@@ -454,6 +464,7 @@ public actor RelayClient {
         let batch = sealed.filter { isWaiting($0.id, $0.token) }
         guard !batch.isEmpty else { return }
         for item in batch { pending[item.id]?.isPosted = true }
+        let offlineBefore = offlineCount
         do {
             try await route.post(batch.map(\.body))
         } catch {
@@ -468,7 +479,9 @@ public actor RelayClient {
             for item in batch where isWaiting(item.id, item.token) {
                 finish(item.id, with: .failure(failure ?? .answerLost))
             }
-            if let failure, failure.isFinal || failure == .offline { drop(failure) }
+            // The open stream can say it first.
+            let isKnown = failure == .offline && offlineCount != offlineBefore
+            if let failure, failure.isFinal || failure == .offline, !isKnown { drop(failure) }
         }
     }
 }

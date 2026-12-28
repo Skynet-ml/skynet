@@ -170,14 +170,36 @@ private let vectors = RemoteVectors.shared
     }
 
     @Test func theTimeLimitDoesNotEndAStartedPairing() async throws {
-        let (task, _) = await start(vectors.pairing.qr_text)
+        let (task, seen) = await start(vectors.pairing.qr_text)
         try await backend.emit(text: vectors.pairing.offer, from: computerID)
         let request = await request()
         await eventually("The time limit runs") { clock.delays.contains(PairingFlow.offerTimeout) }
         clock.advance(by: PairingFlow.offerTimeout)
-        await eventually("The time limit ended") { clock.delays.isEmpty }
+        await eventually("The limit for the digits runs") { clock.delays == [PairingFlow.offerTimeout] }
         try await backend.emit(text: computer.reveal(for: request), from: computerID)
+        await eventually("The person sees the digits") { await seen.offers.count == 1 }
+        clock.advance(by: PairingFlow.offerTimeout)
+        await eventually("The time limit ended") { clock.delays.isEmpty }
         try await backend.emit(text: computer.result(for: request), from: computerID)
         #expect(try await task.value == vectors.pairedComputer)
+    }
+
+    /// The computer can stop, or refuse the request and send nothing.
+    @Test(arguments: [true, false])
+    func aComputerThatShowsNoDigitsEndsTheCode(_ isTyped: Bool) async throws {
+        let (task, seen) = await start(isTyped ? vectors.pairing.typing_code : vectors.pairing.qr_text)
+        try await backend.emit(text: vectors.pairing.offer, from: computerID)
+        _ = await request()
+        for _ in 1...2 {
+            await eventually("A time limit runs") { clock.delays == [PairingFlow.offerTimeout] }
+            clock.advance(by: PairingFlow.offerTimeout)
+        }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(3))
+            task.cancel()
+        }
+        await #expect(throws: RemoteControlError.expired) { try await task.value }
+        limit.cancel()
+        #expect(await seen.offers.isEmpty)
     }
 }
