@@ -935,8 +935,8 @@ async def test_a_running_turn_shows_its_changes_and_names_the_subagent_that_asks
     tasks = await phone.ask("tasks.list", {}, chat=bridge_tests.CHAT)
     assert [(task["title"], task["state"]) for task in tasks["body"]["tasks"]] == [("Tests", "running")]
     turn.dropped = 1
-    for command in ("changes.list", "tasks.list"):
-        assert (await phone.ask(command, {}, chat=bridge_tests.CHAT))["body"]["truncated"] is True
+    for command, body in (("changes.list", {}), ("tasks.list", {}), ("changes.diff", {"path": "live.py"})):
+        assert (await phone.ask(command, body, chat=bridge_tests.CHAT))["body"]["truncated"] is True, command
     turn.dropped = 0
     # The relay of a turn puts the name on the card before a phone or the desk gets it.
     assert turn.approvals["c1"]["subagent"] == {"id": "s1", "name": "Tests"}

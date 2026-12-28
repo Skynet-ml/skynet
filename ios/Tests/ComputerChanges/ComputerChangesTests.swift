@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Skynet
 
@@ -51,6 +53,16 @@ private final class FakeComputer: ComputerChangesReading {
     /// Answers the oldest diff that waits.
     func release(_ path: String) {
         waiting[path]?.removeFirst().resume()
+    }
+}
+
+/// The texts that the panel gave to the diff block, each change one time.
+@MainActor
+private final class DrawnDiffs {
+    private(set) var texts: [String] = []
+
+    func add(_ text: String) {
+        if texts.last != text { texts.append(text) }
     }
 }
 
@@ -109,6 +121,99 @@ private func file(
         #expect(changes.diff?.file.note == .binary && changes.diff?.text == "")
         await changes.openNext()
         #expect(changes.diff?.text == hebrew)
+    }
+
+    /// The panel in a window: a rename has one more line than the other rows, and the diff block gets the text of
+    /// each file that is not binary.
+    @Test func thePanelDrawsARenameADeletionABinaryFileAndHebrewText() async throws {
+        let hebrew = "@@ -0,0 +1 @@\n+שלום, world"
+        computer.files = [
+            file("new.py", .renamed, oldPath: "old.py"),
+            file("gone.py", .deleted, added: 0, removed: 9),
+            file("logo.png", .edited, added: 0, note: .binary),
+            file("מסמכים/שלום.md", .added),
+        ]
+        computer.texts = [
+            "new.py": "@@ -1 +1 @@", "gone.py": "@@ -1,9 +0,0 @@", "logo.png": "bytes", "מסמכים/שלום.md": hebrew,
+        ]
+        await changes.load()
+        let drawn = DrawnDiffs()
+        let window = try show(
+            NavigationStack {
+                ComputerChangesPanel(changes: changes, openFile: nil) { text in
+                    ComputerDiffText(text: text).onAppear { drawn.add(text) }.onChange(of: text) { drawn.add($1) }
+                }
+            })
+        defer { window.isHidden = true }
+
+        #expect(await pushEventually { rowHeights(in: window).count == 4 })
+        let heights = rowHeights(in: window)
+        try #require(heights.count == 4)
+        #expect(heights[0] > heights[1] + 8 && heights[0] > heights[2] + 8 && heights[0] > heights[3] + 8)
+
+        await changes.open("new.py")
+        #expect(await pushEventually { drawn.texts == ["@@ -1 +1 @@"] })
+        await changes.openNext()
+        #expect(await pushEventually { drawn.texts.last == "@@ -1,9 +0,0 @@" })
+        await changes.openNext()
+        #expect(changes.diff?.file.path == "logo.png")
+        try await Task.sleep(for: .milliseconds(300))
+        await changes.openNext()
+        #expect(await pushEventually { drawn.texts.last == hebrew })
+        #expect(drawn.texts == ["@@ -1 +1 @@", "@@ -1,9 +0,0 @@", hebrew])
+    }
+
+    /// A line starts at the left edge also in a right-to-left app, so its `+` is at the same place in each line.
+    @Test func aHebrewLineStartsAtTheLeft() async throws {
+        let window = try show(
+            ComputerDiffText(text: "+שלום").environment(\.layoutDirection, .rightToLeft))
+        defer { window.isHidden = true }
+        #expect(await pushEventually { greenColumns(of: window) != nil })
+        let green = try #require(greenColumns(of: window))
+        #expect(green.lowerBound < 40 && green.upperBound < window.bounds.width / 2)
+    }
+
+    private func show(_ view: some View) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        return window
+    }
+
+    private func rowHeights(in window: UIWindow) -> [CGFloat] {
+        func collection(in view: UIView) -> UICollectionView? {
+            (view as? UICollectionView) ?? view.subviews.lazy.compactMap(collection).first
+        }
+        window.layoutIfNeeded()
+        guard let list = collection(in: window), list.numberOfSections > 0 else { return [] }
+        return (0..<list.numberOfItems(inSection: 0)).compactMap {
+            list.layoutAttributesForItem(at: IndexPath(item: $0, section: 0))?.frame.height
+        }
+    }
+
+    /// The columns, in points, that have a pixel of an added line.
+    private func greenColumns(of window: UIWindow) -> ClosedRange<CGFloat>? {
+        let width = Int(window.bounds.width), height = Int(window.bounds.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        guard let picture = image.cgImage else { return nil }
+        pixels.withUnsafeMutableBytes { bytes in
+            CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let columns = (0..<width * height).filter { index in
+            let red = Int(pixels[index * 4]), green = Int(pixels[index * 4 + 1]), blue = Int(pixels[index * 4 + 2])
+            return green > red + 50 && green > blue + 30
+        }.map { CGFloat($0 % width) }
+        guard let first = columns.min(), let last = columns.max() else { return nil }
+        return first...last
     }
 
     @Test func saysWhenTheListOrADiffIsCut() async {

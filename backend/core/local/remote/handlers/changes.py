@@ -337,11 +337,15 @@ class Handler(GroupHandler):
             The result.
         """
         try:
-            return Result(Code.OK, read_diff(*self._source(context), context.body["path"]))
+            answer = read_diff(*self._source(context), context.body["path"])
         except ChangeRefusedError as error:
             if error.code == "not_found":
                 return Result(Code.NOT_FOUND)
             return Result(Code.NOT_ALLOWED, reason="private")
+        if any(turn.dropped for turn in context.turns):
+            # The first hunks of this file can be missing, as in the list.
+            answer["truncated"] = True
+        return Result(Code.OK, answer)
 
     def _source(self, context: CommandContext) -> tuple[Iterable[dict[str, Any]], Path]:
         """Read the tool calls of the chat.
