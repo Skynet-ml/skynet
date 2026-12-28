@@ -553,6 +553,104 @@ struct ComputerChatModelTests {
         #expect(model.draft.isEmpty)
     }
 
+    private func type(_ text: String, in model: ComputerChatModel<[String]>) {
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = text
+        model.setAnswers(answers, to: Self.question)
+    }
+
+    /// Runs `action` and takes the question away, before or after its result.
+    private func removeQuestion(
+        _ model: ComputerChatModel<[String]>, isResultFirst: Bool, _ action: @escaping @MainActor () async -> Void,
+        during change: () -> Void = {}
+    ) async {
+        await beforeTheAnswer(action) {
+            change()
+            if !isResultFirst { await write(model) { $0.questions = [] } }
+        }
+        if isResultFirst {
+            #expect(model.draft.isEmpty)
+            await write(model) { $0.questions = [] }
+        }
+        // More content does not return the text again.
+        await write(model) { $0.turnID = nil }
+    }
+
+    @Test(arguments: [true, false])
+    func aTypedAnswerIsInTheDraftAfterAStop(_ isResultFirst: Bool) async {
+        let model = await open()
+        type("C", in: model)
+        await removeQuestion(model, isResultFirst: isResultFirst, { await model.stop() })
+        #expect(link.sent == [.stop(turnID: "t1")])
+        #expect(model.draft == "C")
+        #expect(model.notice == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func aTypedAnswerIsInTheDraftAfterASkip(_ isResultFirst: Bool) async {
+        let model = await open()
+        type("C", in: model)
+        await removeQuestion(model, isResultFirst: isResultFirst, { await model.skip(Self.question) })
+        #expect(link.sent == [.skip(Self.question)])
+        #expect(model.draft == "C")
+    }
+
+    /// The field takes text also while the answer is on its way.
+    @Test(arguments: [true, false])
+    func onlyATextThatIsTypedAfterTheAnswerIsInTheDraft(_ isResultFirst: Bool) async {
+        let model = await open()
+        type("C", in: model)
+        await removeQuestion(
+            model, isResultFirst: isResultFirst, { await model.answer(Self.question, ["1": ["C"]]) },
+            during: { type("D", in: model) })
+        #expect(model.draft == "D")
+    }
+
+    @Test(arguments: [true, false])
+    func anAnswerThatArrivedDoesNotComeBackAfterAStop(_ isResultFirst: Bool) async {
+        let model = await open()
+        type("C", in: model)
+        await model.answer(Self.question, ["1": ["C"]])
+        await removeQuestion(model, isResultFirst: isResultFirst, { await model.stop() })
+        #expect(link.sent == [.answer(Self.question, ["1": ["C"]]), .stop(turnID: "t1")])
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test func aTypedAnswerIsInTheDraftWhenTheChatIsTakenOut() async {
+        let model = await open()
+        model.draft = "a"
+        type("C", in: model)
+        link.fail(.refused(code: "failed", reason: "error"))
+        await eventually("refused") { model.transcript == nil }
+        #expect(model.draft == "a\nC")
+        // Nothing is left that can come back a second time.
+        #expect(model.answers(to: Self.question) == ComputerQuestionAnswers())
+    }
+
+    @Test(arguments: [RelayFailure?.none, .answerLost])
+    func anAnswerOnItsWayWhenTheChatIsTakenOut(_ failure: RelayFailure?) async {
+        let model = await open()
+        type("C", in: model)
+        if let failure { link.errors = [failure] }
+        await beforeTheAnswer({ await model.answer(Self.question, ["1": ["C"]]) }) {
+            link.fail(.refused(code: "failed", reason: "error"))
+            await eventually("refused") { model.transcript == nil }
+            #expect(model.draft.isEmpty)
+        }
+        #expect(model.draft == (failure == nil ? "" : "C"))
+    }
+
+    @Test func aLostTakeBackReturnsTheTextAlsoWhenTheChatIsTakenOut() async {
+        let model = await open()
+        link.errors = [RelayFailure.answerLost]
+        await model.takeBack(Self.queued)
+        await eventually("waits") { link.takeBackWaits == 1 }
+        link.fail(.refused(code: "failed", reason: "error"))
+        await eventually("refused") { model.transcript == nil }
+        link.takeBackEnd.continuation.yield(nil)
+        await eventually("text") { model.draft == "later" }
+    }
+
     @Test func aDeskThatIsFasterNamesTheDevice() async {
         let model = await open()
         link.errors = [RelayFailure.refused(code: "already_answered", reason: "")]

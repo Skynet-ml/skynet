@@ -68,6 +68,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     @ObservationIgnored private var returnedTexts: [String] = []
     /// What the person picked or typed for a question that waits.
     private var questionAnswers: [String: ComputerQuestionAnswers] = [:]
+    /// The request with an answer that has no result yet.
+    @ObservationIgnored private var requestOnItsWay: String?
     /// After a lost answer, the number of the load that shows what the computer did.
     private var awaitedLoad = 0
     @ObservationIgnored private var wasInBackground = false
@@ -192,9 +194,10 @@ final class ComputerChatModel<Transcript: Sendable> {
     func close() {
         isClosed = true
         connection = .connecting
-        draft = ""
         stopTasks()
+        endTakeBacks()
         forget()
+        draft = ""
     }
 
     private func stopTasks() {
@@ -225,7 +228,10 @@ final class ComputerChatModel<Transcript: Sendable> {
         connection = state
         panels.update(connection: state)
         // This phone must not show the content any more.
-        if state == .stopped(.removed) { forget() }
+        if state == .stopped(.removed) {
+            endTakeBacks()
+            forget()
+        }
     }
 
     // The state, the limits and the content come from three streams, so the others can arrive after
@@ -242,18 +248,22 @@ final class ComputerChatModel<Transcript: Sendable> {
         if case .refused = failure { forget() }
     }
 
+    /// The texts that the person typed and did not send stay in the draft.
     private func forget() {
         transcript = nil
         status = nil
         notice = nil
         isResultUnknown = false
+        answeredHere = []
+        for id in questionAnswers.keys.sorted() { keepTypedAnswer(id) }
+        panels.update(status: nil)
+        panels.update(policy: nil)
+    }
+
+    private func endTakeBacks() {
         maybeTakenBack = [:]
         for task in takeBackTasks { task.cancel() }
         takeBackTasks = []
-        answeredHere = []
-        questionAnswers = [:]
-        panels.update(status: nil)
-        panels.update(policy: nil)
     }
 
     private func update(_ content: ComputerChatContent<Transcript>) {
@@ -304,8 +314,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     private func explainRequests(_ old: ComputerChatStatus, _ new: ComputerChatStatus) {
         let waiting = Set(new.waitingIDs)
         for id in old.waitingIDs where !waiting.contains(id) {
-            if answeredHere.remove(id) != nil { continue }
             keepTypedAnswer(id)
+            if answeredHere.remove(id) != nil { continue }
             if let device = new.answeredBy[id] {
                 notice = .answered(device: device)
             } else if !isStopping, !isResultUnknown {
@@ -327,8 +337,10 @@ final class ComputerChatModel<Transcript: Sendable> {
         questionAnswers[question.id] = answers
     }
 
-    /// The question ended without the answer of this phone. The person does not lose what they typed.
+    /// The question went away. The person does not lose what they typed and did not send.
     private func keepTypedAnswer(_ id: String) {
+        // Only the result says if the computer has the text.
+        guard id != requestOnItsWay else { return }
         guard let text = questionAnswers.removeValue(forKey: id)?.typedText, !text.isEmpty else { return }
         returnToDraft(text)
     }
@@ -453,24 +465,42 @@ final class ComputerChatModel<Transcript: Sendable> {
         }
         // The event of the computer can arrive before its answer.
         let failure = await work(
-            action, isValid: { self.status.map(isWaiting) == true }, beforeSend: { self.answeredHere.insert(id) })
+            action, isValid: { self.status.map(isWaiting) == true },
+            beforeSend: {
+                self.answeredHere.insert(id)
+                self.requestOnItsWay = id
+            })
+        requestOnItsWay = nil
+        if failure == nil { removeSentText(action, from: id) }
         settle(id, after: failure)
+    }
+
+    /// The computer has these texts. What the person typed later, or typed and then skipped, stays.
+    private func removeSentText(_ action: ComputerChatAction, from id: String) {
+        guard let typed = questionAnswers[id]?.typed else { return }
+        var sent: [String: [String]] = [:]
+        if case .answer(_, let values) = action { sent = values }
+        var rest = ComputerQuestionAnswers()
+        rest.typed = typed.filter { item, text in
+            sent[item]?.contains(text.trimmingCharacters(in: .whitespacesAndNewlines)) != true
+        }
+        questionAnswers[id] = rest
     }
 
     /// Ends the answer to a request.
     private func settle(_ id: String, after failure: RelayFailure?) {
-        guard let failure, !isClosed else {
+        guard !isClosed else {
             questionAnswers[id] = nil
             return
         }
-        answeredHere.remove(id)
+        if failure != nil { answeredHere.remove(id) }
         if case .refused(let code, _) = failure, !Self.isPolicy(code) {
             keepTypedAnswer(id)
             // Another device was first, the time is over, or the request changed.
             notice = status?.answeredBy[id].map { .answered(device: $0) } ?? .requestClosed
             Task { await self.reload() }
         } else if status?.waitingIDs.contains(id) != true {
-            // The question went away before the answer got lost, so no later content returns the text.
+            // The question went away before the result, so no later content returns the text.
             keepTypedAnswer(id)
         }
     }
