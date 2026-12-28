@@ -66,6 +66,30 @@ import Testing
         #expect(ChatRowBuilder().rows([wake], keys: ["a"], isNewest: true).isEmpty)
     }
 
+    private func turn(_ model: String?, served: String? = nil, text: String = "Hi") -> [ChatMessage] {
+        var answer = ChatMessage(role: .assistant, text: "Yes")
+        (answer.model, answer.servedModel) = (model, served)
+        return [ChatMessage(role: .user, text: text), answer]
+    }
+
+    @Test func anotherModelHasALineBeforeItsMessage() {
+        let messages = turn("a/one") + turn(nil) + turn("a/one") + turn(nil, served: "two") + turn("two")
+        let changes = ChatModelChange.all(messages)
+        #expect(changes == [6: ChatModelChange(from: "a/one", to: "two")])
+        let rows = ChatRowBuilder(modelChanges: changes)
+            .rows(messages, keys: messages.indices.map(String.init), isNewest: true)
+        let place = rows.firstIndex { $0.id == "6/model" }
+        #expect(place.map { rows[$0 + 1].id } == "6/user")
+    }
+
+    @Test func aChangeOnAHiddenMessageWaitsForTheNextShownOne() {
+        let wake = "[The background work finished; I typed nothing.]"
+        #expect(
+            ChatModelChange.all(turn("one") + turn("two", text: wake) + turn("three"))
+                == [4: ChatModelChange(from: "one", to: "three")])
+        #expect(ChatModelChange.all(turn("one") + turn("two", text: wake) + turn("one")).isEmpty)
+    }
+
     @Test func aToolRowHasItsInputResultAndState() {
         var call = ChatToolCall(id: "a", tool: "mcp__x_docs__find_page", status: .running)
         func row(awaits: Bool = false) -> ChatToolRow { ChatToolRow(call: call, awaitsApproval: awaits, children: []) }

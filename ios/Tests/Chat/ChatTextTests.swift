@@ -26,7 +26,7 @@ import Testing
         "you", "work.running", "work.ended", "work.show", "work.hide", "thinking", "plan", "compaction", "unknown",
         "todos.title", "todos.cut", "start.repository", "start.setup", "start.sandbox", "start.agent",
         "start.traffic", "start.traffic_unknown", "detail.state", "detail.input", "detail.result", "detail.files",
-        "detail.cut", "notice.compaction",
+        "detail.cut", "notice.compaction", "notice.session_restarted", "notice.approval_ended", "model_changed",
     ].map { "mobile.chat.\($0)" }
 
     /// The words of the composer, its cards and the settings of a new chat.

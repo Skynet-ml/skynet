@@ -561,3 +561,19 @@ test("a read of a chat notes the turn that runs, and forgets it when it ended", 
     globalThis.fetch = real;
   }
 });
+
+test("a saved notice with no text gets the words of its kind, and an unknown kind stays out", async () => {
+  const realFetch = globalThis.fetch;
+  const notices = ["session_restarted", "x_new", "approval_ended"].map((kind) => ({ kind, level: "info", message: "" }));
+  const messages = [{ role: "assistant", content: "hi", created_at: ROW.created_at, notices }];
+  globalThis.fetch = async () => Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shown = (await getSharedChat("t"))!.conversation.messages;
+    assert.deepEqual(
+      shown[0]!.notices?.map((n) => n.message),
+      ["agent.cli.session_restarted", "agent.cli.approval_ended"],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

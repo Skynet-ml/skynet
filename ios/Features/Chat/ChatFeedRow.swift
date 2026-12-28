@@ -22,6 +22,10 @@ struct ChatFeedRow: View {
                 SkynetListRow(Localized.text("mobile.chat.compaction"), icon: .chatText) {
                     store.openDetail(item, title: Localized.text("mobile.chat.compaction"))
                 }
+            case .modelChange(let change):
+                SkynetText(
+                    Localized.text("mobile.chat.model_changed", shownModel(change.from), shownModel(change.to)),
+                    style: TypeTokens.secondary, color: ColorTokens.text2)
             case .startSteps(let steps): ChatStartRow(steps: steps)
             case .work(let work): ChatWorkRow(work: work, isOpen: isOpen) { store.toggle(row.id) }
             case .todos(let todos): ChatTodosRow(todos: todos)
@@ -48,6 +52,9 @@ struct ChatFeedRow: View {
             }
         }
     }
+
+    /// A model id without its provider.
+    private func shownModel(_ id: String) -> String { id.split(separator: "/").last.map(String.init) ?? id }
 
     private func indent(_ depth: Int) -> CGFloat { SpacingTokens.lg * CGFloat(depth + 1) }
 

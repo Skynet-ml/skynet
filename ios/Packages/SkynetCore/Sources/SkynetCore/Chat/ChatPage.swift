@@ -106,7 +106,9 @@ extension ChatMessage {
         } ?? []
         // An old message has the text with no places.
         if narration.isEmpty, let text = fields.text("commentary") { narration = [Part(text: text, afterTools: 0)] }
-        notices = fields.list("notices", ChatNotice.init) ?? []
+        // As in a live turn, a notice with no text and no words of the app stays out.
+        notices = (fields.list("notices", ChatNotice.init) ?? [])
+            .filter { !$0.message.isEmpty || $0.textKey != nil }
         if var list = fields.json("todos")?.object.map(ChatFields.init),
             let steps = list.list("steps", ChatTodoStep.init)
         {

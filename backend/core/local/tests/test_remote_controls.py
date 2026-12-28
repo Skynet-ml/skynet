@@ -733,8 +733,10 @@ class _Desk:
         self.cli = _Cli(provider_id)
         self.registry = ApprovalRegistry()
         self.cards: list[dict[str, Any]] = []
+        self.notices: list[str] = []
         key = json.dumps([str(local_workspace("chat") / session), "/work", "supervised"])
         self.allowed = cli_turn._SESSION_ALLOWED.setdefault(key, set())
+        self.ended = cli_turn._SESSION_ENDED.setdefault(json.loads(key)[0], {})
 
     async def ask(self, answer: Callable[[dict[str, Any]], object], detail: str = "make test", **fields: Any) -> None:
         """Let the CLI ask for one command and answer its card.
@@ -754,6 +756,8 @@ class _Desk:
             if event["event"] == "pending_approval":
                 self.cards.append(event["data"])
                 asyncio.get_running_loop().call_soon(answer, event["data"])
+            if event["event"] == "provider_notice":
+                self.notices.append(event["data"]["kind"])
 
         async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
             """Show the card and wait.
@@ -768,7 +772,8 @@ class _Desk:
 
         fields.setdefault("session_narrow", True)
         event = ApprovalRequested("r1", "command", "", detail, {"command": detail}, **fields)
-        await cli_turn._answer(cast(ChatProvider, self.cli), event, set(), approve, set(), self.allowed, {})
+        provider = cast(ChatProvider, self.cli)
+        await cli_turn._answer(provider, event, set(), approve, set(), self.allowed, {}, self.ended, emit)
 
     def resolve(
         self, card: dict[str, Any], approved: bool = True, scope: Any = "conversation", *, phone: bool = False
@@ -798,6 +803,7 @@ def _no_allowances(monkeypatch: pytest.MonkeyPatch) -> None:
     memory: dict[str, set[str]] = {}
     monkeypatch.setattr(cli_turn, "_SESSION_ALLOWED", memory)
     monkeypatch.setattr(session_controls, "_SESSION_ALLOWED", memory)
+    monkeypatch.setattr(cli_turn, "_SESSION_ENDED", {})
 
 
 def _from_phone(controls: SessionControls, desk: _Desk, limits: _Limits = _WIDEST) -> Callable[[dict[str, Any]], None]:
@@ -869,6 +875,72 @@ def test_allow_for_this_session_ends_with_the_turn_in_skynet(controls: SessionCo
     assert len(desk.cards) == 3
     assert helper.allowed == set()
     assert set(desk.cli.decisions) == {ApprovalDecision.ACCEPT_FOR_SESSION}
+
+
+def test_the_chat_says_once_that_an_allowance_ended(controls: SessionControls) -> None:
+    """The first repeated question after the end has a notice, and only for an action that was allowed.
+
+    Args:
+        controls: The controls.
+    """
+    desk = _Desk("claude-code")
+    phone = _from_phone(controls, desk)
+
+    def once(card: dict[str, Any]) -> None:
+        """Allow a card one time.
+
+        Args:
+            card: The card.
+        """
+        desk.resolve(card, scope="once")
+
+    async def turns() -> None:
+        """Allow a command, end the turn, and ask again."""
+        await desk.ask(phone)
+        controls.turn_ended("chat")
+        assert desk.notices == []
+        await desk.ask(once, "ls")
+        assert desk.notices == []
+        await desk.ask(once)
+        await desk.ask(once)
+        assert desk.notices == ["approval_ended"]
+        # A new allowance can end again.
+        await desk.ask(phone)
+        controls.turn_ended("chat")
+        await desk.ask(once)
+
+    asyncio.run(turns())
+    assert desk.notices == ["approval_ended"] * 2
+
+
+def test_a_refused_allowance_ends_with_no_notice(controls: SessionControls) -> None:
+    """An answer that the computer refused allowed nothing, so nothing ended.
+
+    Args:
+        controls: The controls.
+    """
+    desk = _Desk("codex-cli")
+    refused = _from_phone(controls, desk, replace(_WIDEST, session_approvals=False))
+    asyncio.run(desk.ask(refused))
+    controls.turn_ended("chat")
+    asyncio.run(desk.ask(refused))
+    assert desk.notices == []
+
+
+@pytest.mark.parametrize(("folder", "mode"), [("/work", "auto"), ("/other", "supervised")])
+def test_a_new_mode_or_folder_ends_the_allowances(folder: str, mode: str) -> None:
+    """The next turn knows what the chat allowed in the other mode or folder.
+
+    Args:
+        folder: The folder of the next turn.
+        mode: The mode of the next turn.
+    """
+    state_file = local_workspace("chat") / "cli-session.json"
+    first, _ = cli_turn._session_allowances(state_file, Path("/work"), "supervised")
+    first.add("key")
+    assert cli_turn._session_allowances(state_file, Path("/work"), "supervised") == ({"key"}, {})
+    assert cli_turn._session_allowances(state_file, Path(folder), mode) == (set(), {"key": False})
+    assert cli_turn._session_allowances(state_file.with_name("x.json"), Path(folder), mode) == (set(), {})
 
 
 @pytest.mark.parametrize(

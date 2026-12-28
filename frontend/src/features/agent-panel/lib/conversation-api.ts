@@ -28,6 +28,7 @@ import {
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
+import { noticeWords } from "./notice-words";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { noteGuestChat } from "./guest-chats";
 import { hideKickoffs } from "./screen-agent";
@@ -211,10 +212,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
   const notices = [
-    ...(storedNotices(raw.notices, {
-      compaction: msg("agent.cli.compacted"),
-      wakes_paused: msg("agent.subagent.wakes_paused"),
-    }) ?? []),
+    ...(storedNotices(raw.notices, noticeWords()) ?? []),
     ...(role === "assistant" ? phoneAnswers(raw.answers, toolCalls ?? []) : []),
   ];
   const todos = storedTodos(raw.todos);

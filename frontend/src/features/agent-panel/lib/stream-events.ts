@@ -262,6 +262,9 @@ function accountLimit(raw: unknown): AccountLimit | undefined {
   return { id: String(data.id ?? ""), provider: data.provider, account, others, resetsAt };
 }
 
+/** Skynet's own notices that a live turn sends with no text. The client words them by their kind. */
+const OWN_NOTICES = new Set(["session_restarted", "approval_ended"]);
+
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
@@ -510,7 +513,7 @@ export function dispatchGeneralistEvent(
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
-      if (notice.message || notice.limit) handlers.onProviderNotice?.(notice);
+      if (notice.message || notice.limit || OWN_NOTICES.has(notice.kind)) handlers.onProviderNotice?.(notice);
       break;
     }
     case "prompt_suggestions": {
