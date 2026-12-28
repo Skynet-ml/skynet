@@ -81,6 +81,7 @@ export function DatasetPreviewPanel({
     >
       <DatasetRowsView
         rows={rows}
+        remember
         filename={filename}
         emptyTitle={emptyTitle}
         readerIndex={readerIndex}

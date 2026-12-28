@@ -188,7 +188,8 @@ html[dir="rtl"]
   left: 0;
   z-index: -1;
   pointer-events: none;
-  background: var(--accent);
+  /* Not --accent: it is almost the color of the menu itself. */
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
   opacity: 0;
   transition: opacity var(--duration-fast) ease-out;
 }

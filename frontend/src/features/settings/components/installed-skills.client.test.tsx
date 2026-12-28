@@ -76,14 +76,15 @@ testWindow.__APP_ENV__ = { localMode: true };
 
 type Call = { method: string; path: string; body: unknown };
 const calls: Call[] = [];
-/** The server's answers by method and path. A route that is not here answers 404. */
+/** The server's answers by method and path, or a function. A route that is not here answers 404. */
 let answers: Record<string, unknown> = {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
   const method = init?.method ?? "GET";
   const path = url.pathname + url.search;
   calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null });
-  const answer = answers[`${method} ${path}`];
+  const found = answers[`${method} ${path}`];
+  const answer = typeof found === "function" ? await found() : found;
   if (answer instanceof Blob) return new Response(answer);
   return new Response(JSON.stringify(answer ?? { detail: "no" }), {
     status: answer === undefined ? 404 : 200,
@@ -94,7 +95,9 @@ const changes = () => calls.filter(({ method }) => method !== "GET");
 
 const { createRoot } = await import("react-dom/client");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
-const { InstalledSkills, SKILLS } = await import("./InstalledSkills");
+const { msg } = await import("@/shared/lib/messages");
+const { rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+const { LocalSkills, SKILLS } = await import("./InstalledSkills");
 
 const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 0)));
 /** Wait until a check passes: a dialog mounts and leaves over some frames. */
@@ -205,7 +208,7 @@ void test("a skill opens in the editor and in the file manager on a Mac and on W
   ] as const) {
     onSystem(system);
     calls.length = 0;
-    await mount(<InstalledSkills />);
+    await mount(<LocalSkills />);
     const view = await openSkill(name);
     await click("Open in editor", view);
     await click(reveal, view);
@@ -220,9 +223,22 @@ void test("a skill opens in the editor and in the file manager on a Mac and on W
   }
 });
 
+void test("a list that was empty waits as its one empty line", async () => {
+  rememberLayout(SKILLS, 0);
+  answers["GET /local/skills/installed"] = () => new Promise(() => {});
+  try {
+    await mount(<LocalSkills />);
+    assert.ok(!document.querySelector("[aria-hidden] li"));
+    assert.ok(document.body.textContent!.includes(msg("settings.skills.empty")));
+  } finally {
+    localStorage.clear();
+    resetLayoutHintsForTests();
+  }
+});
+
 void test("Linux has no open actions, as it has no one safe way to open a file", async () => {
   onSystem("Mozilla/5.0 (X11; Linux x86_64)");
-  await mount(<InstalledSkills />);
+  await mount(<LocalSkills />);
   const view = await openSkill(name);
   await until("the copy button", () => button("Copy", view));
   assert.ok(!button("Open in editor", view));
@@ -230,7 +246,7 @@ void test("Linux has no open actions, as it has no one safe way to open a file",
 });
 
 void test("the text of a skill hides its comments and links only to the web", async () => {
-  await mount(<InstalledSkills />);
+  await mount(<LocalSkills />);
   const view = await openSkill(name);
   await until("the text", () => view.textContent?.includes("Body"));
   assert.ok(!view.textContent!.includes("hidden"));
@@ -243,7 +259,7 @@ void test("the text of a skill hides its comments and links only to the web", as
 });
 
 void test("a delete asks first, and a delete that fails keeps the skill", async () => {
-  await mount(<InstalledSkills />);
+  await mount(<LocalSkills />);
   await click(`Delete ${name}`);
   const ask = await until("the question", () => dialog("Delete this skill?"));
   assert.deepEqual(changes(), []);
@@ -263,14 +279,14 @@ void test("a skill that another owner manages has no switch and no delete", asyn
   answers["GET /local/skills/installed"] = {
     skills: [skill(name, { editable: false, deletable: false })],
   };
-  await mount(<InstalledSkills />);
+  await mount(<LocalSkills />);
   const knob = await until("the switch", () => button(`Turn ${name} on or off`));
   assert.ok((knob as HTMLButtonElement).disabled);
   assert.ok(!button(`Delete ${name}`));
 });
 
 void test("a switch that fails goes back, and a search with no match says so", async () => {
-  const container = await mount(<InstalledSkills />);
+  const container = await mount(<LocalSkills />);
   await click(`Turn ${name} on or off`);
   assert.equal(changes()[0]?.path, `/local/skills/installed/${name}/enabled?value=false`);
   await until(
@@ -280,4 +296,129 @@ void test("a switch that fails goes back, and a search with no match says so", a
   await typeInto(container.querySelector("input")!, "nothing");
   await until("the empty list", () => container.querySelector('[role="status"]'));
   assert.ok(!button(`Delete ${name}`));
+});
+
+void test("the sync button of one skill switches only that skill, after the user agrees", async () => {
+  const other = `${name}-other`;
+  const state = (skills: Record<string, boolean>, more: Record<string, unknown> = {}) => ({
+    on: true,
+    syncing: false,
+    synced_at: null,
+    error: null,
+    waiting: [],
+    skipped: [],
+    copies: [],
+    choice: { all: false, skills, all_plugins: false, plugins: {} },
+    plugins: {},
+    ...more,
+  });
+  forgetResource("local:skills-sync");
+  answers["GET /local/skills/installed"] = { skills: [skill(name), skill(other)] };
+  answers["GET /local/skills-sync"] = state({ [other]: true });
+  answers[`GET /local/skills-sync/preview?kind=skill&name=${name}`] = {
+    send: [{ name, digest: "one", secret: false }],
+    skipped: [],
+    plugins: [],
+  };
+  // The other skill stays on, and the new one has no room.
+  answers["PUT /local/skills-sync"] = state(
+    { [other]: true, [name]: true },
+    { skipped: [{ name, reason: "full" }] },
+  );
+  const label = (text: string) => `Sync \u2068${text}\u2069 with the web`;
+  const syncs = (text: string) => `\u2068${text}\u2069 syncs with the web. Click to stop.`;
+  await mount(<LocalSkills />);
+  await until("the other skill, on", () => button(syncs(other)));
+  await click(label(name));
+  const ask = await until("the question", () => dialog("These skills will be sent"));
+  assert.deepEqual(changes(), []);
+  await click("Turn on", ask);
+  assert.deepEqual(changes(), [
+    {
+      method: "PUT",
+      path: "/local/skills-sync",
+      body: { on: true, approved: [], target: { kind: "skill", name } },
+    },
+  ]);
+  await until("the reason", () =>
+    [...document.querySelectorAll("button")].some((node) =>
+      node.getAttribute("aria-label")?.includes("your account has no room"),
+    ),
+  );
+  await click(syncs(other));
+  assert.deepEqual(changes()[1]?.body, {
+    on: false,
+    approved: [],
+    target: { kind: "skill", name: other },
+  });
+});
+
+const runningSync = (skills: Record<string, boolean>, more: Record<string, unknown> = {}) => ({
+  on: true,
+  syncing: false,
+  synced_at: null,
+  error: null,
+  waiting: [],
+  skipped: [],
+  copies: [],
+  choice: { all: false, skills, all_plugins: false, plugins: {} },
+  plugins: {},
+  ...more,
+});
+const syncButtonOf = (text: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
+    /syncs? with the web|did not sync|^Sync /i.test(node.getAttribute("aria-label") ?? "")
+      ? node.getAttribute("aria-label")!.includes(`\u2068${text}\u2069`)
+      : false,
+  );
+
+void test("a skill that is off has no sync button, and each button says if the sync is on", async () => {
+  forgetResource("local:skills-sync");
+  const [off, full, idle] = [`${name}-off`, `${name}-full`, `${name}-idle`];
+  answers["GET /local/skills/installed"] = {
+    skills: [skill(name), skill(off, { enabled: false }), skill(full), skill(idle)],
+  };
+  answers["GET /local/skills-sync"] = runningSync(
+    { [name]: true, [off]: true, [full]: true },
+    { skipped: [{ name: full, reason: "full" }] },
+  );
+  await mount(<LocalSkills />);
+  await until("the state", () => syncButtonOf(name));
+  assert.ok(button(`Turn ${off} on or off`));
+  assert.ok(!syncButtonOf(off));
+  // The reason replaces the state in the name of this button.
+  assert.ok(!syncButtonOf(full)!.getAttribute("aria-label")!.includes("Click to stop"));
+  assert.deepEqual(
+    [name, full, idle].map((text) => syncButtonOf(text)!.getAttribute("aria-pressed")),
+    ["true", "true", "false"],
+  );
+});
+
+void test("while the switch for all changes, the button of each skill waits too", async () => {
+  forgetResource("local:skills-sync");
+  answers["GET /local/skills/installed"] = { skills: [skill(name)] };
+  answers["GET /local/skills-sync"] = {
+    ...runningSync({}),
+    choice: { all: true, skills: {}, all_plugins: true, plugins: {} },
+  };
+  answers["PUT /local/skills-sync"] = runningSync({});
+  const real = globalThis.fetch;
+  let open = () => {};
+  const gate = new Promise<void>((done) => (open = done));
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") await gate;
+    return real(input, init);
+  }) as typeof fetch;
+  try {
+    await mount(<LocalSkills />);
+    await until("the state", () => syncButtonOf(name));
+    assert.equal(syncButtonOf(name)!.disabled, false);
+    await click("Sync skills with the web");
+    assert.equal(syncButtonOf(name)!.disabled, true);
+    open();
+    await until("the end", () => syncButtonOf(name)?.disabled === false);
+  } finally {
+    open();
+    globalThis.fetch = real;
+  }
 });

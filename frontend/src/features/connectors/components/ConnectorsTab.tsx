@@ -2,14 +2,24 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { wasLinked } from "@/shared/hooks/use-linked-account";
+import { useWait } from "@/shared/hooks/use-wait";
 import { finishOAuth } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { forgetOAuthReturn, takeOAuthReturn } from "@/shared/lib/oauth-return";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
+import { LogoMarquee } from "@/shared/ui/logo-marquee";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useSettingsModal } from "@/features/settings";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
-import { ConnectionsSkeleton, McpConnectionsList, announceWebFinish } from "./McpConnectionsList";
+import {
+  ConnectionsSkeleton,
+  DirectorySkeleton,
+  McpConnectionsList,
+  announceWebFinish,
+} from "./McpConnectionsList";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -41,11 +51,12 @@ function useConnectorErrorParam() {
  * redirect. The backend checks that this signed-in user started the sign-in.
  * The fragment is cleared first, so the code is sent once. After the link the
  * page returns to where the flow started, or every list reads the links again.
- * Returns true while a connector finish runs, so the tab shows a spinner
- * instead of a stale "not connected" list.
+ * ``finishing`` is true while a connector finish runs, so the tab shows a
+ * skeleton instead of a stale "not connected" list.
  */
 function useOAuthFinishFragment() {
   const [finishing, setFinishing] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
   React.useEffect(() => {
     const finish = parseOAuthFinish(window.location.hash);
     if (!finish?.flow.startsWith("connector:")) return;
@@ -57,23 +68,24 @@ function useOAuthFinishFragment() {
         // The tab that started the sign-in reloads its lists.
         announceWebFinish();
         const back = takeOAuthReturn();
-        // Keep the spinner while the page goes back, so the list never shows.
+        // Keep the skeleton while the page goes back, so the list never shows.
         if (back) {
           window.location.replace(back);
           return;
         }
-        // The list mounts after the spinner, so it loads the links as they are now.
+        // The list mounts after the skeleton, so it loads the links as they are now.
         notifyConnectorsChanged();
         setFinishing(false);
       })
       .catch((err) => {
         forgetOAuthReturn();
+        setFailed(true);
         setFinishing(false);
         toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
       });
     // Runs once on mount: the fragment is read and cleared in the same pass.
   }, []);
-  return finishing;
+  return { finishing, failed };
 }
 
 /**
@@ -89,11 +101,21 @@ export function ConnectorsTab() {
     if (targetFocus) clearFocus();
   }, [targetFocus, clearFocus]);
   useConnectorErrorParam();
-  const finishing = useOAuthFinishFragment();
+  const { finishing, failed } = useOAuthFinishFragment();
+  const wait = useWait({ key: "connector:finish", active: finishing, failed, typicalMs: 3000 });
 
   return (
     <div data-setup="connectors" className="space-y-4">
-      {finishing ? <ConnectionsSkeleton /> : <McpConnectionsList focusProvider={focusProvider} />}
+      {finishing ? (
+        <div className="relative flex flex-col gap-2.5">
+          <WaitProgress floating wait={wait} label={msg("auth.login.loading")} />
+          {(!isLocalMode() || wasLinked()) && <LogoMarquee items={[]} />}
+          <ConnectionsSkeleton />
+          <DirectorySkeleton />
+        </div>
+      ) : (
+        <McpConnectionsList focusProvider={focusProvider} />
+      )}
     </div>
   );
 }

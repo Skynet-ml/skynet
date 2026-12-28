@@ -31,6 +31,8 @@ export interface UseConnectorsResult {
   byProvider: (provider: ConnectorProvider) => ConnectorStatus | null;
   loading: boolean;
   error: boolean;
+  /** The number of the current read; it goes up each time the list loads again. */
+  request: number;
   /** Replace the list from a mutation response (save/remove echo the full list). */
   setConnectors: (connectors: ConnectorStatus[]) => void;
   refetch: () => void;
@@ -87,7 +89,16 @@ export function useConnectors(enabled = true): UseConnectorsResult {
     [connectors],
   );
 
-  return { connectors, huggingFace, byProvider, loading, error, setConnectors, refetch };
+  return {
+    connectors,
+    huggingFace,
+    byProvider,
+    loading,
+    error,
+    request: nonce,
+    setConnectors,
+    refetch,
+  };
 }
 
 /** Loading/error/data shape returned by {@link useMcpConnections}. */
@@ -95,6 +106,10 @@ export interface UseMcpConnectionsResult {
   connections: McpConnection[];
   loading: boolean;
   error: boolean;
+  /** The number of the current read; it goes up each time the list loads again. */
+  request: number;
+  /** The Mac could not read its hosted account, so `connections` can miss servers of the account. */
+  hostedFailed: boolean;
   /** Replace one connection from a mutation answer, or drop it when `next` is null. */
   replace: (id: string, next: McpConnection | null) => void;
   refetch: () => void;
@@ -137,8 +152,9 @@ export function mergeMacConnections(
 }
 
 /** Load the connections; on the Mac, merge its own list with the hosted one and drop replaced old rows. */
-async function loadMcpConnections(): Promise<McpConnection[]> {
-  if (!isLocalMode()) return (await listMcpConnections()).connections;
+async function loadMcpConnections(): Promise<{ rows: McpConnection[]; hostedFailed: boolean }> {
+  if (!isLocalMode())
+    return { rows: (await listMcpConnections()).connections, hostedFailed: false };
   const linked = wasLinked();
   const [own, hosted] = await Promise.all([
     listMcpConnections("local"),
@@ -148,7 +164,7 @@ async function loadMcpConnections(): Promise<McpConnection[]> {
   const { rows, stale } = mergeMacConnections(own.connections, hosted?.connections ?? null);
   // The hosted row serves the name now; a failed delete only leaves the hidden old row for the next load.
   for (const c of stale) void deleteMcpConnection(c.id, "local").catch(() => {});
-  return rows;
+  return { rows, hostedFailed: linked && !hosted };
 }
 
 /**
@@ -165,6 +181,7 @@ export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
   const [connections, setConnections] = React.useState<McpConnection[]>([]);
   const [loading, setLoading] = React.useState(enabled);
   const [error, setError] = React.useState(false);
+  const [hostedFailed, setHostedFailed] = React.useState(false);
   const [nonce, setNonce] = React.useState(0);
 
   const refetch = React.useCallback(() => setNonce((n) => n + 1), []);
@@ -175,8 +192,10 @@ export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
     setLoading(true);
     setError(false);
     loadMcpConnections()
-      .then((rows) => {
-        if (!cancelled) setConnections(rows);
+      .then(({ rows, hostedFailed: failed }) => {
+        if (cancelled) return;
+        setConnections(rows);
+        setHostedFailed(failed);
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -208,5 +227,5 @@ export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
     });
   }, []);
 
-  return { connections, loading, error, replace, refetch };
+  return { connections, loading, error, request: nonce, hostedFailed, replace, refetch };
 }

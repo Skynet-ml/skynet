@@ -14,6 +14,8 @@ import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { ReplyLoop } from "@/shared/ui/agent/reply-loop";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
@@ -429,7 +431,7 @@ function StepBones({ rows }: { rows: number }) {
           <div className="flex h-5 w-10 shrink-0 items-center justify-end">
             <Skeleton width={28} height={10} containerClassName="leading-none" />
           </div>
-          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-[0.8125rem] leading-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-[0.8125rem] leading-5 any-pointer-coarse:min-h-[44px]">
             <Skeleton width={14} height={14} containerClassName="shrink-0 leading-none" />
             <Skeleton
               width={STEP_WIDTHS[row % STEP_WIDTHS.length]}
@@ -449,13 +451,16 @@ function ReplaySkeleton() {
     <SkeletonStatus label={msg("replay.loading")} className="min-h-0 flex-1 overflow-hidden">
       <div className="flex items-center gap-1 border-b border-border/50 px-3 py-1.5">
         {[0, 1, 2].map((button) => (
-          <div key={button} className="flex size-7 shrink-0 items-center justify-center">
+          <div
+            key={button}
+            className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]"
+          >
             <Skeleton width={16} height={16} containerClassName="flex leading-none" />
           </div>
         ))}
         <Skeleton height={4} containerClassName="mx-1.5 flex min-w-0 flex-1 leading-none" />
         <Skeleton width={52} height={10} containerClassName="shrink-0 leading-none" />
-        <div className="flex h-7 min-w-9 shrink-0 items-center justify-center">
+        <div className="flex h-7 min-w-9 shrink-0 items-center justify-center any-pointer-coarse:h-[44px] any-pointer-coarse:min-w-[44px]">
           <Skeleton width={16} height={10} containerClassName="flex leading-none" />
         </div>
       </div>
@@ -492,6 +497,18 @@ export function CandidateImplementation({
   replay: CandidateReplay;
 }) {
   const { steps, bases, work, loading, failed, capped } = replay;
+  const span = replay.window;
+  const wait = useWait({
+    key: "replay-steps",
+    active: loading,
+    subject: span ? `${span.label}:${span.after}:${span.until}` : null,
+    failed,
+  });
+  // The server gives no total, so the count of loaded steps is the real progress.
+  const waitLabel =
+    steps.length > 0
+      ? formatMsg("replay.loading_count", { count: steps.length })
+      : msg("replay.loading");
   const after = replay.window?.after ?? null;
   const [diffCache] = useState(() => new Map<string, ReplayTreeDiff>());
   // The backend writes a step when it ends, so a step runs from the end of the
@@ -587,7 +604,14 @@ export function CandidateImplementation({
   };
 
   if (work.length === 0 || candidateStart === null) {
-    if (loading) return <ReplaySkeleton />;
+    if (loading) {
+      return (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <ReplaySkeleton />
+          <WaitProgress wait={wait} label={waitLabel} floating />
+        </div>
+      );
+    }
     return (
       <p className="px-4 py-6 text-center text-xs text-muted-foreground">
         {failed
@@ -700,6 +724,8 @@ export function CandidateImplementation({
           {failed && <p className="text-xs text-destructive">{msg("replay.load_failed")}</p>}
           {capped && <p className="text-xs text-muted-foreground">{msg("replay.candidate.too_long")}</p>}
         </div>
+        {/* Outside the log, so a screen reader does not hear each tick. */}
+        <WaitProgress wait={wait} label={waitLabel} className="pb-2" />
       </AgentThread>
     </div>
   );

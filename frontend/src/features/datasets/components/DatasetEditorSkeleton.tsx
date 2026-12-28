@@ -3,7 +3,8 @@
 import { useParams } from "next/navigation";
 import { ChartLineUp } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { AppSkeletonTheme, Skeleton } from "@/shared/ui/skeleton";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { AppSkeletonTheme, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -14,6 +15,8 @@ import {
 } from "@/shared/ui/primitives/table";
 import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { DatasetRowsView } from "./DatasetRowsView";
 
 /** Rows the editor shows per page. */
 export const EDITOR_PAGE_SIZE = 100;
@@ -47,6 +50,8 @@ export interface EditorLayout {
   pager: boolean;
   /** True when the user can only read the dataset, so the page has no undo, redo or share. */
   viewer?: boolean;
+  /** True when the user owns the dataset: only an owner has the share button. */
+  owner?: boolean;
 }
 
 export function editorLayoutKey(id: string): string {
@@ -56,6 +61,8 @@ export function editorLayoutKey(id: string): string {
 // Touch targets (links, icon buttons, inputs) grow to 44px under a coarse
 // pointer through the global rule, so the matching bones grow with them.
 const COARSE_44 = "any-pointer-coarse:h-[44px]";
+
+const noop = () => {};
 
 /** An icon button's box with its icon. */
 function IconBone() {
@@ -121,67 +128,103 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
             {!layout?.viewer && (
               <>
                 <IconBone />
-                <IconBone />
+                {layout?.owner !== false && !isLocalMode() && <IconBone />}
               </>
             )}
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-12">
-                  <Skeleton width={10} height={10} containerClassName="flex leading-none" />
-                </TableHead>
-                {Array.from({ length: COLUMNS }).map((_, i) => (
-                  <TableHead key={i} className="h-auto min-w-[10rem] px-1 py-1">
-                    <div className={`flex h-[26px] items-center px-2 ${COARSE_44}`}>
-                      <Skeleton height={10} width="55%" containerClassName="flex-1 leading-none" />
+        {layout?.viewer ? (
+          <div className="flex min-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-border/40 bg-card/60">
+            <DatasetRowsView
+              rows={null}
+              bones={{ columns: COLUMNS, rows: ROWS }}
+              readerIndex={null}
+              setReaderIndex={noop}
+            />
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-12">
+                    <Skeleton width={10} height={10} containerClassName="flex leading-none" />
+                  </TableHead>
+                  {Array.from({ length: COLUMNS }).map((_, i) => (
+                    <TableHead key={i} className="h-auto min-w-[10rem] px-1 py-1">
+                      <div className="flex items-center gap-1">
+                        <div className={`flex h-[26px] flex-1 items-center px-2 ${COARSE_44}`}>
+                          <Skeleton
+                            height={10}
+                            width="55%"
+                            containerClassName="flex-1 leading-none"
+                          />
+                        </div>
+                        <span className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
+                          <Skeleton width={14} height={14} containerClassName="flex leading-none" />
+                        </span>
+                      </div>
+                    </TableHead>
+                  ))}
+                  <TableHead className="h-auto w-40 py-1">
+                    <div className={`flex h-8 items-center px-2.5 ${COARSE_44}`}>
+                      <Skeleton height={10} width={80} containerClassName="flex leading-none" />
                     </div>
                   </TableHead>
-                ))}
-                <TableHead className="h-auto w-40 py-1">
-                  <div className={`flex h-8 items-center ${COARSE_44}`}>
-                    <Skeleton height={10} width={80} containerClassName="flex leading-none" />
-                  </div>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {Array.from({ length: ROWS }).map((_, row) => (
-                <TableRow key={row}>
-                  <TableCell className="px-2 py-1">
-                    <Skeleton width={12} height={10} containerClassName="flex leading-none" />
-                  </TableCell>
-                  {Array.from({ length: COLUMNS }).map((_, col) => (
-                    <TableCell key={col} className="px-1 py-0.5 align-top">
-                      {/* The cell input's own box: border, px-2 py-1, one text-sm line. */}
-                      <div className="flex items-center rounded-md border border-transparent px-2 py-1 text-sm any-pointer-coarse:min-h-[44px]">
-                        <Skeleton
-                          width={`${45 + (((row + 1) * (col + 3) * 7) % 40)}%`}
-                          containerClassName="flex-1"
-                        />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {Array.from({ length: ROWS }).map((_, row) => (
+                  <TableRow key={row}>
+                    <TableCell className="px-2 py-1">
+                      <div className="flex items-center gap-1">
+                        <Skeleton width={12} height={10} containerClassName="flex leading-none" />
+                        {/* The delete button sits beside the number on a phone, over the edge from sm. */}
+                        <span className="flex size-7 items-center justify-center any-pointer-coarse:size-[44px] sm:hidden">
+                          <Skeleton width={14} height={14} containerClassName="flex leading-none" />
+                        </span>
                       </div>
                     </TableCell>
-                  ))}
-                  <TableCell />
+                    {Array.from({ length: COLUMNS }).map((_, col) => (
+                      <TableCell key={col} className="px-1 py-0.5 align-top">
+                        {/* The cell input's own box: border, px-2 py-1, one text-sm line. */}
+                        <div className="flex items-center rounded-md border border-transparent px-2 py-1 text-sm any-pointer-coarse:min-h-[44px]">
+                          <Skeleton
+                            width={`${45 + (((row + 1) * (col + 3) * 7) % 40)}%`}
+                            containerClassName="flex-1"
+                          />
+                        </div>
+                      </TableCell>
+                    ))}
+                    <TableCell />
+                  </TableRow>
+                ))}
+                {ROWS === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={COLUMNS + 2} className="p-0 whitespace-normal">
+                      <EmptyState
+                        variant="list"
+                        title={<TextBone>{msg("datasets.editor.empty")}</TextBone>}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+              <tfoot>
+                <TableRow className="border-t">
+                  <TableCell colSpan={COLUMNS + 2} className="p-1">
+                    <div className={`flex h-8 items-center px-3 ${COARSE_44}`}>
+                      <Skeleton width={70} height={10} containerClassName="flex leading-none" />
+                    </div>
+                  </TableCell>
                 </TableRow>
-              ))}
-            </TableBody>
-            <tfoot>
-              <TableRow className="border-t">
-                <TableCell colSpan={COLUMNS + 2} className="p-1">
-                  <div className={`flex h-8 items-center px-3 ${COARSE_44}`}>
-                    <Skeleton width={70} height={10} containerClassName="flex leading-none" />
-                  </div>
-                </TableCell>
-              </TableRow>
-            </tfoot>
-          </Table>
-        </div>
+              </tfoot>
+            </Table>
+          </div>
+        )}
 
-        {layout?.pager && (
+        {layout?.pager && !layout.viewer && (
           <div className="flex items-center justify-end gap-2">
             <span className="flex size-8 any-pointer-coarse:size-[44px]">
               <Skeleton containerClassName="flex flex-1" className="h-full" borderRadius={8} />

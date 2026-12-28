@@ -1,20 +1,29 @@
 "use client";
 
 import * as React from "react";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { msg } from "@/shared/lib/messages";
+import { Plus } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+import { Ghost, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Pagination } from "./Pagination";
 
 // Segmented sm segments are 44px tall below lg and under any coarse pointer
 // (the global touch-target rule), 24px otherwise, inside a 2px track inset.
 const SEGMENTED_SM_HEIGHT = "h-[48px] lg:h-7 any-pointer-coarse:h-[48px]";
 
-/** What one page of results last rendered, for the next skeleton. */
+/** What page 1 of the unfiltered results last rendered, for the next skeleton. */
 export interface ExploreResultsLayout {
   /** Per row: [title lines, summary lines] (0 summary lines = no summary). */
   rows: Array<[number, number]>;
-  page: number;
   size: number;
   total: number;
+  /** Which empty state to draw when there are no rows. */
+  corpus?: string;
+}
+
+/** The layout of a corpus with no runs in it. */
+export function emptyExploreLayout(corpus: string, size: number) {
+  return { rows: [], size, total: 0, corpus } satisfies ExploreResultsLayout;
 }
 
 export function exploreLayoutKey(corpus: string): string {
@@ -99,10 +108,43 @@ export function CorpusToggleSkeleton() {
  * The results pane while a query loads: the toolbar, the rows, and — when the
  * last page had more than one page of results — the pager, kept invisible so
  * it holds its exact height. A single page gets no pager wrapper at all, since
- * an empty one still adds the column gap. A remembered empty page draws nothing.
+ * an empty one still adds the column gap. A remembered empty page draws the empty state.
  */
 export function ResultsPaneSkeleton({ layout }: { layout?: ExploreResultsLayout }) {
-  if (layout && layout.rows.length === 0) return null;
+  if (layout && layout.rows.length === 0) {
+    if (layout.corpus === "shared")
+      return (
+        <div className="flex flex-col items-center px-4 pt-10 pb-6 text-center" aria-hidden="true">
+          <p className="text-[0.8125rem] font-medium">
+            <TextBone>{msg("explore.corpus.shared.empty")}</TextBone>
+          </p>
+        </div>
+      );
+    const isPublic = layout.corpus === "public";
+    return (
+      <div className="flex flex-col items-center gap-3 pt-10 pb-16 text-center" aria-hidden="true">
+        <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
+        <div className="space-y-1">
+          <p className="text-base font-medium">
+            <TextBone>
+              {msg(isPublic ? "explore.empty.title" : "explore.corpus.mine.empty")}
+            </TextBone>
+          </p>
+          {isPublic && (
+            <p className="max-w-xs text-sm">
+              <TextBone>{msg("explore.empty.hint")}</TextBone>
+            </p>
+          )}
+        </div>
+        <Ghost>
+          <Button variant="outline" size="sm" tabIndex={-1}>
+            <Plus className="size-3.5" />
+            {msg("explore.empty.cta")}
+          </Button>
+        </Ghost>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-2" aria-hidden="true">
       <ResultsToolbarSkeleton />
@@ -112,7 +154,7 @@ export function ResultsPaneSkeleton({ layout }: { layout?: ExploreResultsLayout 
       {layout && layout.total > layout.size && (
         <div className="invisible">
           <Pagination
-            page={layout.page}
+            page={1}
             size={layout.size}
             total={layout.total}
             onPageChange={() => {}}

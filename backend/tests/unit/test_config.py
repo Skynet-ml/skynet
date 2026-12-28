@@ -867,14 +867,14 @@ def test_preview_detection_reads_only_app_environment(
 
 
 def test_storage_quota_has_one_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Use one 500 MiB storage budget for every account.
+    """Use one 10 GiB storage budget for every account.
 
     Args:
         monkeypatch: Pytest monkeypatch.
     """
     monkeypatch.delenv("USER_STORAGE_QUOTA_BYTES", raising=False)
     settings = Settings(_env_file=None)
-    assert settings.user_storage_quota_bytes == 500 * 1024 * 1024
+    assert settings.user_storage_quota_bytes == 10 * 1024**3
     assert "pro_storage_quota_bytes" not in Settings.model_fields
     assert "stripe_price_pro_monthly" not in Settings.model_fields
 

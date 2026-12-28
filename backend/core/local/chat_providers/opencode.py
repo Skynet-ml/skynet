@@ -67,12 +67,14 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.chat_providers.opencode_v2 import EVENTS_PATH, OpenCodeV2
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_accounts import listing_env
 from core.local.cli_commands import CliCommand, clean, command_word, is_path, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.local.project_commands import read_project_commands
@@ -89,6 +91,15 @@ _ABORT_TIMEOUT_SECONDS = 10.0
 _T = TypeVar("_T")
 # The variant names that are effort levels, lowest first.
 _EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# OpenCode's names for a used-up plan. The other rate limits have other names, and pass after a short time.
+_USAGE_LIMITS = frozenset(
+    {
+        "provider.go-limit",
+        "provider.free-limit",
+        "provider.chatgpt-limit",
+        "provider.chatgpt-workspace-limit",
+    }
+)
 # Both server versions compact by a request, and no command list has it.
 _COMPACT = "compact"
 # The names that OpenCode 2 lists before it loads the user's config, and Skynet's own one.
@@ -643,7 +654,9 @@ class OpenCodeSession:
             OpenCodeError: When the binary is missing or the server does not start.
         """
         self._discard = launcher is not None
-        server_url = None if launcher else cli_settings.value_for(PROVIDER_ID, "serverUrl")
+        # The user's own server has the sign-in of its own data folder, so an added account needs its own server.
+        own = launcher or "XDG_DATA_HOME" in (extra_env or {})
+        server_url = None if own else cli_settings.value_for(PROVIDER_ID, "serverUrl")
         if server_url:
             self._external = True
             user_password = await asyncio.to_thread(cli_settings.secret_for, PROVIDER_ID, "serverPassword")
@@ -1239,17 +1252,20 @@ class OpenCodeSession:
             {"name": _COMPACT},
         )
 
-    async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+    async def list_commands(
+        self, folder: Path, account_env: Mapping[str, str] | None = None
+    ) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Read the commands of a folder from a throwaway server; no session opens.
 
         Args:
             folder: The folder.
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Yields:
             The commands so far, and whether the list is full.
         """
         try:
-            await self._start(folder, {})
+            await self._start(folder, dict(account_env or {}))
             async for rows, _, full in self._command_lists():
                 if self._commands:
                     yield clean(rows), full
@@ -1369,7 +1385,11 @@ class OpenCodeSession:
                 return []
             if self._interrupted or error.get("name") == "MessageAbortedError":
                 return [TurnCompleted(self._session_id, "interrupted")]
-            return [TurnCompleted(self._session_id, "error", _error_message(error))]
+            completed = TurnCompleted(self._session_id, "error", _error_message(error))
+            if not _USAGE_LIMITS & {error.get("name"), error.get("type")}:
+                return [completed]
+            # One OpenCode account holds a sign-in per model provider, so the others still work.
+            return [UsageLimitReached(window=self._prompt["model"]["providerID"]), completed]
         return []
 
     def _todo(self, todos: list[dict[str, Any]]) -> PlanUpdated:
@@ -1750,8 +1770,11 @@ class OpenCodeSession:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """Read the connected providers' models (T3 ``flattenOpenCodeModels``).
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The models as ``providerID/modelID``, sorted by name, or ``[]`` when the CLI fails.
@@ -1759,7 +1782,7 @@ class OpenCodeSession:
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-opencode-", ignore_cleanup_errors=True) as folder:
                 try:
-                    await self._start(Path(folder), {})
+                    await self._start(Path(folder), dict(account_env or {}))
                     if self._v2:
                         entries = await self._v2.models()
                         default = None
@@ -1828,24 +1851,36 @@ class _OpenCodeFactory:
         return bool(cli_settings.value_for(PROVIDER_ID, "serverUrl")) or find_cli(self.binary) is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """Return the connected providers' models.
+        """Return the models of the first account's connected providers.
 
         Returns:
             The models, or ``[]``.
         """
         return await OpenCodeSession().list_models()
 
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        env = await asyncio.to_thread(listing_env, PROVIDER_ID, account)
+        return await OpenCodeSession().list_models(env)
+
     async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Read the CLI's slash commands in an empty folder so that no code of a project runs.
 
         Args:
-            env: Not used: OpenCode has one account.
+            env: The variables of the chat's account.
 
         Yields:
             The commands so far, and whether the list is full.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-opencode-", ignore_cleanup_errors=True) as empty:
-            async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty))) as lists:
+            async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty), env)) as lists:
                 async for listed in lists:
                     yield listed
 

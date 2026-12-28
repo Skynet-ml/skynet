@@ -46,6 +46,20 @@ struct LinkCode: Decodable {
     let code: String
 }
 
+/// The one export of the account. Another device can start it with another format.
+public struct AccountExportStatus: Decodable, Sendable {
+    public enum State: String, Decodable, Sendable { case none, building, ready, failed }
+
+    public let state: State
+    public let format: String?
+}
+
+/// A link that works for a short time without a sign-in.
+public struct AccountExportLink: Decodable, Sendable {
+    /// A path on the API, or an address of the file storage.
+    public let url: String
+}
+
 extension SessionRequest {
     static func startEmailSignIn(email: String) -> Self {
         post("/desktop/link/email/start", ["email": email])
@@ -100,8 +114,12 @@ extension SessionRequest {
 
     /// Its answer decodes as `BalanceState`.
     public static let wallet = Self(method: "GET", path: "/billing/wallet")
-    /// All data of the account, as one JSON file.
-    public static let accountExport = Self(method: "GET", path: "/account/export?format=json", timeout: 300)
+    /// Builds one JSON file with all data of the account, on the server. A running build is not started twice.
+    /// This answer and the next one decode as `AccountExportStatus`.
+    public static let startAccountExport = Self(method: "POST", path: "/account/export/start?format=json")
+    public static let accountExportStatus = Self(method: "GET", path: "/account/export/status")
+    /// Its answer decodes as `AccountExportLink`.
+    public static let linkAccountExport = Self(method: "POST", path: "/account/export/link")
 
     /// Public. The server refuses this call when it has the token of a phone.
     static let mobileConfig = Self(method: "GET", path: "/mobile/config")

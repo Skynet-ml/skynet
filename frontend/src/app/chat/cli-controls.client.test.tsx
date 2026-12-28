@@ -96,8 +96,9 @@ Object.assign(globalThis, {
 // An API call that a test does not answer fails as a network drop: /chat must still render.
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const body = answer(String(input), init);
+  const body = await answer(String(input), init);
   if (body === undefined) throw new TypeError("offline");
+  if (body instanceof Response) return body;
   return new Response(JSON.stringify(body), {
     status: 200,
     headers: { "Content-Type": "application/json" },
@@ -122,6 +123,7 @@ const { SettingsModalProvider, UserPrefsProvider, useSettingsModal } = await imp
   "@/features/settings"
 );
 const { PANE_TAB_OPEN_EVENT } = await import("@/features/artifacts");
+const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { markPaneTabShown } = await import("@/features/artifacts/tabs/registry");
 const { writePref } = await import("@/features/settings/lib/prefs");
 const { ExperienceProvider } = await import("@/features/experience");
@@ -516,4 +518,221 @@ void test("/theme opens the settings, /pwd names the folder, and /archive says t
   assert.match(chat.said.at(-1) ?? "", /\/archive/);
   assert.doesNotMatch(chat.said.at(-1) ?? "", /only in/);
   assert.equal(chat.turns().length, 0);
+});
+
+/** Whether each account can take a chat. A promise keeps the question open. */
+let signedIn: Record<string, boolean | Promise<boolean>> = {};
+let stream: ReadableStreamDefaultController<Uint8Array>;
+
+/** Chat "a" with three Codex accounts and a turn that runs on the first one. */
+async function workingChat(before?: (chat: { container: HTMLElement }) => Promise<void>) {
+  signedIn = {};
+  const chat = await codexChat(["plan_mode", "rollback"]);
+  answer = (url, init) => {
+    const path = new URL(url, "http://api.test").pathname;
+    if (path === "/local/host-cli/accounts")
+      return {
+        accounts: {
+          "codex-cli": ["a0", "a1", "a2"].map((id) => ({
+            id,
+            name: `${id}@example.test`,
+            default: id === "a0",
+            paused: false,
+          })),
+        },
+        chat: {},
+      };
+    const asked = /\/accounts\/codex-cli\/(\w+)\/status$/.exec(path)?.[1];
+    if (asked)
+      return Promise.resolve(signedIn[asked] ?? true).then((signed_in) => ({
+        signed_in,
+        name: `${asked}@example.test`,
+      }));
+    const rest = server(url, init);
+    if (!path.endsWith("/optimizations/generalist-agent")) return rest;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+      },
+    });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+  };
+  await React.act(async () => {
+    window.dispatchEvent(new window.Event(ACCOUNTS_CHANGED_EVENT));
+  });
+  await wait(100);
+  await before?.(chat);
+  await chat.send("work");
+  assert.equal(chat.turns().length, 1);
+  /** The messages after the first one, each with its account. */
+  const next = () =>
+    chat
+      .turns()
+      .slice(1)
+      .map((turn) => `${String(turn.user_message)} @ ${String(turn.cli_account)}`);
+  return { ...chat, next };
+}
+
+let limits = 0;
+
+/** End the turn at the usage limit of account a0. A CLI that is at its limit from the start says no text. */
+async function reachLimit(text = "", id = `limit-${++limits}`) {
+  const emit = (event: string, data: unknown) =>
+    stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  await React.act(async () => {
+    if (text) emit("message_patch", { chunk: text });
+    emit("provider_notice", {
+      level: "warning",
+      kind: "account_limit",
+      message: "",
+      retry_in_s: null,
+      limit: {
+        id,
+        provider: "codex-cli",
+        account: { id: "a0" },
+        others: [{ id: "a1" }, { id: "a2" }],
+        resets_at: null,
+      },
+    });
+    emit("error", { error: "The turn failed." });
+    stream.close();
+  });
+  await wait(300);
+  assert.match(document.body.textContent ?? "", /usage limit/);
+}
+
+/** Pick an account in the model menu. */
+async function pickAccount(container: HTMLElement, id: string) {
+  const key = (element: Element, name: string) =>
+    React.act(async () => {
+      element.dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true }));
+    });
+  const menu = [...container.querySelectorAll('button[aria-haspopup="menu"]')].find((button) =>
+    button.textContent?.includes("GPT Test"),
+  );
+  assert.ok(menu, "the model menu shows");
+  await key(menu, "Enter");
+  await wait(60);
+  const account = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((item) =>
+    item.textContent?.includes(`${id}@example.test`),
+  );
+  assert.ok(account, `the menu lists ${id}`);
+  await React.act(async () => account.click());
+  await key(account, "Escape");
+  await wait(60);
+}
+
+async function rewindAndUndo() {
+  await press("Rewind to here");
+  await wait(100);
+  await press("Undo rewind");
+  await wait(300);
+  assert.match(document.body.textContent ?? "", /usage limit/);
+}
+
+void test("at the usage limit, a chat with no pick continues on the next account", async () => {
+  const chat = await workingChat();
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+});
+
+void test("a limit in the middle of an answer continues on the next account too", async () => {
+  const chat = await workingChat();
+  await reachLimit("partial");
+  assert.match(document.body.textContent ?? "", /partial/);
+  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+});
+
+void test("an earlier pick of the account at its limit does not stop the move", async () => {
+  const chat = await workingChat(({ container }) => pickAccount(container, "a0"));
+  assert.equal(chat.turns()[0]!.cli_account, "a0");
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+});
+
+void test("an account picked during the turn gets the next message, and nothing goes out before it", async () => {
+  const chat = await workingChat();
+  await pickAccount(chat.container, "a2");
+  await reachLimit();
+  assert.deepEqual(chat.next(), []);
+  await chat.send("go on");
+  assert.deepEqual(chat.next(), ["go on @ a2"]);
+});
+
+void test("a limit that another window of the chat answered does not move the chat again", async () => {
+  const first = await workingChat();
+  await reachLimit("", "one");
+  assert.deepEqual(first.next(), ["Continue @ a1"]);
+  // The helper empties the storage that two windows share, so put it back.
+  const shared = Object.entries({ ...localStorage });
+  const second = await workingChat(async () => {
+    for (const [key, value] of shared) localStorage.setItem(key, value);
+  });
+  await reachLimit("", "one");
+  assert.deepEqual(second.next(), []);
+});
+
+void test("after Wait, a new limit on the same message moves the chat", async () => {
+  const chat = await workingChat();
+  signedIn = { a1: false, a2: false };
+  await reachLimit();
+  await press("Wait");
+  signedIn = {};
+  await press("Try again");
+  await wait(100);
+  assert.deepEqual(chat.next(), ["work @ undefined"]);
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["work @ undefined", "Continue @ a1"]);
+});
+
+void test("after a move, a new limit on the message sent again moves the chat", async () => {
+  const chat = await workingChat();
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+  await React.act(async () => {
+    const done = { assistant_message: "done", tool_calls: [], model: codex };
+    stream.enqueue(new TextEncoder().encode(`event: done\ndata: ${JSON.stringify(done)}\n\n`));
+    stream.close();
+  });
+  await wait(300);
+  await pickAccount(chat.container, "a0");
+  await React.act(async () => buttons("Rewind to here").at(-2)!.click());
+  await wait(100);
+  await chat.send("work again");
+  await wait(100);
+  assert.deepEqual(chat.next(), ["Continue @ a1", "work again @ a0"]);
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1", "work again @ a0", "Continue @ a1"]);
+});
+
+void test("an account picked while the next one is asked stops the move", async () => {
+  const chat = await workingChat();
+  let reply: (can: boolean) => void = () => {};
+  signedIn = { a1: new Promise((resolve) => (reply = resolve)) };
+  await reachLimit();
+  assert.deepEqual(chat.next(), []);
+  await pickAccount(chat.container, "a2");
+  await React.act(async () => reply(true));
+  await wait(300);
+  assert.deepEqual(chat.next(), []);
+});
+
+void test("Wait holds after a rewind and its undo", async () => {
+  const chat = await workingChat();
+  signedIn = { a1: false, a2: false };
+  await reachLimit();
+  await press("Wait");
+  signedIn = {};
+  await rewindAndUndo();
+  assert.deepEqual(chat.next(), []);
+});
+
+void test("a pick after no account could take the chat holds after a rewind and its undo", async () => {
+  const chat = await workingChat();
+  signedIn = { a1: false, a2: false };
+  await reachLimit();
+  await pickAccount(chat.container, "a2");
+  signedIn = {};
+  await rewindAndUndo();
+  assert.deepEqual(chat.next(), []);
 });

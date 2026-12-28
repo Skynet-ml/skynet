@@ -43,7 +43,8 @@ _WINDOWS_BROWSER_FOLDERS = (
     ("LOCALAPPDATA", "Vivaldi/User Data"),
     ("APPDATA", "Opera Software/Opera Stable"),
 )
-_PROFILE = re.compile(r"Default|Profile \d+")
+# Opera keeps its one profile in the data folder itself, so the empty name is a profile too.
+_PROFILES = ("", "Default", *(f"Profile {number}" for number in range(1, 100)))
 _CLOUD_VARIABLES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 _STATUS_SECONDS = 10.0
 _STATUS_KEEP_SECONDS = 60.0
@@ -55,18 +56,19 @@ def extension_installed() -> bool:
     """Tell whether a browser profile on this computer has the Claude in Chrome extension.
 
     Returns:
-        Whether one has it; a folder that cannot be read counts as one without it.
+        Whether one has it; a folder that cannot be checked counts as one without it.
     """
     support = Path.home() / "Library" / "Application Support"
     roots = [support / folder for folder in _BROWSER_FOLDERS]
     if IS_WINDOWS:
         roots = [Path(os.environ[name]) / folder for name, folder in _WINDOWS_BROWSER_FOLDERS if os.environ.get(name)]
+    # macOS can refuse to list a browser's folder to another app, but not a check for one path in it. So
+    # each profile is tried by its name.
     for root in roots:
-        with contextlib.suppress(OSError):
-            # Opera keeps its one profile in the data folder itself.
-            profiles = [root, *(entry for entry in root.iterdir() if _PROFILE.fullmatch(entry.name))]
-            if any((profile / "Extensions" / _EXTENSION_ID).exists() for profile in profiles):
-                return True
+        for profile in _PROFILES:
+            with contextlib.suppress(OSError):
+                if (root / profile / "Extensions" / _EXTENSION_ID).is_dir():
+                    return True
     return False
 
 

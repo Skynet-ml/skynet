@@ -1,6 +1,8 @@
 "use client";
 
-import { AppSkeletonTheme, Skeleton } from "@/shared/ui/skeleton";
+import { msg } from "@/shared/lib/messages";
+import { useResourceMode } from "@/shared/ui/resource-mode-switch";
+import { AppSkeletonTheme, Bone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { STORAGE_CATEGORY_ORDER } from "../lib/categories";
 
 /**
@@ -10,6 +12,7 @@ import { STORAGE_CATEGORY_ORDER } from "../lib/categories";
  * storage category — the page always lists every category.
  */
 export function StorageSkeleton() {
+  const { web } = useResourceMode();
   return (
     <AppSkeletonTheme>
       <div className="pb-16" aria-hidden="true">
@@ -37,10 +40,15 @@ export function StorageSkeleton() {
           <h2 className="text-sm! font-semibold!">
             <Skeleton width={160} />
           </h2>
+          {web && (
+            <p className="mt-1 text-xs">
+              <TextBone>{msg("storage.page.remote_note")}</TextBone>
+            </p>
+          )}
           <div className="mt-3 flex flex-col divide-y divide-border-subtle/60">
             {STORAGE_CATEGORY_ORDER.map((key, i) => (
               <div key={key} className="flex min-h-14 items-center gap-3 px-2 py-2.5">
-                <Skeleton width={36} height={36} borderRadius={8} />
+                <Bone className="size-9 rounded-lg" />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm">
                     <Skeleton width={`${30 + ((i * 11) % 20)}%`} />

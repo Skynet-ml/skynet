@@ -81,6 +81,11 @@ void describe("SandboxProviderField", () => {
     assert.match(html, /disabled/);
   });
 
+  void it("shows no failure note while the list still loads", () => {
+    const html = render({ status: "loading", catalog: null });
+    assert.doesNotMatch(html, /submit\.v2\.optimizer\.sandbox\.load_failed/);
+  });
+
   void it("shows no failure note when the list loads", () => {
     const html = render({
       status: "ready",
@@ -250,7 +255,8 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       document: dom.window.document,
       IS_REACT_ACT_ENVIRONMENT: true,
       fetch: async (url: string) => {
-        reads.push(url);
+        // The first ask for the model list loads it once; this test counts the CLI reads.
+        if (!url.endsWith("/models")) reads.push(url);
         return new Response(JSON.stringify({ clis: [] }), { status: 200 });
       },
     });

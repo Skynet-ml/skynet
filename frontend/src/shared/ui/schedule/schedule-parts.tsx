@@ -25,7 +25,7 @@ import {
   type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, IconBone, IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 
 import { ScheduleEditor, type ScheduleWords } from "./schedule-editor";
@@ -94,13 +94,55 @@ export function ScheduleState({
   );
 }
 
-/** The place of a schedule while it loads. */
-export function ScheduleLoading() {
+/** The bone of a borderless button with an icon and a label, in the button's box. */
+export function ActionBone({ label, size = "sm" }: { label: string; size?: "xs" | "sm" }) {
   return (
-    <div className="mt-4 space-y-3" aria-busy="true">
-      <Skeleton height={96} containerClassName="block w-full" />
-      <Skeleton height={160} containerClassName="block w-full" />
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center font-medium whitespace-nowrap any-pointer-coarse:min-h-[44px]",
+        size === "xs" ? "h-7 gap-1 px-2 text-xs" : "h-8 gap-1.5 px-2.5 text-sm",
+      )}
+    >
+      <IconBone className={size === "xs" ? "size-3" : undefined} />
+      <TextBone>{label}</TextBone>
+    </span>
+  );
+}
+
+/** The bone of `ScheduleState` with its switch. */
+export function ScheduleStateBone({ label, runNow }: { label: string; runNow: boolean }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="inline-flex items-center gap-1.5 text-sm font-medium">
+          <Bone className="size-1.5 rounded-full" />
+          <TextBone>{label}</TextBone>
+        </span>
+        <span className="flex size-6 items-center justify-center any-pointer-coarse:size-[44px]">
+          <IconBone />
+        </span>
+      </div>
+      <span className="flex shrink-0 items-center gap-2">
+        {runNow && <ActionBone label={msg("continuous_tab.run_now")} />}
+        <Bone className="h-5 w-9 rounded-full" />
+      </span>
     </div>
+  );
+}
+
+/** The bone of a `SettingRow` that shows one line and an icon action. It belongs in a `dl`. */
+export function SettingRowBone({ label, compact }: { label: string; compact?: boolean }) {
+  return (
+    <SettingRow
+      icon={IconBone}
+      label={<TextBone>{label}</TextBone>}
+      compact={compact}
+      action={<IconButtonBone />}
+    >
+      <p className="text-sm font-medium">
+        <Skeleton width="11rem" />
+      </p>
+    </SettingRow>
   );
 }
 
@@ -134,8 +176,8 @@ export function SettingRow({
   compact = false,
   children,
 }: {
-  icon: Icon;
-  label: string;
+  icon: Icon | typeof IconBone;
+  label: React.ReactNode;
   action?: React.ReactNode;
   /** For a narrow place such as a chat: the value goes under the name on every screen. */
   compact?: boolean;
@@ -350,12 +392,7 @@ export function DeleteButton({
   const size = iconOnly ? "xs" : "sm";
   return (
     <div className={cn("flex items-center gap-2", iconOnly ? "w-full" : "flex-wrap")}>
-      <p
-        className={cn(
-          "text-muted-foreground",
-          iconOnly ? "min-w-36 flex-1 text-xs" : "text-sm",
-        )}
-      >
+      <p className={cn("text-muted-foreground", iconOnly ? "min-w-36 flex-1 text-xs" : "text-sm")}>
         {note}
       </p>
       <Button

@@ -32,6 +32,12 @@ public struct SignedInClient: Sendable {
         return try await transport.send(request.signed(accessToken(replacing: token, code: code)))
     }
 
+    /// Loads the file of a link that the server made. The link is the only proof: the call has no token, because
+    /// the file can be on another host.
+    public func download(_ link: String) async throws -> SessionResponse {
+        try await transport.send(SessionRequest(method: "GET", path: link, timeout: 300))
+    }
+
     /// For an event stream, which has its own connection. Send it as `Authorization: Bearer`.
     public func accessToken() async throws -> String {
         try await session.accessToken(of: account.id)

@@ -2,6 +2,8 @@
 
 import { CountBadge, CountPill } from "@/shared/ui/count-badge";
 import * as React from "react";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { flushSync } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -23,6 +25,7 @@ import {
   Square,
 } from "@/shared/ui/icons";
 import {
+  SIDEBAR_PROJECT_RUNS_LAYOUT_KEY,
   SIDEBAR_RUNS_LAYOUT_KEY,
   SidebarMoreSkeleton,
   SidebarRunsSkeleton,
@@ -208,6 +211,7 @@ export function Sidebar() {
     shared: false,
   });
   const [loadingMore, setLoadingMore] = React.useState(false);
+  const [moreFailed, setMoreFailed] = React.useState(false);
   const [view, setView] = React.useState<RunView>(DEFAULT_RUN_VIEW);
   const paged = React.useMemo(() => pagedLists(view.owner, listsDone), [view.owner, listsDone]);
   const loadedAll = !paged.mine && !paged.shared;
@@ -449,6 +453,7 @@ export function Sidebar() {
     if (loadingMoreRef.current || loadedAll) return;
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    let complete = false;
     try {
       const pending = RUN_LISTS.filter((list) => paged[list]);
       // Each list, and each side in it, pages from its own loaded count.
@@ -476,10 +481,12 @@ export function Sidebar() {
       loadedItemsRef.current = landed.lists;
       setLists(landed.lists);
       setListsDone((was) => ({ ...was, ...landed.done }));
+      complete = pages.every((page) => page !== null);
     } catch (err) {
       console.warn("sidebar loadMore failed:", err);
     } finally {
       loadingMoreRef.current = false;
+      setMoreFailed(!complete);
       setLoadingMore(false);
     }
   }, [loadedAll, paged, lists, listPage, web, isCurrentSide]);
@@ -644,25 +651,49 @@ export function Sidebar() {
   const deletedRun = (key: string | undefined) => key === `local:${deleteConfirm?.id}`;
 
   // The first page lands into an empty list; remembering its groups lets that
-  // first load draw the same date headings and rows instead of three bare bones.
-  const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
+  // first load draw the same headings and rows instead of three bare bones.
+  const runsLayoutKey = byWorkspace ? SIDEBAR_PROJECT_RUNS_LAYOUT_KEY : SIDEBAR_RUNS_LAYOUT_KEY;
+  const runGroupsHint = useLayoutHint<number[]>(runsLayoutKey);
   // A list on view that never loaded: an empty pane would look like "no runs".
   const loadFailed =
     jobs.length === 0 &&
     !swapping &&
     !hostedRetry.pending &&
     RUN_LISTS.some((list) => paged[list] && failed[list]);
+  const runsBones =
+    swapping || (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0);
+  // Both waits run on while the section is closed: a reopen shows the true time.
+  const runsSubject = `${web}:${view.owner}`;
+  const runsWait = useWait({
+    key: "sidebar-runs",
+    active: runsBones,
+    subject: runsSubject,
+    failed: loadFailed || moreFailed || hostedRetry.gaveUp,
+  });
+  const moreWait = useWait({
+    key: "sidebar-runs-more",
+    active: loadingMore && jobs.length > 0,
+    subject: runsSubject,
+    failed: moreFailed,
+  });
   const retryLoad = () => {
     setRetrying(true);
     void fetchData().finally(() => setRetrying(false));
   };
   const noRuns = loadedAll && !swapping && jobs.length === 0;
-  const runGroupSizes = groupedJobs.map((group) => group.jobs.length).join(",");
+  const runGroupSizes = (
+    byWorkspace
+      ? workspaceGroups.map((g) => (collapsedGroups.has(g.key ?? "none") ? 0 : g.items.length))
+      : groupedJobs.map((group) => group.jobs.length)
+  ).join(",");
   React.useEffect(() => {
     if (runGroupSizes)
-      rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, sidebarRunGroups(runGroupSizes.split(",").map(Number)));
-    else if (noRuns) rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, []);
-  }, [runGroupSizes, noRuns]);
+      rememberLayout(
+        runsLayoutKey,
+        sidebarRunGroups(runGroupSizes.split(",").map(Number), byWorkspace),
+      );
+    else if (noRuns) rememberLayout(runsLayoutKey, []);
+  }, [runGroupSizes, noRuns, runsLayoutKey, byWorkspace]);
 
   const deleteJobInfo = React.useMemo(() => {
     if (!deleteConfirm) return null;
@@ -912,11 +943,12 @@ export function Sidebar() {
                 </AnimatePresence>
               </div>
             )}
-            {runsOpen &&
-              (swapping ||
-                (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0)) && (
-                <SidebarRunsSkeleton groups={runGroupsHint} />
-              )}
+            {runsOpen && runsBones && (
+              <div className="relative">
+                <SidebarRunsSkeleton groups={runGroupsHint} byProject={byWorkspace} />
+                <WaitProgress wait={runsWait} label={msg("dashboard.jobs.loading")} floating />
+              </div>
+            )}
             {runsOpen && loadFailed && (
               <SidebarListError
                 message={msg("dashboard.load_error")}
@@ -925,8 +957,9 @@ export function Sidebar() {
               />
             )}
             {runsOpen && loadingMore && jobs.length > 0 && (
-              <div className="pb-2" aria-hidden="true">
+              <div className="relative pb-2">
                 <SidebarMoreSkeleton />
+                <WaitProgress wait={moreWait} label={msg("dashboard.jobs.loading")} floating />
               </div>
             )}
             {/* No paging during a Local/Web swap: the rows on hand belong to the other side. */}

@@ -58,6 +58,9 @@ import {
   apiUrl,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { useWait } from "@/shared/hooks/use-wait";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { OptimizationDetailSkeleton, TabBodyBone } from "./OptimizationDetailSkeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -76,10 +79,15 @@ import type {
   OptimizationPayloadResponse,
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
-import { NO_EDITS_IN_ROWS, runEdits } from "@/shared/lib/list-edits";
+import { NO_EDITS_IN_ROWS, runEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
 import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
-import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
+import {
+  canReplay,
+  extractCandidates,
+  minimizesRun,
+  scopeToLatestLane,
+} from "@/features/trajectory";
 import {
   rememberRunKind,
   measureOverview,
@@ -228,10 +236,10 @@ export function showsMetricCodeTab(
 }
 
 /**
- * Records the Overview's block heights for this view's next loading skeleton,
- * again whenever they change (a live run grows, a chart lands).
+ * Records the block heights of the Overview or the notices for this view's next
+ * loading skeleton, again whenever they change (a live run grows, a chart lands).
  */
-function useRememberOverview(hintKey: string) {
+function useRememberBlocks(hintKey: string, part: "overview" | "notices") {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!node) return;
@@ -239,8 +247,9 @@ function useRememberOverview(hintKey: string) {
     const record = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const overview = measureOverview(node);
-        if (overview) rememberRunShape(hintKey, { overview });
+        const blocks = measureOverview(node);
+        // The notices are never in a closed tab, so no blocks means that they are gone.
+        if (blocks || part === "notices") rememberRunShape(hintKey, { [part]: blocks });
       });
     };
     const observer = new ResizeObserver(record);
@@ -256,7 +265,7 @@ function useRememberOverview(hintKey: string) {
       observer.disconnect();
       mutations.disconnect();
     };
-  }, [node, hintKey]);
+  }, [node, hintKey, part]);
   return setNode;
 }
 
@@ -543,10 +552,13 @@ export function CancelRunButton({
 export function OptimizationDetailView({
   shareData,
   source = "local",
+  initial,
 }: {
   shareData?: SharedOptimizationData;
   /** Where the run lives, as the gate resolved it; a hosted run reads through the hosted proxy. */
   source?: ApiSource;
+  /** The run as the gate just read it, so the page does not read it a second time. */
+  initial?: { job: OptimizationStatusResponse; edits: EditsInRows };
 } = {}) {
   const params = useParams<{ id?: string; token?: string }>();
   const isShare = !!shareData;
@@ -594,9 +606,9 @@ export function OptimizationDetailView({
   const authReady = isShare || sessionStatus === "authenticated";
   const { copied: runIdCopied, copy: copyRunId } = useCopyToClipboard();
 
-  const [loadedJob, setJob] = useState<OptimizationStatusResponse | null>(null);
+  const [loadedJob, setJob] = useState<OptimizationStatusResponse | null>(initial?.job ?? null);
   // A rename in the sidebar shows here at once, and goes back here too when it fails.
-  const [editsInJob, setEditsInJob] = useState(NO_EDITS_IN_ROWS);
+  const [editsInJob, setEditsInJob] = useState(initial?.edits ?? NO_EDITS_IN_ROWS);
   const edits = runEdits.useEdits();
   const job = useMemo(
     () =>
@@ -614,7 +626,7 @@ export function OptimizationDetailView({
   const [payload, setPayload] = useState<OptimizationPayloadResponse | null>(null);
   const [payloadSettled, setPayloadSettled] = useState(false);
   const shapeHint = useRunShapeHint(id);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState<string | null>(null);
 
   // Funnel milestone: the user has seen a finished run's results. Once per
@@ -645,7 +657,8 @@ export function OptimizationDetailView({
     setLoading(false);
   }, [shareData]);
 
-  const overviewRef = useRememberOverview(id);
+  const overviewRef = useRememberBlocks(id, "overview");
+  const noticesRef = useRememberBlocks(id, "notices");
 
   // Hoisted so the memos below depend on a plain local — the React Compiler lint
   // can't equate an inferred `job.logs` path with a `job?.logs` dependency
@@ -798,6 +811,8 @@ export function OptimizationDetailView({
   useEffect(() => {
     if (skipNetwork) return;
     if (!authReady) return;
+    // The gate already read this run.
+    if (jobRef.current?.optimization_id === id) return;
     void fetchJob();
   }, [id, skipNetwork, authReady, fetchJob]);
 
@@ -924,11 +939,18 @@ export function OptimizationDetailView({
     blackboxWorkspace?.metric_code ??
     blackboxScorer?.metric_code ??
     null;
-  // Without code the open panel is a bone or the Overview, not the Code panel to remember.
-  const codePanelMissing = activeDetailTab === "code" && !metricCode;
+  const payloadPending = !skipNetwork && !payloadSettled;
+  const payloadWait = useWait({
+    key: "run-payload",
+    active: payloadPending && authReady,
+    failed: !payload,
+  });
+  // Without its data the open panel is a bone or the Overview, not a panel to remember.
+  const panelMissing =
+    (activeDetailTab === "code" && !metricCode) || (activeDetailTab === "config" && payloadPending);
   useRememberPanel(
     id,
-    loading || !authReady || !job || codePanelMissing ? "overview" : activeDetailTab,
+    loading || !authReady || !job || panelMissing ? "overview" : activeDetailTab,
   );
 
   const payloadRecipe = payload?.payload?.recipe as string | undefined;
@@ -951,7 +973,8 @@ export function OptimizationDetailView({
     [jobBlackboxResult, jobProgressEvents],
   );
   const scoreDecimals = useMemo(
-    () => runScoreDecimals({ progress_events: jobProgressEvents, blackbox_result: jobBlackboxResult }),
+    () =>
+      runScoreDecimals({ progress_events: jobProgressEvents, blackbox_result: jobBlackboxResult }),
     [jobProgressEvents, jobBlackboxResult],
   );
   const scorePoints = useMemo(
@@ -964,7 +987,8 @@ export function OptimizationDetailView({
   const jobStatus = job?.status;
   const jobId = job?.optimization_id;
   const endedRun = jobStatus === "failed" || jobStatus === "cancelled" || jobStatus === "stopped";
-  const [endedRunHasPlan, setEndedRunHasPlan] = useState(false);
+  // Null until the answer is here.
+  const [endedRunHasPlan, setEndedRunHasPlan] = useState<boolean | null>(null);
   useEffect(() => {
     if (!endedRun || !jobIsBlackbox || !jobId || skipNetwork) {
       setEndedRunHasPlan(false);
@@ -1034,7 +1058,6 @@ export function OptimizationDetailView({
   const showLogsTab = levelShowsTab("logs");
   const showBestVersionTab = jobIsBlackbox && !!job.blackbox_result;
   // A remote-scorer black-box run has no code to show at all.
-  const payloadPending = !skipNetwork && !payloadSettled;
   const showCodeTab =
     (!jobIsBlackbox || showsMetricCodeTab(!!metricCode, payloadPending, shapeHint?.tabIds)) &&
     levelShowsTab("code");
@@ -1051,7 +1074,19 @@ export function OptimizationDetailView({
   // Continuous optimization starts from the owner's own successful repository
   // run; the backend still decides whether this run can carry a plan.
   const showContinuousTab =
-    !skipNetwork && jobIsBlackbox && (job.status === "success" || endedRunHasPlan);
+    !skipNetwork &&
+    jobIsBlackbox &&
+    (job.status === "success" ||
+      // Until the plan is read, the tab stays as the last visit showed it.
+      (endedRunHasPlan ?? (endedRun && (shapeHint?.tabIds?.includes("continuous") ?? false))));
+  const payloadBone = (tab: string) => (
+    <div className="relative">
+      <SkeletonStatus>
+        <TabBodyBone tab={tab} shape={shapeHint} optimizationId={id} />
+      </SkeletonStatus>
+      <WaitProgress floating wait={payloadWait} label={msg("agent_run.loading")} />
+    </div>
+  );
   const tabIdsWith = (codeTab: boolean) => [
     "overview",
     ...(showBestVersionTab ? ["best"] : []),
@@ -1066,7 +1101,7 @@ export function OptimizationDetailView({
   return (
     <div className="space-y-6 pb-12">
       {sharedTier && <RunAccessBanner tier={sharedTier} owner={sharedByOwner} />}
-      <FadeIn delay={0.1}>
+      <FadeIn direction="none" delay={0.1}>
         <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
             <div className="space-y-2 min-w-0 sm:flex-1">
@@ -1114,13 +1149,20 @@ export function OptimizationDetailView({
                     <Hash className="size-3.5" aria-hidden="true" />
                   )}
                 </IconSwap>
-                <code className="wrap-anywhere text-left font-mono text-xs rtl:text-right" dir="ltr">
+                <code
+                  className="wrap-anywhere text-left font-mono text-xs rtl:text-right"
+                  dir="ltr"
+                >
                   {/* Inline padding grows the target to 24px without a taller row. */}
                   <span className="py-[5px]">
                     {/* A long id breaks between its groups, not inside one. */}
                     {job.optimization_id.split("-").map((group, i) => (
                       <Fragment key={i}>
-                        {i > 0 && <>-<wbr /></>}
+                        {i > 0 && (
+                          <>
+                            -<wbr />
+                          </>
+                        )}
                         {group}
                       </Fragment>
                     ))}
@@ -1202,7 +1244,9 @@ export function OptimizationDetailView({
                       {resuming ? (
                         <Spinner className="size-4" />
                       ) : (
-                        <Play className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`} />
+                        <Play
+                          className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`}
+                        />
                       )}
                     </Button>
                   </TooltipButton>
@@ -1267,66 +1311,68 @@ export function OptimizationDetailView({
         </div>
       </FadeIn>
 
-      <RunLifecycleNotice
-        job={job}
-        source={source}
-        canEdit={canEditRun && !skipNetwork}
-        onBudgetChanged={() => {
-          window.dispatchEvent(new Event("optimizations-changed"));
-          void fetchJob();
-        }}
-      />
+      <div ref={noticesRef} className="space-y-6 empty:hidden">
+        <RunLifecycleNotice
+          job={job}
+          source={source}
+          canEdit={canEditRun && !skipNetwork}
+          onBudgetChanged={() => {
+            window.dispatchEvent(new Event("optimizations-changed"));
+            void fetchJob();
+          }}
+        />
 
-      {job.status === "failed" && (job.message || (metrics.error as string)) && (
-        <FadeIn delay={0.15}>
-          <div className="rounded-xl border border-destructive/20 bg-destructive/[0.04] p-5">
-            <div className="flex items-center gap-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-                <XCircle className="size-5" />
-              </span>
-              <p className="min-w-0 flex-1 text-sm font-semibold text-foreground">
-                {msg("auto.app.optimizations.id.page.6")}
-              </p>
-            </div>
-            <div className="mt-3 rounded-lg border border-destructive/15 bg-destructive/[0.035] px-3.5 py-2.5">
-              <div className="flex items-start gap-2" dir="ltr">
-                <div className="min-w-0 flex-1">
-                  <pre
-                    className="text-xs text-foreground/85 whitespace-pre-wrap break-words font-mono leading-relaxed"
-                    dir="ltr"
-                  >
-                    {linkifyMessage(
-                      job.message ?? "",
-                      "underline decoration-destructive/40 underline-offset-2 hover:decoration-destructive transition-colors",
-                    )}
-                  </pre>
-                  {typeof metrics.error === "string" && !job.message?.includes(metrics.error) && (
+        {job.status === "failed" && (job.message || (metrics.error as string)) && (
+          <FadeIn direction="none" delay={0.15}>
+            <div className="rounded-xl border border-destructive/20 bg-destructive/[0.04] p-5">
+              <div className="flex items-center gap-3">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                  <XCircle className="size-5" />
+                </span>
+                <p className="min-w-0 flex-1 text-sm font-semibold text-foreground">
+                  {msg("auto.app.optimizations.id.page.6")}
+                </p>
+              </div>
+              <div className="mt-3 rounded-lg border border-destructive/15 bg-destructive/[0.035] px-3.5 py-2.5">
+                <div className="flex items-start gap-2" dir="ltr">
+                  <div className="min-w-0 flex-1">
                     <pre
-                      className="text-xs text-foreground/85 whitespace-pre-wrap break-words font-mono leading-relaxed mt-2 border-t border-destructive/15 pt-2"
+                      className="text-xs text-foreground/85 whitespace-pre-wrap break-words font-mono leading-relaxed"
                       dir="ltr"
                     >
                       {linkifyMessage(
-                        String(metrics.error),
+                        job.message ?? "",
                         "underline decoration-destructive/40 underline-offset-2 hover:decoration-destructive transition-colors",
                       )}
                     </pre>
-                  )}
+                    {typeof metrics.error === "string" && !job.message?.includes(metrics.error) && (
+                      <pre
+                        className="text-xs text-foreground/85 whitespace-pre-wrap break-words font-mono leading-relaxed mt-2 border-t border-destructive/15 pt-2"
+                        dir="ltr"
+                      >
+                        {linkifyMessage(
+                          String(metrics.error),
+                          "underline decoration-destructive/40 underline-offset-2 hover:decoration-destructive transition-colors",
+                        )}
+                      </pre>
+                    )}
+                  </div>
+                  <FailureCopyButton
+                    text={[
+                      job.message ?? "",
+                      typeof metrics.error === "string" && !job.message?.includes(metrics.error)
+                        ? String(metrics.error)
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
+                  />
                 </div>
-                <FailureCopyButton
-                  text={[
-                    job.message ?? "",
-                    typeof metrics.error === "string" && !job.message?.includes(metrics.error)
-                      ? String(metrics.error)
-                      : "",
-                  ]
-                    .filter(Boolean)
-                    .join("\n")}
-                />
               </div>
             </div>
-          </div>
-        </FadeIn>
-      )}
+          </FadeIn>
+        )}
+      </div>
 
       {(() => {
         const tabCls =
@@ -1357,10 +1403,7 @@ export function OptimizationDetailView({
                   Number(showUsageTab) +
                   Number(showContinuousTab),
                 phoneTabs:
-                  1 +
-                  Number(showBestVersionTab) +
-                  Number(showLogsTab) +
-                  Number(showUsageTab),
+                  1 + Number(showBestVersionTab) + Number(showLogsTab) + Number(showUsageTab),
                 tabIds: tabIdsWith(rememberCodeTab),
               }}
             />
@@ -1423,6 +1466,8 @@ export function OptimizationDetailView({
                 isActive={isActive}
                 scorePoints={scorePoints}
                 payload={payload}
+                payloadPending={payloadPending}
+                payloadWait={payloadWait}
                 source={source}
                 replay={showReplay}
               />
@@ -1450,11 +1495,7 @@ export function OptimizationDetailView({
 
             {!isPhone && showCodeTab && (
               <TabsContent value="code" className={payloadPending ? undefined : "space-y-6 mt-4"}>
-                {payloadPending ? (
-                  <TabBodyBone tab="code" shape={shapeHint} optimizationId={id} />
-                ) : (
-                  <CodeTab metricCode={metricCode ?? ""} />
-                )}
+                {payloadPending ? payloadBone("code") : <CodeTab metricCode={metricCode ?? ""} />}
               </TabsContent>
             )}
 
@@ -1482,8 +1523,12 @@ export function OptimizationDetailView({
             )}
 
             {!isPhone && (
-              <TabsContent value="config" className="mt-4">
-                <ConfigTab job={job} payload={payload} source={source} />
+              <TabsContent value="config" className={payloadPending ? undefined : "mt-4"}>
+                {payloadPending ? (
+                  payloadBone("config")
+                ) : (
+                  <ConfigTab job={job} payload={payload} source={source} />
+                )}
               </TabsContent>
             )}
           </Tabs>

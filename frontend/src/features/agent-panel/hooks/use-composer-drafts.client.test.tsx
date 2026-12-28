@@ -5,6 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -13,6 +14,7 @@ import { JSDOM } from "jsdom";
 import { undo } from "prosemirror-history";
 import { TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import ts from "typescript";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ModelTag } from "@/shared/ui/agent/types";
 import type { DraftView } from "../lib/composer-drafts";
@@ -294,6 +296,72 @@ void test("a load that ends on another chat, or that fails, moves no text", asyn
   // A failed load never calls `give`: the text is still in the new chat.
   await p.show(chat(null));
   assert.equal(p.drafts().draft, "typed");
+  await p.unmount();
+});
+
+const panel = ts.createSourceFile(
+  "panel.tsx",
+  readFileSync("src/features/agent-panel/components/GeneralistPanel.tsx", "utf8"),
+  ts.ScriptTarget.Latest,
+  true,
+  ts.ScriptKind.TSX,
+);
+
+/** The view that the panel gives its drafts while `loadingChat` loads over the chat of `agent`. */
+function panelView(
+  agent: { conversationId: string | null; sessionKey: string; messages: unknown[] },
+  loadingChat: string | null,
+): DraftView {
+  let code = "";
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(panel) === "draftChat")
+      code = `const draftChat = ${node.initializer!.getText(panel)};`;
+    if (ts.isCallExpression(node) && node.expression.getText(panel) === "useComposerDrafts")
+      code += `return ${node.arguments[0]!.getText(panel)};`;
+    ts.forEachChild(node, visit);
+  };
+  visit(panel);
+  const context = { agent, loadingChat, account: "ann", isLocalMode: () => false, setupChat: false };
+  return new Function(...Object.keys(context), code)(...Object.values(context));
+}
+
+void test("text typed while a chat loads over an open one is that chat's, for each picked chat", async () => {
+  const old = { conversationId: "a", sessionKey: "s1", messages: ["old"] };
+  const p = await mountPanel(panelView(old, null));
+  await p.type("for a");
+  await p.show(panelView(old, "b"));
+  assert.equal(p.drafts().draft, "");
+  await p.type("for b");
+  // The user picks c before b loads.
+  await p.show(panelView(old, "c"));
+  assert.equal(p.drafts().draft, "");
+  await p.type("for c");
+  const typed = p.drafts().draftId;
+  await p.show(panelView({ conversationId: "c", sessionKey: "s2", messages: ["c"] }, null));
+  assert.deepEqual([p.drafts().draftId, p.drafts().draft], [typed, "for c"]);
+
+  // New chat while b loads again, then the old chat after a load that failed.
+  await p.show(panelView(old, "b"));
+  assert.equal(p.drafts().draft, "for b");
+  await p.show(panelView({ conversationId: null, sessionKey: "s3", messages: [] }, null));
+  assert.equal(p.drafts().draft, "");
+  await p.show(panelView(old, null));
+  assert.equal(p.drafts().draft, "for a");
+  await p.unmount();
+});
+
+void test("an old chat that gets its id while another chat loads keeps its own draft", async () => {
+  const old = { conversationId: null, sessionKey: "s1", messages: ["first message"] };
+  const p = await mountPanel(panelView(old, null));
+  await p.type("for the old chat");
+  await p.show(panelView(old, "b"));
+  await p.type("for b");
+  await React.act(async () => p.drafts().adoptChat("s1", "a"));
+  assert.equal(p.drafts().draft, "for b");
+  await p.show(panelView({ ...old, conversationId: "a" }, null));
+  assert.equal(p.drafts().draft, "for the old chat");
+  await p.show(panelView({ conversationId: "b", sessionKey: "s2", messages: ["b"] }, null));
+  assert.equal(p.drafts().draft, "for b");
   await p.unmount();
 });
 

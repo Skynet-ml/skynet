@@ -28,6 +28,12 @@ test("a remembered shape merges and survives a reload of the module cache", () =
   assert.equal(hint.runShapeHint("r1")?.kind, "blackbox");
 });
 
+test("a run with no remembered stages gets the generic four", () => {
+  assert.equal(hint.stageShapes(undefined).length, 4);
+  assert.equal(hint.stageShapes({ stages: [] }).length, 4);
+  assert.equal(hint.stageShapes({ stages: [{ detail: true, foot: "chip" }] }).length, 1);
+});
+
 test("a hint stored as a bare kind still reads", () => {
   store.set("app-run-kind:r2", "blackbox");
   assert.equal(hint.runShapeHint("r2")?.kind, "blackbox");

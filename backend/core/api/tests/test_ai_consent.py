@@ -382,26 +382,30 @@ def test_a_phone_declines_without_the_consent_and_approves_only_with_it(
     monkeypatch.setattr(agent_mod, "post_approval_choice", lambda *choice: choices.append(choice))
     headers = _headers(form, work.pair)
 
-    def decide(approved: bool, bearer: dict[str, str]) -> tuple[int, str | None]:
+    def decide(approved: bool, bearer: dict[str, str], note: str | None = None) -> tuple[int, str | None]:
         """Answer an approval card.
 
         Args:
             approved: The answer.
             bearer: The caller.
+            note: The text for the model.
 
         Returns:
             The status and the code.
         """
-        body = {"call_id": "call", "approved": approved}
+        body = {"call_id": "call", "approved": approved, "note": note}
         return _outcome(work.client.post("/optimizations/generalist-agent/confirm", json=body, headers=bearer))
 
     assert decide(True, headers) == _REFUSED
+    assert decide(False, headers, "Use the other file.") == _REFUSED
     assert decisions == choices == []
     assert decide(False, headers) == (200, None)
+    assert decide(False, headers, " \n ") == (200, None)
     assert decide(True, _headers("link", _mac(work.client, work.engine))) == (200, None)
     work.client.put("/ai-consent", json={"text_version": phone_auth.AI_CONSENT_TEXT_VERSION}, headers=headers)
     assert decide(True, headers) == (200, None)
-    assert decisions == [False, True, True]
+    assert decide(False, headers, "Use the other file.") == (200, None)
+    assert decisions == [False, False, True, True, False]
 
 
 # --- The start of a run, on real run and wallet tables ---

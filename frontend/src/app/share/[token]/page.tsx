@@ -6,9 +6,10 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
 import { claimSharedOptimization, setApiAuthToken } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { PageLoading } from "@/shared/ui/page-loading";
 
 /**
  * Share-link redeemer (Google-Drive semantics). The route is login-gated, so the
@@ -24,6 +25,8 @@ export default function SharePage() {
   const router = useRouter();
   const { data: session, status } = useSession();
   const [failed, setFailed] = useState(false);
+  const [claimed, setClaimed] = useState(false);
+  const wait = useWait({ key: "share-claim", active: !failed && !claimed, failed });
 
   useEffect(() => {
     // Wait for the session to resolve, then attach the bearer before redeeming.
@@ -36,7 +39,9 @@ export default function SharePage() {
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     claimSharedOptimization(token)
       .then((res) => {
-        if (!cancelled) router.replace(`/optimizations/${res.optimization_id}`);
+        if (cancelled) return;
+        setClaimed(true);
+        router.replace(`/optimizations/${res.optimization_id}`);
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -58,5 +63,5 @@ export default function SharePage() {
     );
   }
 
-  return <LoadingState fullPage className="min-h-dvh" />;
+  return <PageLoading wait={wait} />;
 }

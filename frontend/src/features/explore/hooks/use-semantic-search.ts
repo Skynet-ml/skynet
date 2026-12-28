@@ -46,7 +46,7 @@ const VALID_SIZES = new Set([10, 30, 50]);
 const VALID_CORPORA = new Set<ExploreCorpus>(["mine", "public", "shared"]);
 const VALID_SORTS = new Set<SearchSort>(["relevance", "recent", "oldest"]);
 
-const DEFAULT_SIZE = 30;
+export const DEFAULT_SIZE = 30;
 const DEFAULT_PAGE = 1;
 
 /**
@@ -159,14 +159,35 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
     [searchParams, defaultCorpus],
   );
 
-  const [response, setResponse] = React.useState<SearchResponseState>({
+  // Results belong to one corpus of one user. Another scope never shows them, not even dimmed.
+  const scopeKey = `${query.corpus}:${sessionUser}`;
+  const [answer, setAnswer] = React.useState<
+    SearchResponseState & { scopeKey: string; query: SearchQueryState | null }
+  >({
+    scopeKey,
+    query: null,
     results: [],
     total: 0,
-    loading: false,
+    loading: true,
     error: null,
     isActive: false,
     searchType: null,
   });
+
+  // The frame before the effect runs already waits for the new query.
+  const response = React.useMemo<SearchResponseState>(() => {
+    if (answer.scopeKey !== scopeKey) {
+      return {
+        results: [],
+        total: 0,
+        loading: true,
+        error: null,
+        isActive: hasAnyFilter(query),
+        searchType: null,
+      };
+    }
+    return answer.query === query ? answer : { ...answer, loading: true, error: null };
+  }, [answer, scopeKey, query]);
 
   const [attempt, retry] = React.useReducer((n: number) => n + 1, 0);
 
@@ -293,7 +314,7 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
 
   React.useEffect(() => {
     const active = hasAnyFilter(query);
-    setResponse((prev) => ({ ...prev, loading: true, error: null, isActive: active }));
+    setAnswer((prev) => ({ ...prev, loading: true, error: null, isActive: active }));
     // Hold in the loading state until next-auth resolves the session: firing
     // now would fetch the public corpus before we know the user is signed in,
     // flashing other users' runs before the "mine" default settles.
@@ -320,7 +341,9 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
         { signal: controller.signal },
       );
       if (controller.signal.aborted) return;
-      setResponse({
+      setAnswer({
+        scopeKey,
+        query,
         results: data.results,
         total: data.total,
         loading: false,
@@ -331,7 +354,9 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
     };
 
     const runSignedOut = () => {
-      setResponse({
+      setAnswer({
+        scopeKey,
+        query,
         results: [],
         total: 0,
         loading: false,
@@ -358,8 +383,13 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
         if (controller.signal.aborted) return;
         const name = (err as Error | undefined)?.name;
         if (name === "AbortError") return;
-        setResponse((prev) => ({
-          ...prev,
+        setAnswer((prev) => ({
+          // Rows of another scope must not come back under this one on a retry.
+          ...(prev.scopeKey === scopeKey
+            ? prev
+            : { results: [], total: 0, isActive: active, searchType: null }),
+          scopeKey,
+          query,
           loading: false,
           error: err instanceof Error ? err.message : "search failed",
         }));
@@ -373,7 +403,7 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
     return () => {
       controller.abort();
     };
-  }, [query, sessionUser, sessionReady, attempt]);
+  }, [query, scopeKey, sessionUser, sessionReady, attempt]);
 
   return { query, response, actions, appliedFilterCount, retry };
 }

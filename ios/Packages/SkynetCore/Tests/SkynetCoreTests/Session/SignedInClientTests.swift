@@ -19,6 +19,14 @@ import Testing
         #expect(await server.requests.last?.headers["Authorization"] == "Bearer access-1")
     }
 
+    @Test func aDownloadHasNoToken() async throws {
+        let (_, client) = try await signIn()
+        _ = try? await client.download("https://files.example.com/export")
+        #expect(
+            await server.requests.last
+                == SessionRequest(method: "GET", path: "https://files.example.com/export", timeout: 300))
+    }
+
     @Test func aRefusedTokenIsRenewedOnceAndTheCallRepeats() async throws {
         let (_, client) = try await signIn()
         await server.forgetAccessToken()
@@ -102,6 +110,23 @@ import Testing
             #expect(throws: (any Error).self) {
                 try URLSessionTransport.urlRequest(SessionRequest(method: "GET", path: path), baseURL: host)
             }
+        }
+    }
+
+    @Test func onlyACallWithoutATokenGoesToAnotherHost() throws {
+        let host = URL(string: "https://api.example.com")!
+        let link = "https://files.example.com/export?signature=a%2Fb"
+        let result = try URLSessionTransport.urlRequest(SessionRequest(method: "GET", path: link), baseURL: host)
+        #expect(result.url?.absoluteString == link)
+        #expect(result.allHTTPHeaderFields?.isEmpty != false)
+        for request in [
+            SessionRequest(method: "GET", path: link, headers: ["Authorization": "Bearer token"]),
+            SessionRequest(method: "POST", path: link),
+            SessionRequest(method: "GET", path: link, body: Data()),
+            SessionRequest(method: "GET", path: "http://files.example.com/export"),
+            SessionRequest(method: "GET", path: "file:///etc/hosts"),
+        ] {
+            #expect(throws: (any Error).self) { try URLSessionTransport.urlRequest(request, baseURL: host) }
         }
     }
 }

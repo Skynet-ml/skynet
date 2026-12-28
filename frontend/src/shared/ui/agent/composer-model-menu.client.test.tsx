@@ -3,7 +3,7 @@
  * through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -56,6 +56,7 @@ Object.assign(globalThis, { matchMedia });
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
@@ -146,7 +147,7 @@ async function mount(
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  function ControlledMenu() {
+  function ControlledMenu({ cliModels }: { cliModels?: ModelMenuCliModels }) {
     const [value, setValue] = React.useState<string | null>(start);
     const [level, setLevel] = React.useState(effort);
     const [fast, setFast] = React.useState(false);
@@ -186,7 +187,7 @@ async function mount(
     );
   }
   await React.act(async () => {
-    root.render(<ControlledMenu />);
+    root.render(<ControlledMenu cliModels={cliModels} />);
   });
   const trigger = container.querySelector<HTMLButtonElement>("button")!;
   await React.act(async () => {
@@ -195,6 +196,8 @@ async function mount(
   return {
     calls,
     trigger,
+    setCliModels: (next: ModelMenuCliModels) =>
+      React.act(async () => root.render(<ControlledMenu cliModels={next} />)),
     unmount: async () => {
       await React.act(async () => root.unmount());
       container.remove();
@@ -1030,6 +1033,70 @@ void test("the user can cancel the Antigravity sign-in that a pick started", asy
     assert.match(notice() ?? "", /Antigravity/);
     await click([...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Cancel")!);
     assert.equal(cancels, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+/** The times that the menu's lists show. */
+const listTimes = () =>
+  [...document.querySelectorAll('[role="menu"] [role="progressbar"]')].map((el) => el.textContent?.trim());
+
+void test("a slow CLI list shows its time, and only a list that loads teaches the next", async (t) => {
+  const pass = clock(t);
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+  const onRetry = () => {};
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, { state: "loading", onRetry });
+  try {
+    await pass(8000);
+    assert.deepEqual(listTimes(), ["0:08"]);
+    assert.equal(notice(), "Loading the CLI models…", "the time is not in the live region");
+    await m.setCliModels({ state: "failed", onRetry });
+    assert.deepEqual(listTimes(), []);
+    await m.setCliModels({ state: "loading", onRetry });
+    await pass(20_000);
+    assert.deepEqual(listTimes(), ["0:20"]);
+    await m.setCliModels({ state: "ready", onRetry });
+    await m.setCliModels({ state: "loading", onRetry });
+    await pass(6000);
+    assert.match(listTimes()[0] ?? "", /% about 15 sec left/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an Antigravity list that the user stops teaches no time", async (t) => {
+  const pass = clock(t);
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+  const ready: ModelMenuCliModels = { state: "ready", onRetry: () => {} };
+  const runs: ModelMenuCliModels = { ...ready, onCancelAntigravity: () => {} };
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, runs);
+  try {
+    await pass(20_000);
+    assert.deepEqual(listTimes(), ["0:20"]);
+    await click([...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Cancel")!);
+    await m.setCliModels(ready);
+    await m.setCliModels(runs);
+    await pass(12_000);
+    assert.deepEqual(listTimes(), ["0:12"], "the stopped one gives no estimate");
+    await m.setCliModels(ready);
+    await m.setCliModels(runs);
+    await pass(3000);
+    assert.match(listTimes()[0] ?? "", /about 10 sec left/, "the one that ends gives it");
   } finally {
     await m.unmount();
   }

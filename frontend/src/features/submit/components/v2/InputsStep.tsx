@@ -11,6 +11,7 @@ import { PingDot } from "@/shared/ui/ping-dot";
 import { DATASET_UPLOAD_ACCEPT } from "@/shared/lib/parse-dataset";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { useInputsData } from "../../hooks/use-inputs-data";
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
@@ -84,7 +85,9 @@ export function InputsStep() {
               )}
             >
               {data.loading ? (
-                <PingDot size="sm" tone="agent" className="mx-auto mb-3" />
+                <span className="mx-auto mb-3 flex size-9 items-center justify-center">
+                  <PingDot size="sm" tone="agent" />
+                </span>
               ) : (
                 <UploadSimple
                   className="mx-auto mb-3 size-9 text-muted-foreground transition-colors duration-300 group-hover:text-primary/70"
@@ -112,6 +115,11 @@ export function InputsStep() {
                 onChange={data.handleFileUpload}
               />
             </label>
+            <WaitProgress
+              className="mx-auto"
+              wait={data.wait}
+              label={t("datasets.detail.rows_loading")}
+            />
 
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button

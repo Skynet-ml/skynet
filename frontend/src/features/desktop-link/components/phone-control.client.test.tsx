@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -69,6 +69,7 @@ const mac = (id: string, name: string, phones: Array<ReturnType<typeof phone>>) 
 let computers: Computer[] = [];
 let duringDelete = () => {};
 let listAnswer: Promise<void> | null = null;
+let linkAnswer: Promise<void> | null = null;
 const calls: Array<{ call: string; body: unknown }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const call = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
@@ -89,6 +90,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(null, { status: 204 });
   }
   // The approval stops here, so the page never opens the app URL.
+  if (call === "POST /desktop/link/authorize") await linkAnswer;
   if (call === "POST /desktop/link/authorize") return json({ code: "desktop.invalid_scope" }, 400);
   throw new Error(`unexpected request ${call}`);
 }) as typeof fetch;
@@ -169,6 +171,50 @@ void test("a computer with no phone shows an empty list", async () => {
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
     assert.match(box.textContent ?? "", /No phones are paired\./);
   });
+});
+
+void test("known computers show bones while they load, and an error with a retry", async () => {
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone")])];
+  const section = <PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />;
+  await mounted(section, async () => {});
+  let fail = (_: Error) => {};
+  listAnswer = new Promise((_, reject) => (fail = reject));
+  await mounted(section, async (box) => {
+    assert.equal(box.querySelectorAll(".rounded-lg.border").length, 2, "a phone and a computer");
+    assert.doesNotMatch(box.textContent ?? "", /Ada's phone/);
+    await React.act(async () => fail(new Error("down")));
+    listAnswer = null;
+    await settle();
+    assert.match(box.textContent ?? "", /Could not load security settings/);
+    await React.act(async () => box.querySelector("button")!.click());
+    await settle();
+    assert.match(box.textContent ?? "", /Ada's phone/);
+  });
+});
+
+void test("a slow first read of the phones shows its progress (SKY-1760)", async () => {
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone")])];
+  const section = <PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />;
+  await mounted(section, async () => {});
+  let now = performance.now();
+  mock.method(performance, "now", () => now);
+  let answer = () => {};
+  listAnswer = new Promise((resolve) => (answer = resolve));
+  try {
+    await mounted(section, async (box) => {
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      now += 3000;
+      await React.act(async () => void (await new Promise((done) => setTimeout(done, 1100))));
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 1);
+      await React.act(async () => answer());
+      await settle();
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      assert.match(box.textContent ?? "", /Ada's phone/);
+    });
+  } finally {
+    listAnswer = null;
+    mock.restoreAll();
+  }
 });
 
 void test("a removal needs a confirmation and stays until the computer confirms it", async () => {
@@ -276,3 +322,28 @@ for (const [state, computer, [removed, phoneSignedOut], line, note, buttons] of 
     });
   });
 }
+
+void test("a slow sign-in approval shows its progress, and a refusal teaches no time", async (t) => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  let answer = () => {};
+  linkAnswer = new Promise((resolve) => (answer = resolve));
+  try {
+    await mounted(<DesktopLinkConsent query={query("identity sync")} />, async (box) => {
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      await React.act(async () => {
+        now += 3000;
+        t.mock.timers.tick(3000);
+      });
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 1);
+      await React.act(async () => answer());
+      await settle();
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      assert.equal(expectedWait("desktop-link"), null);
+    });
+  } finally {
+    linkAnswer = null;
+  }
+});

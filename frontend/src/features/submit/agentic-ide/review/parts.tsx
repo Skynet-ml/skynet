@@ -5,6 +5,9 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useSession } from "next-auth/react";
 import { CaretDown, Check, PencilSimple, Plus, Trash, X } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import type { Wait } from "@/shared/hooks/use-wait";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 
@@ -905,6 +908,17 @@ function CommentCard({
       <p dir="auto" className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-5 text-foreground">
         {comment.text}
       </p>
+    </div>
+  );
+}
+
+/** The repository's files still load: a spinner under the draft's own files, and progress. */
+export function TreeLoading({ wait }: { wait: Wait | null }) {
+  const label = msg("submit.agentic_ide.loading_tree");
+  return (
+    <div className="flex flex-col items-center px-2">
+      <LoadingState srLabel={label} className="py-4" />
+      <WaitProgress wait={wait} label={label} />
     </div>
   );
 }

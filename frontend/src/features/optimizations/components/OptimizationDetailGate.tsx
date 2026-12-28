@@ -13,8 +13,12 @@ import {
   setApiAuthToken,
   type SharedOptimizationData,
 } from "@/shared/lib/api";
+import { runEdits, type EditsInRows } from "@/shared/lib/list-edits";
+import type { OptimizationStatusResponse } from "@/shared/types/api";
+import { useWait } from "@/shared/hooks/use-wait";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { sourceFromParam } from "@/shared/lib/api-route";
-import { formatMsg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { TERMS } from "@/shared/lib/terms";
 import { OptimizationDetailView } from "./OptimizationDetailView";
@@ -24,9 +28,9 @@ import { planPipelineStages } from "../lib/pipeline-plan";
 
 type GateState =
   | { mode: "loading" }
-  | { mode: "owned" }
-  | { mode: "public"; data: SharedOptimizationData }
-  | { mode: "notfound"; message?: string };
+  | { mode: "owned"; runRef: string; job: OptimizationStatusResponse; edits: EditsInRows }
+  | { mode: "public"; runRef: string; data: SharedOptimizationData }
+  | { mode: "notfound"; runRef: string; message?: string };
 
 /**
  * Decides which detail view to render for ``/optimizations/[id]``: the full
@@ -65,6 +69,8 @@ export function OptimizationDetailGate() {
     // owner's getJob could 401 and wrongly fall through to the public view.
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     if (resolvedIdRef.current === runRef) return;
+    // The view of the last run goes now, so a return to that run must probe it again.
+    resolvedIdRef.current = null;
     let cancelled = false;
     setState({ mode: "loading" });
     const probe = async () => {
@@ -77,6 +83,7 @@ export function OptimizationDetailGate() {
         // right after a submit) get brief retries; without them a private run
         // gets misrendered as "wasn't found" while it is happily training.
         for (let attempt = 0; ; attempt++) {
+          const edits = runEdits.savedNow();
           try {
             const probed = await getJob(id, undefined, source);
             rememberProbedRun(
@@ -86,14 +93,14 @@ export function OptimizationDetailGate() {
             );
             if (cancelled) return;
             resolvedIdRef.current = runRef;
-            setState({ mode: "owned" });
+            setState({ mode: "owned", runRef, job: probed, edits });
             return;
           } catch (err) {
             // A hosted run has no public fallback here: show the proxy's error
             // (not linked, revoked, refused, unreachable) instead.
             if (source === "hosted" && (attempt >= 2 || err instanceof ApiError)) {
               if (!cancelled) {
-                setState({ mode: "notfound", message: userErrorMessage(err) });
+                setState({ mode: "notfound", runRef, message: userErrorMessage(err) });
               }
               return;
             }
@@ -108,7 +115,7 @@ export function OptimizationDetailGate() {
         const data = await getPublicOptimization(id);
         if (cancelled) return;
         resolvedIdRef.current = runRef;
-        setState({ mode: "public", data });
+        setState({ mode: "public", runRef, data });
       } catch {
         if (cancelled) return;
         // A signed-out visitor on a non-public run gets the login bounce the
@@ -118,7 +125,7 @@ export function OptimizationDetailGate() {
           router.replace(`/login?callbackUrl=${encodeURIComponent(window.location.href)}`);
           return;
         }
-        setState({ mode: "notfound" });
+        setState({ mode: "notfound", runRef });
       }
     };
     void probe();
@@ -127,8 +134,23 @@ export function OptimizationDetailGate() {
     };
   }, [id, source, runRef, status, session?.backendAccessToken, router]);
 
-  if (state.mode === "loading") {
-    return <OptimizationDetailSkeleton />;
+  // The first render of another run still holds the last run's answer.
+  const loading = state.mode === "loading" || state.runRef !== runRef;
+  const wait = useWait({
+    key: "run-page",
+    active: loading,
+    subject: runRef,
+    // The public view comes after a refused read, so its time is not that of a run page.
+    failed: state.mode !== "owned",
+  });
+
+  if (loading) {
+    return (
+      <div className="relative">
+        <OptimizationDetailSkeleton />
+        <WaitProgress floating wait={wait} label={msg("agent_run.loading")} />
+      </div>
+    );
   }
   if (state.mode === "public") return <OptimizationDetailView shareData={state.data} />;
   if (state.mode === "notfound") {
@@ -142,5 +164,12 @@ export function OptimizationDetailGate() {
       </div>
     );
   }
-  return <OptimizationDetailView source={source} />;
+  if (state.mode !== "owned") return null;
+  return (
+    <OptimizationDetailView
+      key={state.runRef}
+      source={source}
+      initial={{ job: state.job, edits: state.edits }}
+    />
+  );
 }

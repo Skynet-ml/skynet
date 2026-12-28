@@ -15,7 +15,8 @@ import {
 } from "@/shared/lib/api";
 import { deleteConversation } from "@/features/agent-panel";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
@@ -23,7 +24,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primit
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
-import { StorageItemRow } from "./StorageItemRow";
+import { StorageItemRow, StorageItemsSkeleton } from "./StorageItemRow";
 import { categoryMeta } from "../lib/categories";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -64,10 +65,28 @@ export function StorageCategoryDrawer({
 }: StorageCategoryDrawerProps) {
   const isRtl = getActiveDir() === "rtl";
   const [items, setItems] = React.useState<StorageItem[] | null>(null);
-  const [loading, setLoading] = React.useState(false);
-  const layoutKey = category ? `storage-items:${category}` : undefined;
+  const [failed, setFailed] = React.useState(false);
+  const [attempt, setAttempt] = React.useState(0);
+  // The category on screen: it stays while the closed drawer slides out, so the list does not
+  // turn into another state on the way. Each opening drops the last items before the first paint.
+  const [shown, setShown] = React.useState<string | null>(null);
+  const [seen, setSeen] = React.useState<string | null>(null);
+  if (category !== seen) {
+    setSeen(category);
+    if (category) {
+      setShown(category);
+      setItems(null);
+      setFailed(false);
+    }
+  }
+  const layoutKey = shown ? `storage-items:${shown}` : undefined;
+  const wait = useWait({
+    key: `storage-items:${category}`,
+    active: category !== null && items === null && !failed,
+    failed,
+  });
   const boneRows = useSkeletonRows(layoutKey, 60, 6);
-  useRememberedCount(layoutKey, !loading && items?.length ? items.length : null);
+  useRememberedCount(layoutKey, items?.length ? items.length : null);
   const [pending, setPending] = React.useState<StorageItem | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
@@ -78,28 +97,19 @@ export function StorageCategoryDrawer({
   React.useEffect(() => {
     setSelected(new Set());
     setAnchorIndex(null);
-    if (!category) {
-      setItems(null);
-      return;
-    }
+    if (!category) return;
     let cancelled = false;
-    setLoading(true);
     getStorageCategoryItems(category)
       .then((res) => {
         if (!cancelled) setItems(res.items);
       })
       .catch(() => {
-        if (cancelled) return;
-        setItems([]);
-        toast.error(msg("storage.items.error"));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setFailed(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [category]);
+  }, [category, attempt]);
 
   const confirmDelete = React.useCallback(async () => {
     if (!pending) return;
@@ -158,7 +168,7 @@ export function StorageCategoryDrawer({
     setAnchorIndex(null);
   }, []);
 
-  const itemType = categoryMeta(category)?.itemType;
+  const itemType = categoryMeta(shown)?.itemType;
 
   const runBulkDelete = React.useCallback(async () => {
     const targets = (items ?? []).filter((it) => selected.has(it.id));
@@ -196,7 +206,7 @@ export function StorageCategoryDrawer({
   const running = progress !== null;
   const busy = deleting || running;
 
-  const meta = categoryMeta(category);
+  const meta = categoryMeta(shown);
   const labelKey = meta?.label;
   const descKey = meta?.description ?? "storage.category.subtitle";
 
@@ -227,17 +237,25 @@ export function StorageCategoryDrawer({
             <p className="text-xs text-muted-foreground">{msg(descKey)}</p>
           </SheetHeader>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-            {loading ? (
-              <RowsSkeleton
-                rows={boneRows}
-                label={msg("storage.quota.loading")}
-                className="flex flex-col"
-                rowClassName="rounded-lg px-2 py-2.5"
-                icon={36}
-                meta
-                end={72}
-              />
+          <div className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3">
+            <WaitProgress wait={wait} label={msg("storage.items.loading")} floating />
+            {failed ? (
+              <div className="py-6">
+                <EmptyState
+                  icon={HardDrive}
+                  iconWrap="tile"
+                  title={msg("storage.items.error")}
+                  action={{
+                    label: msg("settings.retry"),
+                    onClick: () => {
+                      setFailed(false);
+                      setAttempt((n) => n + 1);
+                    },
+                  }}
+                />
+              </div>
+            ) : items === null ? (
+              <StorageItemsSkeleton rows={boneRows} type={itemType} />
             ) : list.length === 0 ? (
               <div className="py-6">
                 <EmptyState icon={HardDrive} iconWrap="tile" title={msg("storage.items.empty")} />

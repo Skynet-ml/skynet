@@ -24,9 +24,12 @@ type UseDashboardAnalyticsArgs = {
 
 export type UseDashboardAnalyticsReturn = {
   analyticsData: DashboardAnalytics | null;
-  setAnalyticsData: React.Dispatch<React.SetStateAction<DashboardAnalytics | null>>;
   analyticsLoading: boolean;
+  /** The data on hand is the answer of the filters before; the new answer is not in yet. */
+  analyticsStale: boolean;
   analyticsError: boolean;
+  /** The filters of the newest request. */
+  analyticsQuery: string;
   fetchDashboardAnalytics: () => Promise<void>;
 };
 
@@ -53,7 +56,12 @@ export function useDashboardAnalytics({
   improvement,
   runtime,
 }: UseDashboardAnalyticsArgs): UseDashboardAnalyticsReturn {
-  const [analyticsData, setAnalyticsData] = useState<DashboardAnalytics | null>(null);
+  // The last answer, with the query and the account it belongs to.
+  const [answer, setAnswer] = useState<{
+    data: DashboardAnalytics;
+    queryKey: string;
+    scopeKey: string;
+  } | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState(false);
   const requestId = useRef(0);
@@ -61,6 +69,7 @@ export function useDashboardAnalytics({
     source, isAdmin, sessionUser, range, optimizer, model, status, date, dateTo, owner, access,
     improvement?.lower, improvement?.upper, runtime?.lower, runtime?.upper,
   ]);
+  const scopeKey = JSON.stringify([source, isAdmin, sessionUser]);
   const currentQuery = useRef(queryKey);
   const swapping = useSourceSwap(source);
 
@@ -71,11 +80,8 @@ export function useDashboardAnalytics({
     const includeShared = true;
     const id = ++requestId.current;
     setAnalyticsLoading(true);
-    // Keep same-query charts mounted during refreshes; a new source or filter
-    // must not show the previous query's counts while it loads.
     if (currentQuery.current !== queryKey) {
       currentQuery.current = queryKey;
-      setAnalyticsData(null);
       setAnalyticsError(false);
     }
     try {
@@ -97,16 +103,21 @@ export function useDashboardAnalytics({
         runtime_max: runtime?.upper,
       });
       if (id === requestId.current) {
-        setAnalyticsData(result);
+        setAnswer({ data: result, queryKey, scopeKey });
         setAnalyticsError(false);
       }
     } catch {
-      if (id === requestId.current) setAnalyticsError(true);
+      if (id === requestId.current) {
+        setAnalyticsError(true);
+        // Counts of other filters are no answer to these, so the error row stands alone.
+        setAnswer((last) => (last?.queryKey === queryKey ? last : null));
+      }
     } finally {
       if (id === requestId.current) setAnalyticsLoading(false);
     }
   }, [
     queryKey,
+    scopeKey,
     source,
     isAdmin,
     sessionUser,
@@ -131,12 +142,20 @@ export function useDashboardAnalytics({
     if (activeTab === "analytics") void fetchDashboardAnalytics();
   }), [activeTab, fetchDashboardAnalytics]);
 
-  // The skeleton stays up for the whole swap, even when the new side answers at once.
+  // The charts stay during a refresh, and dimmed while a new filter loads. A new
+  // source or user never shows the counts of the one before. The skeleton stays up
+  // for the whole swap, even when the new side answers at once.
+  const shown = !swapping && answer?.scopeKey === scopeKey ? answer : null;
   return {
-    analyticsData: swapping ? null : analyticsData,
-    setAnalyticsData,
-    analyticsLoading: analyticsLoading || swapping,
+    analyticsData: shown?.data ?? null,
+    // The first frame has no request yet, but it is a wait and not an empty answer.
+    analyticsLoading:
+      analyticsLoading ||
+      swapping ||
+      (activeTab === "analytics" && shown === null && !analyticsError),
+    analyticsStale: shown !== null && shown.queryKey !== queryKey,
     analyticsError,
+    analyticsQuery: queryKey,
     fetchDashboardAnalytics,
   };
 }

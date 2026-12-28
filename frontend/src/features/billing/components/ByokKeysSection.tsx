@@ -21,6 +21,7 @@ import {
   type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { StatusPill } from "@/shared/ui/status-badge";
 import { toast } from "react-toastify";
 import {
   finishOAuth,
@@ -49,13 +50,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
+import { useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { useByokKeys, type ByokKey } from "../providers/byok-provider";
+import { BYOK_KEYS_KEY, useByokKeys, type ByokKey } from "../providers/byok-provider";
 import {
   BYOK_PROVIDERS,
   CUSTOM_PROVIDER_SLUG,
@@ -175,6 +179,8 @@ const KEY_MODE_ICONS: Record<ByokKeyMode, Icon> = {
 
 interface ByokRoutingValue {
   routing: ByokRouting | null;
+  /** True until the routing of the current set of keys loads or fails. */
+  loading: boolean;
   changeKey: (id: string, changes: ByokKeyRoutingChanges) => Promise<void>;
 }
 
@@ -185,6 +191,7 @@ function useByokRoutingState(): ByokRoutingValue {
   const { keys } = useByokKeys();
   const [routing, setRouting] = React.useState<ByokRouting | null>(null);
   const keyIds = keys.map((key) => key.id).join(",");
+  const [settledFor, setSettledFor] = React.useState<string | null>(null);
   React.useEffect(() => {
     let live = true;
     getByokRouting()
@@ -192,7 +199,10 @@ function useByokRoutingState(): ByokRoutingValue {
         if (live) setRouting(next);
       })
       // The key list still works without routing; the routing controls stay hidden.
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setSettledFor(keyIds);
+      });
     return () => {
       live = false;
     };
@@ -205,7 +215,7 @@ function useByokRoutingState(): ByokRoutingValue {
     // A key's mode can turn off the managed route, so the picker's models can change.
     invalidateByokModelCatalog();
   }, []);
-  return { routing, changeKey };
+  return { routing, loading: settledFor !== keyIds, changeKey };
 }
 
 /** One key's routing mode. */
@@ -508,16 +518,9 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
 
   return (
     <div className="flex min-h-7 items-center justify-between gap-3">
-      <span
-        className={cn(
-          "rounded-sm px-1.5 py-0.5 font-medium",
-          invalid
-            ? "bg-destructive/[0.04] text-destructive ring-1 ring-inset ring-destructive/20"
-            : "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-        )}
-      >
+      <StatusPill tone={checking ? "running" : invalid ? "failed" : "paused"}>
         {msg(invalid ? "settings.keys.invalid" : "settings.keys.unverified")}
-      </span>
+      </StatusPill>
       <Button
         variant="ghost"
         size="xs"
@@ -547,9 +550,8 @@ function SavedKeyCard({
   onRemoved: () => void;
 }) {
   const { updateKey, removeKey, reload } = useByokKeys();
-  const keyRouting = React.useContext(ByokRoutingContext)?.routing?.keys.find(
-    (key) => key.id === saved.id,
-  );
+  const routing = React.useContext(ByokRoutingContext);
+  const keyRouting = routing?.routing?.keys.find((key) => key.id === saved.id);
   const [busy, setBusy] = React.useState(false);
   // Names the key for each control, so a screen reader can tell two keys of
   // one provider apart.
@@ -634,9 +636,13 @@ function SavedKeyCard({
       <KeyDetail icon={CalendarBlank} label={msg("settings.keys.field.added")}>
         <span dir="ltr">{new Date(saved.addedAt).toLocaleString(getActiveIntlLocale())}</span>
       </KeyDetail>
-      {keyRouting && (
+      {(keyRouting || routing?.loading) && (
         <KeyDetail icon={ArrowsSplit} label={msg("settings.keys.routing")}>
-          <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
+          {keyRouting ? (
+            <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
+          ) : (
+            <Bone className="h-8 w-20 any-pointer-coarse:h-[44px]" />
+          )}
         </KeyDetail>
       )}
       <KeyDetail icon={Power} label={msg("settings.keys.enable_toggle")}>
@@ -657,8 +663,10 @@ function SavedKeyCard({
 const ROW_ICON_BUTTON =
   "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
-/** About the height of a saved key's card: it is 111 to 148 px. */
-const KEY_CARD_HEIGHT = 130;
+/** The usual card of a saved key: 32 px key and routing rows and three 28 px rows, with gaps, padding and border. */
+const KEY_CARD_HEIGHT = 182;
+/** The same height in rem, as the text scales; on touch the key, label and routing rows are 44px. */
+const KEY_CARD_CLASS = "h-[calc(11.25rem+2px)] any-pointer-coarse:h-[calc(5.5rem+134px)]";
 
 function ProviderKeyRow({
   provider,
@@ -778,7 +786,12 @@ function ProviderKeyRow({
       {loading && !hasKeys && bones > 0 && (
         <div aria-hidden="true" className="mt-2.5 flex flex-col gap-2 ps-7">
           {Array.from({ length: bones }, (_, bone) => (
-            <Skeleton key={bone} height={KEY_CARD_HEIGHT} borderRadius={6} className="block" />
+            <Skeleton
+              key={bone}
+              borderRadius={6}
+              className={KEY_CARD_CLASS}
+              containerClassName="flex"
+            />
           ))}
         </div>
       )}
@@ -810,6 +823,13 @@ export function ByokKeysSection() {
   const finishingOpenRouter = useOpenRouterFinishFragment();
   const routing = useByokRoutingState();
   const { loading, failed, reload, keys } = useByokKeys();
+  const keysWait = useFirstLoadWait(BYOK_KEYS_KEY, loading, failed);
+  const routingWait = useWait({
+    key: "byok-routing",
+    active: !loading && keys.length > 0 && routing.loading && routing.routing === null,
+    subject: keys.map((key) => key.id).join(),
+    failed: routing.routing === null,
+  });
   const [retrying, setRetrying] = React.useState(false);
   const retry = () => {
     setRetrying(true);
@@ -843,30 +863,32 @@ export function ByokKeysSection() {
           />
         )}
 
-        <div className="flex flex-col" aria-busy={loading || undefined}>
-          {loading && (
-            <span role="status" className="sr-only">
-              {msg("share.loading")}
-            </span>
-          )}
-          {BYOK_PROVIDERS.map((p) => (
-            <ProviderKeyRow
-              key={p.slug}
-              provider={p}
-              finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
-            />
-          ))}
-          {showCustom && (
-            <ProviderKeyRow
-              provider={{
-                slug: CUSTOM_PROVIDER_SLUG,
-                label: msg("settings.keys.custom_provider"),
-                keyPrefix: "sk-",
-                baseUrl: isLocalMode() ? "http://localhost:11434/v1" : "https://api.example.com/v1",
-              }}
-            />
-          )}
-        </div>
+        <LoadingArea wait={keysWait ?? routingWait}>
+          <div className="flex flex-col" aria-busy={loading || undefined}>
+            {loading && (
+              <span role="status" className="sr-only">
+                {msg("share.loading")}
+              </span>
+            )}
+            {BYOK_PROVIDERS.map((p) => (
+              <ProviderKeyRow
+                key={p.slug}
+                provider={p}
+                finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
+              />
+            ))}
+            {showCustom && (
+              <ProviderKeyRow
+                provider={{
+                  slug: CUSTOM_PROVIDER_SLUG,
+                  label: msg("settings.keys.custom_provider"),
+                  keyPrefix: "sk-",
+                  baseUrl: isLocalMode() ? "http://localhost:11434/v1" : "https://api.example.com/v1",
+                }}
+              />
+            )}
+          </div>
+        </LoadingArea>
 
         <ByokJsonImport />
       </div>

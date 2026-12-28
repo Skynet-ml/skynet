@@ -5,19 +5,18 @@ import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
 import { cliLabel } from "@/features/local-runtime";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
-import {
-  CaretRight,
-  Check,
-  Warning,
-} from "@/shared/ui/icons";
+import { CaretRight, Warning } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { StatusPill, type StatusTone } from "@/shared/ui/status-badge";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TerminalFrame } from "@/shared/ui/xterm-view";
 import {
   RUNNING_STEPS,
@@ -60,6 +59,24 @@ const ERROR_KEYS: Record<SetupError, MessageKey> = {
 /** The short state of one CLI: its running step, else its last folder read. */
 export function setupStatusKey(setup: CliSetup): MessageKey {
   return STEP_KEYS[setup.step] ?? (setup.folder ? FOLDER_KEYS[setup.folder] : "localUsage.setup.status.checking");
+}
+
+/** The status color of one CLI, for the state that `setupStatusKey` names. */
+function setupTone(setup: CliSetup): StatusTone {
+  if (setupSignedIn(setup)) return "success";
+  if (setup.step === "failed") return "failed";
+  if (setup.step === "waiting") return "pending";
+  if (setup.step !== "idle") return "running";
+  switch (setup.folder) {
+    case "signed_out":
+      return "paused";
+    case "not_installed":
+      return "cancelled";
+    case "error":
+      return "failed";
+    default:
+      return "running";
+  }
 }
 
 /** Whether the CLI is signed in, by its setup or its last folder read. */
@@ -138,8 +155,8 @@ function Line({
       transition={{ duration: 0.18, ease: "easeOut" }}
       className={cn(
         "flex items-start gap-2",
-        tone === "ok" && "text-[var(--success)]",
-        tone === "err" && "text-destructive",
+        tone === "ok" && "text-[var(--status-success)]",
+        tone === "err" && "text-[var(--status-failed)]",
         (tone === "dim" || tone === "run") && "text-muted-foreground",
       )}
       role={tone === "err" ? "alert" : undefined}
@@ -165,6 +182,9 @@ function Line({
     </motion.div>
   );
 }
+
+/** The progress under a line that runs long, in line with its text. */
+const WAIT_CLASS = "ps-[1.375rem] py-1";
 
 type CodeState = "idle" | "sending" | "sent" | "failed";
 
@@ -223,6 +243,19 @@ function CodePrompt({
 function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; reading: boolean }) {
   const name = cliLabel(cli);
   const { step } = setup;
+  const stepFailed = step === "failed";
+  const checkWait = useWait({
+    key: `cli-check:${cli}`,
+    active: step === "checking",
+    startedAt: setup.startedAt,
+    failed: stepFailed,
+  });
+  const installWait = useWait({
+    key: `cli-install:${cli}`,
+    active: step === "installing",
+    startedAt: setup.startedAt,
+    failed: stepFailed,
+  });
   // Codex has one fixed page URL, so its device code is what tells one attempt from the next.
   const page = step === "signing_in" && (cli !== "codex" || setup.userCode) ? setup.url : null;
   const attempt = page && `${page} ${setup.userCode ?? ""}`;
@@ -245,8 +278,22 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   return (
     <div data-cli={cli} className="flex flex-col gap-0.5">
       {step === "waiting" && <Line tone="dim">{msg("localUsage.terminal.waiting")}</Line>}
-      {step === "checking" && <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>}
-      {step === "installing" && <Line tone="run">{msg("localUsage.setup.installHint", { cli: name })}</Line>}
+      {step === "checking" && (
+        <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>
+      )}
+      <WaitProgress
+        wait={checkWait}
+        label={msg("localUsage.setup.status.checking")}
+        className={WAIT_CLASS}
+      />
+      {step === "installing" && (
+        <Line tone="run">{msg("localUsage.setup.installHint", { cli: name })}</Line>
+      )}
+      <WaitProgress
+        wait={installWait}
+        label={msg("localUsage.setup.step.installing")}
+        className={WAIT_CLASS}
+      />
       {/* The setup keeps the first folder read until it ends, so "not_installed" here means it installed the CLI. */}
       {step === "signing_in" && setup.folder === "not_installed" && (
         <Line tone="ok">{msg("localUsage.terminal.installed", { cli: name })}</Line>
@@ -401,22 +448,15 @@ function CliMenu({
               <span
                 aria-live="polite"
                 data-status
-                className={cn(
-                  "flex shrink-0 items-center gap-1.5 text-xs",
-                  signedIn
-                    ? "text-[var(--success)]"
-                    : setup.step === "failed"
-                      ? "text-destructive"
-                      : "text-muted-foreground",
-                )}
+                className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
               >
-                {RUNNING_STEPS.has(setup.step) && setup.step !== "waiting" && <Spinner size="xs" />}
-                {signedIn && <Check className="size-3.5" aria-hidden="true" />}
-                {msg(
-                  setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
-                    ? "localUsage.terminal.foundOnMac"
-                    : setupStatusKey(setup),
-                )}
+                <StatusPill tone={setupTone(setup)}>
+                  {msg(
+                    setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
+                      ? "localUsage.terminal.foundOnMac"
+                      : setupStatusKey(setup),
+                  )}
+                </StatusPill>
                 {signedIn && (
                   <AccountInfo tab={cli} account={report.report?.clis.find((entry) => entry.cli === cli)?.quota.account ?? null} />
                 )}
@@ -572,7 +612,23 @@ function ConnectLine({
   onPick: (cli: CliProvider) => void;
 }) {
   const name = cliLabel(cli);
-  if (setup.folder === null) return <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>;
+  const wait = useWait({
+    key: `cli-check:${cli}`,
+    active: setup.folder === null,
+    startedAt: setup.startedAt,
+    failed: setup.folder === "error",
+  });
+  if (setup.folder === null)
+    return (
+      <div className="flex flex-col gap-0.5">
+        <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>
+        <WaitProgress
+          wait={wait}
+          label={msg("localUsage.setup.status.checking")}
+          className={WAIT_CLASS}
+        />
+      </div>
+    );
   const text =
     setup.folder === "not_installed"
       ? msg(onHost ? "localUsage.terminal.foundNotConnected" : "localUsage.terminal.notInstalled", { cli: name })

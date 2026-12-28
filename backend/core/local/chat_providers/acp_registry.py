@@ -1365,7 +1365,9 @@ class RegistryChatProvider(AcpChatProvider):
         session_id = self._session_id or ""
         if self.agent_id != "kimi-code" or not _KIMI_SESSION_ID.match(session_id):
             return None
-        sessions = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "sessions"
+        # The agent runs with the variables that the user saved for it, so its log is where they point.
+        env = {**os.environ, **cli_settings.user_env(self.provider_id)}
+        sessions = Path(env.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "sessions"
 
         def find_wire() -> Path | None:
             """Find this session's main-agent log in any workspace folder.

@@ -2,6 +2,7 @@
 
 import { ArrowLeft, ArrowRight } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { Spinner } from "@/shared/ui/spinner";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 
@@ -23,6 +24,8 @@ interface SubmitNavProps {
   backDisabled?: boolean;
   /** Keeps Continue closed, e.g. while the step's answers are invalid. */
   nextDisabled?: boolean;
+  /** The user pressed Continue and its checks still run. */
+  nextBusy?: boolean;
   showSubmit?: boolean;
   /** Where the user is among the current step's screens; shown as dots. */
   screen?: { index: number; count: number };
@@ -55,6 +58,7 @@ export function SubmitNav({
   onSubmit,
   backDisabled,
   nextDisabled,
+  nextBusy = false,
   showSubmit,
   screen,
 }: SubmitNavProps) {
@@ -92,11 +96,12 @@ export function SubmitNav({
             onClick={onNext ?? goNext}
             disabled={nextDisabled}
             aria-live="polite"
+            aria-busy={nextBusy || undefined}
             className="min-h-[44px] lg:min-h-0 min-w-0 flex-1 justify-center gap-2 whitespace-normal sm:min-w-[88px] sm:flex-none sm:whitespace-nowrap"
             data-tutorial="wizard-next"
           >
             {msg("auto.features.submit.components.submitnav.2")}
-            <NextArrow className="h-4 w-4" />
+            {nextBusy ? <Spinner className="size-4" /> : <NextArrow className="h-4 w-4" />}
           </Button>
         </div>
       </div>

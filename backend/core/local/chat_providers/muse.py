@@ -56,6 +56,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -1089,6 +1090,10 @@ class MuseChatSession:
         if terminal == "cancelled":
             return TurnCompleted(self._session_id, "interrupted")
         error = params.get("error") or {}
+        # Muse gives a quota only for a used-up plan. A short limit is a ``turn/retryScheduled``.
+        if isinstance(quota := error.get("quota"), dict):
+            resets_at = quota.get("resetsAtMs")
+            self._events.put_nowait(UsageLimitReached(resets_at / 1000 if isinstance(resets_at, int | float) else None))
         return TurnCompleted(self._session_id, "error", str(error.get("message") or params.get("reason") or terminal))
 
     async def _ensure_session(self, config: SessionConfig) -> None:

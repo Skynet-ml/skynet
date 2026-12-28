@@ -129,11 +129,13 @@ const cycle: ContinuousCycle = {
 
 let server: ContinuousPlan | null = plan;
 let unreadable = false;
+let gate: Promise<void> | null = null;
 let sent: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input), "https://example.test");
   const method = init?.method ?? "GET";
   if (method === "GET") {
+    await gate;
     if (unreadable) return Response.json({ detail: "Down" }, { status: 500 });
     return Response.json({ plan: server, eligible: true });
   }
@@ -183,6 +185,25 @@ const click = async (el: HTMLElement | undefined) => {
   await React.act(async () => el.click());
   await tick();
 };
+
+void test("the bones take the shape that the tab last had", async () => {
+  const load = async () => {
+    let release = () => {};
+    gate = new Promise((resolve) => (release = resolve));
+    const { container, unmount } = await open(plan);
+    const bones = container.querySelector("[role=status]")?.textContent ?? "";
+    assert.ok(!container.querySelector("button"), "nothing to press in the bones");
+    gate = null;
+    release();
+    await tick();
+    assert.ok(button(container, "Run now"));
+    await unmount();
+    return bones;
+  };
+  // This test is the first one: nothing is remembered about the run yet.
+  assert.doesNotMatch(await load(), /Run now/);
+  assert.match(await load(), /Run now/);
+});
 
 void test("Run now checks the plan once, also while it is paused", async () => {
   for (const status of ["active", "paused"] as const) {

@@ -47,8 +47,14 @@ export interface RunShape {
   tabIds?: string[];
   /** A non-Overview tab's content: its offset in the panel and height, measured at viewport width `vw`. */
   panels?: Record<string, { vw: number; gap?: number; h: number }>;
+  /** What the Continuous tab showed: only the switch, a plan with its settings, or a message. */
+  continuous?: "off" | "plan" | "message";
   /** The Overview's pipeline tracker, one entry per planned stage. */
   stages?: StageShape[];
+  /** Which parts of the Overview the run showed; a width without `overview` heights draws just these. */
+  parts?: { status: boolean; progress: boolean; scores: boolean; progression: boolean };
+  /** The notices between the header and the tabs (lifecycle, failure), measured like `overview`. */
+  notices?: { vw: number; blocks: OverviewBlock[] };
   /** The Overview's blocks, measured at viewport width `vw`; they wrap differently at any other. */
   overview?: { vw: number; blocks: OverviewBlock[] };
 }
@@ -56,7 +62,7 @@ export interface RunShape {
 // Subpixel heights add up over a long page, so keep two decimals.
 const px = (n: number) => Math.round(n * 100) / 100;
 
-/** Measure the Overview tab's blocks (the children of `root`) for its next skeleton. */
+/** Measure the blocks of the Overview or the notices (the children of `root`) for their next skeleton. */
 export function measureOverview(root: HTMLElement): RunShape["overview"] | undefined {
   let bottom = root.getBoundingClientRect().top;
   const blocks: OverviewBlock[] = [];
@@ -115,6 +121,14 @@ export function rememberRunShape(key: string, patch: RunShape): void {
   } catch {
     /* storage unavailable (private mode, quota) — the hint is in-memory only */
   }
+}
+
+const GENERIC_STAGE: StageShape = { detail: false, foot: "time" };
+
+/** The remembered stages, or the four of a run on the auto strategy (plannedStageKeys). */
+export function stageShapes(shape: RunShape | undefined): readonly StageShape[] {
+  if (shape?.stages?.length) return shape.stages;
+  return Array.from({ length: 4 }, () => GENERIC_STAGE);
 }
 
 export function rememberRunKind(id: string, kind: OptimizationType): void {

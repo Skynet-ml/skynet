@@ -138,7 +138,7 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(
         registry, "PROVIDERS", {key: value for key, value in registry.PROVIDERS.items() if key in BUILT_IN}
     )
-    for name in ("_codex_rows", "_last_models", "_installed"):
+    for name in ("_account_rows", "_last_models", "_installed"):
         monkeypatch.setattr(registry, name, {})
     for name in ("_signed_out", "_answered"):
         monkeypatch.setattr(registry, name, set())
@@ -163,6 +163,18 @@ def engine(tmp_path: Path) -> Engine:
     more = ("remote_control_phones", BillingProviderKeyModel.__tablename__)
     Base.metadata.create_all(made, tables=[Base.metadata.tables[name] for name in names + more])
     return made
+
+
+def _set_models(provider_id: str, models: list[ProviderModel], account: str = "first") -> None:
+    """Set the last list of one account of a CLI whose models depend on the account.
+
+    Args:
+        provider_id: The CLI.
+        models: Its models.
+        account: The account.
+    """
+    rows = registry._menu_rows(registry.PROVIDERS[provider_id], None, models, {})
+    registry._account_rows[provider_id, account] = rows
 
 
 class Computer:
@@ -191,9 +203,11 @@ class Computer:
         )
         model = ProviderModel("m1", "Model 1", efforts=("low", "high"))
         registry._installed.update(dict.fromkeys(BUILT_IN, True))
-        registry._answered.update((name, "first" if name == "codex-cli" else "") for name in BUILT_IN)
-        registry._last_models.update({name: [model] for name in BUILT_IN if name not in ("codex-cli", "antigravity")})
-        registry._codex_rows["first"] = registry._menu_rows(registry.PROVIDERS["codex-cli"], None, [model], {})  # fmt: skip
+        registry._answered.update((name, "first" if name in registry.BY_ACCOUNT else "") for name in BUILT_IN)
+        shared = [name for name in BUILT_IN if name not in registry.BY_ACCOUNT | {"antigravity"}]
+        registry._last_models.update({name: [model] for name in shared})
+        for name in registry.BY_ACCOUNT & set(BUILT_IN):
+            _set_models(name, [model])
 
     def add_key(self, provider: str, status: str, label: str) -> None:
         """Save a key.
@@ -212,12 +226,15 @@ class Computer:
             )  # fmt: skip
 
     def accounts(self, *rows: CliAccount) -> None:
-        """Save the Codex accounts.
+        """Save the accounts. A CLI without one here has its first account only.
 
         Args:
             *rows: The accounts.
         """
-        cli_accounts._write({"codex-cli": list(rows), "claude-code": []})
+        saved: dict[str, list[CliAccount]] = {"codex-cli": [], "claude-code": []}
+        for row in rows:
+            saved.setdefault(row.provider_id, []).append(row)
+        cli_accounts._write(saved)
 
     def limit(self, **values: Any) -> None:
         """Change the limits of the phone.
@@ -448,6 +465,9 @@ def test_accounts_and_keys(computer: Computer) -> None:
         ("claude-code", "Claude Code 1", True, False),
         ("codex-cli", "Codex 1", True, False),
         ("codex-cli", "Work", False, True),
+        ("opencode", "OpenCode 1", True, False),
+        ("pi", "Pi 1", True, False),
+        ("fx", "fx 1", True, False),
     ]
     keys = {row["provider"]: (row["label"], row["last4"], row["state"]) for row in made["saved_keys"]}
     assert keys == {
@@ -496,7 +516,7 @@ def test_the_default_model_can_run(computer: Computer) -> None:
 def test_the_models_of_a_present_chat(computer: Computer) -> None:
     """A chat stays with its CLI or with Skynet's own agent, and its present model has the id of the report."""
     path = "pi/Users/MARKER/m.gguf"
-    registry._last_models["pi"] = [ProviderModel(path.removeprefix("pi/"), "m")]
+    _set_models("pi", [ProviderModel(path.removeprefix("pi/"), "m")])
     choices = computer.read()
     cli = capabilities.chat_models(choices, path)
     assert [row["model"] for row in cli["models"]] == [cli["model"]]
@@ -548,10 +568,10 @@ def test_nothing_private_is_in_the_report(computer: Computer) -> None:
         CatalogModel(value=f"lab::openai/{EMAIL}/m", label=f"{EMAIL}/m", provider="lab", byok_provider="lab", available=True),
         CatalogModel(value=f"lab::openai/{FAKE_KEY}", label=FAKE_KEY, provider="lab", byok_provider="lab", available=True),
     ]  # fmt: skip
-    registry._last_models["pi"] = [
+    _set_models("pi", [
         ProviderModel(folder, folder), ProviderModel(r"C:\Users\MARKER\m.gguf", r"C:\Users\MARKER\m.gguf"),
         ProviderModel("big[1m]", "Big"),
-    ]  # fmt: skip
+    ])  # fmt: skip
     with Session(computer.engine) as session, session.begin():
         mailbox = computer.state.parent / EMAIL
         mailbox.mkdir()
@@ -587,7 +607,7 @@ def test_no_part_of_a_path_but_the_last_reaches_the_phone(computer: Computer, ro
         CatalogModel(value=f"lab::openai/{text}", label=text, provider="lab", byok_provider="lab", available=True)
         for text in texts
     ]
-    registry._last_models["pi"] = [ProviderModel(text, text) for text in texts]
+    _set_models("pi", [ProviderModel(text, text) for text in texts])
     computer.add_key("third", "verified", f"{root}/MARKER/x.gguf")
     computer.accounts(CliAccount("first", "codex-cli", f"{root}/MARKER/work", default=True))
     made = capabilities.report(computer.read(), name=f"{root}/MARKER/desk", app_version="1.0", limits=LIMITS_BODY)
@@ -628,36 +648,36 @@ def test_a_model_names_the_key_that_pays(computer: Computer) -> None:
     assert all(("key_id" in model) == (model["paid_by"] == "own_key") for model in made["models"])
 
 
-def test_the_models_of_each_codex_account(computer: Computer) -> None:
-    """The plan of an account decides its models. The report has all of them, and the start checks the account."""
-    codex = registry.PROVIDERS["codex-cli"]
-    second = CliAccount("b" * 32, "codex-cli", "Second")
+@pytest.mark.parametrize("cli", ["codex-cli", "pi"])
+def test_the_models_of_each_account(computer: Computer, cli: str) -> None:
+    """The account decides its models. The report has all of them, and the start checks the account."""
+    second = CliAccount("b" * 32, cli, "Second")
     computer.accounts(
-        CliAccount("first", "codex-cli", "Main", default=True),
+        CliAccount("first", cli, "Main", default=True),
         second,
-        CliAccount("d" * 32, "codex-cli", "Paused", paused=True),
+        CliAccount("d" * 32, cli, "Paused", paused=True),
     )
     for account, name in ((second.id, "m2"), ("d" * 32, "m3"), ("e" * 32, "m4")):
-        registry._codex_rows[account] = registry._menu_rows(codex, None, [ProviderModel(name, name)], {})
+        _set_models(cli, [ProviderModel(name, name)], account)
 
     def listed() -> list[str]:
-        """Return the Codex models of the report."""
-        return [row["model"] for row in computer.report()["models"] if row.get("cli_id") == "codex-cli"]
+        """Return the models of the CLI in the report."""
+        return [row["model"] for row in computer.report()["models"] if row.get("cli_id") == cli]
 
     # Nobody can use a paused account, and the last one is gone.
-    assert listed() == ["codex-cli/m1", "codex-cli/m2"]
+    assert listed() == [f"{cli}/m1", f"{cli}/m2"]
     chosen = _account_id(computer, "Second")
-    assert computer.refusal(model="codex-cli/m1", account_id=chosen) == "model_not_found"
-    assert computer.refusal(model="codex-cli/m2") == "model_not_found"
-    choice = capabilities.resolve(computer.read(), computer.body(model="codex-cli/m2", account_id=chosen))
+    assert computer.refusal(model=f"{cli}/m1", account_id=chosen) == "model_not_found"
+    assert computer.refusal(model=f"{cli}/m2") == "model_not_found"
+    choice = capabilities.resolve(computer.read(), computer.body(model=f"{cli}/m2", account_id=chosen))
     assert choice.account == second
     # Only another account was listed: its models are there, and an account with no list can try.
-    del registry._codex_rows["first"]
-    assert listed() == ["codex-cli/m2"]
-    assert capabilities.resolve(computer.read(), computer.body(model="codex-cli/m2"))
-    # A list that failed is empty, and is no answer about the plan.
-    registry._codex_rows["first"] = []
-    assert capabilities.resolve(computer.read(), computer.body(model="codex-cli/m2"))
+    del registry._account_rows[cli, "first"]
+    assert listed() == [f"{cli}/m2"]
+    assert capabilities.resolve(computer.read(), computer.body(model=f"{cli}/m2"))
+    # A list that failed is empty, and is no answer about the account.
+    registry._account_rows[cli, "first"] = []
+    assert capabilities.resolve(computer.read(), computer.body(model=f"{cli}/m2"))
 
 
 def test_the_error_texts_are_fixed(computer: Computer) -> None:
@@ -672,7 +692,7 @@ def test_the_error_texts_are_fixed(computer: Computer) -> None:
 def test_a_very_large_computer_fits(computer: Computer) -> None:
     """The lists stop at the limits of the contract, and the answer fits into one message."""
     wide = "ש" * 400
-    registry._last_models["pi"] = [ProviderModel(f"m{index}", f"{wide}{index}") for index in range(2500)]
+    _set_models("pi", [ProviderModel(f"m{index}", f"{wide}{index}") for index in range(2500)])
     computer.approve_clones()
     for index in range(1050):
         computer.clone(f"owner/repository-{index}", f"ref: refs/heads/{'b' * 250}\n")
@@ -799,7 +819,7 @@ async def test_the_models_stay_after_a_restart(computer: Computer, monkeypatch: 
 
     def restart() -> None:
         """Forget everything of the process."""
-        for part in (registry._last_models, registry._codex_rows, registry._answered, registry._installed):
+        for part in (registry._last_models, registry._account_rows, registry._answered, registry._installed):
             part.clear()
         for binary in ("claude", "codex"):
             program = computer.state.parent / "bin" / binary
@@ -859,7 +879,7 @@ def test_ids_stay_and_belong_to_one_computer_and_account(computer: Computer) -> 
         return {*choices.accounts, *choices.keys, *choices.repositories}
 
     first = computer.read()
-    assert len(ids(first)) == 6
+    assert len(ids(first)) == 9
     assert ids(first) == ids(computer.read())
     assert not ids(first) & ids(computer.read(computer_id="other"))
     assert not ids(first) & ids(computer.read(secret=b"other"))
@@ -1534,7 +1554,9 @@ async def phoned(world: World, picked: None, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setitem(registry.PROVIDERS, "codex-cli", codex)
     monkeypatch.setattr(registry, "_installed", {"fake": True, "codex-cli": True})
     monkeypatch.setattr(registry, "_last_models", {"fake": [model]})
-    monkeypatch.setattr(registry, "_codex_rows", {"first": registry._menu_rows(codex, None, [model], {})})
+    monkeypatch.setattr(
+        registry, "_account_rows", {("codex-cli", "first"): registry._menu_rows(codex, None, [model], {})}
+    )
     monkeypatch.setattr(registry, "_signed_out", set())
     monkeypatch.setattr(registry, "_answered", {("fake", ""), ("codex-cli", "first")})
     paused = CliAccount("a" * 32, "codex-cli", "Work", paused=True)

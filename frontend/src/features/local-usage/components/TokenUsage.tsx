@@ -46,8 +46,12 @@ import {
   formatUsd,
 } from "../lib/usage-format";
 import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
+import { EmptyUsageBones } from "./EmptyUsageBones";
 
 type Metric = "cost" | "tokens";
+
+/** How the figures of the old period dim while the new one loads. */
+const DIM_CLASS = "transition-opacity duration-200 ease-out motion-reduce:transition-none";
 
 /** A metric value as text. */
 function formatValue(value: number, metric: Metric, locale: string): string {
@@ -473,9 +477,29 @@ function ModelTable({
 
 /**
  * The first-read placeholder of `TokenUsageBlocks`: the same blocks, gaps, columns and line
- * heights, so the page does not jump when the figures arrive. Three models stand for the list.
+ * heights, so the page does not jump when the figures arrive. `models` is the number of model
+ * rows; 0 stands for a period with no use, which shows only the empty state.
  */
-export function TokenUsageSkeleton({ label }: { label: string }) {
+export function TokenUsageSkeleton({
+  label,
+  name,
+  models = 3,
+}: {
+  label: string;
+  /** The provider name in the text of the empty state. */
+  name: string;
+  models?: number;
+}) {
+  if (models === 0)
+    return (
+      <div role="status">
+        <span className="sr-only">{label}</span>
+        <EmptyUsageBones
+          title={msg("localUsage.empty")}
+          description={msg("localUsage.emptyBody", { cli: name })}
+        />
+      </div>
+    );
   return (
     <div role="status" className="@container">
       <span className="sr-only">{label}</span>
@@ -489,15 +513,19 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
               <div className="h-5">
                 <Skeleton width={96} height={14} />
               </div>
-              <Skeleton width={56} height={14} />
+              <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
             </div>
           ))}
         </div>
         <div className="flex flex-col gap-3">
-          {/* The height of the Cost and Tokens switch: a touch target below lg. */}
-          <div className="flex h-12 items-center justify-between gap-4 lg:h-7">
+          {/* The height of the Cost and Tokens switch: a touch target below lg and on touch screens. */}
+          <div className="flex h-[48px] items-center justify-between gap-4 lg:h-7 any-pointer-coarse:h-[48px]">
             <Skeleton width={112} height={14} />
-            <Skeleton width={144} height={28} />
+            <Skeleton
+              width={144}
+              className="h-[48px] lg:h-7 any-pointer-coarse:h-[48px]"
+              containerClassName="flex"
+            />
           </div>
           {/* The plot (h-52), its gap and the line of dates under it (h-4). */}
           <div className="h-[14.375rem]">
@@ -509,7 +537,7 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
             <Skeleton width={112} height={14} />
           </div>
           <div className="h-2">
-            <Skeleton height={8} borderRadius={999} />
+            <Skeleton height={8} borderRadius={999} containerClassName="flex" />
           </div>
           <div className="flex h-4 justify-center">
             <Skeleton width={240} height={12} />
@@ -519,11 +547,14 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
           <div className="mb-2 h-5">
             <Skeleton width={64} height={14} />
           </div>
-          <div className="h-[29px] border-b border-border/60 py-1.5">
+          <div className="h-[calc(1.75rem+1px)] border-b border-border/60 py-1.5">
             <Skeleton height={12} />
           </div>
-          {[0, 1, 2].map((row) => (
-            <div key={row} className="h-[37px] border-b border-border/40 py-2 last:border-0">
+          {Array.from({ length: models }, (_, row) => (
+            <div
+              key={row}
+              className="h-[calc(2.25rem+1px)] border-b border-border/40 py-2 last:border-0"
+            >
               <Skeleton height={16} />
             </div>
           ))}
@@ -578,12 +609,14 @@ export function TokenUsageBlocks({
   const [metric, setMetric] = useState<Metric>("cost");
   if (!usage)
     return (
-      <EmptyState
-        icon={ChartBar}
-        iconWrap="tile"
-        title={msg("localUsage.empty")}
-        description={msg("localUsage.emptyBody", { cli: name })}
-      />
+      <div className={cn(DIM_CLASS, loading && "opacity-50")} aria-busy={loading}>
+        <EmptyState
+          icon={ChartBar}
+          iconWrap="tile"
+          title={msg("localUsage.empty")}
+          description={msg("localUsage.emptyBody", { cli: name })}
+        />
+      </div>
     );
   const usd = (value: number) => formatUsd(value, locale);
   const tokens = (value: number) => formatTokens(value, locale);
@@ -638,10 +671,7 @@ export function TokenUsageBlocks({
     // The old period dims while the new one loads; then its figures roll to the new values.
     // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
     <div
-      className={cn(
-        "@container flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
-        loading && "opacity-50",
-      )}
+      className={cn("@container flex flex-col gap-10", DIM_CLASS, loading && "opacity-50")}
       aria-busy={loading}
     >
       <div className="flex flex-col gap-2">

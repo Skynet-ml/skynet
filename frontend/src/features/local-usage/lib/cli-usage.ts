@@ -107,6 +107,8 @@ export interface CliUsageEntry {
   account_name?: string;
   /** The plan use of each account the user added. Absent in a report stored before the app read them. */
   accounts?: CliAccountUsage[];
+  /** The id of every account in the user's order, the CLI's own account included. */
+  order?: string[];
 }
 
 /** The plan use of one account the user added to a CLI. */
@@ -132,6 +134,8 @@ export interface ProviderUsageEntry {
   id: string;
   name: string;
   usage_key: string | null;
+  /** Every account of the CLI in the user's order; empty when it can have only one. */
+  accounts?: Array<Pick<CliAccountUsage, "id" | "name">>;
   needs_access: boolean;
   quota: ProviderQuota;
 }
