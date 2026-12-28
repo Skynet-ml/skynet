@@ -60,7 +60,7 @@ export function setupStatusKey(setup: CliSetup): MessageKey {
 }
 
 /** The status color of one CLI, for the state that `setupStatusKey` names. */
-export function setupTone(setup: CliSetup): StatusTone {
+function setupTone(setup: CliSetup): StatusTone {
   if (setupSignedIn(setup)) return "success";
   if (setup.step === "failed") return "failed";
   if (setup.step === "waiting") return "pending";
