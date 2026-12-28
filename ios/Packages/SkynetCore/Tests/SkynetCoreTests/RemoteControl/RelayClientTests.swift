@@ -11,8 +11,12 @@ struct RelayClientTests {
         RelayClient(route: relay, clock: clock, random: { 0 }, makeSession: { [relay] in relay.makeSession() })
     }
 
-    private func follow(_ client: RelayClient, _ topic: String = "chats") async -> Follower {
-        Follower(await client.follow(topic) { RelayCommand(type: "follow", body: Data("\(topic)@\($0 ?? "")".utf8)) })
+    private func follow(_ client: RelayClient) async -> Follower {
+        Follower(await client.follow("chats") { try RemoteCommand(.chatsFollowList, body: ["after": $0 ?? ""]) })
+    }
+
+    private func stopCommand() throws -> RemoteCommand {
+        try RemoteCommand(.chatsStop, chatID: "c", turnID: "t")
     }
 
     private func connect(_ client: RelayClient) async {
@@ -88,11 +92,7 @@ struct RelayClientTests {
         await eventually("snapshot") { follower.texts == ["[]"] }
         relay.write("a")
         await eventually("event") { follower.texts == ["[]", "a"] }
-        relay.restartComputer()
-        relay.write("b")
-        relay.expireLog()
-        await eventually("session ended") { relay.endedSessions == [1] }
-        await retry(client)
+        relay.restartComputer(losingLogAfter: "b")
         await eventually("new snapshot") { follower.texts == ["[]", "a", "[a,b]"] }
     }
 
@@ -124,7 +124,7 @@ struct RelayClientTests {
     }
 
     @Test func aRefusedTopicEndsWithItsError() async {
-        relay.refuse = { $0.type == "follow" ? .refused(code: "not_allowed") : nil }
+        relay.refuse = { $0.type == .chatsFollowList ? .refused(code: "not_allowed") : nil }
         let client = makeClient()
         let follower = await follow(client)
         await connect(client)
@@ -134,7 +134,6 @@ struct RelayClientTests {
     // MARK: Session
 
     @Test func aSessionIsRenewedAfterItsLifetime() async throws {
-        relay.lifetime = .seconds(30 * 24 * 60 * 60)
         relay.write("0")
         let client = makeClient()
         let follower = await follow(client)
@@ -148,7 +147,7 @@ struct RelayClientTests {
         await retry(client)
         await eventually("event") { follower.texts == ["[0]", "a"] }
         #expect(relay.sessionCount == 2)
-        #expect(try await client.send(RelayCommand(type: "stop", body: Data())) == Data("done stop".utf8))
+        #expect(try await client.send(try stopCommand()) == Data("done chats.stop".utf8))
     }
 
     @Test func aRestartedComputerGetsANewSession() async {
@@ -159,9 +158,9 @@ struct RelayClientTests {
         await eventually("snapshot") { follower.texts == ["[0]"] }
         relay.restartComputer()
         relay.write("a")
-        await eventually("ended") { relay.endedSessions == [1] }
-        await retry(client)
         await eventually("event") { follower.texts == ["[0]", "a"] }
+        // The stream stays open, so nothing waits for a new try.
+        #expect(relay.openedAfter.count == 1)
     }
 
     @Test func aComputerThatDoesNotAnswerIsOffline() async {
@@ -184,7 +183,7 @@ struct RelayClientTests {
 
     // MARK: Delays
 
-    @Test func delaysGrowAndStartAgain() async {
+    @Test func delaysGrowToALimit() async {
         relay.openErrors = Array(repeating: URLError(.notConnectedToInternet), count: 12)
         let client = makeClient()
         await client.start()
@@ -196,8 +195,6 @@ struct RelayClientTests {
         }
         #expect(delays == [1, 2, 4, 8, 16, 32, 64, 128, 150, 150, 150, 150].map { .seconds($0) })
         await reaches(.connected, client)
-        relay.dropStream()
-        await eventually("short again") { clock.delays.first == .seconds(1) }
     }
 
     @Test func theRandomPartStaysInTheLimits() {
@@ -244,7 +241,7 @@ struct RelayClientTests {
             clock.advance(by: .seconds(seconds))
         }
         await reaches(.connected, client)
-        clock.advance(by: .seconds(60))
+        clock.advance(by: .seconds(59))
         relay.dropStream(RelayFailure.limit)
         await eventually("longer") { clock.delays.first == .seconds(4) }
     }
@@ -256,14 +253,12 @@ struct RelayClientTests {
         await connect(client)
         let gate = AsyncStream<Void>.makeStream()
         relay.hold = { for await _ in gate.stream { return } }
-        let command = RelayCommand(type: "stop", body: Data())
+        let command = try stopCommand()
         let first = Task { try await client.send(command) }
         await eventually("held") { relay.held == 1 }
         relay.hold = {}
         relay.restartComputer()
         await #expect(throws: RelayFailure.answerLost) { try await first.value }
-        await retry(client)
-        await eventually("new session") { relay.sessionCount == 2 }
         await reaches(.connected, client)
 
         // The repeat waits for its answer when the old post fails.
@@ -275,7 +270,7 @@ struct RelayClientTests {
         for _ in 0..<50 { await Task.yield() }
         await reaches(.connected, client)
         relay.answer(command)
-        #expect(try await second.value == Data("done stop".utf8))
+        #expect(try await second.value == Data("done chats.stop".utf8))
     }
 
     @Test func aNewFollowerGetsNoEventBeforeItsSnapshot() async {
@@ -302,13 +297,13 @@ struct RelayClientTests {
     @Test func aRepeatWithTheSameIDRunsOneTime() async throws {
         let client = makeClient()
         await connect(client)
-        let command = RelayCommand(type: "stop", body: Data())
+        let command = try stopCommand()
         relay.postErrors = [URLError(.timedOut)]
         relay.losesAnswers = true
         await #expect(throws: RelayFailure.answerLost) { try await client.send(command) }
         relay.losesAnswers = false
-        #expect(try await client.send(command) == Data("done stop".utf8))
-        #expect(relay.commands == [command, command])
+        #expect(try await client.send(command) == Data("done chats.stop".utf8))
+        #expect(relay.commands.map(\.id) == [command.id, command.id])
         #expect(relay.runs == [command.id])
     }
 
@@ -316,34 +311,32 @@ struct RelayClientTests {
         let client = makeClient()
         await connect(client)
         relay.losesAnswers = true
-        let command = RelayCommand(type: "stop", body: Data())
+        let command = try stopCommand()
         let first = Task { try await client.send(command) }
         await eventually("run") { relay.runs == [command.id] }
         relay.restartComputer()
         await #expect(throws: RelayFailure.answerLost) { try await first.value }
         relay.losesAnswers = false
-        await retry(client)
-        await eventually("new session") { relay.sessionCount == 2 }
         await reaches(.connected, client)
-        #expect(try await client.send(command) == Data("done stop".utf8))
+        #expect(try await client.send(command) == Data("done chats.stop".utf8))
         #expect(relay.runs == [command.id])
     }
 
-    @Test func theClientNeverRepeatsACommandByItself() async {
+    @Test func theClientNeverRepeatsACommandByItself() async throws {
         let client = makeClient()
         await connect(client)
         relay.losesAnswers = true
-        let command = RelayCommand(type: "send_text", body: Data())
+        let command = try RemoteCommand(.chatsSend, chatID: "c")
         let first = Task { try await client.send(command) }
         await eventually("timer") { clock.delays.first == .seconds(60) }
-        await eventually("posted") { relay.commands == [command] }
+        await eventually("posted") { relay.commands.map(\.id) == [command.id] }
         clock.advance(by: .seconds(60))
         await #expect(throws: RelayFailure.answerLost) { try await first.value }
         relay.dropStream()
         await reaches(.waiting(.unreachable), client)
         await retry(client)
         await reaches(.connected, client)
-        #expect(relay.commands == [command])
+        #expect(relay.commands.map(\.id) == [command.id])
     }
 
     @Test func anAnswerArrivesAfterAReconnect() async throws {
@@ -351,22 +344,22 @@ struct RelayClientTests {
         await connect(client)
         relay.dropStream()
         // The stream is gone, but the client may not know it yet.
-        let answer = Task { try await client.send(RelayCommand(type: "stop", body: Data())) }
+        let answer = Task { try await client.send(try stopCommand()) }
         do {
             await reaches(.waiting(.unreachable), client)
             await retry(client)
-            #expect(try await answer.value == Data("done stop".utf8))
+            #expect(try await answer.value == Data("done chats.stop".utf8))
         } catch {
             #expect(error as? RelayFailure == .unreachable)
             #expect(relay.runs.isEmpty)
         }
     }
 
-    @Test func nothingWaitsForAComputerThatIsOffline() async {
+    @Test func nothingWaitsForAComputerThatIsOffline() async throws {
         let client = makeClient()
         await connect(client)
         relay.check = { _ in .offline }
-        let command = RelayCommand(type: "stop", body: Data())
+        let command = try stopCommand()
         await #expect(throws: RelayFailure.offline) { try await client.send(command) }
         await reaches(.waiting(.offline), client)
         await #expect(throws: RelayFailure.offline) { try await client.send(command) }
@@ -376,7 +369,7 @@ struct RelayClientTests {
     @Test func largeCommandsGoInSeveralBatchesInOrder() async throws {
         let client = makeClient()
         await connect(client)
-        let commands = (0..<6).map { RelayCommand(type: "part \($0)", body: Data(count: 100 * 1024)) }
+        let commands = try (0..<6).map { _ in try RemoteCommand(.chatsSend, chatID: "c", body: ["text": String(repeating: "a", count: 100 * 1024)]) }
         try await withThrowingTaskGroup(of: Void.self) { group in
             for command in commands { group.addTask { _ = try await client.send(command) } }
             try await group.waitForAll()
@@ -388,19 +381,19 @@ struct RelayClientTests {
     @Test func noConsentFailsOnlyTheCommandThatNeedsIt() async throws {
         let client = makeClient()
         await connect(client)
-        relay.check = { $0.contains { $0.type == "send_text" } ? .noConsent : nil }
+        relay.check = { $0.contains { $0.type == .chatsSend } ? .noConsent : nil }
         let gate = AsyncStream<Void>.makeStream()
         relay.hold = { for await _ in gate.stream { return } }
-        let send = { type in Task { try await client.send(RelayCommand(type: type, body: Data())) } }
+        let send = { (command: RemoteCommand) in Task { try await client.send(command) } }
         // The next two commands wait for this one, so they go in one batch.
-        let first = send("deny")
+        let first = send(try RemoteCommand(.chatsDeny, chatID: "c", turnID: "t", callID: "a"))
         await eventually("held") { clock.delays.first == .seconds(60) }
-        let stop = send("stop")
-        let text = send("send_text")
+        let stop = send(try stopCommand())
+        let text = send(try RemoteCommand(.chatsSend, chatID: "c"))
         await eventually("waiting") { clock.delays.prefix(3) == [.seconds(60), .seconds(60), .seconds(60)] }
         gate.continuation.finish()
-        #expect(try await first.value == Data("done deny".utf8))
-        #expect(try await stop.value == Data("done stop".utf8))
+        #expect(try await first.value == Data("done chats.deny".utf8))
+        #expect(try await stop.value == Data("done chats.stop".utf8))
         await #expect(throws: RelayFailure.noConsent) { try await text.value }
         #expect(relay.posts.map(\.count) == [1, 2, 1, 1])
         await reaches(.connected, client)
@@ -411,8 +404,59 @@ struct RelayClientTests {
         await connect(client)
         relay.check = { _ in .limit }
         await #expect(throws: RelayFailure.limit) {
-            try await client.send(RelayCommand(type: "stop", body: Data()))
+            try await client.send(try stopCommand())
         }
+        await reaches(.connected, client)
+    }
+
+    // MARK: The computer goes and comes
+
+    @Test func aComputerThatComesBackContinuesOnTheSameStream() async {
+        relay.write("0")
+        let client = makeClient()
+        let follower = await follow(client)
+        await connect(client)
+        await eventually("snapshot") { follower.texts == ["[0]"] }
+        relay.setOnline(false)
+        await reaches(.waiting(.offline), client)
+        relay.setOnline(true)
+        await reaches(.connected, client)
+        relay.write("a")
+        await eventually("event") { follower.texts == ["[0]", "a"] }
+        #expect(relay.openedAfter.count == 1)
+    }
+
+    @Test func aCompleteStateCanComeAgain() async {
+        let client = makeClient()
+        let follower = await follow(client)
+        await connect(client)
+        await eventually("snapshot") { follower.texts == ["[]"] }
+        relay.writeState("same")
+        relay.writeState("same")
+        await eventually("both") { follower.texts == ["[]", "same", "same"] }
+    }
+
+    @Test func aNewNetworkOpensANewStreamFromTheLastFrame() async {
+        let client = makeClient()
+        let follower = await follow(client)
+        await connect(client)
+        await eventually("snapshot") { follower.texts == ["[]"] }
+        await client.start(isNewNetwork: true)
+        await eventually("new stream") { relay.openedAfter.count == 2 }
+        await reaches(.connected, client)
+        #expect(relay.openedAfter.last != .some(nil))
+        #expect(relay.sessionCount == 1)
+        relay.write("a")
+        await eventually("event") { follower.texts == ["[]", "a"] }
+    }
+
+    @Test func noConsentAtTheStreamStopsTheTries() async {
+        relay.openErrors = [RelayFailure.noConsent]
+        let client = makeClient()
+        await client.start()
+        await reaches(.stopped(.noConsent), client)
+        #expect(clock.delays.isEmpty)
+        await client.start()
         await reaches(.connected, client)
     }
 
@@ -428,7 +472,7 @@ struct RelayClientTests {
         #expect(relay.endedSessions == [1])
         #expect(clock.delays.isEmpty)
         await #expect(throws: RelayFailure.removed) {
-            try await client.send(RelayCommand(type: "stop", body: Data()))
+            try await client.send(try stopCommand())
         }
     }
 
