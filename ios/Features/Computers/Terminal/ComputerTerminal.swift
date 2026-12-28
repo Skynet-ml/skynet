@@ -394,7 +394,8 @@ final class ComputerTerminal: Identifiable {
     func typed(_ bytes: [UInt8]) {
         let isWithControl = isControlOn
         isControlOn = false
-        type(isWithControl ? ComputerTerminalKey.withControl(bytes) : bytes)
+        let bytes = isWithControl ? ComputerTerminalKey.withControl(bytes) : bytes
+        type(bytes, isInterrupt: bytes == ComputerTerminalKey.interrupt)
     }
 
     /// Takes what the library makes itself: answers to a program, focus reports, and taps for a program.
@@ -438,12 +439,17 @@ final class ComputerTerminal: Identifiable {
 
     private var isTooLongWithoutInput: Bool { now() - lastInput >= Self.maxTimeWithoutInput }
 
-    private func type(_ bytes: [UInt8], isBracketedPaste: Bool = false) {
+    private func type(_ bytes: [UInt8], isBracketedPaste: Bool = false, isInterrupt: Bool = false) {
         guard canType, !bytes.isEmpty else { return }
         if isTooLongWithoutInput { return lockWithoutInput() }
         lastInput = now()
         notice = nil
         triesPasteEnd = true
+        if isInterrupt {
+            input.interrupt()
+            inputNumber += 1
+            return sendInput()
+        }
         send(bytes, isBracketedPaste: isBracketedPaste)
     }
 
@@ -479,6 +485,12 @@ final class ComputerTerminal: Identifiable {
             let arrival = problem.map { $0.isCertain ? ComputerTerminalInput.Arrival.no : .unknown } ?? .yes
             // The person can lock, leave or reconnect while the answer is on its way.
             let isCurrent = number == inputNumber
+            if problem == .busy, pasteEnd != nil, input.isInterruptNext {
+                // Only Ctrl+C can free the space for the end of the paste. It can also close the paste itself.
+                input.pasteEnd = .canBeOpen
+                triesPasteEnd = false
+                continue
+            }
             if problem != nil, isCurrent { dropInput() }
             if pasteEnd == nil {
                 input.partEnded(arrival)
