@@ -85,7 +85,12 @@ from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...models import ModelConfig
 from ...notifications.catalog import APPROVAL_NEEDED, QUESTION
 from ...service_gateway.agents import compaction
-from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
+from ...service_gateway.agents.approval_choices import (
+    DECLINE_NOTE_MAX_CHARS,
+    ApprovalScope,
+    clean_note,
+    post_approval_choice,
+)
 from ...service_gateway.agents.attachment_sandbox import (
     EXEC_COMMAND_TOOL,
     SandboxCommandRunner,
@@ -7658,7 +7663,8 @@ def create_generalist_agent_router(
 
         Raises:
             DomainError: 403 when an API token approves a schedule, or when a phone
-                approves without the consent to outside AI (a decline needs none); 404 when the call id is unknown locally and no durable
+                approves or writes a note without the consent to outside AI (a plain
+                decline needs none); 404 when the call id is unknown locally and no durable
                 store is bound (store-less deployments) — the client surfaces
                 it as a UI warning. With a store, an unmatched confirm is
                 persisted for the replica that owns the stream to pick up.
@@ -7669,7 +7675,8 @@ def create_generalist_agent_router(
             and getattr(request.state, "auth_channel", None) == "api_token"
         ):
             raise DomainError("agent.schedule.session_required", status=403)
-        if req.approved and current_user.phone:
+        # The model reads the note, so a decline with a note needs the consent too.
+        if current_user.phone and (req.approved or clean_note(req.note)):
             require_ai_consent(request, current_user.username)
         # The extras go first, so the waiting tool finds them as soon as the decision lands.
         post_approval_choice(current_user.username, req.call_id, req.scope, req.note)

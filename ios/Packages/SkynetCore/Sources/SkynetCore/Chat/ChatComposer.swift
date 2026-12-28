@@ -761,9 +761,10 @@ public final class ChatComposer {
         await askAndAnswer(choice, id, "")
     }
 
-    /// Only a yes lets the agent go on with new work. A no needs no consent.
+    /// A yes lets the agent go on with new work, and the model reads a note. A plain no needs no consent.
     private func askAndAnswer(_ choice: ChatApprovalChoice, _ id: String, _ note: String) async {
-        if choice.approves {
+        let hasNote = choice.takesNote && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if choice.approves || hasNote {
             await withConsent { await answer(choice, id, note) }
         } else {
             _ = await answer(choice, id, note)

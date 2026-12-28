@@ -187,6 +187,29 @@ struct ChatConsentTests {
         composer.stop()
     }
 
+    /// The model reads the note.
+    @Test func aNoWithANoteAsks() async {
+        let composer = await asking()
+        person.answers = [false]
+        await composer.choose(.decline, approval: "a-1", note: "Use the other file.")
+        #expect(person.asked.count == 2)
+        #expect(server.bodies(Self.confirm).isEmpty)
+        #expect(composer.state.approvals[0].phase == .open)
+        await composer.choose(.decline, approval: "a-1", note: "Use the other file.")
+        #expect(person.asked.count == 3)
+        #expect(server.bodies(Self.confirm).count == 1)
+        #expect(composer.state.approvals[0].phase == .sent(.decline))
+        composer.stop()
+    }
+
+    @Test func aNoWithAnEmptyNoteDoesNotAsk() async {
+        let composer = await asking()
+        await composer.choose(.decline, approval: "a-1", note: " \n ")
+        #expect(person.asked.count == 1)
+        #expect(composer.state.approvals[0].phase == .sent(.decline))
+        composer.stop()
+    }
+
     @Test func aRefusedYesLeavesTheCardOpen() async {
         let composer = await asking()
         server.routes[Self.confirm] = { _ in Self.missing }
