@@ -87,7 +87,8 @@ final class AddComputerModel {
         pairing?.confirm(isSame)
     }
 
-    /// Ends the present try. The computer cannot allow it any more.
+    /// Ends the present try on this phone. The computer does not hear of it, so a person can still choose
+    /// "Allow" there until the code ends. The pairing then removes what that made.
     func cancel() {
         pairing?.cancel()
         pairing = nil

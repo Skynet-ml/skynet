@@ -37,7 +37,7 @@ final class ServerComputerPairing: ComputerPairing {
     private struct Work {
         var task: Task<SavedComputer, any Error>?
         var isCancelled = false
-        /// The computer that showed the digits.
+        /// The computer that got the request. It can allow this phone until its code ends.
         var computerID: String?
         /// The pairings of this phone from before.
         var oldPairings: Set<String> = []
@@ -49,15 +49,22 @@ final class ServerComputerPairing: ComputerPairing {
     private let maker: ComputerKeyMaker
     private let answers = AsyncStream<Bool>.makeStream()
     private let work = Mutex(Work())
-    private let earlier: Task<Void, Never>?
+    private let earlier: ServerComputerPairing?
+    private let cleanupTime: Duration
+    private let cleanupPause: Duration
 
-    /// - Parameter earlier: The cleanup of the last try. It ends before this one starts, so it cannot remove
-    ///   the new pairing.
+    /// - Parameters:
+    ///   - earlier: The last try. Its cleanup ends before this try asks the same computer, so it cannot remove
+    ///     the new pairing.
+    ///   - cleanupTime: How long a computer can allow the phone after `cancel`. A code is valid for 5 minutes.
     init(
         server: RemoteControlServer, account: String, maker: ComputerKeyMaker,
-        after earlier: Task<Void, Never>? = nil
+        after earlier: ServerComputerPairing? = nil, cleanupTime: Duration = .seconds(5 * 60),
+        cleanupPause: Duration = .seconds(5)
     ) {
         self.earlier = earlier
+        self.cleanupTime = cleanupTime
+        self.cleanupPause = cleanupPause
         self.server = server
         self.account = account
         self.maker = maker
@@ -85,7 +92,6 @@ final class ServerComputerPairing: ComputerPairing {
     }
 
     private func run(code: String, show: @escaping @Sendable (PairingOffer) -> Void) async throws -> SavedComputer {
-        await earlier?.value
         let old = Set(try await server.computers().compactMap(\.pairingID))
         work.withLock { $0.oldPairings = old }
         let device: (signer: any RemoteKeySigner, data: Data)
@@ -99,8 +105,10 @@ final class ServerComputerPairing: ComputerPairing {
         let flow = PairingFlow(
             server: server, account: account, phoneName: await UIDevice.current.name,
             deviceKey: device.signer.publicKey, commandKey: command.publicKey)
-        let paired = try await flow.run(code: code) { [self] offer in
-            work.withLock { $0.computerID = offer.computerID }
+        let paired = try await flow.run(code: code) { [self] computerID in
+            await earlier?.endCleanup(of: computerID)
+            work.withLock { $0.computerID = computerID }
+        } compare: { [self] offer in
             show(PairingOffer(digits: offer.digits, needsConfirmation: offer.needsConfirmation))
             guard offer.needsConfirmation else { return nil }
             for await isSame in answers.stream {
@@ -151,20 +159,47 @@ final class ServerComputerPairing: ComputerPairing {
             task.cancel()
             $0.cleanup = Task {
                 _ = await task.result
-                await removeNewPairing()
+                await removeLatePairing()
             }
         }
     }
 
+    /// Looks again and again until the code of the computer ended, because the computer does not hear of `cancel`.
+    private func removeLatePairing() async {
+        guard work.withLock({ $0.computerID }) != nil else { return }
+        let end = ContinuousClock.now + cleanupTime
+        while !Task.isCancelled {
+            // The time can also end while the app sleeps. Then one more look follows.
+            let isLast = ContinuousClock.now >= end
+            if await removeNewPairing() || isLast { return }
+            try? await Task.sleep(for: cleanupPause)
+        }
+    }
+
+    /// Ends the cleanup of this try and of the tries before it, for one computer. A computer has one open code,
+    /// so it cannot allow these tries any more when it answers a new one.
+    private func endCleanup(of computerID: String) async {
+        let cleanup = work.withLock { $0.computerID == computerID ? $0.cleanup : nil }
+        if let cleanup {
+            cleanup.cancel()
+            await cleanup.value
+            // The cancel can also have ended a request.
+            _ = await removeNewPairing()
+        }
+        await earlier?.endCleanup(of: computerID)
+    }
+
     /// The computer can allow the phone before the phone knows it, or the phone cannot save the keys.
     /// Without its keys the new pairing has no use. The screen shows the first failure, also when this fails.
-    private func removeNewPairing() async {
+    ///
+    /// - Returns: True when it removed the pairing.
+    private func removeNewPairing() async -> Bool {
         let (computerID, old) = work.withLock { ($0.computerID, $0.oldPairings) }
         guard let computerID,
             let id = try? await server.computers().first(where: { $0.id == computerID })?.pairingID,
             !old.contains(id)
-        else { return }
-        try? await server.removePairing(id)
+        else { return false }
+        return (try? await server.removePairing(id)) != nil
     }
 
     /// The work after `cancel`.
@@ -244,7 +279,7 @@ extension ComputerServices {
             unlock: ComputerUnlock(key: saved),
             makePairing: {
                 let pairing = ServerComputerPairing(
-                    server: server, account: account.email, maker: maker, after: last?.cleanup)
+                    server: server, account: account.email, maker: maker, after: last)
                 last = pairing
                 return pairing
             },
