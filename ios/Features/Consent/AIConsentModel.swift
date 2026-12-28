@@ -25,6 +25,11 @@ final class AIConsentModel {
 
     var isAccepted: Bool { status == .accepted }
 
+    /// The person is signed out, so no send can go on.
+    private(set) var isOver = false
+    /// The prompts with a send that waits for the choice.
+    @ObservationIgnored var asking: [ObjectIdentifier: AIConsentPrompt] = [:]
+
     private let client: SignedInClient
     private var loads = AnswerOrder()
     /// Goes up when a choice starts and when it ends. A load that a choice overlaps can hold the state before it.
@@ -32,6 +37,12 @@ final class AIConsentModel {
 
     init(client: SignedInClient) {
         self.client = client
+    }
+
+    /// Call it when the session ends. A send that waits forever would keep the session in memory.
+    func end() {
+        isOver = true
+        for prompt in asking.values { prompt.end() }
     }
 
     func load() async {

@@ -24,7 +24,9 @@ final class AppModel {
     private(set) var isUpdateRequired = false
     private(set) var startFailed = false
     private(set) var signIn: SignInModel?
-    private(set) var signedIn: AppSession?
+    private(set) var signedIn: AppSession? {
+        didSet { oldValue?.consent.end() }
+    }
     private(set) var notice: Notice?
 
     let push: PushCenter

@@ -7,24 +7,32 @@ import Observation
 ///     .aiConsentSheet(consent)
 ///     guard await consent.requireConsent() else { return }  // Keep the draft.
 ///
-/// When a route still answers `ai_consent.required`, call `model.wasRefused()` and ask one more time.
+/// When a route still answers `ai_consent.required`, ask one more time with `wasRefused`.
 @MainActor @Observable
 final class AIConsentPrompt {
     let model: AIConsentModel
     /// The sheet is open.
     private(set) var isPresented = false
 
-    @ObservationIgnored private var waiting: [Int: CheckedContinuation<Bool, Never>] = [:]
+    @ObservationIgnored private var waiting: [Int: CheckedContinuation<Bool, Never>] = [:] {
+        didSet { model.asking[ObjectIdentifier(self)] = waiting.isEmpty ? nil : self }
+    }
     @ObservationIgnored private var lastID = 0
+    /// Goes up when nobody can answer any more. A question that still loads must not open after that.
+    @ObservationIgnored private var ends = 0
 
     init(model: AIConsentModel) {
         self.model = model
     }
 
     /// Returns at once when the person allowed it before. If not, it shows the sheet and waits for the choice.
-    func requireConsent() async -> Bool {
-        if !model.isAccepted { await model.load() }
+    func requireConsent(wasRefused: Bool = false) async -> Bool {
+        let end = ends
+        if wasRefused { model.wasRefused() }
+        if !model.isAccepted, !model.isOver { await model.load() }
+        if model.isOver { return false }
         if model.isAccepted { return true }
+        guard end == ends else { return false }
         lastID += 1
         let id = lastID
         return await withTaskCancellationHandler {
@@ -52,6 +60,12 @@ final class AIConsentPrompt {
     func notNow() {
         // The choice "Allow" is on its way to the server.
         guard !model.isSaving else { return }
+        close(false)
+    }
+
+    /// The screen or the session is gone. Each send that waits ends, also when an "Allow" is on its way.
+    func end() {
+        ends += 1
         close(false)
     }
 

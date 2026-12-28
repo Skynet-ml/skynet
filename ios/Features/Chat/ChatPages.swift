@@ -55,10 +55,7 @@ final class ChatPageStore: Hashable {
         setup = ChatSetupStore(ChatSetupModel(client: history))
         chat.onSendAgain = { Task { await composer.sendLastAgain() } }
         if let consent {
-            composer.requireConsent = { wasRefused in
-                if wasRefused { consent.model.wasRefused() }
-                return await consent.requireConsent()
-            }
+            composer.requireConsent = { await consent.requireConsent(wasRefused: $0) }
         }
     }
 

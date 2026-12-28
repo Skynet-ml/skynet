@@ -84,6 +84,7 @@ extension View {
         let isPresented = Binding(get: { prompt.isPresented }, set: { if !$0 { prompt.notNow() } })
         return sheet(isPresented: isPresented) { AIConsentSheet(prompt: prompt) }
             .closesForNewScreen(isPresented)
+            .onDisappear { prompt.end() }
     }
 }
 #endif

@@ -95,6 +95,50 @@ import Testing
         try await wait { !prompt.isPresented }
     }
 
+    /// The question can still load, be open, or have an "Allow" on its way.
+    @Test(arguments: [ConsentServer.read, nil, ConsentServer.accept])
+    func aPromptWithoutItsScreenAnswersNo(held: String?) async throws {
+        await server.set(ConsentServer.read, ConsentServer.state(false))
+        if let held { await server.hold(held) }
+        let prompt = try await prompt()
+        let choice = Task { await prompt.requireConsent() }
+        if held == ConsentServer.read {
+            await server.waitForHeld(ConsentServer.read, 1)
+        } else {
+            try await wait { prompt.isPresented }
+        }
+        let allow = held == ConsentServer.accept ? Task { await prompt.allow() } : nil
+        if allow != nil { await server.waitForHeld(ConsentServer.accept, 1) }
+        prompt.end()
+        if let held {
+            await server.answer(held, number: 0, ConsentServer.state(held == ConsentServer.accept))
+        }
+        await allow?.value
+        #expect(await !choice.value)
+        #expect(!prompt.isPresented)
+    }
+
+    /// The server ends the link while the sheet is open, and a send that waits would keep the old session.
+    @Test func theEndOfTheSessionEndsASendThatWaits() async throws {
+        let launch = Launch()
+        await launch.server.set("/ai-consent", 200, ConsentServer.state(false).1)
+        try await launch.run {
+            try await launch.signIn()
+            let model = try #require(launch.model.signedIn?.consent)
+            let prompt = AIConsentPrompt(model: model)
+            let choice = Task { await prompt.requireConsent() }
+            try await wait { prompt.isPresented }
+            await launch.server.set("/billing/wallet", 401, #"{"code": "desktop.link_revoked"}"#)
+            await launch.model.appBecameActive()
+            try await wait { launch.model.screen == .signIn }
+            try await wait { !prompt.isPresented }
+            #expect(await !choice.value)
+            #expect(model.asking.isEmpty)
+            // A send that starts late must not open a sheet again.
+            #expect(await !prompt.requireConsent())
+        }
+    }
+
     @Test func noAnswerShowsTheFailureAndARetryGoesOn() async throws {
         let prompt = try await prompt()
         let choice = Task { await prompt.requireConsent() }
@@ -131,8 +175,7 @@ import Testing
         let prompt = try await prompt()
         #expect(await prompt.requireConsent())
         await server.set(ConsentServer.read, ConsentServer.state(false))
-        prompt.model.wasRefused()
-        let choice = Task { await prompt.requireConsent() }
+        let choice = Task { await prompt.requireConsent(wasRefused: true) }
         try await wait { prompt.isPresented }
         prompt.notNow()
         #expect(await !choice.value)
