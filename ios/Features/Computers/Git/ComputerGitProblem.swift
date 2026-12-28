@@ -54,6 +54,8 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
             switch reason {
             // After each of these the new status shows what is there now.
             case "changed", "nothing_to_commit", "branch_not_found", "pull_request_exists": .changed
+            // A push can reach the remote before Git runs out of time.
+            case "timed_out": .answerLost
             case "default_branch": .defaultBranch
             case "agent_works": .agentWorks
             case "not_signed_in": .noSignIn

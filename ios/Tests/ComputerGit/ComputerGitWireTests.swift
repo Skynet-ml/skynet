@@ -132,7 +132,7 @@ final class FakeGitRelay: ComputerRelay {
         await git.confirm()
         let files = [["path": "a.py", "hash": "h1"], ["path": "b.py", "hash": "h2"]]
         #expect(body(.gitCommit) == write(["message": "Fix login", "files": files]))
-        #expect(body(.gitPush) == write([:]))
+        #expect(body(.gitPush) == write(["commit": "c1"]))
         #expect(relay.sent.first { $0.command.type == .gitCommit }?.timeout == .seconds(600))
         #expect(problems == [nil, nil])
     }
@@ -186,7 +186,7 @@ final class FakeGitRelay: ComputerRelay {
         let failures: [(RelayFailure, ComputerGitProblem)] = [
             (.unreachable, .notSent), (.offline, .notSent), (.sessionEnded, .answerLost), (.locked, .notConfirmed),
             (.refused(code: "not_allowed"), .notAllowed),
-            (.refused(code: "failed", reason: "result_unknown"), .answerLost),
+            (.refused(code: "failed", reason: "timed_out"), .answerLost),
             (.refused(code: "result_unknown"), .answerLost), (.refused(code: "in_progress"), .answerLost),
             (.refused(code: "failed", reason: "rejected"), .pullFirst),
             (.refused(code: "failed", reason: "fork_not_supported"), .fork),
