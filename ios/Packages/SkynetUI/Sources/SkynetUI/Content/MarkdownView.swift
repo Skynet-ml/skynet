@@ -18,6 +18,21 @@ public struct MarkdownView: View {
     }
 }
 
+/// One block of a Markdown text, for a list that has a row for each block.
+public struct MarkdownBlockView: View, Equatable {
+    private let block: MarkdownBlock
+
+    public init(_ block: MarkdownBlock) {
+        self.block = block
+    }
+
+    public var body: some View {
+        BlockView(block: block)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .environment(\.openURL, ContentBrowser.action)
+    }
+}
+
 private struct SectionView: View, Equatable {
     let section: MarkdownDocument.Section
 
