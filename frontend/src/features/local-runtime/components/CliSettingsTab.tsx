@@ -102,21 +102,23 @@ function CliSettingsRowsSkeleton({ id }: { id: string }) {
 function CliPageSkeleton({ id }: { id: string }) {
   const antigravity = id === "antigravity";
   return (
-    <SkeletonStatus className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
-        <div className="flex min-h-8 items-center gap-1">
-          <span className="text-xs">
-            <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>
-          </span>
-          <div className="ms-auto flex shrink-0 items-center gap-1">
-            <IconButtonBone />
-            {antigravity && <IconButtonBone />}
+    <SkeletonStatus>
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2">
+          <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
+          <div className="flex min-h-8 items-center gap-1">
+            <span className="text-xs">
+              <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>
+            </span>
+            <div className="ms-auto flex shrink-0 items-center gap-1">
+              <IconButtonBone />
+              {antigravity && <IconButtonBone />}
+            </div>
           </div>
         </div>
+        {antigravity && <SignInFieldsSkeleton id={id} />}
+        <CliSettingsRowsSkeleton id={id} />
       </div>
-      {antigravity && <SignInFieldsSkeleton id={id} />}
-      <CliSettingsRowsSkeleton id={id} />
     </SkeletonStatus>
   );
 }
