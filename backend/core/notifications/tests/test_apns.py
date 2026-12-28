@@ -38,7 +38,7 @@ from ...storage.models import (
     NotificationModel,
 )
 from .. import apns
-from ..catalog import EVENT_TYPES, PRODUCT_NEWS, PUSH_TEXTS
+from ..catalog import EVENT_TYPES, PHONE_PAIRED, PRODUCT_NEWS, PUSH_TEXTS
 from ..channels import Delivery, IosChannel, get_channel
 from ..dispatch import notify
 from ..notifier import notify_job_completed
@@ -515,6 +515,7 @@ def test_product_news_and_unknown_events_never_go_to_a_phone(
     _phone(engine)
     assert _send(event_type=PRODUCT_NEWS) == "unavailable"
     assert _send(event_type="something_new", name="private title") == "unavailable"
+    assert _send(event_type=PHONE_PAIRED, name="Private Mac") == "unavailable"
     assert IosChannel().send(Delivery("n", ALICE, PRODUCT_NEWS, None, "News", "/news")) == "unavailable"
     notify(ALICE, PRODUCT_NEWS, title="News", link="/news")
     apns._queue.join()

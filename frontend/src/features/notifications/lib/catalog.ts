@@ -8,13 +8,16 @@ import type {
   LocalNotificationChannels,
   NotificationChannel,
   NotificationEventType,
+  NotificationGridEvent,
   NotificationHeldChannel,
   NotificationItem,
 } from "@/shared/lib/api";
 import type { MessageKey } from "@/shared/lib/messages";
 
+export type GridEventType = NotificationGridEvent;
+
 /** Grid row order: what needs the user first, product news last. */
-export const EVENT_TYPES: readonly NotificationEventType[] = [
+export const EVENT_TYPES: readonly GridEventType[] = [
   "budget_near",
   "failed",
   "finished",
@@ -180,7 +183,7 @@ export function cellEditable(
   return channelLive(channel, slackConfigured, iosReady);
 }
 
-export const EVENT_KEYS: Record<NotificationEventType, { label: MessageKey; tip: MessageKey }> = {
+export const EVENT_KEYS: Record<GridEventType, { label: MessageKey; tip: MessageKey }> = {
   budget_near: {
     label: "notifications.event.budget_near",
     tip: "notifications.event.budget_near_tip",
@@ -291,6 +294,8 @@ export function itemLine(item: NotificationItem, fmt: FactFormatters): ItemLine 
       return { key: `notifications.item.${item.event_type}`, params: {} };
     case "product_news":
       return { text: item.title };
+    case "phone_paired":
+      return { key: "notifications.item.phone_paired", params: { phone: facts.phone ?? "" } };
     default:
       // A type from a server that is newer than this app.
       return { key: "notifications.bell.label", params: {} };

@@ -33,6 +33,7 @@ export const EVENT_ICONS: Record<NotificationEventType, Icon> = {
   question: ChatCenteredDots,
   answer_ready: ChatText,
   product_news: Megaphone,
+  phone_paired: DeviceMobile,
 };
 
 export const CHANNEL_ICONS: Record<GridChannel, FillableIcon> = {
