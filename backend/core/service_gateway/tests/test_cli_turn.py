@@ -805,7 +805,9 @@ async def test_native_approvals_wait_together_and_map_the_answer(
         Yields:
             The approval requests, then the end of the turn.
         """
-        yield ApprovalRequested("r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"})
+        yield ApprovalRequested(
+            "r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"}, session_narrow=True
+        )
         yield ApprovalRequested(
             "r2", "file_change", "edit a.py", "", {"path": "a.py"}, options=(ApprovalDecision.ACCEPT_FOR_SESSION,)
         )

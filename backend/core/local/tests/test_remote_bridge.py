@@ -385,7 +385,9 @@ def holding(release: asyncio.Event) -> Any:
 
 async def asks(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[Any]:
     """Ask for one command, and end with the answer."""
-    yield ApprovalRequested("r1", "command", "Remove the build", "rm -rf build", {"command": "rm -rf build"}, "clean")
+    yield ApprovalRequested(
+        "r1", "command", "Remove the build", "rm -rf build", {"command": "rm -rf build"}, "clean", session_narrow=True
+    )
     await provider.answered.wait()
     yield TextDelta(f"answer: {provider.answers['r1'].value}")
     yield TurnCompleted(resume_id="s", stop_reason="end_turn")

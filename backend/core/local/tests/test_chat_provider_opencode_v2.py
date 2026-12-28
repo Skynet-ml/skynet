@@ -552,7 +552,12 @@ async def test_a_script_in_the_background_keeps_its_open_calls_open_until_it_end
             [
                 ToolStarted("call_1", "shell", "shell", {"command": "rm x"}, "command"),
                 ApprovalRequested(
-                    "per_1", "command", "shell", "rm x", {"permission": "shell", "patterns": ["rm x"], "metadata": {}}
+                    "per_1",
+                    "command",
+                    "shell",
+                    "rm x",
+                    {"permission": "shell", "patterns": ["rm x"], "metadata": {}},
+                    session_narrow=True,
                 ),
             ],
         ),

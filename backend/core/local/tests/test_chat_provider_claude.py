@@ -818,6 +818,7 @@ async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: Approva
         detail="ls -la",
         input={"command": "ls -la"},
         reason="Needs approval",
+        session_narrow=True,
     )
     assert finished == ToolFinished(call_id="toolu_1", output="file.txt")
     assert done == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")

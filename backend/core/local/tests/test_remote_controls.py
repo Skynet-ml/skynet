@@ -642,6 +642,7 @@ class _Desk:
             """
             return await generalist._ask_native_approval(self.registry, emit, _OWNER, pending)
 
+        fields.setdefault("session_narrow", True)
         event = ApprovalRequested("r1", "command", "", detail, {"command": detail}, **fields)
         await cli_turn._answer(cast(ChatProvider, self.cli), event, set(), approve, set(), self.allowed, {})
 

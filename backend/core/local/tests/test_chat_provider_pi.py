@@ -657,7 +657,9 @@ async def test_approval_round_trip(
         await session.close()
     approvals = [event for event in events if isinstance(event, ApprovalRequested)]
     assert len(approvals) == asked
-    assert approvals[0] == ApprovalRequested("d1", "command", "Allow bash?", '{"command": "rm x"}', {"command": "rm x"})
+    assert approvals[0] == ApprovalRequested(
+        "d1", "command", "Allow bash?", '{"command": "rm x"}', {"command": "rm x"}, session_narrow=True
+    )
     answers = [
         {k: v for k, v in m.items() if k in ("confirmed", "cancelled")}
         for m in _commands(tmp_path, "extension_ui_response")

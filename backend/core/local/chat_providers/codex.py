@@ -561,6 +561,23 @@ def _file_changes(item: dict[str, Any]) -> tuple[FileChange, ...]:
     return tuple(changes)
 
 
+# The fields of a command or file request that ask for more than the command or the file change itself.
+_WIDER_FIELDS = ("grantRoot", "networkApprovalContext", "proposedNetworkPolicyAmendments", "additionalPermissions")
+
+
+def _widens_access(method: str, params: dict[str, Any]) -> bool:
+    """Tell whether an approval adds folders, network access or permissions.
+
+    Args:
+        method: The request method.
+        params: The approval request params.
+
+    Returns:
+        True for a permission profile, and for a command or file change that carries one of the wider fields.
+    """
+    return method == "item/permissions/requestApproval" or any(params.get(field) for field in _WIDER_FIELDS)
+
+
 def _command_prompt(params: dict[str, Any]) -> str:
     """Describe a command approval (T3 ``codexCommandApprovalPrompt``).
 
@@ -1886,7 +1903,9 @@ class CodexChatSession:
             allow_key: The session-allowance kind, or ``None`` when the request has none.
             mcp: The MCP server and tool that Codex names, or two empty strings.
         """
-        if allow_key is not None and allow_key in self._allowed:
+        widens = _widens_access(method, params)
+        # The earlier answer was for the kind of action, so it does not cover a new folder or network access.
+        if not widens and allow_key is not None and allow_key in self._allowed:
             await self._answer(rpc_id, self._response(method, params, ApprovalDecision.ACCEPT_FOR_SESSION))
             return
         request_id = str(rpc_id)
@@ -1899,8 +1918,7 @@ class CodexChatSession:
                 detail,
                 params,
                 reason,
-                # A permission profile for the session adds folders or network access, which are no kind of action.
-                session_narrow=method != "item/permissions/requestApproval",
+                session_narrow=not widens,
                 mcp_server=mcp[0],
                 mcp_tool=mcp[1],
             )
