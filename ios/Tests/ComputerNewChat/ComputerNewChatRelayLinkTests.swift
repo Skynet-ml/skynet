@@ -296,7 +296,7 @@ struct ComputerNewChatRelayLinkTests {
         await #expect(throws: RelayFailure.answerLost) { try await old.start(request()) }
         computers.unfinishedStarts["c1"] = .init(
             computerID: "c1", request: request(), payer: .cli("codex"), settings: .init(model: "codex/big"),
-            key: "folder:f1")
+            target: .folder("f1"), canHaveOtherChoices: false)
 
         let add = computers.makeAddModel(replacing: "c1")
         add.typeCode()
