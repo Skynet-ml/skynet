@@ -103,27 +103,70 @@ private let vectors = RemoteVectors.shared
         #expect(await seen.offers.isEmpty)
     }
 
-    /// A second answer to an offer would give the server one more try at the digits.
-    @Test(arguments: [true, false])
-    func aFailedRequestEndsTheCode(_ isRefused: Bool) async throws {
-        if isRefused {
-            await backend.answer(409, #"{"code":"remote.not_pairing"}"#)
-        } else {
-            await backend.fail(with: URLError(.networkConnectionLost))
+    enum PostFailure: CaseIterable {
+        case notPairing, connectionLost, cursorExpired, consent, cancelled
+
+        /// A failure that the flow does not try again keeps its own text for the person.
+        var expected: any Error {
+            switch self {
+            case .notPairing, .connectionLost, .cursorExpired: RemoteControlError.expired
+            case .consent: RelayFailure.noConsent
+            case .cancelled: CancellationError()
+            }
+        }
+    }
+
+    /// The server picks the error, so no failed answer can lead to a second answer.
+    @Test(arguments: PostFailure.allCases)
+    func aFailedRequestEndsTheCode(_ failure: PostFailure) async throws {
+        switch failure {
+        case .notPairing: await backend.answer(409, #"{"code":"remote.not_pairing"}"#)
+        case .connectionLost: await backend.fail(with: URLError(.networkConnectionLost))
+        case .cursorExpired: await backend.answer(409, #"{"code":"remote.cursor_expired"}"#)
+        case .consent: await backend.answer(403, #"{"code":"ai_consent.required"}"#)
+        case .cancelled: await backend.fail(with: CancellationError())
         }
         let (task, seen) = await start(vectors.pairing.typing_code, confirm: true)
         try await backend.emit(text: vectors.pairing.offer, from: computerID)
         _ = await request()
         await backend.fail(with: nil)
+        await eventually("The flow ended, or it waits to try again") {
+            clock.delays.isEmpty || clock.delays.contains(.seconds(1))
+        }
+        if !clock.delays.isEmpty {
+            clock.advance(by: .seconds(1))
+            await eventually("The phone opens a new stream") { await backend.opened == 2 }
+        }
         try await backend.emit(text: vectors.pairing.offer, from: computerID, id: "2")
         let limit = Task {
             try await Task.sleep(for: .seconds(3))
             task.cancel()
         }
-        await #expect(throws: RemoteControlError.expired) { try await task.value }
+        let error = await #expect(throws: (any Error).self) { try await task.value }
         limit.cancel()
-        #expect(await backend.routes.filter { $0.hasPrefix("POST") }.count == 1)
+        #expect(error.map { String(describing: $0) } == String(describing: failure.expected))
+        #expect(await postCount() == 1)
         #expect(await seen.offers.isEmpty)
+    }
+
+    private func postCount() async -> Int { await backend.routes.filter { $0.hasPrefix("POST") }.count }
+
+    /// After the one answer, a broken stream or an expired event id opens a stream with all open offers again.
+    @Test(arguments: [EventStreamError.status(409, code: "remote.cursor_expired") as any Error, URLError(.timedOut)])
+    func aNewStreamDoesNotAnswerAgain(_ error: any Error) async throws {
+        let (task, seen) = await start(vectors.pairing.qr_text)
+        try await backend.emit(text: vectors.pairing.offer, from: computerID)
+        let request = await request()
+        await backend.breakStream(error)
+        await eventually("The phone waits") { clock.delays.contains(.seconds(1)) }
+        clock.advance(by: .seconds(1))
+        await eventually("The phone opens a new stream") { await backend.opened == 2 }
+        try await backend.emit(text: vectors.pairing.offer, from: computerID, id: "2")
+        try await backend.emit(text: computer.reveal(for: request), from: computerID)
+        try await backend.emit(text: computer.result(for: request), from: computerID)
+        #expect(try await task.value == vectors.pairedComputer)
+        #expect(await postCount() == 1)
+        #expect(await seen.offers.count == 1)
     }
 
     @Test func theTimeLimitDoesNotEndAStartedPairing() async throws {

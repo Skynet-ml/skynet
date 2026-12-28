@@ -117,7 +117,10 @@ public struct PairingFlow: Sendable {
         }
         do {
             try await server.post([request], to: message.computerID)
-        } catch RelayFailure.refused(code: "remote.not_pairing", _), RelayFailure.unreachable {
+        } catch RelayFailure.refused(code: "remote.not_pairing", _), RelayFailure.unreachable,
+            RelayFailure.eventExpired
+        {
+            // `pair` tries again after the last two, so they must not leave this function.
             throw RemoteControlError.expired
         }
         return pairing
