@@ -179,7 +179,7 @@ public struct ComputerChatReducer: ComputerChatReducing {
             approvals: snapshot.approvals.map(ComputerChatApproval.init),
             questions: snapshot.questions.map(Self.question), queue: Self.queue(snapshot.queue),
             isQueueHeld: snapshot.queue.held, answeredBy: status.answeredBy, hasOlder: snapshot.has_older,
-            isCut: isCut)
+            isCut: isCut, workChanges: status.workChanges + 1)
     }
 
     /// The computer sends a snapshot in place of events that are missing, so an event always continues
@@ -189,7 +189,10 @@ public struct ComputerChatReducer: ComputerChatReducing {
         switch event.type {
         case "chat.event":
             guard let data = event.data else { throw RelayFailure.badEvent }
-            try Self.apply(try Self.json(data), to: &transcript)
+            switch try Self.apply(try Self.json(data), to: &transcript) {
+            case .toolStart, .toolEnd, .backgroundEnd: status.workChanges += 1
+            default: break
+            }
         case "chat.approval":
             guard let approval = event.approval.map(ComputerChatApproval.init) else { throw RelayFailure.badEvent }
             if let index = status.approvals.firstIndex(where: { $0.id == approval.id }) {
@@ -233,12 +236,15 @@ public struct ComputerChatReducer: ComputerChatReducing {
         try JSONDecoder().decode(ChatJSON.self, from: Data(text.utf8))
     }
 
-    private static func apply(_ event: ChatJSON, to transcript: inout ChatTranscript) throws {
+    @discardableResult
+    private static func apply(_ event: ChatJSON, to transcript: inout ChatTranscript) throws -> ChatEvent {
         guard let name = event.object?["event"]?.string, let data = event.object?["data"],
             let frame = ChatFrame(
                 id: nil, event: name, data: String(decoding: try JSONEncoder().encode(data), as: UTF8.self))
         else { throw RelayFailure.badEvent }
-        transcript.apply(frame.event)
+        let event = frame.event
+        transcript.apply(event)
+        return event
     }
 
     private static func question(_ question: Question) -> ComputerChatQuestion {

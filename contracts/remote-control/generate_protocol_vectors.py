@@ -88,12 +88,14 @@ FILE_NAMES = (
 # A value for each strict form of text in the table.
 EXAMPLES = {
     protocol.ID["pattern"]: "id-1",
+    protocol.TASK_ID["pattern"]: "script-1/0",
     protocol.OPAQUE_ID["pattern"]: "opaque-1",
     protocol.COMMANDS[protocol.STATUS].body["properties"]["command_id"]["pattern"]: "A" * 22,
     protocol.HASH["pattern"]: "A" * 43,
     protocol.HEX_HASH["pattern"]: "0" * 64,
     protocol.COMMIT["pattern"]: "1" * 40,
     protocol.PROJECT_PATH["pattern"]: "src/שלום app.py",
+    protocol.CHANGED_PATH["pattern"]: "src/aux.c",
     protocol.FILE_NAME["pattern"]: "צילום מסך 1.png",
     protocol.REMOTE_ADDRESS["pattern"]: "https://github.com/skynet/example.git",
     protocol.BRANCH["pattern"]: "feat/new-page",

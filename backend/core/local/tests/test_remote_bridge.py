@@ -3838,6 +3838,21 @@ def test_a_card_hides_nothing() -> None:
     assert requests.questions_of("t", huge) is None
 
 
+@pytest.mark.parametrize("parent", ["bad id", "x" * 201, "a\ud83d", None])
+def test_a_strange_subagent_does_not_keep_a_request_from_the_phone(parent: str | None) -> None:
+    """Send the card and the question with no name when the contract does not allow the id of the subagent."""
+    named = {"subagent": {"id": "script-1/0", "name": "Tests"}}
+    strange = {"subagent": {"id": parent, "name": "Tests"}}
+    card = {"id": "c", "tool": "exec_command", "kind": "command", "arguments": {"command": "make"}}
+    ask = {"request_id": "q", "questions": [{"id": "1", "question": "Go on?", "options": []}]}
+    for build, data in ((requests.approval_of, (("", ""), card)), (requests.questions_of, (ask,))):
+        *folder, event = data
+        plain = build("t", *folder, event)
+        assert plain is not None
+        assert build("t", *folder, {**event, **named}) == {**plain, **named}
+        assert build("t", *folder, {**event, **strange}) == plain
+
+
 async def start_pairing(world: World) -> tuple[dict[str, Any], str]:
     """Make a code at the desk and wait for the offer.
 

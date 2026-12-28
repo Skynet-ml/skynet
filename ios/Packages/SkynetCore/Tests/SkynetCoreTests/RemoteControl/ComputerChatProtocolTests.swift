@@ -97,6 +97,25 @@ struct ComputerChatProtocolTests {
         try apply(#"{"type":"chat.new_kind"}"#, to: &reducer)
     }
 
+    @Test func aToolOrATaskThatStartsOrEndsCountsAsWork() throws {
+        var reducer = try loaded()
+        let start = reducer.status.workChanges
+        try apply(#"{"type":"chat.event","data":""# + Self.text("lo") + #""}"#, to: &reducer)
+        #expect(reducer.status.workChanges == start)
+        for (count, event) in [
+            #"{"event":"tool_start","data":{"id":"x","tool":"bash","arguments":{}}}"#,
+            #"{"event":"tool_end","data":{"id":"x","tool":"bash","status":"ok","result":""}}"#,
+            #"{"event":"background_end","data":{"id":"x","backgroundEnd":"completed"}}"#,
+        ].enumerated() {
+            let frame = try JSONSerialization.data(withJSONObject: ["type": "chat.event", "data": event])
+            try reducer.apply(id: "log:5", frame)
+            #expect(reducer.status.workChanges == start + count + 1)
+        }
+        // A snapshot can come in place of such events.
+        try reducer.load(Self.snapshot())
+        #expect(reducer.status.workChanges == start + 4)
+    }
+
     @Test func aChangedApprovalReplacesTheOldOne() throws {
         var reducer = try loaded()
         let old = try #require(reducer.status.approvals.first)

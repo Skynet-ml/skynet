@@ -216,12 +216,15 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var hasOlder: Bool
     /// True when a message or the turn is too large, and a part of it is only on the computer.
     public var isCut: Bool
+    /// Goes up when a tool starts or ends, or when a task in the background ends. The tasks and the
+    /// changed files of the chat can then be different.
+    public var workChanges: Int
 
     public init(
         mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
         turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
         queue: [ComputerChatQueuedMessage] = [], isQueueHeld: Bool = false, answeredBy: [String: String] = [:],
-        hasOlder: Bool = false, isCut: Bool = false
+        hasOlder: Bool = false, isCut: Bool = false, workChanges: Int = 0
     ) {
         self.mode = mode
         self.folderID = folderID
@@ -235,6 +238,7 @@ public struct ComputerChatStatus: Equatable, Sendable {
         self.answeredBy = answeredBy
         self.hasOlder = hasOlder
         self.isCut = isCut
+        self.workChanges = workChanges
     }
 
     /// The call ids of all requests that wait.

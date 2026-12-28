@@ -8,18 +8,37 @@ import SwiftUI
 final class ComputerTasksEntry: ComputerPanelEntry {
     let tasks: ComputerTasks
     private let context: ComputerPanelContext
+    private lazy var work = ComputerWorkReader { [weak self] in await self?.load() }
 
-    init(context: ComputerPanelContext) {
+    convenience init(context: ComputerPanelContext) {
+        self.init(context: context, interval: .seconds(15))
+    }
+
+    /// The computer sends no event for a task that ends after its turn, so a running task is read again
+    /// after each interval.
+    init(context: ComputerPanelContext, interval: Duration) {
         self.context = context
         tasks = ComputerTasks(computer: ComputerTasksLink(context: context))
+        Task { [weak self] in
+            while self != nil {
+                try? await Task.sleep(for: interval)
+                if let self, self.badge > 0 { self.workChanged() }
+            }
+        }
     }
 
     var badge: Int { tasks.runningCount }
 
     /// The count needs the list also when the panel is closed. It never asks for Face ID.
     func contextChanged() {
+        Task { await load() }
+    }
+
+    func workChanged() { work.readAgain() }
+
+    private func load() async {
         guard context.connection == .connected, context.unlock.isOpen(context.computer.id) else { return }
-        Task { [tasks] in await tasks.load() }
+        await tasks.load()
     }
 
     #if canImport(SwiftUI)

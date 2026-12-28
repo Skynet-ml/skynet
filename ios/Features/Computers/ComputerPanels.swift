@@ -96,6 +96,9 @@ protocol ComputerPanelEntry: AnyObject {
     /// running turn changed, also when the panel is closed.
     func contextChanged()
 
+    /// Runs after a tool or a task of the chat started or ended, also when the panel is closed.
+    func workChanged()
+
     /// Shows one item, such as `src/main.py:12` in the files panel. The panel opens at the same time.
     /// The files panel always gets the id of an approved folder. The path is only valid in it.
     func show(_ item: String, in folderID: String?)
@@ -109,7 +112,37 @@ extension ComputerPanelEntry {
     func accessory(for approval: ComputerChatApproval) -> AnyView? { nil }
     #endif
     func contextChanged() {}
+    func workChanged() {}
     func show(_ item: String, in folderID: String?) {}
+}
+
+/// Reads a list again while the chat works. One read runs at a time, and all work that comes during a
+/// read or its pause gets one more read.
+@MainActor
+final class ComputerWorkReader {
+    private let pause: Duration
+    private let read: @MainActor () async -> Void
+    private var isOld = false
+    private var isReading = false
+
+    init(pause: Duration = .seconds(1), read: @escaping @MainActor () async -> Void) {
+        self.pause = pause
+        self.read = read
+    }
+
+    func readAgain() {
+        isOld = true
+        guard !isReading else { return }
+        isReading = true
+        Task {
+            while isOld {
+                isOld = false
+                await read()
+                try? await Task.sleep(for: pause)
+            }
+            isReading = false
+        }
+    }
 }
 
 /// The panels that the computer supports and allows now.
@@ -170,6 +203,8 @@ final class ComputerPanels {
             || hasNewTitle
         {
             changed()
+        } else if status?.workChanges != old?.workChanges {
+            for entry in entries.values { entry.workChanged() }
         }
     }
 

@@ -8,6 +8,7 @@ import SwiftUI
 final class ComputerChangesEntry: ComputerPanelEntry {
     let changes: ComputerChanges
     private let context: ComputerPanelContext
+    private lazy var work = ComputerWorkReader { [weak self] in await self?.load() }
 
     init(context: ComputerPanelContext) {
         self.context = context
@@ -16,10 +17,16 @@ final class ComputerChangesEntry: ComputerPanelEntry {
 
     /// Keeps a list that the person opened up to date. It never asks for Face ID.
     func contextChanged() {
+        Task { await load() }
+    }
+
+    func workChanged() { work.readAgain() }
+
+    private func load() async {
         guard changes.list != nil || changes.listFailure == .offline, context.connection == .connected,
             context.unlock.isOpen(context.computer.id)
         else { return }
-        Task { [changes] in await changes.load() }
+        await changes.load()
     }
 
     #if canImport(SwiftUI)

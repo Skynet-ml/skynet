@@ -188,6 +188,15 @@ def test_a_private_file_and_a_file_outside_are_refused(folder: Path, path: str) 
         read_diff(calls, folder, path)
 
 
+@pytest.mark.parametrize("name", ["x" * 4097, "half\ud83d.txt", "byte\udc80.txt", "line\n"])
+def test_a_name_that_the_contract_refuses_does_not_break_the_list(folder: Path, name: str) -> None:
+    """Count such a file as hidden, also when it is only the old name of another file."""
+    calls = _edits(_change(name), _change("src/app.py"), _change("new.py", "move", old_path=name))
+    files = list_changes(calls, folder)["files"]
+
+    assert [(file["path"], file["hidden"]) for file in files] == [("src/app.py", False), ("", True)]
+
+
 def test_a_file_that_becomes_a_link_is_refused(folder: Path) -> None:
     """Check the path again at each read, so an old list gives no access."""
     calls = _edits(_change("src/app.py"))
@@ -651,7 +660,7 @@ async def test_stop_says_when_it_did_not_work(computer: SimpleNamespace, monkeyp
 
 def test_a_call_that_the_contract_refuses_does_not_break_the_list() -> None:
     """Leave out an id that no command can name, and send no half of a surrogate pair."""
-    calls = [_call("bad id", "subagent"), _call("good", "subagent", result="\ud83d end")]
+    calls = [_call("bad id", "subagent"), _call("x" * 201, "subagent"), _call("good", "subagent", result="\ud83d end")]
     [task] = list_tasks(calls)["tasks"]
 
     assert (task["task_id"], task["last_line"]) == ("good", "? end")
@@ -797,6 +806,21 @@ async def test_a_phone_reads_the_changes_of_its_chat(built: None, world: bridge_
     assert missing["code"] == "not_found"
 
 
+async def test_each_file_of_the_list_opens_its_diff(built: None, world: bridge_tests.World) -> None:
+    """Send the diff of a file whose name is not safe on each system, and keep the other refusals."""
+    names = ["aux.c", "src/con.py", "~x", "src/a:b.txt", "end."]
+    _store_reply(world, bridge_tests.CHAT, *_edits(*(_change(name) for name in names), _change("x" * 5000)))
+    phone = await world.phone()
+
+    listed = await phone.ask("changes.list", {}, chat=bridge_tests.CHAT)
+    assert [file["path"] for file in listed["body"]["files"]] == [*names, ""]
+    for name in names:
+        read = await phone.ask("changes.diff", {"path": name}, chat=bridge_tests.CHAT)
+        assert (name, read["code"], read["body"].get("file", {}).get("path")) == (name, "ok", name)
+    for name, code in (("~/.ssh/id_rsa", "not_allowed"), ("aux.h", "not_found")):
+        assert (await phone.ask("changes.diff", {"path": name}, chat=bridge_tests.CHAT))["code"] == code
+
+
 async def test_a_long_diff_reaches_the_phone(built: None, world: bridge_tests.World) -> None:
     """Send the largest diff, which is longer than one message."""
     line = '+"' + "ש" * 60
@@ -857,6 +881,8 @@ async def test_a_phone_lists_and_stops_the_tasks_of_its_chat(
         _command(computer, bridge_tests.CHAT, "one"),
         _command(computer, bridge_tests.CHAT, "two"),
         _call("ended", "subagent", kind="subagent", arguments={"title": "Tests"}),
+        _command(computer, bridge_tests.CHAT, "script/0"),
+        _command(computer, bridge_tests.CHAT, "call_1|fc_2+/x="),
     )
     phone = await world.phone()
 
@@ -865,9 +891,14 @@ async def test_a_phone_lists_and_stops_the_tasks_of_its_chat(
         "one": "running",
         "two": "running",
         "ended": "done",
+        "script/0": "running",
+        "call_1|fc_2+/x=": "running",
     }
     stopped = await phone.ask("tasks.stop", {"task_id": "one"}, chat=bridge_tests.CHAT)
     assert (stopped["code"], stopped["body"], killed) == ("ok", {"state": "stopped"}, ["one"])
+    for task_id in ("script/0", "call_1|fc_2+/x="):
+        stopped = await phone.ask("tasks.stop", {"task_id": task_id}, chat=bridge_tests.CHAT)
+        assert (stopped["code"], stopped["body"], killed.pop()) == ("ok", {"state": "stopped"}, task_id)
     assert (await phone.ask("tasks.stop", {"task_id": "none"}, chat=bridge_tests.CHAT))["code"] == "not_found"
     monkeypatch.setattr(table, "stop_and_wait", lambda _session, _reason: False)
     slow = await phone.ask("tasks.stop", {"task_id": "two"}, chat=bridge_tests.CHAT)

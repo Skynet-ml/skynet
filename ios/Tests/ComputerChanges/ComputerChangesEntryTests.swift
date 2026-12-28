@@ -182,6 +182,48 @@ private actor FakeRelay: ComputerRelay {
         #expect(world.key.questions == 1)
     }
 
+    @Test func theListsFollowTheWorkOfARunningTurn() async throws {
+        panels.update(connection: .connected)
+        let (changes, tasks) = try entries()
+        var status = ComputerChatStatus(mode: .supervised, turnID: "t1")
+        panels.update(status: status)
+        status.workChanges = 1
+        panels.update(status: status)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(world.key.questions == 0 && tasks.tasks.listFailure == nil)
+
+        try await world.unlock.unlock(World.studio.id)
+        await changes.changes.load()
+        let before = await relay.sent.count
+        for count in 2..<30 {
+            status.workChanges = count
+            panels.update(status: status)
+        }
+        await eventually("the count is new") { tasks.badge == 1 }
+        try await Task.sleep(for: .seconds(2.5))
+        // Many events at one time give the first read of each list, and at most one more.
+        let sent = await relay.sent.dropFirst(before)
+        #expect((1...2).contains(sent.count { $0 == .tasksList }))
+        #expect((1...2).contains(sent.count { $0 == .changesList }))
+        #expect(sent.allSatisfy { $0 == .tasksList || $0 == .changesList })
+    }
+
+    @Test func aTaskThatEndsAfterItsTurnStopsToRun() async throws {
+        panels.update(connection: .connected)
+        try await world.unlock.unlock(World.studio.id)
+        let entry = ComputerTasksEntry(context: panels.context, interval: .milliseconds(20))
+        await entry.tasks.load()
+        #expect(entry.badge == 1)
+        await relay.answer(
+            #"{"tasks":[{"task_id":"t1","kind":"subagent","title":"","state":"done","stoppable":false}]}"#)
+        await eventually("the task ended") { entry.badge == 0 }
+        // Nothing runs, so nothing is read.
+        try await Task.sleep(for: .seconds(1.2))
+        let count = await relay.sent.count
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await relay.sent.count == count)
+    }
+
     @Test func aPermissionThatEndsDuringFaceIDSendsNothing() async throws {
         panels.update(connection: .connected)
         let (changes, _) = try entries()

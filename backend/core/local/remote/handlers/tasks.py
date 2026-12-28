@@ -19,7 +19,7 @@ from fastapi.routing import APIRoute
 from ....api.auth import AuthenticatedUser
 from ....api.routers.agent_history import ConversationMessage, _end_lost_shells, create_agent_history_router
 from ....api.routers.generalist_agent import SubagentStopRequest, SubagentStopResponse, _fold_late_event
-from ....remote_control.protocol import ID, Code, Result
+from ....remote_control.protocol import TASK_ID, Code, Result
 from ....service_gateway.agents.background_calls import command_session_id, ended_payload, left_work_running
 from ....service_gateway.agents.subagents import SUBAGENT_TOOL
 from ..turns import LiveTurn
@@ -34,7 +34,7 @@ _ENDS = {"completed": "done", "cancelled": "stopped", "failed": "failed", "lost"
 _STOP_CODES = {404: "not_found", 409: "not_confirmed"}
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)")
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-_TASK_ID = re.compile(ID["pattern"])
+_TASK_ID = re.compile(TASK_ID["pattern"])
 _ASKS = ("pending_approval", "user_input_request")
 
 Calls = Sequence[dict[str, Any]]

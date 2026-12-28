@@ -284,8 +284,11 @@ def _integer(most: int, least: int = 0) -> Schema:
 
 BOOL: Schema = {"type": "boolean"}
 COUNT = _integer(2**53 - 1)
-# An id of a chat, turn, call, event or task, as the computer made it.
+# An id of a chat, turn, call or event, as the computer made it.
 ID = _pattern(r"[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}")
+# An id of a task, as its CLI made it: some have a slash for work below other work, or the parts of a model's call id.
+# It only finds a row of the chat, and never a file.
+TASK_ID = _pattern(r"[A-Za-z0-9_:-][A-Za-z0-9_.:|/+=-]{0,199}")
 # An id of a folder, account, saved key or remote. It has no sign that a path or an email address needs.
 OPAQUE_ID = _pattern(r"[A-Za-z0-9_-]{1,64}")
 HASH = _pattern(r"[A-Za-z0-9_-]{43}")
@@ -303,6 +306,12 @@ _STEP = r"[^/\\:\x00-\x1f\x7f]*[^/\\:\x00-\x1f\x7f .]"
 PROJECT_PATH: Schema = {
     **_pattern(rf"(?!~)(?!(?:[^/]*/)*{_WINDOWS_DEVICE} *(?:[./]|$)){_STEP}(?:/{_STEP})*"),
     "maxLength": 1024,
+}
+# A file that a chat changed. It only finds the chat's own record of the edits and opens no file, so it can also have a
+# name that is not safe on each system, such as ``aux.c``. It has no start at the root and no step ``.`` or ``..``.
+CHANGED_PATH: Schema = {
+    **_pattern(r"(?!/)(?!(?:[^/]*/)*\.\.?(?:/|$))[^\x00]*[^\x00\n]"),
+    "maxLength": 4096,
 }
 # A name for a new file, which is safe on each system: no separator, colon, control, format or blank character, no
 # space or dot at the end, and no device name of Windows.
@@ -374,7 +383,7 @@ CHAT = _object(
     },
     {"folder_id": OPAQUE_ID, "folder_name": NAME, "model": MODEL, "model_label": NAME},
 )
-_SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": ID, "name": NAME})}
+_SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": TASK_ID, "name": NAME})}
 APPROVAL = _object(
     {
         "turn_id": ID,
@@ -803,7 +812,7 @@ COMMANDS: dict[str, CommandSpec] = {
     "changes.list": _person("chat", result=_object({"files": _list(_CHANGED_FILE, 2000), "truncated": BOOL})),
     "changes.diff": _person(
         "chat",
-        _object({"path": PROJECT_PATH}),
+        _object({"path": CHANGED_PATH}),
         # ``file`` is the row of the list as it is now, because the chat can change the file after the list.
         _object({"diff": _text(_MAX_LONG_TEXT), "truncated": BOOL}, {"file": _CHANGED_FILE}),
     ),
@@ -814,7 +823,7 @@ COMMANDS: dict[str, CommandSpec] = {
                 "tasks": _list(
                     _object(
                         {
-                            "task_id": ID,
+                            "task_id": TASK_ID,
                             "kind": _one_of("command", "subagent", "other"),
                             "title": SHOWN,
                             "state": _one_of("running", *_TASK_STATES),
@@ -828,7 +837,7 @@ COMMANDS: dict[str, CommandSpec] = {
             {"truncated": BOOL},
         ),
     ),
-    "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of(*_TASK_STATES)})),
+    "tasks.stop": _device("chat", _object({"task_id": TASK_ID}), _object({"state": _one_of(*_TASK_STATES)})),
     "attachments.begin": _person(
         body=_object({"name": FILE_NAME, "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
         result=_object(_TRANSFER),

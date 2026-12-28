@@ -366,9 +366,12 @@ change a hash.
 **Refused fields.** No command has a field for a provider key, password, token, sign-in command, raw folder path or
 sandbox switch. A test walks all schemas and fails for such a name. A second test lists each free text of a command. All
 of them are for people, models, a search or the terminal. Each other text has a strict form. A folder, account and saved key is an opaque id. It
-cannot have `/`, `\`, `.`, `:` or `@`. A `path` is a place inside the project: no start at a root, drive or home folder,
+cannot have `/`, `\`, `.`, `:` or `@`. The id of a task can have `/`, because the programs make it; the handler finds it
+in the tasks of the chat and never uses it as a path. A `path` is a place inside the project: no start at a root, drive or home folder,
 no `.` or `..` step, no backslash and no colon. No step ends with a dot or a space, and no step is a device name of
-Windows, because Windows reads such a path as another file. The handler must still check links. The name of a file to send has no
+Windows, because Windows reads such a path as another file. The handler must still check links. Only the `path` of
+`changes.diff` has a wider form, with no start at the root and no `.` or `..` step, because a chat can change a file with
+such a name. The handler looks it up in the chat's own record of the edits and opens no file. The name of a file to send has no
 separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
 
 **The address of a Git remote** has no user part after `://`, not even `git@`, because that part can be a token. The

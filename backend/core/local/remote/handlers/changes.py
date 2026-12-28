@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
 
-from ....remote_control.protocol import Code, Result
+from ....remote_control.pairing import RemoteControlError
+from ....remote_control.protocol import CHANGED_PATH, Code, Result, _check
 from ..policy import LimitError
 from ..private_files import is_private_file
 from .base import CommandContext, GroupHandler, Run, Services
@@ -154,11 +155,13 @@ class _Changes:
             The path below the folder, with ``/`` between the parts, or ``None``.
         """
         name = self._name(path)
-        if ".." in PurePath(path).parts or PurePath(name).is_absolute() or name == "." or name in self._private:
+        if ".." in PurePath(path).parts or PurePath(name).is_absolute() or name in self._private:
             return None
         try:
+            # A name that the contract refuses would break the whole list, and no phone could ask for its diff.
+            _check(name, CHANGED_PATH)
             inside = not is_private_file(self._root, name) and (self._root / name).resolve().is_relative_to(self._root)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError, RemoteControlError):
             return None
         return name if inside else None
 

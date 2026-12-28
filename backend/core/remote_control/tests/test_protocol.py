@@ -326,15 +326,33 @@ SECRET_NAME = re.compile(r"key|pass|secret|token|credential|sign_?in|login|sandb
 def test_no_command_has_a_field_for_a_secret_or_a_raw_path() -> None:
     """A field with such a name must have the strict type that is written here."""
     allowed = {"path": protocol.PROJECT_PATH, "remote_key": protocol.OPAQUE_ID}
+    # This command opens no file: the path only finds the chat's own record of the edits.
+    looked_up = {("changes.diff", "path"): protocol.CHANGED_PATH}
     found = set()
-    for spec in COMMANDS.values():
+    for command, spec in COMMANDS.items():
         for name, schema in walk(spec.body):
             if SECRET_NAME.search(name):
-                assert schema == allowed.get(name), name
+                assert schema == looked_up.get((command, name), allowed.get(name)), name
                 found.add(name)
             if re.search(r"folder|account|key|repository_id", name) and name != "repository":
                 assert schema == protocol.OPAQUE_ID, name
     assert found == set(allowed)
+
+
+@pytest.mark.parametrize(
+    "path", ["aux.c", "src/con.py", "~x", "src/a:b.txt", "end.", "back\\slash", "..a/b..", "שלום.md"]
+)
+def test_a_changed_file_can_have_each_name(path: str) -> None:
+    """The phone can ask for the diff of each file that the list has."""
+    protocol._check(path, protocol.CHANGED_PATH)
+
+
+@pytest.mark.parametrize(
+    "path", ["", "/etc/passwd", ".", "..", "../x", "a/../../x", "a/./b", "a/..", "nul\0x", "x" * 4097]
+)
+def test_a_changed_file_is_in_the_folder(path: str) -> None:
+    """A path that starts at the root or leaves the folder is refused before the handler."""
+    refused("malformed", protocol._check, path, protocol.CHANGED_PATH)
 
 
 def test_every_free_text_of_a_command_is_for_people_or_models() -> None:

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 
 from ...remote_control.pairing import RemoteControlError
-from ...remote_control.protocol import APPROVAL, QUESTIONS, _check, approval_to_show
+from ...remote_control.protocol import APPROVAL, QUESTIONS, TASK_ID, _check, approval_to_show
 from ...service_gateway.agents.attachment_sandbox import EXEC_COMMAND_TOOL
 
 logger = logging.getLogger(__name__)
@@ -142,10 +143,11 @@ def _subagent(data: Mapping[str, Any]) -> dict[str, Any]:
         data: The data of the event.
 
     Returns:
-        The field ``subagent``, or nothing.
+        The field ``subagent``, or nothing. A subagent whose id the contract does not allow has no name on the card,
+        because the name must not keep the request from the phone.
     """
     subagent = data.get("subagent")
-    if not isinstance(subagent, dict) or not subagent.get("id"):
+    if not isinstance(subagent, dict) or not re.fullmatch(TASK_ID["pattern"], str(subagent.get("id") or "")):
         return {}
     return {"subagent": {"id": str(subagent["id"]), "name": _text(subagent.get("name"))[:_NAME_CHARS]}}
 
