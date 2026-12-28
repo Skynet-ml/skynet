@@ -1871,7 +1871,7 @@
   "agent.compact.tokens": "{change} token",
   "agent.compact.nothing": "Bu sohbet özetlemek için çok kısa.",
   "agent.cli.rollback_unavailable": "Bu sağlayıcı konuşma geçmişini geri almayı desteklemiyor. Bunun yerine yeni bir sohbet başlatın.",
-  "agent.cli.account_paused": "{cli} hesabı “{name}” duraklatıldı. Model menüsünden başka bir hesap seçin veya bu hesabı Ayarlar'dan devam ettirin.",
+  "agent.cli.account_paused": "{cli} hesabı “{name}” duraklatıldı. Model menüsünden başka bir hesap seçin veya bu hesabı devam ettirmek için Ayarlar'da listenin en üstüne taşıyın.",
   "agent.cli.account_removed": "Bu sohbetin {cli} hesabı kaldırıldı. Model menüsünden başka bir hesap seçin.",
   "cli_accounts.title": "Birden çok hesap",
   "cli_accounts.number": "Hesap {n}",

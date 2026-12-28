@@ -1118,7 +1118,7 @@
   "agent.compact.tokens": "{change} 個 token",
   "agent.compact.nothing": "呢個對話太短，唔使濃縮。",
   "agent.cli.rollback_unavailable": "呢個供應商唔支援還原對話記錄。請改為開一個新對話。",
-  "agent.cli.account_paused": "{cli} 帳戶「{name}」已暫停。請喺模型選單揀另一個帳戶，或者喺設定度恢復佢。",
+  "agent.cli.account_paused": "{cli} 帳戶「{name}」已暫停。請喺模型選單揀另一個帳戶，或者喺設定度將呢個帳戶移到清單最頂嚟恢復佢。",
   "agent.cli.account_removed": "呢個對話嘅 {cli} 帳戶已經移除。請喺模型選單揀另一個帳戶。",
   "cli_accounts.title": "多個帳戶",
   "cli_accounts.number": "帳戶 {n}",

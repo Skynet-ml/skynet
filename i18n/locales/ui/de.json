@@ -1871,7 +1871,7 @@
   "agent.compact.tokens": "{change} Tokens",
   "agent.compact.nothing": "Dieser Chat ist zu kurz zum Verdichten.",
   "agent.cli.rollback_unavailable": "Dieser Anbieter kann den Gesprächsverlauf nicht zurücksetzen. Starten Sie stattdessen einen neuen Chat.",
-  "agent.cli.account_paused": "Das {cli}-Konto „{name}“ ist pausiert. Wählen Sie im Modellmenü ein anderes Konto oder setzen Sie dieses in den Einstellungen fort.",
+  "agent.cli.account_paused": "Das {cli}-Konto „{name}“ ist pausiert. Wählen Sie im Modellmenü ein anderes Konto oder verschieben Sie dieses in den Einstellungen an den Anfang der Liste, um es fortzusetzen.",
   "agent.cli.account_removed": "Das {cli}-Konto dieses Chats wurde entfernt. Wählen Sie im Modellmenü ein anderes Konto.",
   "cli_accounts.title": "Mehrere Konten",
   "cli_accounts.number": "Konto {n}",

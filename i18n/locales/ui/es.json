@@ -1871,7 +1871,7 @@
   "agent.compact.tokens": "{change} tokens",
   "agent.compact.nothing": "Este chat es demasiado corto para condensarlo.",
   "agent.cli.rollback_unavailable": "Este proveedor no admite revertir el historial de la conversación. Inicia un chat nuevo en su lugar.",
-  "agent.cli.account_paused": "La cuenta de {cli} «{name}» está en pausa. Elige otra cuenta en el menú de modelos o reanuda esta en Ajustes.",
+  "agent.cli.account_paused": "La cuenta de {cli} «{name}» está en pausa. Elige otra cuenta en el menú de modelos o mueve esta al principio de la lista en Ajustes para reanudarla.",
   "agent.cli.account_removed": "Se eliminó la cuenta de {cli} de este chat. Elige otra cuenta en el menú de modelos.",
   "cli_accounts.title": "Varias cuentas",
   "cli_accounts.number": "Cuenta {n}",

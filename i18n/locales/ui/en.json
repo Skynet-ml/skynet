@@ -300,7 +300,7 @@
   "agent.compact.tokens": "{change} tokens",
   "agent.compact.nothing": "This chat is too short to compact.",
   "agent.cli.rollback_unavailable": "This provider does not support reverting conversation history. Start a new chat instead.",
-  "agent.cli.account_paused": "The {cli} account “{name}” is paused. Choose another account in the model menu, or resume this one in Settings.",
+  "agent.cli.account_paused": "The {cli} account “{name}” is paused. Choose another account in the model menu, or move this one to the top of the list in Settings to resume it.",
   "agent.cli.account_removed": "This chat's {cli} account was removed. Choose another account in the model menu.",
   "cli_accounts.title": "Multiple accounts",
   "cli_accounts.number": "Account {n}",

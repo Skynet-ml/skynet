@@ -1871,7 +1871,7 @@
   "agent.compact.tokens": "{change} トークン",
   "agent.compact.nothing": "このチャットは短すぎて要約できません。",
   "agent.cli.rollback_unavailable": "このプロバイダーは会話履歴の巻き戻しに対応していません。代わりに新しいチャットを開始してください。",
-  "agent.cli.account_paused": "{cli} のアカウント「{name}」は一時停止中です。モデルメニューで別のアカウントを選ぶか、設定で再開してください。",
+  "agent.cli.account_paused": "{cli} のアカウント「{name}」は一時停止中です。モデルメニューで別のアカウントを選ぶか、設定でこのアカウントをリストの一番上に移動して再開してください。",
   "agent.cli.account_removed": "このチャットの {cli} アカウントは削除されました。モデルメニューで別のアカウントを選んでください。",
   "cli_accounts.title": "複数のアカウント",
   "cli_accounts.number": "アカウント {n}",
