@@ -116,7 +116,8 @@ class Code(StrEnum):
     EVENTS_MISSING = "events_missing"
     NOT_ALLOWED = "not_allowed"
     NOT_SUPPORTED = "not_supported"
-    # On the direct route, when the computer has no fresh list of removed phones from the server.
+    # On the direct route, when the computer has no fresh list of removed phones from the server. With the reason
+    # ``consent``, when only the server can check the AI consent of this command.
     SERVER_NEEDED = "server_needed"
     NOT_FOUND = "not_found"
     FAILED = "failed"
