@@ -92,6 +92,8 @@ final class FakeFiles: ComputerDraftFiles {
     var mediaIDs: [String] = []
     var names: [String] = []
     var isReady = true
+    var isImageUnseen = false
+    func hasUnseenImage() async -> Bool { isImageUnseen }
     var room = 10
     func hasRoom(for count: Int) -> Bool { count <= room }
     func add(mediaIDs: [String], names: [String]) {

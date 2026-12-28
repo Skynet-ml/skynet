@@ -229,7 +229,7 @@ from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
 from ..errors import DomainError
-from ..local_model_menu import local_menu_models
+from ..local_model_menu import local_menu_models, menu_sees_images
 from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import (
@@ -5235,6 +5235,10 @@ def _sees_images(model_config: ModelConfig) -> bool:
     if not settings.local_mode and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
         # A vendor's own model id is only in the BYOK catalog.
         return bool((entry := _catalog_entry(model_config.name)) and entry.supports_vision)
+    # An own endpoint can use the name of a menu model for another model.
+    own_endpoint = metering_token_source(model_config) == TOKEN_SOURCE_BYOK and model_config.base_url
+    if not own_endpoint and (known := menu_sees_images(model_config.name)) is not None:
+        return known
     catalog = catalog_snapshot()
     entry = next((m for m in catalog.models if m.value == model_config.name), None) if catalog else None
     return bool(entry and entry.supports_vision)

@@ -41,13 +41,15 @@ private actor FakeAttachmentRelay: ComputerRelay {
     private static let done = Result<String, RelayFailure>.success("{}")
     private static let hash = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
 
-    private func open(_ relay: FakeAttachmentRelay) throws -> (ComputerPanels, ComputerAttachmentUploads) {
+    private func open(
+        _ relay: FakeAttachmentRelay, _ groups: Set<ComputerCommandGroup> = [.attachments, .controls]
+    ) throws -> (ComputerPanels, ComputerAttachmentUploads) {
         let panels = ComputerPanels(
             context: ComputerPanelContext(
                 computer: World.studio, chatID: "chat", relay: relay, unlock: world.unlock, hasConsent: true))
         panels.update(
             policy: ComputerPolicy(
-                highestMode: .supervised, supportedGroups: [.attachments], allowedGroups: [.attachments]))
+                highestMode: .supervised, supportedGroups: groups, allowedGroups: groups))
         panels.update(connection: .connected)
         openPanels.append(panels)
         return (panels, try #require(panels.entry(.attachments) as? ComputerAttachmentsEntry).uploads)
@@ -154,6 +156,38 @@ private actor FakeAttachmentRelay: ComputerRelay {
         let sent = try #require(Data(base64Encoded: text))
         #expect(begin["size"] == "\(sent.count)")
         #expect(try properties(sent)[kCGImagePropertyGPSDictionary] == nil)
+    }
+
+    /// Only a clear "no" for the present model stops the image.
+    @Test(arguments: [
+        (#"{"model":"a","models":[{"model":"b","images":true},{"model":"a","images":false}]}"#, true),
+        (#"{"model":"a","models":[{"model":"b","images":false},{"model":"a","images":true}]}"#, false),
+        (#"{"model":"a","models":[{"model":"a"}]}"#, false),
+        (#"{"model":"a","models":[{"model":"b","images":false}]}"#, false),
+        (#"{"models":[{"model":"b","images":false}]}"#, false),
+        ("{}", false),
+        (nil, false),
+    ] as [(String?, Bool)])
+    func thePresentModelSaysIfItSeesTheImage(_ answer: String?, _ isUnseen: Bool) async throws {
+        let relay = FakeAttachmentRelay([
+            answer.map { .success($0) } ?? .failure(.refused(code: "not_supported", reason: ""))
+        ])
+        let (_, uploads) = try open(relay)
+        uploads.add(mediaIDs: ["m1"], names: ["IMG_1.jpg"])
+        #expect(await uploads.hasUnseenImage() == isUnseen)
+        #expect(await relay.types == [.controlsRead])
+        #expect(await relay.commands.first?.chatID == "chat")
+    }
+
+    @Test func aDraftWithNoImageOrAComputerWithNoControlsIsNotAsked() async throws {
+        let relay = FakeAttachmentRelay([])
+        let (_, uploads) = try open(relay)
+        uploads.add(mediaIDs: ["m1"], names: ["notes.txt"])
+        #expect(await !uploads.hasUnseenImage())
+        let (_, others) = try open(relay, [.attachments])
+        others.add(mediaIDs: ["m1"], names: ["IMG_1.jpg"])
+        #expect(await !others.hasUnseenImage())
+        #expect(await relay.types.isEmpty)
     }
 
     private func photo(_ type: UTType) throws -> Data {

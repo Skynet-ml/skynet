@@ -6986,6 +6986,7 @@
   "mobile.computer_chat.notice.answered": "در {device} پاسخ داده شد",
   "mobile.computer_chat.notice.chat_changed": "گفتگو تغییر کرد. چیزی ارسال نشد. آن را بررسی کنید و دوباره تلاش کنید.",
   "mobile.computer_chat.notice.files_missing": "فایل‌های این پیام در دسترس نیستند. آن‌ها را دوباره اضافه کنید.",
+  "mobile.computer_chat.notice.no_images": "مدل این گفتگو تصویرها را نمی‌بیند. آن‌ها را حذف کنید یا مدل را عوض کنید.",
   "mobile.computer_chat.notice.files_of_other_phone": "گوشی دیگری فایل‌های این پیام را فرستاده است. پیام را در همان گوشی پس بگیرید.",
   "mobile.computer_chat.notice.not_confirmed": "تأیید نکردید. چیزی ارسال نشد.",
   "mobile.computer_chat.notice.request_closed": "این درخواست تغییر کرده یا دیگر در انتظار نیست.",

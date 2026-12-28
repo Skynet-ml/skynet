@@ -6986,6 +6986,7 @@
   "mobile.computer_chat.notice.answered": "{device} cihazında yanıtlandı",
   "mobile.computer_chat.notice.chat_changed": "Sohbet değişti. Hiçbir şey gönderilmedi. Kontrol edip tekrar deneyin.",
   "mobile.computer_chat.notice.files_missing": "Bu mesajın dosyaları kullanılamıyor. Onları yeniden ekleyin.",
+  "mobile.computer_chat.notice.no_images": "Bu sohbetin modeli görselleri göremiyor. Onları kaldırın veya modeli değiştirin.",
   "mobile.computer_chat.notice.files_of_other_phone": "Bu mesajın dosyalarını başka bir telefon gönderdi. Mesajı o telefonda geri alın.",
   "mobile.computer_chat.notice.not_confirmed": "Onaylamadınız. Hiçbir şey gönderilmedi.",
   "mobile.computer_chat.notice.request_closed": "Bu istek değişti veya artık beklemiyor.",

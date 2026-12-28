@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from ...api.local_model_menu import row_sees_images
 from ...api.model_catalog import CatalogModel
 from ...billing.byok_vault import STATUS_INVALID, STATUS_VERIFIED, ProviderKeyVault, ProviderKeyView
 from ...billing.credential_safety import REDACTED_CREDENTIAL, safe_failure_text
@@ -381,7 +382,7 @@ def _menu_model(row: CatalogModel, key: ProviderKeyView | None) -> Model | None:
         plan=False,
         key_id=key.id if key else None,
         from_catalog=from_catalog,
-        images=row.supports_vision if from_catalog else None,
+        images=row_sees_images(row) if from_catalog else None,
     )
 
 

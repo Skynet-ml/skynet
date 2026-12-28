@@ -43,7 +43,7 @@ from starlette.requests import ClientDisconnect
 from core.api.routers import late_subagents
 
 from ...config import settings
-from ...constants import TOKEN_SOURCE_MANAGED
+from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
 from ...service_gateway.agents.code_mode_text import OLD_VARIABLES
@@ -65,7 +65,7 @@ from ...storage.models import (
 )
 from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_storage
 from .. import auth as auth_mod
-from .. import model_catalog
+from .. import local_model_menu, model_catalog
 from ..routers import _helpers as helpers_mod
 from ..routers import agent_history as history_mod
 from ..routers import generalist_agent as agent_mod
@@ -3538,6 +3538,19 @@ def test_sees_images_follows_the_catalog(monkeypatch: pytest.MonkeyPatch, vision
     entry = SimpleNamespace(value="openai/gpt-test", supports_vision=vision)
     monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: SimpleNamespace(models=[entry]))
     config = ModelConfig(name="openai/gpt-test", token_source=TOKEN_SOURCE_MANAGED)
+
+    assert agent_mod._sees_images(config) is expected
+
+
+@pytest.mark.parametrize(("base_url", "expected"), [(None, True), ("https://203.0.113.7/v1", False)])
+def test_sees_images_follows_the_local_menu_except_on_an_own_endpoint(
+    monkeypatch: pytest.MonkeyPatch, base_url: str | None, expected: bool
+) -> None:
+    """With an empty catalog the Mac app's menu answers, but not for an endpoint that reuses a model's name."""
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: None)
+    monkeypatch.setattr(local_model_menu, "_vision", {"openrouter/a/sees": True})
+    config = ModelConfig(name="openrouter/a/sees", token_source=TOKEN_SOURCE_BYOK, base_url=base_url)
 
     assert agent_mod._sees_images(config) is expected
 

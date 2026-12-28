@@ -31,6 +31,7 @@ private actor FakeComputer: ComputerAttachmentSending {
 
     func fail(_ step: Step, _ fault: Fault) { faults.append((step, fault)) }
     func forgetTransfer() { open = nil }
+    func modelSeesNoImages() -> Bool { false }
 
     /// Stops the computer at this step until `release()`.
     func hold(at step: Step) { held = step }

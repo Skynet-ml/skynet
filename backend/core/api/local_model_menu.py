@@ -20,11 +20,13 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+import litellm
+
 from ..billing import ProviderKeyVault
 from ..local import hosted_link
 from ..local.chat_providers import registry
 from .errors import DomainError
-from .model_catalog import CatalogModel
+from .model_catalog import CatalogModel, listed_sees_images
 from .routers.billing import byok_catalog_for_user
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,9 @@ _last_cli_rows: list[dict[str, Any]] | None = None
 # The background first listing. The reference keeps the task from garbage collection, and lets
 # only one run at a time.
 _cli_warmup: asyncio.Task[list[dict[str, Any]]] | None = None
+# Whether each saved-key and Managed model of the last menu sees images, by plain id. The catalog of the
+# Mac app is empty, because it has no platform key. Each menu read replaces the whole map. ``None`` is unknown.
+_vision: dict[str, bool | None] = {}
 
 
 def _keyed(row: CatalogModel) -> CatalogModel:
@@ -115,6 +120,46 @@ def _managed_models(engine: Any, username: str) -> list[CatalogModel]:
     return managed
 
 
+def row_sees_images(row: CatalogModel) -> bool | None:
+    """Tell whether a model row sees images, from memory only.
+
+    The row's own flag is ``False`` also when LiteLLM says nothing, and a wrong "no" refuses a good message.
+
+    Args:
+        row: A row of the menu or the catalog, but not one of a key with an own endpoint.
+
+    Returns:
+        The answer, or ``None`` when no source declares it.
+    """
+    model = row.value.removeprefix(f"{_OPENROUTER}::")
+    listed = listed_sees_images(model)
+    if listed is not None:
+        return listed
+    if row.supports_vision:
+        return True
+    # LiteLLM names some models without their provider, and the catalog adds it.
+    meta = litellm.model_cost.get(model, litellm.model_cost.get(model.partition("/")[2]))
+    if meta is None:
+        # Only a live listing has this model, and it declared the flag.
+        return False
+    if "image" in (meta.get("supported_modalities") or []):
+        return True
+    return None if meta.get("supports_vision") is None else False
+
+
+def menu_sees_images(model: str) -> bool | None:
+    """Tell whether a model of the last menu read sees images, from memory only.
+
+    Args:
+        model: The plain model id, without the name of a key in front.
+
+    Returns:
+        The answer, or ``None`` when it is unknown: no source declares it, that menu did not list the model, or only
+        a key with an own endpoint did.
+    """
+    return _vision.get(model)
+
+
 def key_and_managed_models(engine: Any, username: str) -> list[CatalogModel]:
     """List the menu's saved-key and Managed models, which a Skynet model call can run.
 
@@ -128,9 +173,18 @@ def key_and_managed_models(engine: Any, username: str) -> list[CatalogModel]:
         The saved keys' models (an OpenRouter key's rows under their keyed id),
         then the linked account's Managed models, each id once.
     """
-    keyed = [_keyed(row) for row in byok_catalog_for_user(ProviderKeyVault(engine=engine), username).models]
+    global _vision
+    own = byok_catalog_for_user(ProviderKeyVault(engine=engine), username).models
     managed = _managed_models(engine, username) if hosted_link.link_status(engine, username) is not None else []
-    return _unique([*keyed, *managed])
+    vision: dict[str, bool | None] = {}
+    for row in [*own, *managed]:
+        # An own endpoint's row names its key, and that endpoint does not declare images. When two rows of one
+        # model differ, "sees images" wins, then "unknown", because a wrong "no" refuses a good message.
+        if "::" not in row.value:
+            answers = (row_sees_images(row), vision.get(row.value, False))
+            vision[row.value] = True if True in answers else None if None in answers else False
+    _vision = vision
+    return _unique([*(_keyed(row) for row in own), *managed])
 
 
 def _host_cli_row(row: dict[str, Any]) -> CatalogModel:

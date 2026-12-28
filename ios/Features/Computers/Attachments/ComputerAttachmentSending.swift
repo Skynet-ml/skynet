@@ -53,6 +53,8 @@ protocol ComputerAttachmentSending: Sendable {
     /// Returns the media id. The same end again returns the same id.
     func end(_ transferID: String) async throws -> String
     func cancel(_ transferID: String) async throws
+    /// False when the computer does not say it.
+    func modelSeesNoImages() async -> Bool
 }
 
 /// Makes a picked image safe to send: a JPEG in place of HEIC, no location, at most `maxBytes`.

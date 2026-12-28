@@ -39,6 +39,7 @@ extension ComputerChatNotice {
         case .alreadyRead: "mobile.computer_chat.notice.already_read"
         case .tooLong: "mobile.computer_chat.notice.too_long"
         case .filesMissing: "mobile.computer_chat.notice.files_missing"
+        case .noImages: "mobile.computer_chat.notice.no_images"
         case .filesOfOtherPhone: "mobile.computer_chat.notice.files_of_other_phone"
         case .failed(let failure): failure.textKey
         }

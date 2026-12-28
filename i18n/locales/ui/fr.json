@@ -6986,6 +6986,7 @@
   "mobile.computer_chat.notice.answered": "Réponse donnée sur {device}",
   "mobile.computer_chat.notice.chat_changed": "La discussion a changé. Rien n’a été envoyé. Vérifiez-la et réessayez.",
   "mobile.computer_chat.notice.files_missing": "Les fichiers de ce message ne sont pas disponibles. Ajoutez-les à nouveau.",
+  "mobile.computer_chat.notice.no_images": "Le modèle de ce chat ne voit pas les images. Retirez-les ou changez de modèle.",
   "mobile.computer_chat.notice.files_of_other_phone": "Un autre téléphone a envoyé les fichiers de ce message. Reprenez le message sur cet autre téléphone.",
   "mobile.computer_chat.notice.not_confirmed": "Vous n’avez pas confirmé. Rien n’a été envoyé.",
   "mobile.computer_chat.notice.request_closed": "Cette demande a changé ou n’est plus en attente.",

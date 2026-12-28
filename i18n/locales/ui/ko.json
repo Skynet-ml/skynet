@@ -6986,6 +6986,7 @@
   "mobile.computer_chat.notice.answered": "{device}에서 답변함",
   "mobile.computer_chat.notice.chat_changed": "채팅이 변경되었습니다. 아무것도 보내지 않았습니다. 확인한 후 다시 시도하세요.",
   "mobile.computer_chat.notice.files_missing": "이 메시지의 파일을 사용할 수 없습니다. 다시 추가하세요.",
+  "mobile.computer_chat.notice.no_images": "이 채팅의 모델은 이미지를 볼 수 없습니다. 이미지를 제거하거나 모델을 변경하세요.",
   "mobile.computer_chat.notice.files_of_other_phone": "다른 휴대폰에서 이 메시지의 파일을 보냈습니다. 그 휴대폰에서 메시지를 회수하세요.",
   "mobile.computer_chat.notice.not_confirmed": "확인하지 않았습니다. 아무것도 보내지 않았습니다.",
   "mobile.computer_chat.notice.request_closed": "이 요청은 변경되었거나 더 이상 대기 중이 아닙니다.",

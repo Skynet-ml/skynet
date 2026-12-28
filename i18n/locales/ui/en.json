@@ -6974,6 +6974,7 @@
   "mobile.computer_chat.composer.compact": "Compact the chat",
   "mobile.computer_chat.composer.files_not_ready": "Wait until each file is on your computer, or remove it.",
   "mobile.computer_chat.notice.files_missing": "The files of this message are not available. Add them again.",
+  "mobile.computer_chat.notice.no_images": "The model of this chat cannot see images. Remove them, or change the model.",
   "mobile.computer_chat.notice.files_of_other_phone": "Another phone sent the files of this message. Take the message back on that phone.",
   "mobile.computer_chat.notice.not_confirmed": "You did not confirm. Nothing was sent.",
   "mobile.computer_chat.notice.chat_changed": "The chat changed. Nothing was sent. Check it and try again.",

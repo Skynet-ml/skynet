@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import litellm
 import pytest
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
@@ -855,13 +856,18 @@ def test_a_damaged_list_file_counts_as_none(computer: Computer, text: str) -> No
     assert not [model for model in computer.report()["models"] if model.get("cli_id") == "claude-code"]
 
 
-def test_images_only_when_the_catalog_knows(computer: Computer) -> None:
+def test_images_only_when_the_catalog_knows(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
     """A CLI and an own endpoint do not say if a model reads images, so the field is absent."""
     seeing = {"supports_vision": True}
+    # LiteLLM has this model and says nothing about images.
+    unknown = computer.menu[0].model_copy(update={"value": "openrouter::openrouter/a/unknown"})
+    monkeypatch.setitem(litellm.model_cost, "openrouter/a/unknown", {"litellm_provider": "openrouter", "mode": "chat"})
     computer.menu = [row.model_copy(update=seeing if row.value.endswith("managed") else {}) for row in computer.menu]
+    computer.menu.append(unknown)
     models = _by(computer.report()["models"], "model")
     assert models["openrouter/a/managed"]["images"] is True
     assert models["openrouter::openrouter/a/keyed"]["images"] is False
+    assert "images" not in models["openrouter::openrouter/a/unknown"]
     assert "images" not in models["lab::openai/local-1"]
     assert "images" not in models["codex-cli/m1"]
 

@@ -17,13 +17,16 @@ from functools import partial
 from typing import Any
 
 from ....api.errors import DomainError
+from ....api.local_model_menu import menu_sees_images, row_sees_images
+from ....api.model_catalog import catalog_snapshot
 from ....api.routers.chat_media import load_owned_media
+from ....billing import ProviderKeyVault
 from ....remote_control.pairing import RemoteControlError
 from ....remote_control.protocol import Code, Command, Result
 from ....service_gateway.agents.attachment_sandbox import local_workspace
 from ....service_gateway.agents.generalist import approval_key, get_approval_registry, get_user_input_registry
 from ....service_gateway.agents.steering import SteerInputError, SteerLimitError, get_steer_store
-from ... import cli_accounts
+from ... import cli_accounts, hosted_link
 from ...chat_providers.base import ChatMode
 from ...chat_providers.elicitation import ACTION
 from ...chat_providers.registry import is_host_cli_model
@@ -45,6 +48,11 @@ _BUSY = failed("turn_running", FixedText("The agent works on another message now
 _OTHER_TURN = failed("other_turn", FixedText("Another turn runs now."))
 _ALREADY_STARTED = failed("already_started", FixedText("This message does not wait any more."))
 _OTHER_PHONE = failed("other_phone", FixedText("Another phone sent the files of this message. Take it back there."))
+_NO_IMAGES = failed(
+    "no_images", FixedText("The model of this chat cannot see images. Remove them, or change the model.")
+)
+# In front of the plain id when a saved OpenRouter key runs the model.
+_KEYED = "openrouter::"
 _QUEUE_FULL = failed("queue_full", FixedText("Too many messages wait in this chat."))
 
 
@@ -201,6 +209,8 @@ class Handler(GroupHandler):
             # From here on, because another phone can send while this one waits.
             with self._working(chat_id):
                 message = await self._message(context)
+                if await self._has_unseen_image(message):
+                    return _NO_IMAGES
                 # The start can wait for a desk turn, and that turn can need an answer of this phone. The chat
                 # counts as busy, so the texts keep their order.
                 context.leave_lane()
@@ -251,6 +261,8 @@ class Handler(GroupHandler):
         if not self.works(chat_id) and not self.queues.get(chat_id).messages:
             return await self._send(context)
         message = await self._message(context)
+        if await self._has_unseen_image(message):
+            return _NO_IMAGES
 
         def add(queue: Queue) -> Queue:
             """Append the message."""
@@ -322,6 +334,48 @@ class Handler(GroupHandler):
         services = self.services
         rows = await asyncio.to_thread(load_owned_media, services.engine, services.user.username, ids, sweep=False)
         return tuple((row.id, row.filename) for row in rows)
+
+    async def _has_unseen_image(self, message: QueuedMessage) -> bool:
+        """Tell whether a message has an image that its model is known not to see.
+
+        The turn would run with only the name of the image, and the phone would empty its draft.
+
+        Args:
+            message: The message.
+
+        Returns:
+            ``False`` also for a model that neither the last menu nor the catalog has.
+        """
+        if not message.media:
+            return False
+        # The turn asks the same menu and catalog. They are in memory, so a send never waits for the network.
+        pick = message.settings.model or ""
+        name = pick.removeprefix(_KEYED)
+        sees = menu_sees_images(name)
+        if sees is None and (catalog := catalog_snapshot()):
+            sees = next((row_sees_images(row) for row in catalog.models if row.value == name), None)
+        if sees is not False or await asyncio.to_thread(self._own_endpoint_runs, pick):
+            return False
+        services, ids = self.services, [media_id for media_id, _ in message.media]
+        rows = await asyncio.to_thread(load_owned_media, services.engine, services.user.username, ids, sweep=False)
+        return any(row.kind == "image" for row in rows)
+
+    def _own_endpoint_runs(self, pick: str) -> bool:
+        """Tell whether a saved OpenRouter key with an own endpoint runs a pick.
+
+        Such an endpoint can use a known name for another model, and the key can be new since the last menu.
+
+        Args:
+            pick: The chosen model.
+
+        Returns:
+            Whether it runs there now.
+        """
+        engine, username = self.services.engine, self.services.user.username
+        if not pick.startswith(_KEYED) and hosted_link.link_status(engine, username) is not None:
+            return False
+        keys = ProviderKeyVault(engine=engine).run_keys(username, verified_only=True)
+        return any(key.provider == "openrouter" and key.api_base for key in keys)
 
     async def _edit_queued(self, context: CommandContext) -> Result:
         """Replace the text of a message that waits. It then belongs to this phone.

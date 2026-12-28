@@ -20,20 +20,26 @@ from types import SimpleNamespace
 from typing import Any
 
 import fakeredis
+import litellm
 import pytest
 from sqlalchemy import Engine, create_engine, delete, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...api import local_model_menu, model_catalog
 from ...api.auth import AuthenticatedUser
+from ...api.model_catalog import CatalogModel, ModelCatalogResponse
 from ...api.routers import chat_media
+from ...api.routers import generalist_agent as agent_mod
 from ...api.routers.chat_media import MAX_ATTACHMENT_BYTES, MAX_MEDIA_BYTES
+from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...remote_control.pairing import to_base64
 from ...storage.models import Base, ChatMediaModel, RemoteControlQueueModel
 from ...storage.remote import RemoteDBJobStore
 from ...storage.usage import UNSENT_MEDIA_RETENTION
+from .. import hosted_link
 from ..remote import policy
-from ..remote.handlers import attachments
+from ..remote.handlers import attachments, chats
 from ..remote.handlers.attachments import (
     MAX_PART_BYTES,
     AttachmentRefusedError,
@@ -41,10 +47,22 @@ from ..remote.handlers.attachments import (
     Handler,
     attachment_transfers,
 )
-from ..remote.turns import live_turns
+from ..remote.turns import TurnSettings, live_turns
 from . import test_remote_bridge
 from .fake_phone import FakePhone
-from .test_remote_bridge import CHAT, USER, World, holding, on_thread, other_phone, put, queue_of, until
+from .test_remote_bridge import (
+    CHAT,
+    MODEL,
+    USER,
+    World,
+    holding,
+    on_thread,
+    other_phone,
+    put,
+    queue_of,
+    replace_part,
+    until,
+)
 
 world = test_remote_bridge.world
 _USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
@@ -559,6 +577,172 @@ async def test_a_file_of_the_phone_reaches_the_turn(world: World, files: Handler
         row = session.scalars(select(ChatMediaModel)).one()
     assert (row.id, row.data, row.conversation_id) == (media_id, _TEXT, CHAT)
     assert _state_files() == ["sent.json"]
+
+
+def _catalog(monkeypatch: pytest.MonkeyPatch, *models: tuple[str, bool]) -> None:
+    """Set the catalog that the computer has in memory.
+
+    Args:
+        monkeypatch: Swaps the catalog in.
+        models: The value of each model, and whether it sees images.
+    """
+    rows = [CatalogModel(value=value, label="M", provider="openrouter", supports_vision=sees) for value, sees in models]
+    monkeypatch.setattr(chats, "catalog_snapshot", lambda: ModelCatalogResponse(providers=[], models=rows))
+
+
+async def test_an_image_for_a_model_that_sees_none_does_not_go(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal comes before the turn or the queue. The same file goes after a change of the model."""
+    phone = await world.phone()
+    image, text = await _upload(phone, _JPEG[:2000]), await _upload(phone)
+    _catalog(monkeypatch, (MODEL, False))
+    body = {"client_turn_id": "1", "text": "look", "media_ids": [text, image]}
+    for command in ("chats.send", "chats.queue"):
+        refused = await phone.ask(command, body, chat=CHAT)
+        assert (refused["code"], refused["reason"]) == ("failed", "no_images")
+    assert not world.calls
+    world.script = holding(asyncio.Event())
+    first = {"client_turn_id": "2", "text": "one", "media_ids": [text]}
+    assert (await phone.ask("chats.send", first, chat=CHAT))["code"] == "ok"
+    refused = await phone.ask("chats.queue", body, chat=CHAT)
+    assert (refused["code"], refused["reason"]) == ("failed", "no_images")
+    assert not queue_of(world).messages
+    _catalog(monkeypatch, (MODEL, True))
+    assert (await phone.ask("chats.queue", body, chat=CHAT))["code"] == "ok"
+    assert len(queue_of(world).messages) == 1
+
+
+@pytest.mark.parametrize("models", [(), (("another-model", False),)])
+async def test_an_image_goes_to_a_model_that_the_catalog_does_not_have(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch, models: tuple[tuple[str, bool], ...]
+) -> None:
+    """Only a known "no" stops an image."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    _catalog(monkeypatch, *models)
+    body = {"client_turn_id": "1", "text": "look", "media_ids": [image]}
+    assert (await phone.ask("chats.send", body, chat=CHAT))["code"] == "ok"
+    await until(lambda: world.calls)
+
+
+def _read_menu(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, *, own: tuple[CatalogModel, ...], managed: tuple[CatalogModel, ...]
+) -> None:
+    """Read the model menu of the packaged app, which has no catalog of its own.
+
+    Args:
+        monkeypatch: Swaps the sources of the menu in.
+        engine: The local database.
+        own: The models of the saved keys.
+        managed: The models on Skynet credit.
+    """
+    monkeypatch.setattr(chats, "catalog_snapshot", lambda: None)
+    monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: None)
+    monkeypatch.setattr(local_model_menu, "_vision", {})
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda *_: SimpleNamespace(models=own))
+    monkeypatch.setattr(local_model_menu, "_managed_models", lambda *_: list(managed))
+    local_model_menu.key_and_managed_models(engine, USER)
+
+
+def _row(value: str, sees: bool, key: str | None = None) -> CatalogModel:
+    """Make a model of the menu.
+
+    Args:
+        value: Its value.
+        sees: Whether it sees images.
+        key: The provider of the saved key that runs it, or ``None`` for Skynet credit.
+
+    Returns:
+        The model.
+    """
+    return CatalogModel(
+        value=value, label="M", provider="openrouter", byok_provider=key, supports_vision=sees, available=True
+    )
+
+
+@pytest.mark.parametrize("pick", ["openrouter/a/blind", "openrouter::openrouter/a/blind"])
+async def test_an_image_for_a_menu_model_that_sees_none_does_not_go(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch, pick: str
+) -> None:
+    """The packaged app has no catalog, so the last menu answers, for a model on credit and on a saved key."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    keyed = "::" in pick
+    row = _row("openrouter/a/blind", False, "openrouter" if keyed else None)
+    _read_menu(monkeypatch, world.engine, own=(row,) if keyed else (), managed=() if keyed else (row,))
+    replace_part(world.bridge.handlers["controls"], "settings", lambda _chat: TurnSettings(model=pick))
+    body = {"client_turn_id": "1", "text": "look", "media_ids": [image]}
+    for command in ("chats.send", "chats.queue"):
+        refused = await phone.ask(command, body, chat=CHAT)
+        assert (refused["code"], refused["reason"]) == ("failed", "no_images")
+    assert not world.calls
+
+
+@pytest.mark.parametrize("command", ["chats.send", "chats.queue"])
+@pytest.mark.parametrize("from_menu", [True, False])
+async def test_an_image_goes_when_the_menu_does_not_know_if_the_model_sees_it(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch, command: str, from_menu: bool
+) -> None:
+    """LiteLLM has no flag for this model, so the row's "no" is no answer, in the menu and in the catalog."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    key = SyncedKey("k", "openrouter", None, None, {}, "fake-key", "verified", False)
+    ProviderKeyVault(engine=world.engine).store_synced_key(
+        USER, key, key_id=None, hosted_key_id="k", digest="d", hosted_account="a"
+    )
+    # The listing of the key fails, and the test opens no connection.
+    monkeypatch.setattr(model_catalog, "_fetch_json", lambda *_: None)
+    name = "openrouter/openai/gpt-5-codex"
+    monkeypatch.setitem(litellm.model_cost, name, {"litellm_provider": "openrouter", "mode": "chat"})
+    row = _row(name, False, "openrouter")
+    _read_menu(monkeypatch, world.engine, own=(row,) if from_menu else (), managed=())
+    if not from_menu:
+        monkeypatch.setattr(chats, "catalog_snapshot", lambda: SimpleNamespace(models=[row]))
+    replace_part(world.bridge.handlers["controls"], "settings", lambda _chat: TurnSettings(model=f"openrouter::{name}"))
+    reply = await phone.ask(command, {"client_turn_id": "1", "text": "look", "media_ids": [image]}, chat=CHAT)
+    assert reply["code"] == "ok", reply
+    await until(lambda: len(world.calls) == 1)
+
+
+async def test_an_own_endpoint_is_not_refused_for_a_model_with_the_same_name(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The endpoint says nothing about images, also when Skynet credit has a model with that name."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    key = SyncedKey("k", "openrouter", None, "https://203.0.113.7/v1", {}, "fake-key", "verified", False)
+    ProviderKeyVault(engine=world.engine).store_synced_key(
+        USER, key, key_id=None, hosted_key_id="k", digest="d", hosted_account="a"
+    )
+    pick = "openrouter::openrouter/a/blind"
+    own, managed = _row(pick, False, "openrouter"), _row("openrouter/a/blind", False)
+    _read_menu(monkeypatch, world.engine, own=(own,), managed=(managed,))
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    message = chats.QueuedMessage(phone.id, phone.name, "look", TurnSettings(model=pick), media=((image, "photo.jpg"),))
+    assert not await handler._has_unseen_image(message)
+    plain = replace(message, settings=TurnSettings(model="openrouter/a/blind"))
+    assert await handler._has_unseen_image(plain)
+    # With no account link the key runs the plain id too.
+    monkeypatch.setattr(hosted_link, "link_status", lambda *_: None)
+    assert not await handler._has_unseen_image(plain)
+
+
+async def test_a_menu_model_that_sees_images_gets_the_image_itself(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn reads the same menu, so in the packaged app the model gets more than the name of the image."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    _read_menu(monkeypatch, world.engine, own=(), managed=(_row("openrouter/a/sees", True),))
+    settings = TurnSettings(model="openrouter/a/sees")
+    replace_part(world.bridge.handlers["controls"], "settings", lambda _chat: settings)
+    body = {"client_turn_id": "1", "text": "look", "media_ids": [image]}
+    assert (await phone.ask("chats.send", body, chat=CHAT))["code"] == "ok"
+    await until(lambda: world.calls)
+    (sent,) = world.calls[0]["images"]
+    assert sent.startswith("data:image/jpeg;base64,")
 
 
 async def test_the_bridge_refuses_a_name_with_a_path_and_a_wrong_hash(world: World, files: Handler) -> None:
