@@ -409,4 +409,6 @@ def test_a_command_during_the_deletion_of_the_account_leaves_no_audit_row(engine
     late.join(10)
     assert not late.is_alive()
     with Session(engine) as session:
-        assert session.scalars(select(RemoteAuditModel.command_type).where(RemoteAuditModel.username == owner)).all() == []
+        assert (
+            session.scalars(select(RemoteAuditModel.command_type).where(RemoteAuditModel.username == owner)).all() == []
+        )
