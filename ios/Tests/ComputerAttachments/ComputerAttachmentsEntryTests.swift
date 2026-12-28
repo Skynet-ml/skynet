@@ -50,7 +50,6 @@ import Testing
 
         world.key.error = nil
         uploads.tryAgain(uploads.items[0].id)
-        // The real commands wait for SKY-1733.
         await eventually("no answer") { uploads.items[0].phase == .waitingForConnection }
         #expect(world.key.questions == 2)
     }
@@ -63,13 +62,13 @@ import Testing
         #expect(uploads.items[0].phase == .locked(.cancelled) && world.key.questions == 0)
     }
 
-    @Test func aPhotoStaysOnThePhoneUntilItsLocationCanGo() async throws {
+    @Test func aPhotoThatThePhoneCannotReadStaysOnThePhone() async throws {
         let uploads = try uploads()
         panels.update(connection: .connected)
         var photo = try makeFile()
         photo.type = "image/heic"
         uploads.add([photo])
-        await eventually("the photo waits") { uploads.items[0].phase == .waitingForConnection }
+        await eventually("the photo fails") { uploads.items[0].phase == .failed(.unsupportedType) }
         #expect(world.key.questions == 0)
     }
 

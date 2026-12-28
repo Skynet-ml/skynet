@@ -15,7 +15,8 @@ protocol ComputerChatLink<Transcript> {
     func contents() async -> AsyncThrowingStream<ComputerChatContent<Transcript>, any Error>
     /// Asks for a new snapshot and returns the number of its load.
     func reload() async -> Int
-    func send(_ action: ComputerChatAction) async throws
+    /// Returns the media ids of the files that a "take back" gives to this phone.
+    func send(_ action: ComputerChatAction) async throws -> [String]
     /// Connects, or tries again at once.
     func start() async
 }
@@ -26,6 +27,9 @@ protocol ComputerDraftFiles: AnyObject {
     var mediaIDs: [String] { get }
     /// Every file is on the computer.
     var isReady: Bool { get }
+    func hasRoom(for count: Int) -> Bool
+    /// Puts back the files of a message that the person took back.
+    func add(mediaIDs: [String], names: [String])
     /// Takes the files with these ids out of the draft, because they went with a text. A file that the
     /// person added later stays.
     func remove(mediaIDs: [String])

@@ -97,13 +97,25 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
 
     /// Sends one time. When the answer is lost, it asks the computer what became of the command. After
     /// `.answerLost` nobody knows, and the computer may have done the work.
-    public func send(_ action: ComputerChatAction) async throws {
+    /// - Returns: The media ids of the files that a "take back" gives to this phone. They are empty when the
+    ///   files are not from this phone, and when only the status of the command arrived.
+    @discardableResult
+    public func send(_ action: ComputerChatAction) async throws -> [String] {
         let command = try encoder.command(for: action)
         do {
-            _ = try await relay.send(command, timeout: .seconds(60))
+            let answer = try await relay.send(command, timeout: .seconds(60))
+            guard case .takeBack = action else { return [] }
+            return (try? JSONDecoder().decode(TakenBack.self, from: answer))?.mediaIDs ?? []
         } catch RelayFailure.answerLost {
             try await confirm(command)
+            return []
         }
+    }
+
+    private struct TakenBack: Decodable {
+        let mediaIDs: [String]?
+
+        enum CodingKeys: String, CodingKey { case mediaIDs = "media_ids" }
     }
 
     private func confirm(_ command: RemoteCommand) async throws {

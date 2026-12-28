@@ -239,15 +239,60 @@ struct ComputerChatModelTests {
         #expect(model.draft == "first\nlater")
     }
 
-    /// The draft cannot hold the files of the message, so a take-back would lose them.
-    @Test func aMessageWithFilesStaysInTheQueue() async {
+    private static let withFiles = ComputerChatQueuedMessage(id: "m2", text: "look", mediaNames: ["a.png", "b.txt"])
+
+    /// The draft cannot take the files, so a take-back would lose them.
+    @Test(arguments: [true, false])
+    func aMessageWithFilesStaysInTheQueueWhenTheDraftHasNoRoom(_ hasPanel: Bool) async {
         let model = await open()
-        let message = ComputerChatQueuedMessage(id: "m2", text: "look", mediaNames: ["a.png"])
-        #expect(!model.canTakeBack(message))
+        let files = FakeFiles()
+        files.room = 1
+        model.panels.context.draftFiles = hasPanel ? files : nil
+        #expect(!model.canTakeBack(Self.withFiles))
         #expect(model.canTakeBack(Self.queued))
-        await model.takeBack(message)
+        await model.takeBack(Self.withFiles)
         #expect(link.sent.isEmpty)
         #expect(model.draft.isEmpty)
+    }
+
+    @Test func aTakenBackMessageReturnsItsFiles() async {
+        let model = await open()
+        let files = FakeFiles()
+        model.panels.context.draftFiles = files
+        link.returnedMediaIDs = ["f1", "f2"]
+        await model.takeBack(Self.withFiles)
+        #expect(link.sent == [.takeBack(messageID: "m2")])
+        #expect(model.draft == "look")
+        #expect(files.mediaIDs == ["f1", "f2"] && files.names == ["a.png", "b.txt"])
+        #expect(model.notice == nil)
+        await write(model) { $0.queue = [] }
+        #expect(model.draft == "look" && files.mediaIDs.count == 2)
+        link.returnedMediaIDs = []
+        await model.sendDraft(.send)
+        #expect(link.sent.last == .send(ComputerChatText("look", mediaIDs: ["f1", "f2"])))
+    }
+
+    /// The files of another device do not come back.
+    @Test func aTakeBackWithNoFilesSaysSo() async {
+        let model = await open()
+        let files = FakeFiles()
+        model.panels.context.draftFiles = files
+        await model.takeBack(Self.withFiles)
+        #expect(model.draft == "look")
+        #expect(files.mediaIDs.isEmpty)
+        #expect(model.notice == .filesMissing)
+    }
+
+    @Test func aLostTakeBackOfFilesReturnsTheTextAndSaysSo() async {
+        let model = await open()
+        let files = FakeFiles()
+        model.panels.context.draftFiles = files
+        link.errors = [.answerLost]
+        await model.takeBack(Self.withFiles)
+        await write(model) { $0.queue = [] }
+        #expect(model.draft == "look")
+        #expect(files.mediaIDs.isEmpty)
+        #expect(model.notice == .filesMissing)
     }
 
     @Test(arguments: [true, false])
@@ -693,6 +738,37 @@ struct ComputerChatModelTests {
         #expect(link.sent == [.send(ComputerChatText("a", mediaIDs: ["f1"]))])
         #expect(files.mediaIDs == ["f2"])
         #expect(model.draft.isEmpty)
+    }
+
+    /// The computer deleted the file, because no message used it for a day.
+    @Test func aFileThatTheComputerDoesNotHaveLeavesTheDraft() async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        model.panels.context.draftFiles = files
+        model.draft = "look"
+        link.errors = [.refused(code: "failed", reason: "unknown_file")]
+        await model.sendDraft(.send)
+        #expect(files.mediaIDs.isEmpty)
+        #expect(model.draft == "look")
+        #expect(model.notice == .filesMissing)
+        #expect(model.canSendDraft)
+    }
+
+    @Test func aRunningTurnTakesNoFiles() async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        model.panels.context.draftFiles = files
+        model.draft = "look"
+        await write(model) { $0.turnID = "t1" }
+        #expect(model.canSendDraft && !model.canSteerDraft)
+        await model.sendDraft(.steer)
+        #expect(link.sent.isEmpty)
+        await model.sendDraft(.queue)
+        #expect(link.sent.count == 1 && files.mediaIDs.isEmpty)
+        model.draft = "go on"
+        #expect(model.canSteerDraft)
     }
 
     @Test func aFileThatIsRemovedDuringFaceIDDoesNotGo() async {

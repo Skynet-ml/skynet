@@ -48,6 +48,8 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     var question: (@Sendable (RemoteCommand) async -> Void)?
     /// What the computer says about an earlier command.
     var status: String?
+    /// The result of these commands. Any other command has only a text.
+    var bodies: [RemoteCommandType: String] = [:]
     var refuse: (RemoteCommand) -> RelayFailure? = { _ in nil }
 
     var sessionCount: Int { lock.withLock { nextSession } }
@@ -111,7 +113,7 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
             return
         } else if results[command.id] == nil {
             logRuns.append(command.id)
-            results[command.id] = Data("done \(command.type.rawValue)".utf8)
+            results[command.id] = Data((bodies[command.type] ?? "done \(command.type.rawValue)").utf8)
         }
         if !losesAnswers { emit(.answer(commandID: command.id, body: results[command.id] ?? Data())) }
     }

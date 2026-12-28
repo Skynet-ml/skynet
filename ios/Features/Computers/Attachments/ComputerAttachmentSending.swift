@@ -2,7 +2,7 @@ import Foundation
 
 /// The limits of a file that goes to a computer. The computer checks the same numbers again.
 enum ComputerAttachmentLimits {
-    static let filesPerMessage = 20
+    static let filesPerMessage = 10
     static let fileBytes = 20 * 1024 * 1024
     /// The chat on the computer takes no larger image, because a model cannot read it.
     static let imageBytes = 3 * 1024 * 1024
@@ -23,7 +23,7 @@ struct ComputerAttachmentOffer: Equatable, Sendable {
     let name: String
     let type: String
     let size: Int
-    /// Lowercase hex.
+    /// Base64url, as the protocol has it.
     let sha256: String
 }
 

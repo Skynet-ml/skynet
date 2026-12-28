@@ -37,6 +37,7 @@ extension ComputerChatNotice {
         case .requestClosed: "mobile.computer_chat.notice.request_closed"
         case .answered: "mobile.computer_chat.notice.answered"
         case .alreadyRead: "mobile.computer_chat.notice.already_read"
+        case .filesMissing: "mobile.computer_chat.notice.files_missing"
         case .failed(let failure): failure.textKey
         }
     }

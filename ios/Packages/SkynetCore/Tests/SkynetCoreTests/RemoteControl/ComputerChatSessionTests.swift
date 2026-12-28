@@ -29,6 +29,9 @@ private struct TextEncoder: ComputerChatEncoding {
     }
 
     func command(for action: ComputerChatAction) throws -> RemoteCommand {
+        if case .takeBack(let messageID) = action {
+            return try RemoteCommand(.chatsTakeBack, chatID: topic, body: ["message_id": messageID])
+        }
         guard case .send(let text) = action else { return try RemoteCommand(.chatsCompact, chatID: topic) }
         return try RemoteCommand(.chatsSend, chatID: topic, body: ["text": text.text])
     }
@@ -234,6 +237,29 @@ struct ComputerChatSessionTests {
             return await client.states().first { _ in true } == .connected
         }
         #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
+    }
+
+    @Test(arguments: [
+        (#"{"text":"look","media_ids":["f1","f2"]}"#, ["f1", "f2"]), (#"{"text":"look"}"#, []),
+    ])
+    func aTakeBackReturnsItsFiles(_ body: String, _ mediaIDs: [String]) async throws {
+        let reader = await open()
+        await eventually("snapshot") { reader.texts == [] }
+        relay.bodies[.chatsTakeBack] = body
+        #expect(try await session.send(.takeBack(messageID: "m1")) == mediaIDs)
+        #expect(try await session.send(.send(ComputerChatText("hello"))) == [])
+    }
+
+    /// Only the lost answer has the ids.
+    @Test func aLostTakeBackReturnsNoFiles() async throws {
+        let reader = await open()
+        await eventually("snapshot") { reader.texts == [] }
+        relay.losesAnswers = true
+        relay.status = #"{"state":"done","code":"ok"}"#
+        let taking = Task { try await session.send(.takeBack(messageID: "m1")) }
+        await eventually("sent") { relay.commands.contains { $0.type == .chatsTakeBack } }
+        relay.restartComputer()
+        #expect(try await taking.value == [])
     }
 
     /// The answer of the send is lost, and the computer says `status` when the phone asks.

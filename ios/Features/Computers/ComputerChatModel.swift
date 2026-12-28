@@ -14,6 +14,8 @@ enum ComputerChatNotice: Equatable {
     case answered(device: String)
     /// The agent read the message before it was taken back.
     case alreadyRead
+    /// The computer does not have the files of the message for this phone.
+    case filesMissing
     case failed(RelayFailure)
 }
 
@@ -127,6 +129,9 @@ final class ComputerChatModel<Transcript: Sendable> {
         // The computer refuses files with no text.
         obstacle == nil && !isWorking && !waitsForFiles && !text.isEmpty
     }
+
+    /// A running turn takes no files. They can go in the queue.
+    var canSteerDraft: Bool { canSendDraft && panels.context.draftFiles?.mediaIDs.isEmpty != false }
 
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -250,7 +255,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     private func checkTakenBack() {
         guard isCurrent, let status, let message = maybeTakenBack else { return }
         maybeTakenBack = nil
-        if !status.queue.contains(where: { $0.id == message.id }) { returnToDraft(message.text) }
+        // Only the lost answer had the ids of the files.
+        if !status.queue.contains(where: { $0.id == message.id }) { returnToDraft(message, mediaIDs: []) }
     }
 
     /// Says why a request changed or went away without an answer of this phone.
@@ -301,11 +307,16 @@ final class ComputerChatModel<Transcript: Sendable> {
         case .queue: action = .queue(text)
         case .steer:
             // The text is for the turn on the screen, not for one that starts during Face ID.
-            guard let turnID = status?.turnID else { return }
+            guard canSteerDraft, let turnID = status?.turnID else { return }
             action = .steer(text, turnID: turnID)
         }
         // The person can take a file out while Face ID asks. It must not go then.
         let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
+        if case .refused(_, "unknown_file") = failure, !isClosed {
+            // The computer deletes a file that no message used for a day. The text stays.
+            files?.remove(mediaIDs: sent)
+            notice = .filesMissing
+        }
         guard failure == nil else { return }
         if draft == written { draft = "" }
         files?.remove(mediaIDs: sent)
@@ -320,14 +331,19 @@ final class ComputerChatModel<Transcript: Sendable> {
         _ = await work(.resumeQueue)
     }
 
-    /// The draft cannot hold the files of a message, so a take-back would lose them.
-    func canTakeBack(_ message: ComputerChatQueuedMessage) -> Bool { message.mediaNames.isEmpty }
+    /// The draft must have room for the files of the message, or a take-back would lose them.
+    func canTakeBack(_ message: ComputerChatQueuedMessage) -> Bool {
+        message.mediaNames.isEmpty || panels.context.draftFiles?.hasRoom(for: message.mediaNames.count) == true
+    }
 
     /// Puts a queued message back into the draft.
     func takeBack(_ message: ComputerChatQueuedMessage) async {
         guard canTakeBack(message) else { return }
-        switch await work(.takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }) {
-        case nil where !isClosed: returnToDraft(message.text)
+        var mediaIDs: [String] = []
+        let failure = await work(
+            .takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }, onAnswer: { mediaIDs = $0 })
+        switch failure {
+        case nil where !isClosed: returnToDraft(message, mediaIDs: mediaIDs)
         case .refused(let code, _) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
         default: break
         }
@@ -413,6 +429,16 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// The codes of the protocol for a command that the computer does not permit or does not have.
     private static func isPolicy(_ code: String) -> Bool { code == "not_allowed" || code == "not_supported" }
 
+    private func returnToDraft(_ message: ComputerChatQueuedMessage, mediaIDs: [String]) {
+        returnToDraft(message.text)
+        guard !message.mediaNames.isEmpty else { return }
+        if let files = panels.context.draftFiles, mediaIDs.count == message.mediaNames.count {
+            files.add(mediaIDs: mediaIDs, names: message.mediaNames)
+        } else {
+            notice = .filesMissing
+        }
+    }
+
     private func returnToDraft(_ text: String) {
         draft = draft.isEmpty ? text : draft + "\n" + text
     }
@@ -421,7 +447,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// returns `.unreachable`.
     private func work(
         _ action: ComputerChatAction, isValid: () -> Bool = { true }, beforeSend: () -> Void = {},
-        ifLost: () -> Void = {}
+        ifLost: () -> Void = {}, onAnswer: ([String]) -> Void = { _ in }
     ) async -> RelayFailure? {
         guard !isWorking, obstacle(startsWork: action.startsWork) == nil, let mode = status?.mode else {
             return .unreachable
@@ -450,12 +476,14 @@ final class ComputerChatModel<Transcript: Sendable> {
             return .unreachable
         }
         beforeSend()
-        return await send(action, ifLost: ifLost)
+        return await send(action, ifLost: ifLost, onAnswer: onAnswer)
     }
 
-    private func send(_ action: ComputerChatAction, ifLost: () -> Void = {}) async -> RelayFailure? {
+    private func send(
+        _ action: ComputerChatAction, ifLost: () -> Void = {}, onAnswer: ([String]) -> Void = { _ in }
+    ) async -> RelayFailure? {
         do {
-            try await link.send(action)
+            onAnswer(try await link.send(action))
             return nil
         } catch {
             let failure = error as? RelayFailure ?? .unreachable

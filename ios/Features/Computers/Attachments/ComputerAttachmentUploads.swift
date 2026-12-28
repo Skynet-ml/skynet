@@ -11,6 +11,8 @@ final class ComputerAttachmentUploads {
         case tooLarge
         case unsupportedType
         case storageFull
+        /// The disk of the computer has too little space.
+        case diskFull
         case tooManyUploads
         case unreadable
         case notSent
@@ -113,6 +115,17 @@ final class ComputerAttachmentUploads {
         delete(source.file.url)
         abandon(source)
         start()
+    }
+
+    func hasRoom(for count: Int) -> Bool { items.count + count <= ComputerAttachmentLimits.filesPerMessage }
+
+    /// Puts back the files of a message. They are on the computer, so nothing goes again.
+    func add(mediaIDs: [String], names: [String]) {
+        items += zip(mediaIDs, names).map { mediaID, name in
+            Item(id: UUID(), name: name, phase: .ready(mediaID: mediaID), progress: 1)
+        }
+        // The person can pick files while the computer answers.
+        hasTooManyFiles = !hasRoom(for: 0)
     }
 
     /// Takes out the files that went with a message.
@@ -359,6 +372,7 @@ final class ComputerAttachmentUploads {
         case "too_large": .tooLarge
         case "unsupported_type": .unsupportedType
         case "storage_full": .storageFull
+        case "disk_full": .diskFull
         case "rate_limited": .tooManyUploads
         default: .notSent
         }

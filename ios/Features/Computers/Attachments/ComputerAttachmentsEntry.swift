@@ -35,38 +35,133 @@ final class ComputerAttachmentsEntry: ComputerPanelEntry {
     #endif
 }
 
+/// Sends the files of the draft with the commands of the relay.
 @MainActor
-private struct ComputerAttachmentsLink: ComputerAttachmentSending, ComputerPhotoPreparing {
-    let context: ComputerPanelContext
+private final class ComputerAttachmentsLink: ComputerAttachmentSending, ComputerPhotoPreparing {
+    private struct Begin: Encodable {
+        let name: String
+        let mediaType: String
+        let size: Int
+        let sha256: String
+
+        enum CodingKeys: String, CodingKey {
+            case name, size, sha256
+            case mediaType = "media_type"
+        }
+    }
+
+    private struct Part: Encodable {
+        let transferID: String
+        let index: Int
+        let data: String
+
+        enum CodingKeys: String, CodingKey {
+            case index, data
+            case transferID = "transfer_id"
+        }
+    }
+
+    private struct Transfer: Codable {
+        let transferID: String
+
+        enum CodingKeys: String, CodingKey { case transferID = "transfer_id" }
+    }
+
+    private struct Media: Decodable {
+        let mediaID: String
+
+        enum CodingKeys: String, CodingKey { case mediaID = "media_id" }
+    }
+
+    private let context: ComputerPanelContext
+    /// The first part of each open transfer that has no answer. The computer takes the last part again.
+    private var nextParts: [String: Int] = [:]
+
+    init(context: ComputerPanelContext) { self.context = context }
 
     func begin(_ offer: ComputerAttachmentOffer) async throws -> ComputerAttachmentTransfer {
         try await openKey()
-        // SKY-1733: send `attachments.begin`.
-        throw ComputerAttachmentError.connectionLost
+        let body = Begin(
+            name: ComputerAttachmentName.safe(offer.name), mediaType: ComputerAttachmentName.safeType(offer.type),
+            size: offer.size, sha256: offer.sha256)
+        let transfer: Transfer = try await send(.attachmentsBegin, body)
+        return ComputerAttachmentTransfer(id: transfer.transferID, nextPart: nextParts[transfer.transferID] ?? 0)
     }
 
     func part(_ transferID: String, index: Int, data: Data) async throws {
         try await openKey()
-        // SKY-1733: send `attachments.part`.
-        throw ComputerAttachmentError.connectionLost
+        do {
+            _ = try await answer(
+                .attachmentsPart, Part(transferID: transferID, index: index, data: data.base64URL))
+        } catch ComputerAttachmentError.refused("wrong_part") {
+            // The phone does not know which part the computer waits for, so the file starts again.
+            try? await cancel(transferID)
+            throw ComputerAttachmentError.refused("wrong_part")
+        }
+        nextParts[transferID] = index + 1
     }
 
     func end(_ transferID: String) async throws -> String {
         try await openKey()
-        // SKY-1733: send `attachments.end`.
-        throw ComputerAttachmentError.connectionLost
+        let media: Media = try await send(.attachmentsEnd, Transfer(transferID: transferID))
+        nextParts[transferID] = nil
+        return media.mediaID
     }
 
     /// It has the device key, so it asks nothing.
     func cancel(_ transferID: String) async throws {
         try check()
-        // SKY-1733: send `attachments.cancel`.
-        throw ComputerAttachmentError.connectionLost
+        _ = try await answer(.attachmentsCancel, Transfer(transferID: transferID))
+        nextParts[transferID] = nil
     }
 
+    /// The new file has only the pixels: no location, no time and no camera.
     func prepare(_ file: ComputerAttachmentFile, maxBytes: Int) async throws -> ComputerAttachmentFile {
-        // SKY-1713: remove the location and make a JPEG. Until then no photo goes out.
-        throw ComputerAttachmentError.connectionLost
+        try await Task.detached {
+            let data = try Data(contentsOf: file.url)
+            let photo: Data
+            switch ChatPhoto.file(data, name: file.name) {
+            case .success(let new): photo = new.data
+            case .failure(.tooLarge): throw ComputerAttachmentError.refused("too_large")
+            case .failure: throw ComputerAttachmentError.refused("unsupported_type")
+            }
+            guard photo.count <= maxBytes else { throw ComputerAttachmentError.refused("too_large") }
+            let isGIF = photo.starts(with: Data("GIF".utf8))
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try photo.write(to: url)
+            let stem = (file.name as NSString).deletingPathExtension
+            return ComputerAttachmentFile(
+                url: url, name: stem + (isGIF ? ".gif" : ".jpg"), type: isGIF ? "image/gif" : "image/jpeg")
+        }.value
+    }
+
+    private func send<Answer: Decodable>(
+        _ type: RemoteCommandType, _ body: some Encodable
+    ) async throws -> Answer {
+        let data = try await answer(type, body)
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else {
+            throw ComputerAttachmentError.refused("invalid")
+        }
+        return answer
+    }
+
+    private func answer(_ type: RemoteCommandType, _ body: some Encodable) async throws -> Data {
+        do {
+            return try await context.relay.send(
+                RemoteCommand(type, chatID: context.chatID, body: body), timeout: .seconds(60))
+        } catch {
+            throw Self.error(RelayFailure(error))
+        }
+    }
+
+    private static func error(_ failure: RelayFailure) -> ComputerAttachmentError {
+        switch failure {
+        case .answerLost, .unreachable, .offline, .sessionEnded, .eventExpired, .badEvent: .connectionLost
+        case .locked: .locked(.cancelled)
+        case .refused(let code, let reason): .refused(reason.isEmpty ? code : reason)
+        case .limit: .refused("limit")
+        case .removed, .noConsent, .updateNeeded, .keyChanged: .refused("not_allowed")
+        }
     }
 
     private func openKey() async throws {

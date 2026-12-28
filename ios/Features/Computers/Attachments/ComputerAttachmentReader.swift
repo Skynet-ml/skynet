@@ -1,4 +1,5 @@
 import Foundation
+import SkynetCore
 
 #if canImport(CryptoKit)
 import CryptoKit
@@ -30,9 +31,6 @@ struct ComputerAttachmentReader: Sendable {
         while let data = try handle.read(upToCount: ComputerAttachmentLimits.partBytes), !data.isEmpty {
             hash.update(data: data)
         }
-        return hash.finalize().map { byte in
-            let hex = String(byte, radix: 16)
-            return byte < 16 ? "0" + hex : hex
-        }.joined()
+        return Data(hash.finalize()).base64URL
     }
 }

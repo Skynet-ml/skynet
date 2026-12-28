@@ -150,6 +150,7 @@ private struct ComputerAttachmentRow: View {
         case .failed(.tooLarge): "mobile.computer_attachments.error.too_large"
         case .failed(.unsupportedType): "mobile.computer_attachments.error.unsupported"
         case .failed(.storageFull): "mobile.computer_attachments.error.storage_full"
+        case .failed(.diskFull): "mobile.computer_attachments.error.disk_full"
         case .failed(.tooManyUploads): "mobile.computer_attachments.error.rate_limited"
         case .failed(.unreadable): "mobile.computer_attachments.error.unreadable"
         case .failed(.notSent): "mobile.computer_attachments.error.not_sent"

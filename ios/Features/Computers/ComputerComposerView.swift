@@ -58,7 +58,7 @@ struct ComputerComposerView<Transcript: Sendable>: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.canSendDraft)
+            .disabled(model.isRunning ? !model.canSteerDraft : !model.canSendDraft)
         }
     }
 

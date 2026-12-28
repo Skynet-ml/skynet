@@ -159,7 +159,7 @@ private func wait(
         #expect(uploads.items.map(\.progress) == [1, 1])
         #expect(await computer.files == [Data("abc".utf8), fourParts])
         let offers = await computer.offers
-        #expect(offers[0].sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        #expect(offers[0].sha256 == "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0")
         #expect(offers.map(\.size) == [3, fourParts.count])
         #expect(await computer.steps == [
             .begin, .part(0), .end, .begin, .part(0), .part(1), .part(2), .part(3), .end,
@@ -405,19 +405,34 @@ private func wait(
         #expect(await computer.files == [Data("abc".utf8)])
     }
 
-    @Test func aMessageTakesTwentyFiles() async throws {
+    @Test func aMessageTakesTenFiles() async throws {
         let uploads = uploads()
-        let files = try (0..<21).map { try makeFile("\($0).txt", Data("\($0)".utf8)) }
+        let files = try (0..<11).map { try makeFile("\($0).txt", Data("\($0)".utf8)) }
         uploads.add(files)
-        #expect(uploads.items.count == 20)
+        #expect(uploads.items.count == 10)
         #expect(uploads.hasTooManyFiles)
-        #expect(!FileManager.default.fileExists(atPath: files[20].url.path))
+        #expect(!FileManager.default.fileExists(atPath: files[10].url.path))
         try await wait { uploads.isReady }
         uploads.remove(uploads.items[0].id)
         #expect(!uploads.hasTooManyFiles)
         uploads.add([try makeFile("last.txt", Data("last".utf8))])
-        #expect(uploads.items.count == 20)
+        #expect(uploads.items.count == 10)
         #expect(!uploads.hasTooManyFiles)
+    }
+
+    @Test func theFilesOfATakenBackMessageAreReadyAtOnce() async throws {
+        let uploads = uploads()
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.isReady }
+        let steps = await computer.steps
+        #expect(uploads.hasRoom(for: 9) && !uploads.hasRoom(for: 10))
+        uploads.add(mediaIDs: ["m1", "m2"], names: ["a.png", "b.txt"])
+        #expect(uploads.isReady && !uploads.hasTooManyFiles)
+        #expect(uploads.items.map(\.name) == ["notes.txt", "a.png", "b.txt"])
+        #expect(uploads.mediaIDs == ["media-1", "m1", "m2"])
+        uploads.remove(mediaIDs: ["m1"])
+        #expect(uploads.mediaIDs == ["media-1", "m2"])
+        #expect(await computer.steps == steps)
     }
 
     @Test func aFileOverTwentyMegabytesNeverLeavesThePhone() async throws {
@@ -465,6 +480,7 @@ private func wait(
         ("too_large", ComputerAttachmentUploads.Failure.tooLarge),
         ("unsupported_type", .unsupportedType),
         ("storage_full", .storageFull),
+        ("disk_full", .diskFull),
         ("rate_limited", .tooManyUploads),
         ("busy", .notSent),
     ])

@@ -25,6 +25,8 @@ final class FakeChatLink: ComputerChatLink {
     private(set) var sent: [ComputerChatAction] = []
     /// Throws these for the next answers, one for each command.
     var errors: [RelayFailure] = []
+    /// The files that a "take back" gives.
+    var returnedMediaIDs: [String] = []
     /// Holds the answers of the next commands, and the numbers of the next reloads.
     var sendGates: [Gate] = []
     var reloadGates: [Gate] = []
@@ -44,10 +46,11 @@ final class FakeChatLink: ComputerChatLink {
         if !reloadGates.isEmpty { _ = try? await reloadGates.removeFirst().wait() }
         return number
     }
-    func send(_ action: ComputerChatAction) async throws {
+    func send(_ action: ComputerChatAction) async throws -> [String] {
         sent.append(action)
         if !sendGates.isEmpty { _ = try await sendGates.removeFirst().wait() }
         if !errors.isEmpty { throw errors.removeFirst() }
+        return returnedMediaIDs
     }
     func start() async { starts += 1 }
 
@@ -76,6 +79,13 @@ final class FakePanel: ComputerPanelEntry {
 @MainActor
 final class FakeFiles: ComputerDraftFiles {
     var mediaIDs: [String] = []
+    var names: [String] = []
     var isReady = true
+    var room = 10
+    func hasRoom(for count: Int) -> Bool { count <= room }
+    func add(mediaIDs: [String], names: [String]) {
+        self.mediaIDs += mediaIDs
+        self.names += names
+    }
     func remove(mediaIDs sent: [String]) { mediaIDs.removeAll { sent.contains($0) } }
 }
