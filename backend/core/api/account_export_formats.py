@@ -12,22 +12,30 @@ JSON string in its cell.
 CSV, Parquet and Feather ship as a ZIP with one file per table; Excel ships as
 one workbook with one sheet per table. Everything is built with the standard
 library and pyarrow, so no extra dependency is needed.
+
+An account can hold 10 GB of skill files, so each format is made in parts, with
+the files of one skill in memory at a time (SKY-1753). An error between two
+parts ends the write, so no incomplete file is saved.
 """
 
 from __future__ import annotations
 
+import base64
 import csv
+import functools
 import io
+import itertools
 import json
 import pickle
 import re
+import time
 import zipfile
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 from xml.sax.saxutils import escape
 
 import pyarrow as pa
-import pyarrow.feather as feather
 import pyarrow.parquet as pq
 
 ExportFormat = Literal["json", "csv", "xlsx", "parquet", "feather", "pkl"]
@@ -39,22 +47,65 @@ FILE_STEM = "skynet-account-export"
 # Excel refuses to open a workbook with a longer cell, so longer text is cut and marked.
 _XLSX_CELL_LIMIT = 32767
 _XLSX_TRUNCATED = "…[truncated, see the JSON export]"
+# The most rows that Excel opens, and a size below the 2 GiB that a ZIP member can have without ZIP64.
+_XLSX_ROW_LIMIT = 1_048_576
+_XLSX_SHEET_BYTES = 2_000_000_000
+# Excel and other readers take ``_x0041_`` for the escape of one character.
+_XLSX_ESCAPE = re.compile("_[xX][0-9A-Fa-f]{4}_")
 _XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+
+# The writer of the object store holds a part at a time, and a build can stop between two parts.
+_PART_BYTES = 64 * 1024
 
 Cell = str | int | float | bool | None
 
 
 @dataclass(frozen=True)
-class RenderedExport:
-    """A rendered export file ready to send.
+class StreamedSkills:
+    """The skills of the bundle, whose files stay in the store until their turn.
 
     Attributes:
-        content: The file bytes.
+        rows: Each skill in its export form, with an empty ``files``.
+        files: Reads the files of the skill at an index of ``rows``.
+    """
+
+    rows: list[dict[str, Any]]
+    files: Callable[[int], list[dict[str, str]]]
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        """Yield each skill with its files.
+
+        Yields:
+            The skill.
+        """
+        for index, row in enumerate(self.rows):
+            yield {**row, "files": self.files(index)}
+
+    def file_rows(self) -> Iterator[list[dict[str, Cell]]]:
+        """Yield the rows of the files table, one skill at a time.
+
+        Yields:
+            The rows of a skill that has files.
+        """
+        for index in range(len(self.rows)):
+            if files := self.files(index):
+                yield [
+                    {"parent_id": index, "path": file["path"], "text": file.get("text"), "base64": file.get("base64")}
+                    for file in files
+                ]
+
+
+@dataclass(frozen=True)
+class RenderedExport:
+    """A rendered export file ready to save.
+
+    Attributes:
+        content: The file bytes, in small parts.
         media_type: The response content type.
         filename: The download filename, extension included.
     """
 
-    content: bytes
+    content: Iterator[bytes]
     media_type: str
     filename: str
 
@@ -67,11 +118,21 @@ class ExportTable:
         name: Table name, used for the file or sheet name.
         columns: Column order, in first-seen order across rows.
         rows: One dict per row, keyed by column.
+        streamed: Gives the rows in parts, for a table that is too large for ``rows``.
     """
 
     name: str
     columns: list[str]
     rows: list[dict[str, Cell]]
+    streamed: Callable[[], Iterator[list[dict[str, Cell]]]] | None = None
+
+    def parts(self) -> Iterable[list[dict[str, Cell]]]:
+        """Return the rows in the parts that a writer takes.
+
+        Returns:
+            All rows as one part, or the parts of ``streamed``.
+        """
+        return [self.rows] if self.streamed is None else self.streamed()
 
 
 def _is_row_list(value: Any) -> bool:
@@ -159,7 +220,12 @@ def bundle_tables(bundle: dict[str, Any]) -> list[ExportTable]:
     tables: list[ExportTable] = []
     info: dict[str, Cell] = {}
     for key, value in bundle.items():
-        if isinstance(value, list):
+        if isinstance(value, StreamedSkills):
+            _flatten_rows(key, [{k: v for k, v in row.items() if k != "files"} for row in value.rows], tables)
+            if value.rows:
+                # Both content columns are always there: only a read of all files shows whether one is empty.
+                tables.append(ExportTable(f"{key}_files", ["parent_id", "path", "text", "base64"], [], value.file_rows))
+        elif isinstance(value, list):
             _flatten_rows(key, value, tables)
         elif isinstance(value, dict):
             nested = {k: v for k, v in value.items() if _is_row_list(v) or (isinstance(v, list) and not v)}
@@ -173,18 +239,19 @@ def bundle_tables(bundle: dict[str, Any]) -> list[ExportTable]:
     return [_table("export_info", [info]), *tables]
 
 
-def _arrow_table(table: ExportTable) -> pa.Table:
+def _arrow_table(columns: list[str], rows: list[dict[str, Cell]]) -> pa.Table:
     """Build a typed Arrow table, keeping a column numeric or boolean only when every value is.
 
     Args:
-        table: A flat export table.
+        columns: The columns of the table.
+        rows: Its rows, or one part of them.
 
     Returns:
         The Arrow table; mixed columns fall back to strings.
     """
     arrays: dict[str, pa.Array] = {}
-    for column in table.columns:
-        values = [row[column] for row in table.rows]
+    for column in columns:
+        values = [row[column] for row in rows]
         present = [v for v in values if v is not None]
         if present and all(isinstance(v, bool) for v in present):
             arrays[column] = pa.array(values, type=pa.bool_())
@@ -197,67 +264,139 @@ def _arrow_table(table: ExportTable) -> pa.Table:
     return pa.table(arrays) if arrays else pa.table({})
 
 
-def _csv_bytes(table: ExportTable) -> bytes:
+class _Sink(io.RawIOBase):
+    """A file that keeps only the bytes that were written since the last :meth:`take`.
+
+    It cannot seek, so ``zipfile`` writes each size after its member.
+    """
+
+    def __init__(self) -> None:
+        """Start empty."""
+        super().__init__()
+        self._written = bytearray()
+
+    def writable(self) -> bool:
+        """Say that the file takes bytes.
+
+        Returns:
+            True.
+        """
+        return True
+
+    def write(self, data: Any) -> int:
+        """Keep bytes for the next :meth:`take`.
+
+        Args:
+            data: The bytes, in any buffer.
+
+        Returns:
+            Their count.
+        """
+        self._written += data
+        return len(data)
+
+    def take(self) -> bytes:
+        """Return the bytes since the last call and forget them.
+
+        Returns:
+            The bytes.
+        """
+        data = bytes(self._written)
+        self._written.clear()
+        return data
+
+
+def _csv_parts(table: ExportTable) -> Iterator[bytes]:
     """Write one table as UTF-8 CSV with a BOM so Excel reads Hebrew correctly.
 
     Args:
         table: A flat export table.
 
-    Returns:
+    Yields:
         The CSV bytes.
     """
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(table.columns)
-    for row in table.rows:
-        writer.writerow(["" if row[col] is None else row[col] for col in table.columns])
-    return buffer.getvalue().encode("utf-8-sig")
+    yield buffer.getvalue().encode("utf-8-sig")
+    for rows in table.parts():
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        for row in rows:
+            writer.writerow(["" if row[col] is None else row[col] for col in table.columns])
+        yield buffer.getvalue().encode("utf-8")
 
 
-def _parquet_bytes(table: ExportTable) -> bytes:
-    """Write one table as Parquet.
+def _parquet_writer(sink: _Sink, schema: pa.Schema) -> pq.ParquetWriter:
+    """Open a Parquet file.
+
+    Args:
+        sink: Where its bytes go.
+        schema: Its columns.
+
+    Returns:
+        The writer.
+    """
+    return pq.ParquetWriter(sink, schema)
+
+
+def _feather_writer(sink: _Sink, schema: pa.Schema) -> pa.RecordBatchFileWriter:
+    """Open a Feather file, which is an Arrow IPC file with LZ4 compression.
+
+    Args:
+        sink: Where its bytes go.
+        schema: Its columns.
+
+    Returns:
+        The writer.
+    """
+    return pa.ipc.new_file(sink, schema, options=pa.ipc.IpcWriteOptions(compression="lz4"))
+
+
+def _arrow_parts(table: ExportTable, open_writer: Callable[[_Sink, pa.Schema], Any]) -> Iterator[bytes]:
+    """Write one table with an Arrow writer.
 
     Args:
         table: A flat export table.
+        open_writer: Opens the file format.
 
-    Returns:
-        The Parquet bytes.
+    Yields:
+        The file bytes.
     """
-    sink = io.BytesIO()
-    pq.write_table(_arrow_table(table), sink)
-    return sink.getvalue()
+    sink = _Sink()
+    writer = None
+    for rows in table.parts():
+        part = _arrow_table(table.columns, rows)
+        writer = writer or open_writer(sink, part.schema)
+        writer.write_table(part)
+        yield sink.take()
+    # Each skill of a streamed table can disappear before its turn.
+    writer = writer or open_writer(sink, _arrow_table(table.columns, []).schema)
+    writer.close()
+    yield sink.take()
 
 
-def _feather_bytes(table: ExportTable) -> bytes:
-    """Write one table as Feather (Arrow IPC file).
+def _zip_parts(members: Iterable[tuple[str, Iterable[bytes]]], *, zip64: bool = False) -> Iterator[bytes]:
+    """Pack files into a ZIP while they are made.
 
     Args:
-        table: A flat export table.
+        members: The name and the bytes of each file.
+        zip64: True when a file can be larger than 2 GiB. A workbook does not use it, because Excel can show a repair
+            warning for this form.
 
-    Returns:
-        The Feather bytes.
-    """
-    sink = io.BytesIO()
-    feather.write_feather(_arrow_table(table), sink)
-    return sink.getvalue()
-
-
-def _zip(tables: list[ExportTable], extension: str, write: Any) -> bytes:
-    """Pack one file per table into a ZIP.
-
-    Args:
-        tables: The flat tables.
-        extension: File extension without the dot.
-        write: Function turning a table into file bytes.
-
-    Returns:
+    Yields:
         The ZIP bytes.
     """
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for table in tables:
-            archive.writestr(f"{FILE_STEM}/{table.name}.{extension}", write(table))
-    return buffer.getvalue()
+    sink = _Sink()
+    with zipfile.ZipFile(sink, "w") as archive:
+        for name, parts in members:
+            info = zipfile.ZipInfo(name, time.localtime()[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with archive.open(info, "w", force_zip64=zip64) as member:
+                for part in parts:
+                    member.write(part)
+                    yield sink.take()
+    yield sink.take()
 
 
 def _column_letter(index: int) -> str:
@@ -299,25 +438,96 @@ def _xlsx_cell(ref: str, value: Cell) -> str:
     return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{escape(text)}</t></is></c>'
 
 
-def _xlsx_sheet(table: ExportTable) -> str:
+def _xlsx_files(table: ExportTable) -> ExportTable:
+    """Cut the files of a skill table into cells that Excel accepts, so that the content of no file loses a byte.
+
+    This is only true for the content: ``path`` is a normal cell of :func:`_xlsx_cell`. ``part`` counts the rows of
+    one file. Joined in this order, their cells give the whole text or base64.
+
+    Args:
+        table: The streamed files table.
+
+    Returns:
+        The table with one row for each part of a file.
+    """
+
+    def parts() -> Iterator[list[dict[str, Cell]]]:
+        """Cut the files of one skill at a time.
+
+        Yields:
+            The rows.
+        """
+        for rows in table.parts():
+            cut: list[dict[str, Cell]] = []
+            for row in rows:
+                text, data = row["text"], row["base64"]
+                if text is None and data is None:
+                    # The note about missing files has no content.
+                    cut.append({**row, "part": 0})
+                    continue
+                # XML has no such characters, and it reads a carriage return as a line feed.
+                if text is not None and (
+                    _XML_ILLEGAL.search(str(text)) or "\r" in str(text) or _XLSX_ESCAPE.search(str(text))
+                ):
+                    text, data = None, base64.b64encode(str(text).encode()).decode()
+                column, value = ("base64", str(data)) if text is None else ("text", str(text))
+                # Excel counts a character outside the basic plane as two.
+                size = _XLSX_CELL_LIMIT if text is None else _XLSX_CELL_LIMIT // 2
+                cut.extend(
+                    {**row, "text": None, "base64": None, "part": part, column: value[start : start + size]}
+                    for part, start in enumerate(range(0, max(len(value), 1), size))
+                )
+            yield cut
+
+    return ExportTable(table.name, ["parent_id", "path", "part", "text", "base64"], [], parts)
+
+
+def _xlsx_sheet(table: ExportTable) -> Iterator[bytes]:
     """Render one table as a worksheet, header row first.
+
+    A table that is too large for a sheet ends with a row that says so, as a long cell does.
 
     Args:
         table: A flat export table.
 
-    Returns:
+    Yields:
         The worksheet XML.
     """
-    lines = [list(table.columns), *([row[col] for col in table.columns] for row in table.rows)]
-    rows_xml = []
-    for row_index, values in enumerate(lines, start=1):
-        cells = "".join(_xlsx_cell(f"{_column_letter(i)}{row_index}", v) for i, v in enumerate(values))
-        rows_xml.append(f'<row r="{row_index}">{cells}</row>')
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        f"<sheetData>{''.join(rows_xml)}</sheetData></worksheet>"
+
+    def cut(index: int) -> bytes:
+        """Render the last row of a sheet that is too small for its table.
+
+        Args:
+            index: The row number.
+
+        Returns:
+            The row.
+        """
+        return f'<row r="{index}">{_xlsx_cell(f"A{index}", _XLSX_TRUNCATED)}</row>'.encode()
+
+    head = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
     )
+    tail = b"</sheetData></worksheet>"
+    yield head
+    room = _XLSX_SHEET_BYTES - len(head) - len(tail) - len(cut(_XLSX_ROW_LIMIT))
+    row_index = 0
+    for rows in itertools.chain([[dict(zip(table.columns, table.columns, strict=True))]], table.parts()):
+        rows_xml = []
+        for row in rows:
+            row_index += 1
+            cells = "".join(
+                _xlsx_cell(f"{_column_letter(i)}{row_index}", row[col]) for i, col in enumerate(table.columns)
+            )
+            row_xml = f'<row r="{row_index}">{cells}</row>'.encode()
+            room -= len(row_xml)
+            if row_index == _XLSX_ROW_LIMIT or room < 0:
+                yield b"".join([*rows_xml, cut(row_index), tail])
+                return
+            rows_xml.append(row_xml)
+        yield b"".join(rows_xml)
+    yield tail
 
 
 def _sheet_names(tables: list[ExportTable]) -> list[str]:
@@ -340,15 +550,16 @@ def _sheet_names(tables: list[ExportTable]) -> list[str]:
     return names
 
 
-def _xlsx_bytes(tables: list[ExportTable]) -> bytes:
+def _xlsx_parts(tables: list[ExportTable]) -> Iterator[bytes]:
     """Write every table into one Excel workbook, one sheet each.
 
     Args:
         tables: The flat tables.
 
     Returns:
-        The ``.xlsx`` bytes.
+        The parts of the ``.xlsx`` file.
     """
+    tables = [table if table.streamed is None else _xlsx_files(table) for table in tables]
     names = _sheet_names(tables)
     sheet_overrides = "".join(
         f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
@@ -391,15 +602,88 @@ def _xlsx_bytes(tables: list[ExportTable]) -> bytes:
         )
         + "</Relationships>"
     )
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", content_types)
-        archive.writestr("_rels/.rels", root_rels)
-        archive.writestr("xl/workbook.xml", workbook)
-        archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
-        for i, table in enumerate(tables, start=1):
-            archive.writestr(f"xl/worksheets/sheet{i}.xml", _xlsx_sheet(table))
-    return buffer.getvalue()
+    return _zip_parts(
+        [
+            ("[Content_Types].xml", [content_types.encode()]),
+            ("_rels/.rels", [root_rels.encode()]),
+            ("xl/workbook.xml", [workbook.encode()]),
+            ("xl/_rels/workbook.xml.rels", [workbook_rels.encode()]),
+            *((f"xl/worksheets/sheet{i}.xml", _xlsx_sheet(table)) for i, table in enumerate(tables, start=1)),
+        ]
+    )
+
+
+def _json_parts(bundle: dict[str, Any], skills: StreamedSkills) -> Iterator[bytes]:
+    """Write the bundle as one indented JSON document.
+
+    Args:
+        bundle: The bundle from ``export_account``.
+        skills: Its skills.
+
+    Yields:
+        The same bytes that ``json.dumps`` makes from the whole bundle.
+    """
+    text = json.dumps({**bundle, "skills": []}, ensure_ascii=False, indent=2)
+    if not skills.rows:
+        yield text.encode("utf-8")
+        return
+    # A string value has no line break in JSON, so this text can only be the key of the bundle.
+    head, tail = text.split('\n  "skills": []')
+    yield f'{head}\n  "skills": ['.encode()
+    for index, skill in enumerate(skills):
+        item = json.dumps(skill, ensure_ascii=False, indent=2).replace("\n", "\n    ")
+        yield f"{',' if index else ''}\n    {item}".encode()
+    yield f"\n  ]{tail}".encode()
+
+
+def _pickle_parts(bundle: dict[str, Any]) -> Iterator[bytes]:
+    """Write the bundle as one pickle of built-in types, which needs only the Python standard library.
+
+    ``pickle`` can only write a whole object, so this joins the pickles of the
+    items with the operations that put them in the list and the dict.
+
+    Args:
+        bundle: The bundle from ``export_account``.
+
+    Yields:
+        The pickle bytes.
+    """
+
+    def item(value: Any) -> bytes:
+        """Pickle a value without the header and the end.
+
+        Args:
+            value: The value.
+
+        Returns:
+            The operations that put the value on the stack. Protocol 3 has no frames, so they can be joined.
+        """
+        return pickle.dumps(value, protocol=3)[2:-1]
+
+    yield pickle.PROTO + b"\x03" + pickle.EMPTY_DICT + pickle.MARK
+    for key, value in bundle.items():
+        yield item(key)
+        if isinstance(value, StreamedSkills):
+            yield pickle.EMPTY_LIST
+            for skill in value:
+                yield item(skill) + pickle.APPEND
+        else:
+            yield item(value)
+    yield pickle.SETITEMS + pickle.STOP
+
+
+def _small(parts: Iterable[bytes]) -> Iterator[bytes]:
+    """Cut bytes into parts that are small enough to send.
+
+    Args:
+        parts: The bytes.
+
+    Yields:
+        The same bytes, at most :data:`_PART_BYTES` at a time.
+    """
+    for part in parts:
+        for start in range(0, len(part), _PART_BYTES):
+            yield part[start : start + _PART_BYTES]
 
 
 def render_export(bundle: dict[str, Any], export_format: ExportFormat, date_stamp: str) -> RenderedExport:
@@ -411,23 +695,25 @@ def render_export(bundle: dict[str, Any], export_format: ExportFormat, date_stam
         date_stamp: ``YYYY-MM-DD`` appended to the filename.
 
     Returns:
-        The file bytes, content type and filename.
+        The parts of the file, its content type and its filename.
     """
     stem = f"{FILE_STEM}_{date_stamp}"
     if export_format == "json":
-        content = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
-        return RenderedExport(content, "application/json", f"{stem}.json")
+        return RenderedExport(_small(_json_parts(bundle, bundle["skills"])), "application/json", f"{stem}.json")
     if export_format == "pkl":
-        # A plain dict of built-in types, so unpickling needs nothing beyond the Python standard library.
-        return RenderedExport(pickle.dumps(bundle, protocol=4), "application/octet-stream", f"{stem}.pkl")
+        return RenderedExport(_small(_pickle_parts(bundle)), "application/octet-stream", f"{stem}.pkl")
     tables = bundle_tables(bundle)
     if export_format == "xlsx":
         return RenderedExport(
-            _xlsx_bytes(tables),
+            _small(_xlsx_parts(tables)),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             f"{stem}.xlsx",
         )
-    writers = {"csv": _csv_bytes, "parquet": _parquet_bytes, "feather": _feather_bytes}
-    return RenderedExport(
-        _zip(tables, export_format, writers[export_format]), "application/zip", f"{stem}_{export_format}.zip"
-    )
+    writers: dict[str, Callable[[ExportTable], Iterator[bytes]]] = {
+        "csv": _csv_parts,
+        "parquet": functools.partial(_arrow_parts, open_writer=_parquet_writer),
+        "feather": functools.partial(_arrow_parts, open_writer=_feather_writer),
+    }
+    write = writers[export_format]
+    members = ((f"{FILE_STEM}/{table.name}.{export_format}", write(table)) for table in tables)
+    return RenderedExport(_small(_zip_parts(members, zip64=True)), "application/zip", f"{stem}_{export_format}.zip")

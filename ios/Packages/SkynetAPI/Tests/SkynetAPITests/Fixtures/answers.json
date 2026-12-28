@@ -9,6 +9,38 @@
    "anonymized_rows": 3
   }
  ],
+ "POST /account/export/link": [
+  {
+   "url": "text"
+  },
+  {
+   "url": "text"
+  }
+ ],
+ "POST /account/export/start": [
+  {
+   "state": "ready",
+   "format": "json",
+   "expires_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "state": "none",
+   "format": null,
+   "expires_at": null
+  }
+ ],
+ "GET /account/export/status": [
+  {
+   "state": "ready",
+   "format": "json",
+   "expires_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "state": "none",
+   "format": null,
+   "expires_at": null
+  }
+ ],
  "GET /account/notification-preferences": [
   {
    "grid": {

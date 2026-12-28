@@ -29,11 +29,11 @@ import {
 import { Spinner } from "@/shared/ui/spinner";
 
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
-import { msg, type MessageKey } from "@/shared/lib/messages";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import {
   deleteAccount,
-  exportAccountData,
   type AccountExportFormat,
   getModelPrivacy,
   invalidateCache,
@@ -69,6 +69,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { useAccountExport } from "../hooks/use-account-export";
 import { accountDeletionConfirmed } from "../lib/account-delete-confirmation";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
@@ -154,11 +155,14 @@ export function PrivacyTab() {
   const { data: session } = useSession();
   // Seed once on mount; the switch is the inverse — ON means analytics are sent.
   const [optedOut, setOptedOut] = React.useState(() => isTelemetryOptedOut());
-  const [exporting, setExporting] = React.useState(false);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [confirmation, setConfirmation] = React.useState("");
   const [deleting, setDeleting] = React.useState(false);
   const signedOut = !session?.user;
+  const accountExport = useAccountExport(signedOut);
+  const exportState = accountExport.status?.state;
+  const exportExpiry = accountExport.status?.expires_at;
+  const exporting = accountExport.busy || exportState === "building";
   const {
     data: modelPolicyRead,
     failed: modelPolicyLoadError,
@@ -233,18 +237,6 @@ export function PrivacyTab() {
   const handleClearCache = React.useCallback(() => {
     invalidateCache();
     toast.success(msg("settings.privacy.clear_cache.success"));
-  }, []);
-
-  const handleExport = React.useCallback(async (format: AccountExportFormat) => {
-    setExporting(true);
-    try {
-      await exportAccountData(format);
-      toast.success(msg("settings.privacy.export.success"));
-    } catch (err) {
-      toast.error(describeError(err, msg("settings.privacy.export.error")));
-    } finally {
-      setExporting(false);
-    }
   }, []);
 
   function openDeleteDialog() {
@@ -383,8 +375,32 @@ export function PrivacyTab() {
           inline
           icon={DownloadSimple}
           label={msg("settings.privacy.export.label")}
-          description={msg("settings.privacy.export.description")}
+          description={
+            <span role="status">
+              {exportState === "building"
+                ? msg("settings.privacy.export.building")
+                : exportState === "ready" && exportExpiry
+                  ? formatMsg("settings.privacy.export.ready", {
+                      p1: new Date(exportExpiry).toLocaleString(getActiveIntlLocale(), {
+                        weekday: "long",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      }),
+                    })
+                  : msg("settings.privacy.export.description")}
+            </span>
+          }
         >
+          {exportState === "ready" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={accountExport.busy}
+              onClick={() => void accountExport.download()}
+            >
+              {msg("shared.file.download")}
+            </Button>
+          )}
           <PopoverPrimitive.Root>
             <PopoverPrimitive.Trigger asChild>
               <Button
@@ -419,7 +435,7 @@ export function PrivacyTab() {
                     <PopoverPrimitive.Close asChild>
                       <button
                         type="button"
-                        onClick={() => void handleExport(format)}
+                        onClick={() => void accountExport.start(format)}
                         className={COMPACT_POPOVER_ITEM_CLASS}
                       >
                         <Icon className={COMPACT_POPOVER_ICON_CLASS} />
@@ -436,6 +452,9 @@ export function PrivacyTab() {
             </PopoverPrimitive.Portal>
           </PopoverPrimitive.Root>
         </SettingsRow>
+        {exportState === "failed" && !exporting && (
+          <InlineErrorRow message={msg("settings.privacy.export.error")} />
+        )}
 
         <SettingsRow
           inline

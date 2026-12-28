@@ -49,6 +49,7 @@ _GUARDED_MODULES = frozenset(
         "core.billing.openrouter_prices",
         "core.local.git_access",
         "core.local.local_mcp",
+        "core.storage.account_files",
     }
 )
 
