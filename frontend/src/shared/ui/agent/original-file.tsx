@@ -2,8 +2,10 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { originalFormat } from "./file-originals";
 import type { MediaAttachment } from "./media-attachments";
@@ -124,10 +126,23 @@ export function OriginalFile({
       live = false;
     };
   }, [name, original, resolve]);
+  const wait = useWait({
+    key: `original-file:${originalFormat(name)}`,
+    active: shown.state === "loading",
+    subject: original.id,
+    failed: shown.state === "failed",
+  });
 
   if (shown.state === "failed") return <>{fallback}</>;
-  if (shown.state === "loading")
-    return <LoadingState srLabel={msg("shared.agent.media_loading_preview", { name })} className="[&_svg]:text-white" />;
+  if (shown.state === "loading") {
+    const label = msg("shared.agent.media_loading_preview", { name });
+    return (
+      <div className="relative flex h-full w-full items-center justify-center">
+        <LoadingState srLabel={label} className="[&_svg]:text-white" />
+        <WaitProgress wait={wait} label={label} floating />
+      </div>
+    );
+  }
   // Chrome's PDF viewer does not load in a sandboxed frame. A sent PDF's blob
   // holds the stored bytes, which the server checked are a PDF. A draft PDF's
   // blob is the local file typed as a PDF, so the browser only shows it as one.

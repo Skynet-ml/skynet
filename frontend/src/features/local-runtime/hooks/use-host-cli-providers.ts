@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { HostCliProvider, RegistryAgent } from "../lib/add-provider";
@@ -43,15 +44,36 @@ export function preloadRegistryAgents(): void {
 // fresh copy behind it, so only the first open waits for the Mac app.
 let lastProviders: HostCliProvider[] | null = null;
 let providersLoad: Promise<HostCliProvider[]> | null = null;
+// Grows with each save or removal: a load that started before one holds the old list.
+let providersRevision = 0;
+
+/** Whether a load of the provider list runs now. */
+export const providersLoading = () => providersLoad !== null;
 
 /** Load the provider list; callers that ask while a load runs share it. */
 function loadProviders(): Promise<HostCliProvider[]> {
-  providersLoad ??= call<{ providers: HostCliProvider[] }>(BASE)
-    .then((body) => (lastProviders = body.providers))
+  if (providersLoad) return providersLoad;
+  const revision = providersRevision;
+  const load: Promise<HostCliProvider[]> = call<{ providers: HostCliProvider[] }>(BASE)
+    .then(
+      (body) =>
+        revision === providersRevision ? (lastProviders = body.providers) : loadProviders(),
+      (error) => {
+        if (revision === providersRevision) throw error;
+        return loadProviders();
+      },
+    )
     .finally(() => {
-      providersLoad = null;
+      if (providersLoad === load) providersLoad = null;
     });
-  return providersLoad;
+  providersLoad = load;
+  return load;
+}
+
+/** The wait of a view for the provider list. A load that another view began teaches it no time. */
+export function useProvidersWait(loading: boolean, failed: boolean): Wait | null {
+  const [joined] = React.useState(providersLoading);
+  return useWait({ key: "cli-settings-list", active: loading, failed: failed || joined });
 }
 
 /**
@@ -66,12 +88,16 @@ export function useHostCliProviders(): {
   remove: (id: string) => Promise<void>;
 } {
   const local = isLocalMode();
+  const [error, setError] = React.useState(false);
   const [providers, setRows] = React.useState<HostCliProvider[] | null>(lastProviders);
-  const setProviders = React.useCallback((rows: HostCliProvider[] | null) => {
+  /** Show the list that a save or a removal answered with; a load on its way is older. */
+  const setProviders = React.useCallback((rows: HostCliProvider[]) => {
+    providersRevision += 1;
+    providersLoad = null;
     lastProviders = rows;
     setRows(rows);
+    setError(false);
   }, []);
-  const [error, setError] = React.useState(false);
   const [tries, setTries] = React.useState(0);
   React.useEffect(() => {
     if (!local) return;
@@ -81,17 +107,16 @@ export function useHostCliProviders(): {
       .then((rows) => {
         if (!active) return;
         setError(false);
-        setProviders(rows);
+        setRows(rows);
       })
       .catch(() => {
-        if (!active) return;
-        setProviders(null);
-        setError(true);
+        // The last list stays on screen; its callers decide if the error shows with it.
+        if (active) setError(true);
       });
     return () => {
       active = false;
     };
-  }, [local, tries, setProviders]);
+  }, [local, tries]);
   const save = React.useCallback(
     async (id: string, choice: { enabled: boolean; label: string | null }) => {
       const body = await call<{ providers: HostCliProvider[] }>(

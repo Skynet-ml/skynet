@@ -63,8 +63,22 @@ const { act } = React;
 
 after(() => dom.window.close());
 
-const field = (key: string, kind: CliSettingsField["kind"], value: CliSettingsField["value"], more = {}) =>
-  ({ key, kind, value, default: null, group: "settings", available: true, stored: false, ...more }) as CliSettingsField;
+const field = (
+  key: string,
+  kind: CliSettingsField["kind"],
+  value: CliSettingsField["value"],
+  more = {},
+) =>
+  ({
+    key,
+    kind,
+    value,
+    default: null,
+    group: "settings",
+    available: true,
+    stored: false,
+    ...more,
+  }) as CliSettingsField;
 
 const FIELDS = () => [
   field("chrome", "toggle", false),
@@ -104,7 +118,9 @@ let unmount = async () => {};
 afterEach(() => unmount());
 
 /** Mount the rows. `answer` holds back, or refuses with a code, the change with that number. */
-async function mount(answer: (change: number) => Promise<string | void> | string | void = () => {}) {
+async function mount(
+  answer: (change: number) => Promise<string | void> | string | void = () => {},
+) {
   let state = {
     program: null,
     found_program: null,
@@ -122,9 +138,13 @@ async function mount(answer: (change: number) => Promise<string | void> | string
       if (code) return new Response(JSON.stringify({ detail: code, code }), { status: 422 });
       state = {
         ...state,
-        env: change.env ? Object.entries(change.env).map(([name, value]) => ({ name, value })) : state.env,
+        env: change.env
+          ? Object.entries(change.env).map(([name, value]) => ({ name, value }))
+          : state.env,
         fields: state.fields.map((each) =>
-          change.values && each.key in change.values ? { ...each, value: change.values[each.key]! } : each,
+          change.values && each.key in change.values
+            ? { ...each, value: change.values[each.key]! }
+            : each,
         ),
       };
     }
@@ -139,7 +159,15 @@ async function mount(answer: (change: number) => Promise<string | void> | string
   await act(async () => root.render(<Rows />));
   await flush();
   const named = (label: string, at = 0) => {
-    const el = host.querySelectorAll<HTMLElement>(`[aria-label="${label}"]:not([role="group"])`)[at];
+    // An element has its name from aria-label, from its label, or from its own text.
+    const el = [
+      ...host.querySelectorAll<HTMLElement>("[aria-label]:not([role=group]), input, button"),
+    ].filter(
+      (each) =>
+        (each.getAttribute("aria-label") ??
+          (each as HTMLInputElement).labels?.[0]?.textContent ??
+          each.textContent) === label,
+    )[at];
     assert.ok(el, `no ${label}`);
     return el;
   };
@@ -158,7 +186,8 @@ async function mount(answer: (change: number) => Promise<string | void> | string
     /** Type a value, and leave the field unless `stay` is set. */
     type: async (label: string, value: string, at = 0, stay = false) => {
       const el = named(label, at) as HTMLInputElement;
-      const proto = el.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
+      const proto =
+        el.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
       await act(async () => {
         el.focus();
         Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
@@ -170,28 +199,115 @@ async function mount(answer: (change: number) => Promise<string | void> | string
   };
 }
 
-void test("a removal of a changed variable does not save the change first", async () => {
-  const m = await mount();
-  const value = m.named("Value", 0) as HTMLInputElement;
-  await act(async () => {
-    value.focus();
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(value, "9");
-    value.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  });
-  await m.click("Remove variable", 0);
-  assert.deepEqual(m.sent, [{ env: { TWO: "2" } }]);
-});
-
-void test("a value without a name says why it is not saved", async () => {
+void test("a variable is added in a form, and an empty name cannot be saved", async () => {
   const m = await mount();
   await m.click("Add variable");
-  await m.type("Value", "secretless", 2);
+  assert.equal(document.activeElement, m.named("Name"));
+  await m.type("Value", "3");
+  assert.equal((m.named("Save") as HTMLButtonElement).disabled, true);
+  await m.type("Name", " THREE ");
+  await m.click("Save");
+  assert.deepEqual(m.sent, [{ env: { ONE: "1", TWO: "2", THREE: "3" } }]);
+  assert.throws(() => m.named("Name"), "the form closes");
+  assert.equal(document.activeElement, m.named("Add variable"));
+  assert.ok(m.named("Edit THREE"));
+});
+
+void test("a name that is in the list is not saved a second time", async () => {
+  const m = await mount();
+  await m.click("Add variable");
+  await m.type("Name", "ONE");
+  await m.click("Save");
   assert.deepEqual(m.sent, []);
-  assert.match(m.alerts().join(), /Use letters, digits/);
-  assert.equal(m.named("Name", 2).getAttribute("aria-invalid"), "true");
-  await m.type("Name", "THREE", 2);
-  assert.deepEqual(m.sent, [{ env: { ONE: "1", TWO: "2", THREE: "secretless" } }]);
+  assert.deepEqual(m.alerts(), ["This name is already in the list."]);
+  assert.equal(m.named("Name").getAttribute("aria-invalid"), "true");
+  await m.type("Name", "THREE");
   assert.deepEqual(m.alerts(), []);
+});
+
+void test("an edited variable keeps its place, also with a new name", async () => {
+  const m = await mount();
+  await m.click("Edit ONE");
+  assert.equal((m.named("Name") as HTMLInputElement).value, "ONE");
+  await m.type("Name", "FIRST");
+  await m.type("Value", "9");
+  await m.click("Save");
+  assert.deepEqual(Object.entries(m.sent[0]!.env!), [
+    ["FIRST", "9"],
+    ["TWO", "2"],
+  ]);
+});
+
+void test("a cancelled edit saves nothing", async () => {
+  const m = await mount();
+  await m.click("Edit ONE");
+  await m.type("Value", "9");
+  await m.click("Cancel edit");
+  assert.deepEqual(m.sent, []);
+  assert.throws(() => m.named("Value"));
+});
+
+void test("an API key is refused, and the form keeps the text and says why", async () => {
+  const m = await mount(() => "env_credential");
+  await m.click("Add variable");
+  await m.type("Name", "OPENAI_API_KEY");
+  await m.type("Value", "not-a-key");
+  await m.click("Save");
+  assert.deepEqual(m.alerts(), ["Keys and tokens are not allowed here. Use the CLI's sign-in."]);
+  assert.equal((m.named("Value") as HTMLInputElement).value, "not-a-key");
+  assert.throws(() => m.named("Edit OPENAI_API_KEY"));
+});
+
+void test("a refused value marks the value field too", async () => {
+  const m = await mount(() => "env_value");
+  await m.click("Add variable");
+  await m.type("Name", "THREE");
+  await m.type("Value", "bad");
+  await m.click("Save");
+  assert.equal(m.alerts().length, 1);
+  assert.equal(m.named("Value").getAttribute("aria-invalid"), "true");
+});
+
+void test("the error of a removal goes when a later save works", async () => {
+  const m = await mount((change) => (change === 1 ? "env_value" : undefined));
+  const removalError = () => document.querySelector("p[role=status]")?.textContent;
+  await m.click("Remove variable", 0);
+  assert.ok(removalError());
+  await m.click("Add variable");
+  await m.type("Name", "THREE");
+  await m.click("Save");
+  assert.ok(m.named("Edit THREE"));
+  assert.equal(removalError(), undefined);
+});
+
+void test("with the form open, the removal of the last variable moves the focus to the form", async () => {
+  const m = await mount();
+  await m.click("Add variable");
+  await m.click("Remove variable", 0);
+  await m.click("Remove variable", 0);
+  assert.deepEqual(m.sent[1], { env: {} });
+  assert.ok(document.activeElement === m.named("Name"), "the focus is lost");
+});
+
+void test("a removal of the variable in the form closes the form", async () => {
+  const m = await mount();
+  await m.click("Edit ONE");
+  await m.click("Remove variable", 0);
+  assert.deepEqual(m.sent, [{ env: { TWO: "2" } }]);
+  assert.throws(() => m.named("Name"));
+});
+
+void test("a second change of the variables waits, so it cannot bring a removed one back", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const m = await mount((change) => (change === 1 ? held : undefined));
+  await m.click("Remove variable", 0);
+  await m.click("Remove variable", 1);
+  release();
+  await flush();
+  assert.deepEqual(m.sent, [{ env: { TWO: "2" } }], "the click during the save does nothing");
+  await m.click("Remove variable", 0);
+  assert.deepEqual(m.sent[1], { env: {} });
 });
 
 void test("a stored secret that is not removed says so", async () => {
@@ -234,8 +350,8 @@ function picker(path: string | null): string[] {
 afterEach(() => void Reflect.deleteProperty(dom.window, "skynetDesktop"));
 
 for (const [label, button, kind, change] of [
-  ["Program path", "Choose file…", "file", { program: "/picked" }],
-  ["Config folder", "Choose folder…", "folder", { values: { configFolder: "/picked" } }],
+  ["Program path", "Program path: Choose file…", "file", { program: "/picked" }],
+  ["Config folder", "Config folder: /config", "folder", { values: { configFolder: "/picked" } }],
   [FOLDERS, "Add folder", "folder", { values: { extraFolders: ["/a", "/picked"] } }],
 ] as const) {
   void test(`${label}: a picked path is saved at once, and a cancelled pick changes nothing`, async () => {
@@ -244,7 +360,7 @@ for (const [label, button, kind, change] of [
     await m.click(button);
     assert.deepEqual(kinds, [kind]);
     assert.deepEqual(m.sent, [change]);
-    assert.equal((m.named(label, label === FOLDERS ? 1 : 0) as HTMLInputElement).value, "/picked");
+    assert.equal(m.named(`${label}: /picked`).textContent, "/picked");
     await unmount();
     picker(null);
     const again = await mount();
@@ -254,6 +370,15 @@ for (const [label, button, kind, change] of [
   });
 }
 
+void test("a cleared path goes back to the default, and the field takes the focus", async () => {
+  picker(null);
+  const m = await mount();
+  await m.click("Clear");
+  assert.deepEqual(m.sent, [{ values: { configFolder: null } }]);
+  assert.equal(document.activeElement, m.named("Config folder: Choose folder…"));
+  assert.throws(() => m.named("Clear"));
+});
+
 void test("an empty number field shows the CLI's default", async () => {
   await mount();
   assert.ok(document.querySelector('input[placeholder="400000"], input[placeholder="400,000"]'));
@@ -261,8 +386,8 @@ void test("an empty number field shows the CLI's default", async () => {
 
 void test("without the Mac app's picker the user types the paths", async () => {
   const m = await mount();
-  assert.throws(() => m.named("Choose file…"));
-  assert.throws(() => m.named("Choose folder…"));
+  assert.equal(m.named("Program path").tagName, "INPUT");
+  assert.equal(m.named("Config folder").tagName, "INPUT");
   await m.click("Add folder");
   assert.deepEqual(m.sent, []);
   assert.equal(document.activeElement, m.named(FOLDERS, 1));
@@ -286,7 +411,6 @@ void test("changes reach the backend one after the other, and the last one shows
 for (const [label, first, second, saved] of [
   [NUMBER, "60000", "70000", "50000"],
   [FOLDERS, "/b", "/c", "/a"],
-  ["Value", "3", "4", "1"],
 ] as const) {
   for (const next of [second, saved]) {
     void test(`${label}: an edit to ${next} during an open save is kept and saved`, async () => {

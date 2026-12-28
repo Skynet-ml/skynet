@@ -41,6 +41,7 @@ Object.assign(globalThis, {
   document: dom.window.document,
   Window: dom.window.Window,
   HTMLElement: dom.window.HTMLElement,
+  SVGElement: dom.window.SVGElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,

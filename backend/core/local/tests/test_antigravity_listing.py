@@ -162,7 +162,7 @@ def clis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Clis:
     monkeypatch.setattr(codex.PROVIDER, "list_models", fakes.list_codex)
     monkeypatch.setattr(codex.PROVIDER, "list_account_models", fakes.list_codex)
     monkeypatch.setattr(antigravity_sign_in, "SIGN_IN", antigravity_sign_in.SignIn())
-    monkeypatch.setattr(registry, "_codex_rows", {})
+    monkeypatch.setattr(registry, "_account_rows", {})
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", None)
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
     monkeypatch.setattr(local_model_menu, "key_and_managed_models", lambda _engine, _user: [])
@@ -197,7 +197,7 @@ async def _turn(*tagged: str, account: str | None = None) -> set[str]:
         The models that a subagent can run on.
     """
     catalog = await generalist_agent._turn_subagent_catalog(
-        ModelConfig(name="codex-cli/main"), cast(Any, object()), "u", True, tagged=tagged, codex_pick=account
+        ModelConfig(name="codex-cli/main"), cast(Any, object()), "u", True, tagged=tagged, picks={"codex-cli": account}
     )
     assert catalog is not None
     return set(catalog.efforts)
@@ -357,7 +357,7 @@ async def test_a_failed_codex_list_keeps_the_models_and_does_not_repeat(clis: _C
     await _menu("?provider=codex-cli")
     clis.codex_answers = False
     await _menu("?provider=codex-cli")
-    assert [row["value"] for row in await registry.tagged_rows("codex-cli")] == ["codex-cli/main"]
+    assert [row["value"] for row in await registry.tagged_rows("codex-cli", {})] == ["codex-cli/main"]
 
 
 async def _send(folder: Path, *, by_agent: bool = False, events: list[Any] | None = None) -> str:
@@ -585,7 +585,7 @@ async def test_a_turn_gets_no_codex_models_of_another_account(clis: _Clis) -> No
     engine = cast(Any, object())
     menu = local_model_menu.local_menu_models
     assert [row.value for row in await menu(engine, "u", fresh_cli=False)] == ["codex-cli/main"]
-    assert await menu(engine, "u", fresh_cli=False, codex_account=work) == []
+    assert await menu(engine, "u", fresh_cli=False, accounts={"codex-cli": work}) == []
     await _menu(f"?provider=codex-cli&codex_account={work}")
-    rows = await menu(engine, "u", fresh_cli=False, codex_account=work)
+    rows = await menu(engine, "u", fresh_cli=False, accounts={"codex-cli": work})
     assert [row.value for row in rows] == [f"codex-cli/{work}"]

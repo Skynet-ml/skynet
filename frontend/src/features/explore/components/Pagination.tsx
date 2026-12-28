@@ -10,13 +10,15 @@ interface PaginationProps {
   size: number;
   total: number;
   onPageChange: (next: number) => void;
+  /** The next page is on its way: no second click until it lands. */
+  busy?: boolean;
 }
 
 /**
  * Bottom-of-results pager: numbered pages + prev/next, centered.
  * Hidden entirely when all results fit on a single page.
  */
-export function Pagination({ page, size, total, onPageChange }: PaginationProps) {
+export function Pagination({ page, size, total, onPageChange, busy = false }: PaginationProps) {
   const totalPages = Math.max(1, Math.ceil(total / size));
   const pages = React.useMemo(() => pageList(page, totalPages), [page, totalPages]);
 
@@ -35,14 +37,32 @@ export function Pagination({ page, size, total, onPageChange }: PaginationProps)
         aria-label={msg("explore.page.indicator")}
         className="flex min-w-0 max-w-full items-center justify-center gap-1 lg:flex-wrap"
       >
-        <PageNavButton disabled={page <= 1} onClick={() => onPageChange(page - 1)} aria="prev">
+        <PageNavButton
+          disabled={page <= 1}
+          busy={busy}
+          onClick={() => onPageChange(page - 1)}
+          aria="prev"
+        >
           <PrevIcon className="size-4" aria-hidden="true" />
           <span className="max-lg:hidden">{msg("explore.page.prev")}</span>
         </PageNavButton>
-        <PageNumbers entries={compactPages} page={page} onPageChange={onPageChange} className="contents lg:hidden" />
-        <PageNumbers entries={pages} page={page} onPageChange={onPageChange} className="hidden lg:contents" />
+        <PageNumbers
+          entries={compactPages}
+          page={page}
+          busy={busy}
+          onPageChange={onPageChange}
+          className="contents lg:hidden"
+        />
+        <PageNumbers
+          entries={pages}
+          page={page}
+          busy={busy}
+          onPageChange={onPageChange}
+          className="hidden lg:contents"
+        />
         <PageNavButton
           disabled={page >= totalPages}
+          busy={busy}
           onClick={() => onPageChange(page + 1)}
           aria="next"
         >
@@ -57,11 +77,13 @@ export function Pagination({ page, size, total, onPageChange }: PaginationProps)
 function PageNumbers({
   entries,
   page,
+  busy,
   onPageChange,
   className,
 }: {
   entries: Array<number | "ellipsis">;
   page: number;
+  busy: boolean;
   onPageChange: (next: number) => void;
   className: string;
 }) {
@@ -81,6 +103,7 @@ function PageNumbers({
             key={entry}
             value={entry}
             active={entry === page}
+            busy={busy}
             onClick={() => onPageChange(entry)}
           />
         ),
@@ -92,22 +115,25 @@ function PageNumbers({
 function PageNumber({
   value,
   active,
+  busy,
   onClick,
 }: {
   value: number;
   active: boolean;
+  busy: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={busy ? undefined : onClick}
+      aria-disabled={busy || undefined}
       aria-label={formatMsg("explore.page.jump", { page: value })}
       aria-current={active ? "page" : undefined}
-      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-lg px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:size-auto lg:h-8 lg:min-w-8 ${
+      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-lg px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:not-aria-disabled:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default lg:size-auto lg:h-8 lg:min-w-8 ${
         active
           ? "bg-foreground text-background"
-          : "text-foreground/65 hover:bg-accent hover:text-foreground"
+          : "text-foreground/65 not-aria-disabled:hover:bg-accent not-aria-disabled:hover:text-foreground"
       }`}
     >
       {value}
@@ -118,21 +144,25 @@ function PageNumber({
 function PageNavButton({
   children,
   disabled,
+  busy,
   onClick,
   aria,
 }: {
   children: React.ReactNode;
   disabled: boolean;
+  busy: boolean;
   onClick: () => void;
   aria: "prev" | "next";
 }) {
+  // A `disabled` button loses the focus, also when its own click opened the last page.
+  const off = disabled || busy;
   return (
     <button
       type="button"
-      onClick={onClick}
-      disabled={disabled}
+      onClick={off ? undefined : onClick}
+      aria-disabled={off || undefined}
       aria-label={msg(aria === "prev" ? "explore.page.prev" : "explore.page.next")}
-      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 motion-safe:enabled:active:scale-95 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-foreground/65 enabled:cursor-pointer lg:h-8"
+      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 cursor-pointer motion-safe:not-aria-disabled:active:scale-95 not-aria-disabled:hover:bg-accent not-aria-disabled:hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-40 lg:h-8"
     >
       {children}
     </button>

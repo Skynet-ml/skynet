@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { toast } from "react-toastify";
 import {
   ApiError,
@@ -33,9 +33,17 @@ import {
   type McpDesktopMessage,
   type McpDesktopResult,
 } from "@/shared/lib/mcp-desktop-finish";
+import { useWait } from "@/shared/hooks/use-wait";
 import { startHostedSignIn, useLinkedAccount, wasLinked } from "@/shared/hooks/use-linked-account";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import {
+  hintedCount,
+  rememberLayout,
+  screenRows,
+  useLayoutHint,
+  useRememberedCount,
+  useSkeletonRows,
+} from "@/shared/lib/layout-hint";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
@@ -44,12 +52,11 @@ import { Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { EmptyState } from "@/shared/ui/empty-state";
-// The bare package, not shared/ui/skeleton: the root layout already loads the bone
-// styles and theme, and the stylesheet import would break the node tests that load this file.
-import Skeleton from "react-loading-skeleton";
 import { LogoMarquee } from "@/shared/ui/logo-marquee";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { SearchInput } from "@/shared/ui/search-input";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -76,7 +83,16 @@ import {
   serverKey,
 } from "../lib/mcp-servers";
 import { shownUrl } from "../lib/shown-command";
-import { ConnectorDirectory, PRESET_MARKS, presetHost } from "./ConnectorDirectory";
+import {
+  categoryName,
+  ConnectorDirectory,
+  groupByCategory,
+  KEY_PROVIDER_CATEGORY,
+  MONO_MARKS,
+  PRESET_MARKS,
+  presetHost,
+} from "./ConnectorDirectory";
+import { ConnectorPage } from "./ConnectorPage";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
 import {
   CommandServerForm,
@@ -105,6 +121,35 @@ const CHANGED_KEY = "skynet.mcp.changed";
 const MOVING_KEY = "skynet.mcp.moving";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// With fewer logos, the rows of the band would show the same ones again and again.
+const MIN_BAND = 8;
+
+/** A row of the list, by the data attribute that holds its id. */
+interface PageRow {
+  kind: "mcpConnection" | "datasetLink" | "localMcpServer";
+  id: string;
+}
+
+/** The main action of a connector's page: go to its row, open a form in the list, or run. */
+interface PageAction {
+  label: string;
+  busy?: boolean;
+  disabled?: boolean;
+  row?: PageRow;
+  openForm?: () => void;
+  run?: () => void;
+}
+
+interface Page {
+  name: string;
+  logo: React.ReactNode;
+  detail: string;
+  category?: string;
+  /** Null while the lists that tell the state load. */
+  kind: StatusKind | null;
+  action?: PageAction;
+}
 
 // Above the Settings modal, like the setup tour's mask.
 const SPOTLIGHT_Z = 60;
@@ -358,7 +403,14 @@ function Spotlight({ target, onDone }: { target: () => HTMLElement | null; onDon
   );
 }
 
-type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending" | "sync";
+type StatusKind =
+  | "connected"
+  | "needs_auth"
+  | "failed"
+  | "disabled"
+  | "pending"
+  | "sync"
+  | "unknown";
 
 const STATUS_DOT: Record<StatusKind, string> = {
   connected: "var(--status-success)",
@@ -367,6 +419,7 @@ const STATUS_DOT: Record<StatusKind, string> = {
   disabled: "var(--status-cancelled)",
   pending: "var(--status-pending)",
   sync: "var(--status-paused)",
+  unknown: "var(--status-pending)",
 };
 
 /**
@@ -396,7 +449,7 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
         className="size-2 rounded-full"
         style={{ backgroundColor: STATUS_DOT[kind] }}
       />
-      {msg(`connectors.mcp.status.${kind}`)}
+      {msg(kind === "unknown" ? "localUsage.valueUnknown" : `connectors.mcp.status.${kind}`)}
     </span>
   );
 }
@@ -973,49 +1026,100 @@ function AddServerPanel({
 const ROWS_KEY = "connectors:rows";
 const PRESETS_KEY = "connectors:presets";
 
-/** The connections while they load: the rows and directory cards that the page last showed. */
+/** The connections while they load: as many rows as the page last showed. */
 export function ConnectionsSkeleton() {
   const rows = useSkeletonRows(ROWS_KEY, 56, 2);
-  const presets = useSkeletonRows(PRESETS_KEY, 10, 0);
   return (
     <div role="status" className="flex flex-col gap-2.5">
       <span className="sr-only">{msg("share.loading")}</span>
+      {rows > 0 && <Bone className={cn("w-full", TOUCH_FIELD_SM)} />}
       <ul aria-hidden="true" className="flex flex-col gap-2.5 empty:hidden">
         {Array.from({ length: rows }, (_, row) => (
           <li
             key={row}
-            className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2.5"
+            className="flex items-start justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
           >
-            <Skeleton width={20} height={20} borderRadius={4} />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
-              <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <Skeleton width={20} height={20} borderRadius={4} />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
+                <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
+              </div>
             </div>
-            <Skeleton width={32} height={18} borderRadius={9} />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <IconButtonBone />
+              <Bone className="mx-1 h-5 w-9 rounded-full" />
+              <IconButtonBone />
+            </div>
           </li>
         ))}
       </ul>
-      {presets > 0 && (
-        <div aria-hidden="true" className="flex flex-col gap-1.5">
-          <PanelHeading className="mb-0">
-            <Skeleton width={96} />
-          </PanelHeading>
+      {rows === 0 && (
+        <div aria-hidden="true" className="invisible">
+          <EmptyState
+            variant="list"
+            icon={Plug}
+            title={msg("connectors.mcp.empty")}
+            description={msg("connectors.mcp.empty_description")}
+          />
+        </div>
+      )}
+      <Bone className="h-8 w-full any-pointer-coarse:h-[44px]" />
+    </div>
+  );
+}
+
+/** One group of directory cards as the page last showed it. */
+interface DirectoryGroupHint {
+  heading: boolean;
+  cards: number;
+}
+
+/** The directory while it loads: the groups and cards that the page last showed, up to one screen. */
+export function DirectorySkeleton() {
+  const hint = useLayoutHint<DirectoryGroupHint[]>(PRESETS_KEY);
+  // An older version of the app kept one number here.
+  const groups = Array.isArray(hint) ? hint : [{ heading: true, cards: 6 }];
+  let room = 2 * screenRows(60);
+  const shown: Array<{ heading: boolean; count: number }> = [];
+  for (const { heading, cards } of groups) {
+    const count = hintedCount(cards, 0, room);
+    room -= count;
+    if (count > 0) shown.push({ heading, count });
+  }
+  if (shown.length === 0) return null;
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-2.5">
+      <PanelHeading className="mb-0">
+        <Skeleton width={96} />
+      </PanelHeading>
+      <Bone className={cn("w-full", TOUCH_FIELD_SM)} />
+      {shown.map(({ heading, count }, group) => (
+        <div key={group} className="flex flex-col gap-1.5">
+          {heading && (
+            <div className="text-xs">
+              <Skeleton width={80} />
+            </div>
+          )}
           <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {Array.from({ length: presets }, (_, i) => (
+            {Array.from({ length: count }, (_, i) => (
               <li
                 key={i}
-                className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2"
+                className="flex items-center gap-1 rounded-lg border border-border/50 pe-1.5"
               >
-                <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
-                  <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2">
+                  <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
+                    <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+                  </div>
                 </div>
+                <IconButtonBone />
               </li>
             ))}
           </ul>
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -1035,7 +1139,8 @@ export function McpConnectionsList({
   /** Deep-linked from an import of this provider: show its row or its connect step. */
   focusProvider?: string | null;
 }) {
-  const { connections, loading, error, replace, refetch } = useMcpConnections();
+  const { connections, loading, error, request, hostedFailed, replace, refetch } =
+    useMcpConnections();
   const links = useConnectors();
   const mac = useLocalMcpServers();
   const local = isLocalMode();
@@ -1060,6 +1165,15 @@ export function McpConnectionsList({
   const [starting, setStarting] = React.useState<string | null>(null);
   // Errors from a callback, per connection. The backend keeps no error for a decline.
   const [callbackErrors, setCallbackErrors] = React.useState<Record<string, string>>({});
+  // Web: the connection whose sign-in finishes now, after the callback.
+  const [finishing, setFinishing] = React.useState<string | null>(null);
+  const [finishFailed, setFinishFailed] = React.useState(false);
+  const finishWait = useWait({
+    key: "mcp:finish",
+    active: finishing !== null,
+    failed: finishFailed,
+    typicalMs: 3000,
+  });
   const pendingRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     pendingRef.current = pending;
@@ -1072,6 +1186,14 @@ export function McpConnectionsList({
   const [spotlight, setSpotlight] = React.useState<ConnectorProvider | null>(null);
   const endSpotlight = React.useCallback(() => setSpotlight(null), []);
   const listRef = React.useRef<HTMLElement>(null);
+  // The connector whose page is open. It stays while the dialog closes, so the content does too.
+  const [pageId, setPageId] = React.useState<string | null>(null);
+  const [pageOpen, setPageOpen] = React.useState(false);
+  const pageOpener = React.useRef<HTMLElement | null>(null);
+  // A step that needs a form or a row of this list waits for the dialog to give the focus back.
+  const afterPage = React.useRef<(() => void) | null>(null);
+  const [rowSpotlight, setRowSpotlight] = React.useState<HTMLElement | null>(null);
+  const endRowSpotlight = React.useCallback(() => setRowSpotlight(null), []);
   const connectButton = React.useCallback(
     (id: string) =>
       listRef.current?.querySelector<HTMLElement>(`[data-mcp-connect="${id}"]`) ?? null,
@@ -1141,6 +1263,7 @@ export function McpConnectionsList({
     void (async () => {
       if (callback.status === "authorized" && callback.connection && callback.handle) {
         const connectionId = callback.connection;
+        setFinishing(connectionId);
         try {
           showResult({
             ok: true,
@@ -1148,8 +1271,10 @@ export function McpConnectionsList({
           });
         } catch (cause) {
           const error = cause instanceof ApiError ? (cause.code ?? null) : null;
+          setFinishFailed(true);
           showResult({ ok: false, connection: connectionId, error, cause });
         }
+        setFinishing(null);
       } else {
         showResult({
           ok: false,
@@ -1472,6 +1597,11 @@ export function McpConnectionsList({
     else void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
   };
 
+  const canReconnect = (connection: McpConnection) =>
+    retiredDataset(connection)
+      ? remoteOpen && directory.some((preset) => preset.name === connection.name)
+      : !connection.legacy || (remoteOpen && directoryLoaded);
+
   // A retired dataset row keeps its name, but its preset stays in the directory to connect it again.
   const names = new Set(connections.filter((c) => !retiredDataset(c)).map((c) => c.name));
   // On the Mac a retired local row stays after its preset connects on the
@@ -1535,25 +1665,64 @@ export function McpConnectionsList({
       : [];
   const listsReady = listShown && linksShown && !linksFailed;
   useRememberedCount(ROWS_KEY, listsReady && !mac.loading ? rowCount : null);
-  useRememberedCount(
-    PRESETS_KEY,
-    listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
-  );
-  const bandLoading = remoteOpen && !directoryLoaded && !directoryError;
-  const band = bandLoading
-    ? []
-    : [
-        ...DATASET_PROVIDERS.map(providerMeta).flatMap(({ id, name, Mark }) =>
-          Mark ? [{ id: id as string, name, logo: <Mark size={18} /> }] : [],
-        ),
-        ...directory.flatMap((preset) => {
-          const Mark = PRESET_MARKS[preset.name];
-          // Only the Mac app finds a logo by host.
-          if (datasetIds.has(preset.name) || (!Mark && !local)) return [];
-          const logo = Mark ? <Mark size={18} /> : <ServerLogo host={presetHost(preset)} />;
-          return [{ id: preset.name, name: preset.title, logo }];
+  React.useEffect(() => {
+    if (!listsReady || (remoteOpen && !directoryLoaded)) return;
+    const groups = groupByCategory([
+      ...keyProviders.map(() => ({ category: KEY_PROVIDER_CATEGORY })),
+      ...available,
+    ]);
+    rememberLayout(
+      PRESETS_KEY,
+      groups.map(
+        ({ title, entries }): DirectoryGroupHint => ({
+          heading: title !== "",
+          cards: entries.length,
         }),
-      ];
+      ),
+    );
+  });
+  const bandLoading = remoteOpen && !directoryLoaded && !directoryError;
+  // The directory comes once and whole, after the rows above it. A later read keeps it.
+  const [directoryShown, setDirectoryShown] = React.useState(false);
+  if (!directoryShown && !waiting && linksShown && !bandLoading) setDirectoryShown(true);
+  // Only a first load with no second read and no error says how long the next one takes.
+  const listWait = useWait({
+    key: "connectors:list",
+    active: waiting,
+    failed: loadFailed || hostedFailed || mac.error || request > 0,
+    typicalMs: 2000,
+  });
+  const directoryWait = useWait({
+    key: "connectors:directory",
+    active: !directoryShown,
+    failed:
+      loadFailed ||
+      hostedFailed ||
+      mac.error ||
+      directoryError ||
+      linksFailed ||
+      request > 0 ||
+      links.request > 0,
+    typicalMs: 2000,
+  });
+  const bandMarks = new Set(MONO_MARKS);
+  // Two servers of one brand have the same logo, so only the first one is in the band.
+  const inBand = (Mark: ProviderMeta["Mark"]) => !bandMarks.has(Mark) && !!bandMarks.add(Mark);
+  const band =
+    bandLoading || !remoteOpen
+      ? []
+      : [
+          ...DATASET_PROVIDERS.map(providerMeta).flatMap(({ id, name, Mark }) =>
+            inBand(Mark) ? [{ id: id as string, name, logo: <Mark size={18} /> }] : [],
+          ),
+          ...directory.flatMap((preset) => {
+            const Mark = PRESET_MARKS[preset.name];
+            // Only the Mac app finds a logo by host.
+            if (datasetIds.has(preset.name) || (Mark ? !inBand(Mark) : !local)) return [];
+            const logo = Mark ? <Mark size={18} /> : <ServerLogo host={presetHost(preset)} />;
+            return [{ id: preset.name, name: preset.title, logo }];
+          }),
+        ];
   const needle = query.trim().toLowerCase();
   const matches = (...texts: Array<string | null | undefined>) =>
     texts.some((text) => text?.toLowerCase().includes(needle));
@@ -1574,9 +1743,147 @@ export function McpConnectionsList({
   const formOnRow = formFor !== null && hasEntry(formFor);
   const closeForm = () => setFormFor(null);
 
+  const openPage = (id: string, from: HTMLElement) => {
+    pageOpener.current = from;
+    afterPage.current = null;
+    setPageId(id);
+    setPageOpen(true);
+  };
+  const leavePage = (next: () => void) => {
+    afterPage.current = next;
+    setPageOpen(false);
+  };
+  const leaveForForm = (openForm: () => void) =>
+    leavePage(() => {
+      // The search can hide the row that shows the form.
+      setQuery("");
+      openForm();
+    });
+  const goToRow = ({ kind, id }: PageRow) => {
+    // The search can hide the row.
+    flushSync(() => setQuery(""));
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("li") ?? [])].find(
+      (item) => item.dataset[kind] === id,
+    );
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+    setRowSpotlight(row);
+  };
+  const pageOf = (id: string): Page => {
+    const preset = directory.find(({ name }) => name === id);
+    const provider = DATASET_PROVIDERS.find((p) => p === id);
+    const meta = provider ? providerMeta(provider) : null;
+    const url = preset && serverKey(preset.url);
+    const own = shown.filter(
+      (c) => c.name === id || (!!c.server_url && serverKey(c.server_url) === url),
+    );
+    const connection = own.find((c) => statusKind(c) === "connected") ?? own[0];
+    const linked = !connection && linkedOnly.some((entry) => entry.id === id);
+    const free = !!preset && available.includes(preset);
+    // A free preset connects the account, also when the Mac has a server of the same service.
+    const server =
+      connection || linked || free
+        ? undefined
+        : macRows.find((s) => !!s.url && serverKey(s.url) === url);
+    const Mark = meta?.Mark ?? PRESET_MARKS[id];
+    const about = {
+      name: meta?.name ?? preset?.title ?? id,
+      logo: Mark ? (
+        <Mark size={32} />
+      ) : (
+        <ServerLogo host={preset && presetHost(preset)} className="size-8" />
+      ),
+      detail: connection?.server_url
+        ? serverHost(connection.server_url)
+        : (!connection && !linked && preset && presetHost(preset)) ||
+          msg("connectors.mcp.built_in"),
+      category: categoryName(
+        preset?.category ??
+          (KEY_ONLY_PROVIDERS.some((p) => p === id) ? KEY_PROVIDER_CATEGORY : undefined),
+      ),
+    };
+    const showRow = (kind: PageRow["kind"], id: string): PageAction => ({
+      label: msg("connectors.mcp.show_row"),
+      row: { kind, id },
+    });
+    const addKey = msg("settings.keys.add");
+    const connect = (key: string, first: boolean) => ({
+      label: msg(first ? "connectors.mcp.connect_button" : "connector_import.reconnect"),
+      busy: starting === key,
+      disabled: starting !== null,
+    });
+
+    if (connection || linked) {
+      const dataset = connection ? datasetProvider(connection) : (provider ?? null);
+      const link = dataset && links.byProvider(dataset);
+      const rejected = link?.connected === true && link.status === "invalid";
+      const saved = connection ? statusKind(connection) : "connected";
+      const kind = rejected && saved !== "disabled" ? "needs_auth" : saved;
+      if (kind === "connected" || kind === "disabled" || (connection && !canReconnect(connection)))
+        return {
+          ...about,
+          kind,
+          action: connection ? showRow("mcpConnection", connection.id) : showRow("datasetLink", id),
+        };
+      if (dataset) {
+        const entry = providerMeta(dataset);
+        const action = signInOf(entry)
+          ? { ...connect(dataset, false), run: () => connectDataset(entry) }
+          : { label: addKey, openForm: () => connectDataset(entry) };
+        return { ...about, kind, action };
+      }
+      const again = () => connection && reconnect(connection);
+      const action =
+        connection?.uses_key && !connection.legacy
+          ? { label: addKey, openForm: again }
+          : { ...connect(connection?.id ?? id, kind === "pending"), run: again };
+      return { ...about, kind, action };
+    }
+    if (server) {
+      const kind: StatusKind = !server.enabled
+        ? "disabled"
+        : server.status === "connected" ||
+            server.status === "needs_auth" ||
+            server.status === "failed"
+          ? server.status
+          : "pending";
+      const action =
+        kind === "connected" || kind === "disabled"
+          ? showRow("localMcpServer", server.name)
+          : {
+              ...connect(server.name, kind === "pending"),
+              run: () => void mac.connect(server.name),
+              busy: mac.busy.has(server.name) || starting === server.name,
+            };
+      return { ...about, kind, action };
+    }
+    if (!settled || !linksShown || (!listShown && !loadFailed)) return { ...about, kind: null };
+    // A list that did not load can hold this connector.
+    const unknown = loadFailed || (!!provider && linksFailed) || (!!url && mac.error);
+    const kind: StatusKind = unknown ? "unknown" : "pending";
+    const keyMeta = keyProviders.find((entry) => entry.id === id);
+    if (keyMeta)
+      return {
+        ...about,
+        kind,
+        action: { label: addKey, openForm: () => setFormFor(keyMeta.id) },
+      };
+    if (free)
+      return { ...about, kind, action: { ...connect(id, true), run: () => connectPreset(preset) } };
+    return { ...about, kind };
+  };
+  const page = pageId === null ? null : pageOf(pageId);
+  const runPageAction = ({ row, openForm, run }: PageAction) => {
+    if (row) leavePage(() => goToRow(row));
+    else if (openForm) leaveForForm(openForm);
+    else run?.();
+  };
+
   // A deep link from an import shows the provider's row, or marks its connect step.
   const focusDone = React.useRef(false);
-  const focusReady = focusProvider !== null && listShown && linksShown;
+  const focusReady = focusProvider !== null && listShown && linksShown && directoryShown;
   React.useEffect(() => {
     if (!focusReady || focusDone.current) return;
     focusDone.current = true;
@@ -1588,7 +1895,7 @@ export function McpConnectionsList({
     }
     connectButton(id)?.scrollIntoView({ block: "center" });
     setSpotlight(id);
-    // Runs once, when both lists are loaded.
+    // Runs once, when the lists and the directory are on the page.
   }, [focusReady]);
   // Keyboard users start on the marked button; Enter signs in, Tab moves on.
   React.useEffect(() => {
@@ -1599,13 +1906,38 @@ export function McpConnectionsList({
     <section
       ref={listRef}
       aria-labelledby="mcp-connections-heading"
-      className="flex flex-col gap-2.5"
+      className="relative flex flex-col gap-2.5"
     >
-      {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
+      <WaitProgress floating wait={finishWait} label={msg("auth.login.loading")} />
+      {spotlight && (
+        <Spotlight
+          target={() => connectButton(spotlight)?.closest("li") ?? null}
+          onDone={endSpotlight}
+        />
+      )}
+      {rowSpotlight && <Spotlight target={() => rowSpotlight} onDone={endRowSpotlight} />}
+      {page && (
+        <ConnectorPage
+          open={pageOpen}
+          logo={page.logo}
+          name={page.name}
+          detail={page.detail}
+          status={page.kind && <StatusBadge kind={page.kind} />}
+          wait={listWait ?? directoryWait}
+          category={page.category}
+          action={page.action && { ...page.action, run: () => runPageAction(page.action!) }}
+          onClose={() => setPageOpen(false)}
+          onClosed={() =>
+            (afterPage.current ?? (() => pageOpener.current?.focus({ preventScroll: true })))()
+          }
+        />
+      )}
       <h3 id="mcp-connections-heading" className="sr-only">
         {msg("connectors.mcp.heading")}
       </h3>
-      <LogoMarquee items={band} />
+      {(bandLoading || band.length >= MIN_BAND) && (
+        <LogoMarquee items={band} onOpen={({ id }, from) => openPage(id, from)} />
+      )}
       {!waiting && rowCount > 0 && (
         <SearchInput
           size="sm"
@@ -1640,7 +1972,12 @@ export function McpConnectionsList({
         </div>
       )}
       {waiting ? (
-        <ConnectionsSkeleton />
+        <div className="relative">
+          {finishing === null && (
+            <WaitProgress floating wait={listWait} label={msg("share.loading")} />
+          )}
+          <ConnectionsSkeleton />
+        </div>
       ) : rowCount === 0 ? (
         !loadFailed &&
         !mac.error &&
@@ -1672,12 +2009,12 @@ export function McpConnectionsList({
                 onAddKey={() => provider && setFormFor(provider)}
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
-                busy={starting === connection.id || (provider !== null && starting === provider)}
-                canReconnect={
-                  retiredDataset(connection)
-                    ? remoteOpen && directory.some((preset) => preset.name === connection.name)
-                    : !connection.legacy || (remoteOpen && directoryLoaded)
+                busy={
+                  finishing === connection.id ||
+                  starting === connection.id ||
+                  (provider !== null && starting === provider)
                 }
+                canReconnect={canReconnect(connection)}
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
                 onDeleted={() => {
@@ -1773,12 +2110,22 @@ export function McpConnectionsList({
         </div>
       )}
 
-      {(available.length > 0 || keyProviders.length > 0) && (
+      {!directoryShown && (
+        <div className="relative empty:hidden">
+          {/* One line at a time: the list above shows its own first. */}
+          {!waiting && finishing === null && (
+            <WaitProgress floating wait={directoryWait} label={msg("share.loading")} />
+          )}
+          <DirectorySkeleton />
+        </div>
+      )}
+      {directoryShown && (available.length > 0 || keyProviders.length > 0) && (
         <ConnectorDirectory
           presets={available}
           keyProviders={keyProviders}
           starting={starting}
           spotlight={spotlight}
+          onOpen={openPage}
           onConnect={connectPreset}
           onAddKey={(meta) => setFormFor(meta.id)}
         >

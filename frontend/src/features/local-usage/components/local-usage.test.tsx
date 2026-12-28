@@ -5,13 +5,17 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
+import { layoutHint, rememberLayout, resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
+import { expectedWait } from "@/shared/lib/wait-estimate";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
+import { formatDuration, formatTimeLeft } from "@/shared/lib/formatters";
+import { formatMsg } from "@/shared/lib/messages";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
 import type { CliUpdate, CliUpdateProgress } from "../lib/cli-update";
@@ -21,6 +25,7 @@ import {
   type CliLogoutStatus,
   type CliUsageReport,
   type CliUsageTotals,
+  type ProviderUsageEntry,
 } from "../lib/cli-usage";
 
 // The classic JSX transform the test loader applies reads a global React.
@@ -35,10 +40,10 @@ const { CliUpdateButton, CliUpdateNote, useCliUpdate } = await import("./CliUpda
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
 const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
-const { resetSetupsForTests } = await import("../hooks/use-local-cli-usage");
+const { resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { useCliSignOut } = await import("../hooks/use-cli-sign-out");
-const { useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
+const { useAccountTokenUsage, useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
 const { AccountInfo } = await import("./AccountInfo");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 delete (globalThis as { document?: unknown }).document;
@@ -131,6 +136,7 @@ const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
   loading: false,
   failed: false,
   days: 7,
+  reportDays: 7,
   customFrom: null,
   customTo: null,
   onDays: () => {},
@@ -138,45 +144,47 @@ const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
   ...over,
 });
 
+type Quota = CliUsageReport["clis"][number]["quota"];
+const used = (percent: number, account?: Quota["account"]): Quota => ({
+  status: "ok",
+  windows: [{ window: "5h", used_percent: percent, resets_at: null }],
+  account,
+});
+const withAccounts = (own: Quota, work: Quota, order = ["first", "work"]): CliUsageReport => ({
+  ...report,
+  clis: report.clis.map((entry) =>
+    entry.cli === "claude"
+      ? { ...entry, quota: own, order, accounts: [{ id: "work", name: "Work", quota: work }] }
+      : entry,
+  ),
+});
+const bars = (page: ParentNode) =>
+  [...page.querySelectorAll("[aria-valuenow]")].map((bar) => Number(bar.getAttribute("aria-valuenow")));
+
 void describe("LocalCliUsageView with several accounts", () => {
-  const withAccounts = (status: "ok" | "reconnect", accountName = ""): CliUsageReport => ({
-    ...report,
-    clis: report.clis.map((entry) =>
-      entry.cli === "claude"
-        ? {
-            ...entry,
-            account_name: accountName,
-            accounts: [
-              { id: "a", name: "Work", quota: { status, windows: status === "ok" ? [{ window: "5h", used_percent: 37, resets_at: null }] : [] } },
-            ],
-          }
-        : entry,
-    ),
+  const barsOf = (props: Parameters<typeof render>[0]) => bars(new JSDOM(render(props)).window.document);
+
+  void it("opens on the first account of the user's order and shows only that one", () => {
+    assert.deepEqual(barsOf({ report: withAccounts(used(12), used(37)) }), [12]);
+    assert.deepEqual(barsOf({ report: withAccounts(used(12), used(37), ["work", "first"]) }), [37]);
   });
 
-  /** The used percent of each bar, before and after the added account's title. */
-  const bars = (html: string) =>
-    html.split(">Work<").map((part) => [...part.matchAll(/aria-valuenow="([\d.]+)"/g)].map((match) => Math.round(Number(match[1]))));
-
-  void it("shows the limits of each account under its own name", () => {
-    const html = render({ report: withAccounts("ok"), tokens: tokens() });
-    assert.deepEqual(bars(html), [[100, 22], [37]]);
-    assert.match(html, /cli_accounts\.unknown_name/);
-    assert.match(html, /localUsage\.tokens\.allAccounts/);
-    const named = render({ report: withAccounts("ok", "Home") });
-    assert.match(named, />Home</);
-    assert.doesNotMatch(named, /cli_accounts\.unknown_name/);
+  void it("offers no signed-out account, and the sign-in when each one is signed out", () => {
+    const out: Quota = { status: "reconnect", windows: [] };
+    assert.deepEqual(barsOf({ report: withAccounts(out, used(37)) }), [37]);
+    assert.match(render({ report: withAccounts(out, out) }), /localUsage\.signedOut/);
+    // The CLI list asks for a sign-in only when no account has one.
+    const signIn = /local_providers\.wizard\.step\.sign_in/;
+    assert.match(render({ report: withAccounts(out, out) }), signIn);
+    for (const [own, work] of [[out, used(37)], [used(12), out], [used(12), used(37)]] as const)
+      assert.doesNotMatch(render({ report: withAccounts(own, work) }), signIn);
   });
 
-  void it("says that an added account is signed out and keeps the others", () => {
-    const html = render({ report: withAccounts("reconnect") });
-    assert.deepEqual(bars(html), [[100, 22], []]);
-    assert.match(html.split(">Work<")[1] ?? "", /localUsage\.signedOut/);
-  });
-
-  void it("shows no account name with one account", () => {
-    const html = render({ report, tokens: tokens() });
-    assert.doesNotMatch(html, /cli_accounts\.unknown_name|localUsage\.tokens\.allAccounts/);
+  void it("says unknown for an email and a plan that it does not know", () => {
+    const rows = render({ report: withAccounts(used(12), used(37)) });
+    assert.equal(rows.split(">localUsage.valueUnknown<").length - 1, 2);
+    const known = render({ report: withAccounts(used(12, { email: "me@example.com", plan: "Max" }), used(37)) });
+    assert.doesNotMatch(known, /localUsage\.valueUnknown/);
   });
 });
 
@@ -189,12 +197,12 @@ void describe("LocalCliUsageView", () => {
     assert.match(html, /localUsage\.resets/);
     assert.doesNotMatch(html, /localUsage\.(title|intro|skynet|billingNote|refresh)/);
     // The only button is the CLI dropdown.
-    assert.doesNotMatch(html, /<button(?![^>]*role="combobox")/);
+    assert.doesNotMatch(html, /<button(?![^>]*aria-label="localUsage\.cliToggle)/);
   });
 
   void it("opens on Claude Code, or on the given CLI", () => {
     const html = render({ report });
-    assert.match(html, /role="combobox"[^>]*aria-label="localUsage\.cliToggle"/);
+    assert.match(html, /aria-label="localUsage\.cliToggle, subscription\.cli\.claude"/);
     assert.match(html, /role="progressbar"/);
     const codex = render({ report, defaultCli: "codex" });
     assert.doesNotMatch(codex, /role="progressbar"/);
@@ -322,7 +330,7 @@ void describe("LocalCliUsageView", () => {
   void it("renders no empty token box, which would add a gap, when no read runs or failed", () => {
     const html = render({ report, tokens: tokens({ report: null }) });
     assert.doesNotMatch(html, /data-usage-tokens/);
-    const panel = new JSDOM(html).window.document.querySelector('[role="combobox"]')?.closest("body > div")
+    const panel = new JSDOM(html).window.document.querySelector('[aria-label^="localUsage.cliToggle"]')?.closest("body > div")
       ?.lastElementChild;
     assert.ok(panel, "no usage box");
     assert.ok(panel.querySelector('[role="progressbar"]'), "no usage in the box");
@@ -525,6 +533,36 @@ void describe("LocalCliUsageView", () => {
     for (const columns of ["@md:grid-cols-2", "@2xl:grid-cols-4"])
       for (const view of [loaded, bones])
         assert.ok(view.innerHTML.includes(columns), `${columns} is in both views`);
+  });
+
+  void it("shows a bone for an account that a stored report does not know yet, until a read ends", () => {
+    const stored = withQuota("claude", used(12));
+    const unknown = />localUsage\.valueUnknown</;
+    assert.doesNotMatch(render({ report: stored, fresh: false }), unknown);
+    assert.match(render({ report: stored, fresh: true }), unknown);
+    assert.match(render({ report: stored, fresh: false, failed: true }), unknown);
+  });
+
+  void it("keeps the period picker in place with no token report", () => {
+    const picker = /aria-label="usage\.range\.label"/;
+    assert.match(render({ report, tokens: tokens({ report: null, loading: true }) }), picker);
+    // A custom range with one day set reads nothing yet.
+    assert.match(
+      render({
+        report,
+        tokens: tokens({ report: null, days: "custom", customFrom: "2026-01-01" }),
+      }),
+      picker,
+    );
+  });
+
+  void it("takes the failure of the last token read away while the next one runs", () => {
+    const failure = /localUsage\.tokens\.loadFailed/;
+    assert.match(render({ report, tokens: tokens({ failed: true }) }), failure);
+    assert.doesNotMatch(
+      render({ report, tokens: tokens({ failed: true, loading: true }) }),
+      failure,
+    );
   });
 
   void it("shows loading before the first report", () => {
@@ -734,6 +772,354 @@ void describe("useCliTokenUsage after a custom range", () => {
   });
 });
 
+/** Run the steps on a clock that moves only when `pass` says so. */
+const withClock = async (steps: (pass: (ms: number) => Promise<void>) => Promise<void>) => {
+  let now = 0;
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const clock = mock.method(performance, "now", () => now);
+  const started = Date.now();
+  const date = mock.method(Date, "now", () => started + now);
+  try {
+    await steps(async (ms) => {
+      for (let passed = 0; passed < ms; passed += 100) {
+        now += 100;
+        await React.act(async () => mock.timers.tick(100));
+      }
+    });
+  } finally {
+    clock.mock.restore();
+    date.mock.restore();
+    mock.timers.reset();
+  }
+};
+
+interface HeldRead {
+  id: string;
+  days: string | null;
+  account: string | null;
+  answer: (status?: number) => Promise<void>;
+}
+
+/** A backend whose token reads wait for `answer`, and which reports their progress. */
+const withTokenReads = async (
+  steps: (backend: {
+    reads: HeldRead[];
+    /** The read id of each progress request. */
+    polls: string[];
+    /** Replace the answer of the progress route. */
+    onPoll: (reply: () => Promise<Response>) => void;
+  }) => Promise<void>,
+) => {
+  // A wait time that an earlier test left would show as an estimate here.
+  resetLayoutHintsForTests();
+  const realFetch = globalThis.fetch;
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const reads: HeldRead[] = [];
+  const polls: string[] = [];
+  let reply = () => Promise.resolve(json({ done: 1, total: 4, elapsed_ms: 3000 }));
+  globalThis.fetch = (input) => {
+    const url = new URL(String(input));
+    const id = url.searchParams.get("read") ?? "";
+    if (url.pathname.endsWith("/tokens/progress")) {
+      polls.push(id);
+      return reply();
+    }
+    if (!url.pathname.endsWith("/cli-usage/tokens")) return Promise.resolve(json({}, 404));
+    const days = url.searchParams.get("days");
+    return new Promise<Response>((resolve) => {
+      reads.push({
+        id,
+        days,
+        account: url.searchParams.get("account"),
+        answer: (status = 200) =>
+          React.act(async () => resolve(json({ ...tokenReport, days: Number(days) }, status))),
+      });
+    });
+  };
+  try {
+    await steps({ reads, polls, onPoll: (next) => (reply = next) });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+};
+
+const LOCAL_ENV = { apiUrl: "https://api.test", appVersion: "0", localMode: true } as const;
+
+void describe("the progress of a token read", () => {
+  const Usage = ({ usage }: { usage: CliUsageReport }) => {
+    const { setDays, setCustom, ...state } = useCliTokenUsage();
+    return (
+      <>
+        <LocalCliUsageView
+          report={usage}
+          loading={false}
+          failed={false}
+          tokens={{ ...state, onDays: setDays, onCustom: setCustom }}
+        />
+        <button onClick={() => setDays(30)}>30</button>
+      </>
+    );
+  };
+
+  void it("keeps the bones of the stored period while a custom range shows", async () => {
+    const Ranges = () => {
+      const { setDays, setCustom, ...state } = useCliTokenUsage();
+      return (
+        <>
+          <LocalCliUsageView
+            report={report}
+            loading={false}
+            failed={false}
+            tokens={{ ...state, onDays: setDays, onCustom: setCustom }}
+          />
+          <button onClick={() => setCustom("2026-11-01", "2026-11-07")}>1-7</button>
+          <button onClick={() => setDays(30)}>30</button>
+        </>
+      );
+    };
+    await withTokenReads(({ reads }) =>
+      inDom(async ({ mount, click }) => {
+        window.__APP_ENV__ = LOCAL_ENV;
+        const key = "usage:models:claude";
+        const answerNext = async () => {
+          for (const each of reads.splice(0)) await each.answer();
+        };
+        await mount(<Ranges />);
+        await answerNext();
+        assert.equal(layoutHint(key), 1);
+        rememberLayout(key, 9);
+        await click("1-7");
+        await answerNext();
+        assert.equal(layoutHint(key), 9);
+        // The custom report is still on screen while the 30-day read runs.
+        await click("30");
+        assert.equal(layoutHint(key), 9);
+        await answerNext();
+        assert.equal(layoutHint(key), 1);
+      }),
+    );
+  });
+
+  for (const [name, usage, account] of [
+    ["all accounts", report, null],
+    ["one account", withAccounts(used(12), used(37)), "first"],
+  ] as const) {
+    void it(`shows over the first load and over the old numbers of a period change, for ${name}`, async () => {
+      await withTokenReads(({ reads }) =>
+        inDom(({ mount, click, container }) =>
+          withClock(async (pass) => {
+            window.__APP_ENV__ = LOCAL_ENV;
+            const part = () => container.querySelector("[data-usage-tokens]")!;
+            const bar = () =>
+              part().querySelector('[role="progressbar"][aria-label="localUsage.tokens.loading"]');
+            const read = (days: string) =>
+              reads.find((each) => each.days === days && each.account === account)!;
+            await mount(<Usage usage={usage} />);
+            await pass(1500);
+            assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
+            assert.match(part().textContent ?? "", /shared\.wait\.time_left/);
+            assert.ok(part().querySelector('[role="status"]'), "no skeleton under the progress");
+            for (const each of reads) await each.answer();
+            assert.ok(bar() === null, "the progress stays after the answer");
+            assert.match(part().textContent ?? "", /claude-opus/);
+
+            await click("30");
+            await pass(1500);
+            assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
+            const old = part().querySelector('[aria-busy="true"]');
+            assert.ok(old?.classList.contains("opacity-50"));
+            assert.match(old?.textContent ?? "", /claude-opus/);
+            // The dimmed numbers must not dim the progress too.
+            assert.ok(!old?.contains(bar()));
+            await read("30").answer();
+            assert.ok(part().querySelector('[aria-busy="true"]') === null);
+          }),
+        ),
+      );
+    });
+  }
+
+  void it("draws the bones of the empty states when the last visit had no limits and no models", async () => {
+    await inDom(async ({ show, container }) => {
+      const keys = ["usage:quota:claude", "usage:models:claude"];
+      for (const key of keys) rememberLayout(key, 0);
+      await show({ report: null, loading: true, tokens: tokens({ report: null, loading: true }) });
+      const bones = [...container.querySelectorAll('[aria-hidden="true"].py-16')];
+      assert.deepEqual(
+        bones.map((each) => [...each.querySelectorAll("p")].map((line) => line.textContent)),
+        [
+          ["localUsage.noWindowsTitle", "localUsage.noWindows"],
+          ["localUsage.empty", "localUsage.emptyBody"],
+        ],
+      );
+      for (const each of bones) assert.ok(each.querySelector("p.max-w-xs"));
+    });
+  });
+
+  const Probe = () => {
+    const { report: held, loading, failed, wait, setDays } = useCliTokenUsage();
+    const percent = wait?.fraction == null ? "-" : wait.fraction * 100;
+    return (
+      <>
+        <p>{`${held?.days ?? "none"} ${loading ? "loading" : "idle"} ${failed ? "failed" : "ok"} ${percent}`}</p>
+        <button onClick={() => setDays(30)}>30</button>
+      </>
+    );
+  };
+
+  void it("follows only the newest read, and ignores the late answers of a replaced one", async () => {
+    await withTokenReads(({ reads, polls, onPoll }) =>
+      inDom(({ mount, click, container }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          const text = () => container.querySelector("p")?.textContent;
+          let answerPoll = (_body: unknown) => {};
+          onPoll(
+            () =>
+              new Promise(
+                (resolve) => (answerPoll = (body) => resolve(new Response(JSON.stringify(body)))),
+              ),
+          );
+          await mount(<Probe />);
+          await pass(500);
+          assert.deepEqual(polls, [reads[0]!.id]);
+          await pass(1000);
+          assert.equal(polls.length, 1, "a second poll starts before the first one answers");
+          const oldPoll = answerPoll;
+          await click("30");
+          await pass(1500);
+          assert.notEqual(reads[1]!.id, reads[0]!.id);
+          assert.deepEqual(polls.slice(1), [reads[1]!.id]);
+          await React.act(async () => oldPoll({ done: 9, total: 10, elapsed_ms: 1 }));
+          await reads[0]!.answer();
+          assert.equal(text(), "none loading ok -");
+          await React.act(async () => answerPoll({ done: 1, total: 2, elapsed_ms: 1500 }));
+          assert.equal(text(), "none loading ok 50");
+          await reads[1]!.answer();
+          assert.equal(text(), "30 idle ok -");
+        }),
+      ),
+    );
+  });
+
+  void it("goes on after a poll that fails, and stops when the read ends", async () => {
+    await withTokenReads(({ reads, polls, onPoll }) =>
+      inDom(({ mount, click, container }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          const text = () => container.querySelector("p")?.textContent;
+          const replies = [
+            () => Promise.reject(new Error("offline")),
+            () => Promise.resolve(new Response("", { status: 500 })),
+            () => Promise.resolve(new Response("null")),
+          ];
+          onPoll(
+            () =>
+              replies.shift()?.() ??
+              Promise.resolve(
+                new Response(JSON.stringify({ done: 1, total: 2, elapsed_ms: 2000 })),
+              ),
+          );
+          await mount(<Probe />);
+          await pass(1500);
+          assert.equal(polls.length, 3);
+          assert.equal(text(), "none loading ok -");
+          await pass(500);
+          assert.equal(text(), "none loading ok 50");
+          await reads[0]!.answer();
+          const ended = polls.length;
+          await pass(2000);
+          assert.equal(polls.length, ended, "polls after the answer");
+
+          await click("30");
+          await pass(500);
+          await reads[1]!.answer(500);
+          const failed = polls.length;
+          await pass(2000);
+          assert.equal(polls.length, failed, "polls after the failure");
+          assert.equal(text(), "none idle failed -");
+        }),
+      ),
+    );
+  });
+
+  void it("learns only the read of the account it ends on, under a key with no account", async () => {
+    const Tokens = ({ id }: { id: string }) => {
+      useAccountTokenUsage({ cli: "claude", id }, tokens());
+      return null;
+    };
+    await withTokenReads(({ reads }) =>
+      inDom(({ mount }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          await mount(<Tokens id="first" />);
+          await pass(8000);
+          await mount(<Tokens id="work" />);
+          await pass(2000);
+          await reads.find((each) => each.account === "work")!.answer();
+          assert.equal(expectedWait("usage:tokens:claude:7"), 2000);
+        }),
+      ),
+    );
+  });
+
+  void it("stops when the view closes", async () => {
+    await withTokenReads(({ polls }) =>
+      inDom(({ mount }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          await mount(<Probe />);
+          await pass(500);
+          await mount(<span />);
+          await pass(2000);
+          assert.equal(polls.length, 1);
+        }),
+      ),
+    );
+  });
+
+  void it("draws as many model bones as the CLI last showed models, and the empty state for none", async () => {
+    resetLayoutHintsForTests();
+    try {
+      await inDom(async ({ show, container }) => {
+        const rows = () =>
+          container.querySelectorAll('[role="status"] [class^="h-[calc(2.25rem+1px)]"]').length;
+        const first = tokens({ report: null, loading: true });
+        await show({ tokens: first });
+        assert.equal(rows(), 3);
+        await show({ tokens: tokens() });
+        await show({ tokens: first });
+        assert.equal(rows(), 1);
+        await show({ tokens: tokens({ report: { ...tokenReport, buckets: [] } }) });
+        await show({ tokens: first });
+        assert.equal(rows(), 0);
+        assert.ok(
+          container.querySelector('[data-usage-tokens] [role="status"].\\@container') === null,
+        );
+      });
+    } finally {
+      resetLayoutHintsForTests();
+    }
+  });
+
+  void it("shows the time of a long read of the limits, outside the box that clips", async () => {
+    await inDom(({ show, container }) =>
+      withClock(async (pass) => {
+        await show({ report: null, loading: true });
+        await pass(1000);
+        const bar = container.querySelector(
+          '[role="progressbar"][aria-label="localUsage.loading"]',
+        );
+        assert.ok(bar);
+        const clip = container.querySelector('[role="status"]')?.closest(".overflow-hidden");
+        assert.ok(clip && !clip.contains(bar));
+        await show({});
+        assert.ok(container.querySelector('[aria-label="localUsage.loading"]') === null);
+      }),
+    );
+  });
+});
+
 void describe("providerUsage", () => {
   void it("gives the share of tokens with no price, not of records", () => {
     const priced = bucket("claude", "claude-opus", "2026-11-03", 1, 90);
@@ -812,6 +1198,61 @@ void describe("useLocalCliUsage", () => {
 });
 
 // Last in the file: the panel's reads set the hook's shared last report, which the test above expects empty.
+void describe("the wait for a CLI's limits", () => {
+  type Clis = CliUsageReport["clis"];
+  const read = (claude: Quota, codex: Quota, work: Quota): CliUsageReport => ({
+    ...report,
+    clis: (["claude", "codex"] as const).map((cli) => ({
+      cli,
+      last_used_at: null,
+      windows: {},
+      quota: cli === "claude" ? claude : codex,
+      accounts: cli === "claude" ? [{ id: "work", name: "Work", quota: work }] : [],
+    })) as Clis,
+  });
+  const loading: Quota = { status: "loading", windows: [], refreshing: true };
+  const Limits = ({ first }: { first: CliProvider }) => {
+    const { report: held, loading: reading, failed } = useLocalCliUsage();
+    return <LocalCliUsageView report={held} loading={reading} failed={failed} defaultCli={first} />;
+  };
+
+  void it("counts from the start of the read, not from when the CLI shows", async () => {
+    resetLayoutHintsForTests();
+    const realFetch = globalThis.fetch;
+    let answer = read(used(1), used(1), used(1));
+    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify(answer)));
+    try {
+      await inDom(({ mount }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          // An earlier test can leave a report; this one ends its reads.
+          await mount(<Limits first="claude" />);
+          await mount(<span />);
+          answer = { ...answer, clis: [] };
+          await mount(<Limits first="claude" />);
+          await mount(<span />);
+          answer = read(loading, loading, loading);
+          await mount(<Limits first="claude" />);
+          await pass(5000);
+          answer = read({ status: "unavailable", windows: [] }, loading, loading);
+          await pass(1000);
+          assert.equal(expectedWait("usage:quota:claude"), null, "a failed read teaches nothing");
+          await mount(<span />);
+          await mount(<Limits first="codex" />);
+          await pass(2000);
+          answer = read(used(1), used(1), used(1));
+          await pass(1000);
+          const learned = expectedWait("usage:quota:codex") ?? 0;
+          assert.ok(learned >= 8000 && learned <= 9000, `learned ${learned} ms`);
+        }),
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      resetLayoutHintsForTests();
+    }
+  });
+});
+
 void describe("LocalCliUsagePanel accounts", () => {
   for (const event of [ACCOUNTS_CHANGED_EVENT, ACCOUNT_NAMES_CHANGED_EVENT])
     void it(`shows a new account or name at once after ${event}`, async () => {
@@ -832,14 +1273,20 @@ void describe("LocalCliUsagePanel accounts", () => {
             </SettingsModalProvider>,
           );
           await React.act(async () => {});
-          assert.doesNotMatch(container.innerHTML, />Work</);
+          const text = () => container.querySelector('[aria-label^="localUsage.cliToggle"]')?.getAttribute("aria-label");
+          assert.equal(text(), "localUsage.cliToggle, subscription.cli.claude");
           const accounts = [{ id: "work", name: "Work", quota: { status: "ok" as const, windows: [] } }];
           usage = {
             ...report,
             clis: report.clis.map((item) => (item.cli === "claude" ? { ...item, accounts } : item)),
           };
           await React.act(async () => void window.dispatchEvent(new window.Event(event)));
-          assert.match(container.innerHTML, />Work</);
+          assert.equal(text(), "localUsage.cliToggle, subscription.cli.claude, cli_accounts.number");
+          assert.ok((await openPicker()).length > 0);
+          assert.deepEqual((await pick("subscription.cli.claude")).map(optionText).slice(1), [
+            "cli_accounts.number",
+            "cli_accounts.number (Work)",
+          ]);
         });
       } finally {
         globalThis.fetch = realFetch;
@@ -1028,6 +1475,28 @@ void describe("The sign-out and update of a CLI", () => {
     }
   });
 
+  void it("shows a bone for the version until the first check ends, also when that fails", async () => {
+    const realFetch = globalThis.fetch;
+    let end = () => {};
+    globalThis.fetch = () =>
+      new Promise((resolve) => (end = () => resolve(new Response("", { status: 500 }))));
+    try {
+      await inDom(async ({ mount, container }) => {
+        Object.assign(window, {
+          __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true },
+        });
+        await mount(<AccountInfo tab="claude" account={null} />);
+        const version = async () => (await cardRows(container)).rows[2]![1];
+        assert.notEqual(await version(), "localUsage.valueUnknown");
+        await React.act(async () => end());
+        assert.equal(await version(), "localUsage.valueUnknown");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+      resetUpdatesForTests();
+    }
+  });
+
   void it("shows a short word for an unknown value in every language, not the format error", async () => {
     try {
       await inDom(async ({ mount }) => {
@@ -1173,6 +1642,57 @@ void describe("The sign-out and update of a CLI", () => {
     });
   });
 
+  for (const joined of [false, true]) {
+    const name = joined
+      ? "learns nothing from an update that ran before the page loaded"
+      : "counts an update from its start, also after the panel opens again";
+    void it(name, async () => {
+      resetLayoutHintsForTests();
+      const offered: CliUpdate = {
+        id: "codex-cli",
+        current: "1.0.0",
+        latest: "1.1.0",
+        status: "available",
+        automatic: true,
+        manual: null,
+      };
+      const running: CliUpdateProgress = {
+        status: "running",
+        bytes: null,
+        total: null,
+        version: null,
+        reason: null,
+      };
+      let update = joined ? { ...running, bytes: 2, total: 4 } : running;
+      await withControls(
+        "codex",
+        async ({ click, container, remount }) => {
+          await withClock(async (pass) => {
+            await click("localUsage.update");
+            update = { ...running, bytes: 2, total: 4 };
+            await pass(5000);
+            await remount();
+            await pass(1500);
+            const bar = container.querySelector('[role="progressbar"]')!;
+            assert.equal(bar.getAttribute("aria-valuenow"), "50");
+            // Half of the bytes took 6.5 seconds, so the other half takes as long. With no start there is no rate.
+            const time = joined
+              ? formatDuration(1.5)
+              : formatMsg("shared.wait.time_left", { time: formatTimeLeft(6.5, "en") });
+            assert.ok(bar.textContent?.includes(time), bar.textContent ?? "");
+            update = { ...running, status: "updated", version: "1.1.0" };
+            await pass(1000);
+            const learned = expectedWait("cli-update:codex-cli");
+            if (joined) assert.equal(learned, null);
+            else assert.ok(learned !== null && learned >= 6500 && learned <= 7500, `${learned} ms`);
+          });
+        },
+        (_method, path) => (path.endsWith("/updates") ? { updates: [offered] } : update),
+      );
+      resetLayoutHintsForTests();
+    });
+  }
+
   void it("updates a CLI on the click, keeps the progress over a remount and shows the result", async () => {
     const offered: CliUpdate = {
       id: "codex-cli",
@@ -1194,6 +1714,7 @@ void describe("The sign-out and update of a CLI", () => {
         await click("localUsage.update");
         await act(async () => {});
         assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
+        assert.match(container.textContent ?? "", /25%/, "the percent shows with no hover");
         await remount();
         assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
         update = { ...update, status: "updated", version: "1.1.0" };
@@ -1370,16 +1891,28 @@ const logsOf = (...providers: string[]): TokenReport => ({
   buckets: providers.map((provider) => bucket(provider, `${provider}-model`, "2026-11-03", 1, 10)),
 });
 
-/** Open the CLI dropdown with the keyboard and return its options. */
+const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+
+const pressEnter = (target: HTMLElement) =>
+  React.act(async () => {
+    target.focus();
+    target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+
+/** Open the CLI dropdown with the keyboard and return its items. */
 const openPicker = async () => {
   // jsdom has no layout, so it lacks the calls that the open list makes.
   Object.assign(window.HTMLElement.prototype, { scrollIntoView() {}, hasPointerCapture: () => false });
-  const trigger = document.querySelector<HTMLElement>('[role="combobox"]')!;
-  await React.act(async () => {
-    trigger.focus();
-    trigger.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  return [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  await pressEnter(document.querySelector<HTMLElement>('[aria-label^="localUsage.cliToggle"]')!);
+  return menuItems();
+};
+
+/** Pick an item of the open dropdown and return the items of its next step. */
+const pick = async (name: string) => {
+  const item = menuItems().find((each) => optionText(each) === name);
+  assert.ok(item, `no ${name} item`);
+  await pressEnter(item);
+  return menuItems();
 };
 
 /** The option's name and state, without the title of its logo. */
@@ -1394,12 +1927,8 @@ void describe("LocalCliUsageView CLI dropdown", () => {
     await inDom(async ({ show, container }) => {
       await show({ tokens: tokens({ report: logsOf("claude", "opencode") }) });
       assert.equal(container.querySelectorAll('[role="progressbar"]').length, 2);
-      const option = (await openPicker()).find((each) => optionText(each) === "OpenCode");
-      assert.ok(option, "no OpenCode option");
-      await React.act(async () => {
-        option.focus();
-        option.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await openPicker();
+      await pick("OpenCode");
       const part = container.querySelector('[data-usage-tokens="opencode"]');
       assert.match(part?.textContent ?? "", /opencode-model/);
       assert.doesNotMatch(container.textContent ?? "", /claude-model/);
@@ -1410,11 +1939,8 @@ void describe("LocalCliUsageView CLI dropdown", () => {
   void it("falls back to the default CLI when the new period has no buckets of the picked one", async () => {
     await inDom(async ({ show, container }) => {
       await show({ tokens: tokens({ report: logsOf("claude", "opencode") }) });
-      const option = (await openPicker()).find((each) => optionText(each) === "OpenCode")!;
-      await React.act(async () => {
-        option.focus();
-        option.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await openPicker();
+      await pick("OpenCode");
       assert.ok(container.querySelector('[data-usage-tokens="opencode"]'));
       await show({ tokens: tokens({ report: logsOf("claude") }) });
       assert.ok(container.querySelector('[data-usage-tokens="claude"]'), "the screen shows nothing");
@@ -1439,6 +1965,93 @@ void describe("LocalCliUsageView CLI dropdown", () => {
           "zeta",
         ]);
       });
+    }
+  });
+
+  void it("shows the use and tokens of the picked account, and changes nothing else", async () => {
+    const realFetch = globalThis.fetch;
+    const reads: string[] = [];
+    globalThis.fetch = (input, init) => {
+      const url = new URL(String(input));
+      const account = url.searchParams.get("account");
+      reads.push(`${init?.method ?? "GET"} ${url.pathname} ${url.searchParams.get("cli")} ${account}`);
+      const body = { ...tokenReport, buckets: [bucket("claude", `model-of-${account}`, "2026-11-03", 1, 10)] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    try {
+      await inDom(async ({ show, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        const props = { report: withAccounts(used(12, { email: "", plan: "Max" }), used(37)), tokens: tokens() };
+        await show(props);
+        await React.act(async () => {});
+        assert.match(container.textContent ?? "", /model-of-first/);
+        const keys = ["usage:quota:claude", "usage:models:claude"];
+        assert.deepEqual(keys.map((key) => layoutHint(key)), [1, 1]);
+        for (const key of keys) rememberLayout(key, 9);
+
+        await openPicker();
+        const accounts = await pick("subscription.cli.claude");
+        assert.deepEqual(accounts.map(optionText).slice(1), ["cli_accounts.numberMax", "cli_accounts.number (Work)"]);
+        await pick("cli_accounts.number (Work)");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), [37]);
+        assert.match(container.textContent ?? "", /model-of-work/);
+        assert.doesNotMatch(container.textContent ?? "", /model-of-first/);
+        // The next visit opens on the first account, so the second one leaves its bones alone.
+        assert.deepEqual(keys.map((key) => layoutHint(key)), [9, 9]);
+        assert.ok(reads.every((read) => read.startsWith("GET ")), reads.join());
+        assert.deepEqual(reads.filter((read) => read.includes("/local/")), [
+          "GET /local/cli-usage/tokens claude first",
+          "GET /local/cli-usage/tokens claude work",
+        ]);
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  void it("shows the tokens of the picked account of an added provider, and its limits only for the first", async () => {
+    const realFetch = globalThis.fetch;
+    const reads: string[] = [];
+    globalThis.fetch = (input) => {
+      const url = new URL(String(input));
+      const account = url.searchParams.get("account");
+      reads.push(`${url.pathname} ${url.searchParams.get("cli")} ${account}`);
+      const body = { ...tokenReport, buckets: [bucket("opencode", `model-of-${account}`, "2026-11-03", 1, 10)] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    const openCode: ProviderUsageEntry = {
+      id: "opencode",
+      name: "OpenCode",
+      usage_key: "opencode",
+      needs_access: false,
+      accounts: [{ id: "first", name: "" }, { id: "work", name: "Work" }],
+      quota: { status: "ok", windows: [{ window: "5h", used_percent: 41, resets_at: null }] },
+    };
+    try {
+      await inDom(async ({ show, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        await show({ report: { ...report, providers: [openCode] }, tokens: tokens({ report: logsOf("opencode") }) });
+        await openPicker();
+        await pick("OpenCode");
+        await pick("cli_accounts.number");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), [41]);
+        assert.match(container.textContent ?? "", /model-of-first/);
+
+        await openPicker();
+        await pick("OpenCode");
+        await pick("cli_accounts.number (Work)");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), []);
+        assert.match(container.textContent ?? "", /model-of-work/);
+        assert.deepEqual(reads.filter((read) => read.includes("/local/") && read.includes("opencode")), [
+          "/local/cli-usage/tokens opencode first",
+          "/local/cli-usage/tokens opencode work",
+        ]);
+      });
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 });

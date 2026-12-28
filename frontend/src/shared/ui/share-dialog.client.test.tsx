@@ -231,6 +231,9 @@ void test("an open dialog sets the point around which the page steps back", asyn
 
 void test("the loading dialog draws the rows that the loaded dialog had", async () => {
   const rows = () => document.querySelectorAll('[role="dialog"] .space-y-3 > *').length;
+  // The general-access selects sit in one group, so they wrap and align alike.
+  const accessControls = () =>
+    document.querySelectorAll('[role="dialog"] .space-y-3 .flex-wrap > .flex-wrap > *').length;
   const run = (id: string) => (
     <ShareDialog optimizationId={id} source="hosted" open onOpenChange={noop} hideTrigger />
   );
@@ -238,12 +241,14 @@ void test("the loading dialog draws the rows that the loaded dialog had", async 
   await loaded.show(run("r1"));
   assert.match(dialogText(), /tok-r1/);
   const loadedRows = rows();
+  const loadedControls = accessControls();
   await loaded.unmount();
   sharingHangs = true;
   const loading = mount();
   await loading.show(run("r2"));
   assert.doesNotMatch(dialogText(), /tok-r2/);
   assert.equal(rows(), loadedRows);
+  assert.equal(accessControls(), loadedControls);
   sharingHangs = false;
   await loading.unmount();
 });
@@ -597,4 +602,103 @@ void test("the first Escape closes only the open invite list", async () => {
   await escape();
   assert.equal(closed, 1);
   await unmount();
+});
+
+void test("a slow read of the access shows its progress, and only an answer teaches its time", async (t) => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  const pass = () =>
+    React.act(async () => {
+      now += 3000;
+      t.mock.timers.tick(3000);
+    });
+  const progress = () => document.querySelectorAll('[role="dialog"] [role="progressbar"]').length;
+  const held: Array<() => void> = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    if (input.includes("/sharing")) await new Promise<void>((resolve) => held.push(resolve));
+    return real(input, init);
+  }) as typeof fetch;
+  const run = (id: string, open: boolean) => (
+    <ShareDialog optimizationId={id} source="hosted" open={open} onOpenChange={noop} hideTrigger />
+  );
+  const answer = () =>
+    React.act(async () => {
+      for (const go of held.splice(0)) go();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  try {
+    const first = mount();
+    await first.show(run("r1", true));
+    assert.equal(progress(), 0);
+    await pass();
+    assert.equal(progress(), 1);
+    await first.show(run("r1", false));
+    await first.show(run("r1", true));
+    await pass();
+    await answer();
+    assert.equal(progress(), 0);
+    assert.equal(
+      expectedWait("sharing-state"),
+      null,
+      "the read began before the dialog opened again",
+    );
+    await first.unmount();
+
+    const second = mount();
+    await second.show(run("r2", true));
+    await pass();
+    await answer();
+    assert.match(dialogText(), /tok-r2/);
+    assert.equal(expectedWait("sharing-state"), 3000);
+    await second.unmount();
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+void test("a slow user search shows its progress, and a search that fails teaches no time", async (t) => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  const { show, unmount } = mount();
+  let settle = { resolve: (_: string[]) => {}, reject: (_: Error) => {} };
+  answerSearch = () => new Promise((resolve, reject) => (settle = { resolve, reject }));
+  await show(
+    <ShareDialog optimizationId="r9" source="hosted" open onOpenChange={noop} hideTrigger />,
+  );
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  const search = async (text: string, end: () => void) => {
+    await React.act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        text,
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    await React.act(async () => {
+      now += 3000;
+      t.mock.timers.tick(3000);
+    });
+    assert.equal(document.querySelectorAll('[role="progressbar"]').length, 1);
+    await React.act(async () => {
+      end();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(document.querySelectorAll('[role="progressbar"]').length, 0);
+  };
+  try {
+    await search("no", () => settle.reject(new Error("down")));
+    assert.equal(expectedWait("user-search"), null);
+    await search("noa", () => settle.resolve(["noa"]));
+    assert.equal(expectedWait("user-search"), 3000);
+  } finally {
+    answerSearch = null;
+    await unmount();
+  }
 });

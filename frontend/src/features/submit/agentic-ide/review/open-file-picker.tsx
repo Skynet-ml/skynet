@@ -4,13 +4,14 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
 import type { FilePickerProps } from "@/features/artifacts";
+import type { Wait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { MagnifyingGlass } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 
 import { baseName, dirName, fuzzyScore, statusOf, type RepoFile } from "./lib";
-import { FileCounts, FileGlyph, PathLabel, StatusLetter } from "./parts";
+import { FileCounts, FileGlyph, PathLabel, StatusLetter, TreeLoading } from "./parts";
 
 // A large repository has thousands of files; the list renders its best matches only.
 const LIMIT = 200;
@@ -24,7 +25,14 @@ export function OpenFilePicker({
   open,
   onOpenChange,
   onPick,
-}: FilePickerProps & { files: readonly RepoFile[] }) {
+  treeLoading = false,
+  treeWait = null,
+}: FilePickerProps & {
+  files: readonly RepoFile[];
+  /** The repository's files still load; `files` holds the draft's only. */
+  treeLoading?: boolean;
+  treeWait?: Wait | null;
+}) {
   const [query, setQuery] = React.useState("");
   const [cursor, setCursor] = React.useState(0);
   const list = React.useRef<HTMLDivElement>(null);
@@ -137,7 +145,8 @@ export function OpenFilePicker({
           {groups.changed.map((f, i) => row(f, i))}
           {groups.changed.length > 0 && groups.rest.length > 0 && heading(msg("submit.agentic_ide.review.all_files"))}
           {groups.rest.map((f, i) => row(f, groups.changed.length + i))}
-          {!rows.length && (
+          {treeLoading && <TreeLoading wait={treeWait} />}
+          {!rows.length && !treeLoading && (
             <p className="px-2 py-2 text-[12.5px] text-muted-foreground">
               {msg("submit.agentic_ide.review.no_matching")}
             </p>

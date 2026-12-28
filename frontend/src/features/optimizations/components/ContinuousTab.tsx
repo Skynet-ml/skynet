@@ -23,7 +23,11 @@ import {
   X,
   XCircle,
 } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { IconBone, IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
@@ -62,6 +66,7 @@ import type {
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { cn } from "@/shared/lib/utils";
+import { useWait } from "@/shared/hooks/use-wait";
 import {
   canReview,
   cycleTone,
@@ -75,17 +80,20 @@ import {
 } from "../lib/continuous";
 import { describeSchedule, formatWhen } from "@/shared/ui/schedule/schedule-editor";
 import {
+  ActionBone,
   DeleteButton,
   RunNowButton,
   ScheduleLoadError,
-  ScheduleLoading,
   ScheduleNote,
   ScheduleState,
+  ScheduleStateBone,
   ScheduleTimes,
   SettingRow,
+  SettingRowBone,
   StatusLabel,
 } from "@/shared/ui/schedule/schedule-parts";
 import { checkWords } from "../lib/check-words";
+import { rememberRunShape, useRunShapeHint, type RunShape } from "../lib/run-kind-hint";
 import { ScheduledRunSetup } from "./ScheduledRunSetup";
 
 const STATUS_KEYS: Record<ContinuousCycle["status"], MessageKey> = {
@@ -166,6 +174,13 @@ const CHANGE_KEYS: Record<string, MessageKey> = {
   reflection_model: "continuous_tab.permit.reflection_model",
 };
 
+/** Which of the tab's shapes a loaded state takes, for its next skeleton. */
+function tabShape({ plan, eligible }: ContinuousState): RunShape["continuous"] {
+  if (!plan) return eligible ? "off" : "message";
+  const { label } = planShows(plan);
+  return label === "waiting" || label === "not_started" ? "message" : "plan";
+}
+
 type Act = (run: () => Promise<ContinuousPlan>, success?: MessageKey) => Promise<void>;
 type Remove = () => Promise<void>;
 
@@ -208,6 +223,12 @@ function ContinuousPanel({
   const [turnedOn, setTurnedOn] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const shapeHint = useRunShapeHint(optimizationId)?.continuous;
+  const wait = useWait({ key: "run-plan", active: !state && !loadError, failed: loadError });
+
+  useEffect(() => {
+    if (state) rememberRunShape(optimizationId, { continuous: tabShape(state) });
+  }, [optimizationId, state]);
 
   useEffect(() => {
     let cancelled = false;
@@ -264,6 +285,7 @@ function ContinuousPanel({
     try {
       await deleteContinuous(state.plan.id, source);
       toast.success(msg("continuous_tab.toast.deleted"));
+      rememberRunShape(optimizationId, { continuous: "off" });
       window.dispatchEvent(new Event("optimizations-changed"));
       reload();
     } catch (err) {
@@ -275,7 +297,20 @@ function ContinuousPanel({
   if (loadError) {
     return <ScheduleLoadError text={msg("continuous_tab.load_error")} onRetry={reload} />;
   }
-  if (!state) return <ScheduleLoading />;
+  if (!state) {
+    return (
+      <div className="relative">
+        {shapeHint === "message" ? (
+          <LoadingState />
+        ) : (
+          <SkeletonStatus>
+            <PlanBone on={shapeHint === "plan"} />
+          </SkeletonStatus>
+        )}
+        <WaitProgress floating wait={wait} label={msg("share.loading")} />
+      </div>
+    );
+  }
   if (!state.plan) {
     if (!state.eligible) {
       const noTestSplit = state.held_out === false;
@@ -340,6 +375,50 @@ function ContinuousPanel({
       source={source}
       minimize={minimize}
     />
+  );
+}
+
+/** The bones of the tab: the switch alone, or all of a plan that is on. */
+function PlanBone({ on }: { on: boolean }) {
+  return (
+    <Card className="mt-4 overflow-hidden py-0">
+      <CardContent className="divide-y divide-border/50 p-0">
+        <div className="p-5 sm:p-6">
+          <ScheduleStateBone
+            label={msg(on ? "continuous_tab.status.active" : "continuous_tab.status.off")}
+            runNow={on}
+          />
+        </div>
+        {on && (
+          <>
+            <dl className="divide-y divide-border/50">
+              <SettingRowBone label={checkWords().label} />
+              <SettingRow
+                icon={IconBone}
+                label={<TextBone>{msg("continuous_tab.version_label")}</TextBone>}
+              >
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium">
+                  <Skeleton width="18rem" />
+                  <IconButtonBone />
+                </span>
+              </SettingRow>
+            </dl>
+            <div className="flex items-center gap-2 bg-muted/30 px-5 py-4 sm:px-6">
+              <IconBone />
+              <SectionTitle>
+                <TextBone>{msg("continuous_tab.history")}</TextBone>
+              </SectionTitle>
+              <span className="text-xs tabular-nums">
+                <TextBone>0</TextBone>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center px-5 py-3 sm:px-6">
+              <ActionBone label={msg("continuous_tab.delete")} />
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

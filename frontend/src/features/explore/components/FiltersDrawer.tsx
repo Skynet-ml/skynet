@@ -8,26 +8,30 @@ import { CaretDown, Check, X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import type { FacetDimension, FacetOption } from "@/shared/lib/api";
 import { modelDisplayName } from "@/shared/lib/formatters";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import type { Wait } from "@/shared/hooks/use-wait";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { Button } from "@/shared/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { AppDatePicker } from "@/shared/ui/app-date-picker";
 import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { useIsWideViewport } from "../hooks/use-wide-viewport";
-import { pickerRows } from "../lib/facet-options";
+import { facetLayoutKey, pickerRows } from "../lib/facet-options";
 import { DATE_PRESETS, lastDaysRange, matchingPreset } from "../lib/date-range";
 import { engineDisplayName } from "../lib/format";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { SearchInput } from "@/shared/ui/search-input";
 
 /** A field in the panel; the facet dimensions plus the date range. */
 export type DrawerField = FacetDimension | "date";
 
 interface FiltersPanelProps {
+  /** The corpus whose values the fields list. */
+  corpus: string;
   /** The field expanded in place; `null` when all are collapsed. */
   openField: DrawerField | null;
   onOpenFieldChange: (next: DrawerField | null) => void;
@@ -39,6 +43,8 @@ interface FiltersPanelProps {
   /** Distinct values the open field's dimension holds in the current context. */
   total: number;
   loading: boolean;
+  /** The progress of a slow load of the values. */
+  wait: Wait | null;
   /** Whether the open field's ranked list can grow further before search is the only way on. */
   canShowMore: boolean;
   onShowMore: () => void;
@@ -120,6 +126,7 @@ function dateSummary(
  * whose footer button carries the live count out to the hidden results.
  */
 function FiltersPanel({
+  corpus,
   showFooter,
   onClose,
   openField,
@@ -129,6 +136,7 @@ function FiltersPanel({
   options,
   total,
   loading,
+  wait,
   canShowMore,
   onShowMore,
   selectedModels,
@@ -185,6 +193,7 @@ function FiltersPanel({
           {SEARCHABLE.map(({ dimension, displayName, dir }) => (
             <FacetField
               key={dimension}
+              corpus={corpus}
               dimension={dimension}
               displayName={displayName}
               dir={dir}
@@ -195,6 +204,7 @@ function FiltersPanel({
               options={openField === dimension ? options : []}
               total={openField === dimension ? total : 0}
               loading={openField === dimension && loading}
+              wait={openField === dimension ? wait : null}
               canShowMore={openField === dimension && canShowMore}
               onShowMore={onShowMore}
               selected={selectedBy[dimension]}
@@ -463,6 +473,7 @@ function FieldRow({
  * the ranked list can still grow.
  */
 function FacetField({
+  corpus,
   dimension,
   displayName,
   dir,
@@ -473,12 +484,14 @@ function FacetField({
   options,
   total,
   loading,
+  wait,
   canShowMore,
   onShowMore,
   selected,
   onChange,
   othersActive,
 }: {
+  corpus: string;
   dimension: FacetDimension;
   displayName: (value: string) => string;
   dir: "ltr" | "auto";
@@ -489,6 +502,8 @@ function FacetField({
   options: FacetOption[];
   total: number;
   loading: boolean;
+  /** The progress of a slow load of the values. */
+  wait: Wait | null;
   canShowMore: boolean;
   onShowMore: () => void;
   selected: string[];
@@ -503,10 +518,8 @@ function FacetField({
   const listId = React.useId();
   const optionId = (index: number) => `${listId}-${index}`;
   const searching = query.trim().length > 0;
-  const layoutKey = `explore:filters:${dimension}`;
-  useRememberedCount(layoutKey, open && !loading && !searching ? rows.length : null);
   // The list scrolls past eight rows. While it loads it keeps at least one bone.
-  const bones = Math.min(Math.max(useSkeletonRows(layoutKey, 36, 5), 1), 8);
+  const bones = Math.min(Math.max(useSkeletonRows(facetLayoutKey(corpus, dimension), 36, 5), 1), 8);
   const numberFormat = useNumberFormat();
   // On a phone, focusing the search box on expand would raise the keyboard
   // over the very list the user opened; the top values are usually enough.
@@ -595,69 +608,73 @@ function FacetField({
           placeholder={msg(`explore.filters.picker.placeholder.${dimension}`)}
         />
 
-        <ul
-          ref={listRef}
-          id={listId}
-          role="listbox"
-          aria-multiselectable="true"
-          aria-label={section}
-          aria-busy={loading}
-          className="-mx-3 mt-1 max-h-[min(40dvh,18rem)] overflow-y-auto edge-fade-y py-1"
-        >
-          {rows.map((row, index) => (
-            <li
-              key={row.value}
-              id={optionId(index)}
-              role="option"
-              aria-selected={row.checked}
-              data-index={index}
-              onMouseMove={() => setHighlight(index)}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => toggle(row.value)}
-              className={cn(
-                "group flex h-[44px] cursor-pointer select-none items-center gap-2.5 px-3 text-[13px] lg:h-9",
-                index === activeIndex && "bg-accent",
-              )}
-            >
-              <CheckboxIndicator checked={row.checked} />
-              <span dir={dir} className="min-w-0 flex-1 truncate text-foreground">
-                {displayName(row.value)}
-              </span>
-              {row.count !== null && (
-                <span
-                  className={cn(
-                    "shrink-0 text-[12px] tabular-nums",
-                    // The muted color is 4.3:1 on the dark lit row.
-                    index === activeIndex ? "text-foreground/70" : "text-muted-foreground",
-                  )}
-                >
-                  {numberFormat.format(row.count)}
+        <div className="relative">
+          <ul
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={section}
+            aria-busy={loading}
+            className="-mx-3 mt-1 max-h-[min(40dvh,18rem)] overflow-y-auto edge-fade-y py-1"
+          >
+            {rows.map((row, index) => (
+              <li
+                key={row.value}
+                id={optionId(index)}
+                role="option"
+                aria-selected={row.checked}
+                data-index={index}
+                onMouseMove={() => setHighlight(index)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => toggle(row.value)}
+                className={cn(
+                  "group flex h-[44px] cursor-pointer select-none items-center gap-2.5 px-3 text-[13px] lg:h-9",
+                  index === activeIndex && "bg-accent",
+                )}
+              >
+                <CheckboxIndicator checked={row.checked} />
+                <span dir={dir} className="min-w-0 flex-1 truncate text-foreground">
+                  {displayName(row.value)}
                 </span>
-              )}
-            </li>
-          ))}
-          {rows.length === 0 &&
-            (loading ? (
-              Array.from({ length: bones }, (_, index) => (
-                <li
-                  key={index}
-                  className="flex h-[44px] items-center gap-2.5 px-3 lg:h-9"
-                  aria-hidden="true"
-                >
-                  <span className="size-5 shrink-0 rounded-md border border-border/70 bg-background" />
-                  <Skeleton
-                    height={10}
-                    width={`${45 + ((index * 17) % 35)}%`}
-                    containerClassName="flex-1 leading-none"
-                  />
-                </li>
-              ))
-            ) : (
-              <li className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">
-                {emptyMessage}
+                {row.count !== null && (
+                  <span
+                    className={cn(
+                      "shrink-0 text-[12px] tabular-nums",
+                      // The muted color is 4.3:1 on the dark lit row.
+                      index === activeIndex ? "text-foreground/70" : "text-muted-foreground",
+                    )}
+                  >
+                    {numberFormat.format(row.count)}
+                  </span>
+                )}
               </li>
             ))}
-        </ul>
+            {rows.length === 0 &&
+              (loading ? (
+                Array.from({ length: bones }, (_, index) => (
+                  <li
+                    key={index}
+                    className="flex h-[44px] items-center gap-2.5 px-3 lg:h-9"
+                    aria-hidden="true"
+                  >
+                    <span className="size-5 shrink-0 rounded-md border border-border/70 bg-background" />
+                    <Skeleton
+                      height={10}
+                      width={`${45 + ((index * 17) % 35)}%`}
+                      containerClassName="flex-1 leading-none"
+                    />
+                    <Skeleton height={10} width={16} containerClassName="shrink-0 leading-none" />
+                  </li>
+                ))
+              ) : (
+                <li className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">
+                  {emptyMessage}
+                </li>
+              ))}
+          </ul>
+          <WaitProgress floating wait={wait} label={msg("artifacts.loading")} />
+        </div>
 
         {meta !== null && (
           <div className="flex h-8 items-center gap-2 text-[11.5px] text-muted-foreground">

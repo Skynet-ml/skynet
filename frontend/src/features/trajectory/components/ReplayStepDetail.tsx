@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { CaretDown, GitDiff, Hash } from "@/shared/ui/icons";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
@@ -19,6 +19,8 @@ import { countChanges, fullDiffRows, numberRows } from "@/shared/ui/repo-files/d
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { shortTreeId, stepCategory } from "../lib/replay";
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -126,8 +128,10 @@ function FileRow({ file, open, onToggle }: { file: ReplayFileChange; open: boole
 }
 
 const FILES_LAYOUT_KEY = "replay-files";
+// One small edit with its context lines; the real length is not known before the load.
+const DIFF_WIDTHS = ["38%", "62%", "54%", "70%", "46%", "58%", "32%"];
 
-/** The bones of closed `FileRow`s. */
+/** The bones of `FileRow`s: the first one is open, as in the loaded list. */
 function FileRowsSkeleton() {
   const rows = useSkeletonRows(FILES_LAYOUT_KEY, 34, 2);
   return (
@@ -135,14 +139,22 @@ function FileRowsSkeleton() {
       {rows > 0 && (
         <ul className="overflow-hidden rounded-lg border border-border/60">
           {Array.from({ length: rows }, (_, row) => (
-            <li
-              key={row}
-              className="flex items-center gap-2 border-b border-border/50 px-3 py-2 text-xs last:border-b-0"
-            >
-              <Skeleton width={12} height={12} containerClassName="shrink-0 leading-none" />
-              <Skeleton width={48} height={17} containerClassName="shrink-0 leading-none" />
-              <Skeleton width={row % 2 ? "45%" : "60%"} containerClassName="min-w-0 flex-1" />
-              <Skeleton width={36} containerClassName="shrink-0" />
+            <li key={row} className="border-b border-border/50 last:border-b-0">
+              <div className="flex items-center gap-2 px-3 py-2 text-xs any-pointer-coarse:min-h-[44px]">
+                <Skeleton width={12} height={12} containerClassName="shrink-0 leading-none" />
+                <Skeleton width={48} height={17} containerClassName="shrink-0 leading-none" />
+                <Skeleton width={row % 2 ? "45%" : "60%"} containerClassName="min-w-0 flex-1" />
+                <Skeleton width={36} containerClassName="shrink-0" />
+              </div>
+              {row === 0 && (
+                <div className="border-t border-border/50">
+                  <div className="rounded-lg border border-border/50 bg-muted/30 px-3 py-2 font-mono text-[0.8125rem] leading-relaxed">
+                    {DIFF_WIDTHS.map((width) => (
+                      <Skeleton key={width} width={width} />
+                    ))}
+                  </div>
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -174,26 +186,34 @@ function FileChanges({
     return hit ? { key, diff: hit, failed: false } : null;
   });
   const [openPath, setOpenPath] = useState<string | null | undefined>(undefined);
-  const alive = useRef(true);
 
   useEffect(() => {
-    alive.current = true;
+    let live = true;
     if (cache.has(key)) return;
     getReplayTreeDiff(optimizationId, base, head, source)
       .then((diff) => {
         cache.set(key, diff);
-        if (alive.current) setLoaded({ key, diff, failed: false });
+        if (live) setLoaded({ key, diff, failed: false });
       })
       .catch(() => {
-        if (alive.current) setLoaded({ key, diff: null, failed: true });
+        if (live) setLoaded({ key, diff: null, failed: true });
       });
     return () => {
-      alive.current = false;
+      live = false;
     };
   }, [base, cache, head, key, optimizationId, source]);
 
-  const current = loaded?.key === key ? loaded : null;
+  // A pair that is already in the cache starts no load, so it is read from there.
+  const hit = cache.get(key);
+  const current =
+    loaded?.key === key ? loaded : hit ? { key, diff: hit, failed: false } : null;
   const diff = current?.diff ?? null;
+  const wait = useWait({
+    key: "replay-files",
+    active: current === null,
+    subject: key,
+    failed: current?.failed,
+  });
   useRememberedCount(FILES_LAYOUT_KEY, diff ? diff.files.length : null);
   // The first file opens by itself until the user picks one.
   const shownPath = openPath === undefined ? (diff?.files[0]?.path ?? null) : openPath;
@@ -231,6 +251,7 @@ function FileChanges({
         </span>
       </Label>
       {current === null && <FileRowsSkeleton />}
+      <WaitProgress wait={wait} label={msg("replay.files.loading")} className="mt-2" />
       {current?.failed && <p className="text-xs text-destructive">{msg("replay.files.failed")}</p>}
       {diff !== null && (
         <>

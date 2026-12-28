@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -24,8 +24,9 @@ from sqlalchemy.orm import Session
 
 from ...exceptions import ServiceError
 from ...local import cli_accounts, cli_busy
-from ...local.chat_providers import kept_clis
-from ...local.chat_providers.base import ChatMode
+from ...local.chat_providers import kept_clis, registry
+from ...local.chat_providers.base import ChatMode, ProviderModel
+from ...local.chat_providers.registry import host_cli_models, tagged_rows
 from ...local.tests.test_chat_provider_claude import (  # noqa: F401
     _INIT,
     _RESULT,
@@ -42,6 +43,7 @@ from ...local.tests.test_chat_provider_claude import (  # noqa: F401
 )
 from ...service_gateway.agents import cli_turn
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE
+from ...service_gateway.agents.subagents import SubagentPickError, resolve_pick
 from ...service_gateway.tests.test_cli_turn import _never, _program
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..model_catalog import CatalogModel
@@ -159,7 +161,7 @@ class _SwitchingChat(_WakingChat):
     async def begin_reply(self) -> None:
         """Let the old CLI begin its due reply, and wait until a turn on "Work" streams it."""
         self.fed.feed(_INIT, _said("own"), cli=0)
-        await _until(lambda: cli_accounts._in_use[(_CLAUDE, self.work)] == 1 and "sess-1" not in kept_clis.kept)
+        await _until(lambda: "sess-1" not in kept_clis.kept)
 
     async def answer(self, *requests: asyncio.Task[Any]) -> None:
         """Answer each prompt of a new session until the requests end.
@@ -218,7 +220,7 @@ def switching(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> _SwitchingChat:
-    """Build the chat with a removal that touches no real account.
+    """Build the chat with a sign-out that touches no real account.
 
     Args:
         client: The test client.
@@ -235,7 +237,6 @@ def switching(
     signed_out: list[str] = []
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, account: account not in signed_out)
     monkeypatch.setattr(cli_accounts, "_command", lambda _provider, account, *_args: signed_out.append(account))
-    monkeypatch.setattr(cli_accounts, "_to_trash", lambda _path: None)
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
     cast(FastAPI, client.app).include_router(create_agent_history_router(job_store=_Store(engine)))
     chat = _SwitchingChat(client.app, engine, fed, tmp_path)
@@ -243,7 +244,7 @@ def switching(
     return chat
 
 
-@pytest.mark.parametrize("action", ["none", "remove", "sign_out", "second_switch", "delete"])
+@pytest.mark.parametrize("action", ["none", "sign_out", "second_switch", "delete"])
 @pytest.mark.parametrize("due", list(_DUE_REPLIES))
 async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     switching: _SwitchingChat, monkeypatch: pytest.MonkeyPatch, due: str, action: str
@@ -266,12 +267,7 @@ async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     if begins:
         await chat.begin_reply()
 
-    if action == "remove" and begins:
-        with pytest.raises(cli_accounts.AccountError, match="in_use"):
-            await cli_accounts.remove(_CLAUDE, chat.work)
-    elif action == "remove":
-        await cli_accounts.remove(_CLAUDE, chat.work)
-    elif action == "sign_out":
+    if action == "sign_out":
         await cli_accounts.sign_out(_CLAUDE, chat.work)
     elif action == "second_switch":
         second = chat.send_until(
@@ -305,7 +301,7 @@ async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     sessions = (due != "stop") + (action == "second_switch")
     assert chat.given() == [text] * sessions
 
-    lost = "The account was signed out." if action in ("remove", "sign_out") else "The settings changed."
+    lost = "The account was signed out." if action == "sign_out" else "The settings changed."
     expected = {
         "fails": [("own", "other", agent_mod._WAKE_FAILED)],
         "limit": [("own", "rate_limit", "Claude usage limit reached."), ("own", "account_limit", chat.work)],
@@ -493,7 +489,7 @@ def _background(event: dict[str, Any]) -> tuple[str, str] | None:
 
 
 @pytest.mark.parametrize("tool", ["Agent", "Bash"])
-@pytest.mark.parametrize("action", ["switch", "sign_out", "remove"])
+@pytest.mark.parametrize("action", ["switch", "sign_out"])
 async def test_open_background_work_of_the_left_account_stores_a_true_end(
     switching: _SwitchingChat, action: str, tool: str
 ) -> None:
@@ -525,10 +521,8 @@ async def test_open_background_work_of_the_left_account_stores_a_true_end(
     if action == "switch":
         again = switching.send("two", cli_account=cli_accounts.FIRST, chat_history=_KNOWN)
         await switching.answer(asyncio.create_task(again))
-    elif action == "sign_out":
-        await cli_accounts.sign_out(_CLAUDE, switching.work)
     else:
-        await cli_accounts.remove(_CLAUDE, switching.work)
+        await cli_accounts.sign_out(_CLAUDE, switching.work)
     await _until(lambda: ends() != [None])
     assert ends() == [("lost", "settings_changed" if action == "switch" else "signed_out")]
     assert await _gone(old.proc.pid)
@@ -555,7 +549,7 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
     async def menu(
         *_args: Any,
         fresh_cli: bool = True,
-        codex_account: str | None = None,
+        accounts: Mapping[str, str],
         tagged: Sequence[str] = (),
         **_kwargs: Any,
     ) -> list[CatalogModel]:
@@ -564,16 +558,16 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
         Args:
             *_args: Unused.
             fresh_cli: Whether the CLIs list again.
-            codex_account: The account asked for.
+            accounts: The accounts asked for.
             tagged: The tagged models.
             **_kwargs: Unused.
 
         Returns:
             The account's own model, or no model for the default account.
         """
-        asked.append((fresh_cli, codex_account))
+        asked.append((fresh_cli, accounts.get("codex-cli")))
         own = CatalogModel(value="codex-cli/work-only", label="Work", provider="codex-cli", available=True)
-        return [own] if (fresh_cli or own.value in tagged) and codex_account == work else []
+        return [own] if (fresh_cli or own.value in tagged) and accounts.get("codex-cli") == work else []
 
     async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Record the account as the CLI turn does, then ask for the subagent models.
@@ -632,18 +626,18 @@ def test_a_codex_pick_reaches_the_subagents_of_a_claude_turn(
     asked: list[str | None] = []
     routed: list[dict[str, str]] = []
 
-    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+    async def menu(*_args: Any, accounts: Mapping[str, str], **_kwargs: Any) -> list[CatalogModel]:
         """Record the account.
 
         Args:
             *_args: Unused.
-            codex_account: The account asked for.
+            accounts: The accounts asked for.
             **_kwargs: Unused.
 
         Returns:
             No model.
         """
-        asked.append(codex_account)
+        asked.append(accounts.get("codex-cli"))
         return []
 
     async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -670,3 +664,92 @@ def test_a_codex_pick_reaches_the_subagents_of_a_claude_turn(
     }
     client.post("/optimizations/generalist-agent", json=body)
     assert (asked, routed) == ([work, work], [{"codex-cli": work}])
+
+
+@pytest.mark.parametrize("chat", ["new", "saved", "not_stored", "claude"])
+@pytest.mark.parametrize("provider_id", ["pi", "opencode", "fx"])
+def test_a_subagent_runs_the_models_of_the_chats_account_only(
+    switching: _SwitchingChat,
+    client: TestClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    provider_id: str,
+    chat: str,
+) -> None:
+    """Pi, OpenCode and fx list the models of an account's sign-ins, and the subagent runs on the chat's account.
+
+    Args:
+        switching: Gives the local state.
+        client: The test client.
+        monkeypatch: Replaces the CLI and the agent, and puts the real listing back.
+        provider_id: The CLI.
+        chat: The kind of chat that asks; ``claude`` is a turn of Claude with a pick for the CLI's subagents.
+    """
+    work = cli_accounts.add(provider_id).id
+    accepted, refused = f"{provider_id}/only-{work}", f"{provider_id}/only-first"
+    provider, claude = registry.PROVIDERS[provider_id], registry.PROVIDERS[_CLAUDE]
+
+    async def listed(account: str | None = None) -> list[ProviderModel]:
+        """List one model that only this account has.
+
+        Args:
+            account: The account asked for.
+
+        Returns:
+            The model.
+        """
+        return [ProviderModel(f"only-{account or 'first'}", "Model")]
+
+    async def no_agents() -> list[Any]:
+        """List no registry agent.
+
+        Returns:
+            Nothing.
+        """
+        return []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the account as the CLI turn does, then pick both models as a subagent call does.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's end.
+        """
+        assert accepted in kwargs["subagents"].catalog.efforts
+        if chat != "claude" and (target := kwargs["feedback_target"]):
+            cli_accounts.remember(provider_id, work, agent_mod.local_workspace(target.conversation_id))
+        catalog = (await kwargs["subagents"].refresh()).catalog
+        assert resolve_pick(catalog, accepted, None) == (accepted, None)
+        with pytest.raises(SubagentPickError, match="not in this chat's model catalogue"):
+            resolve_pick(catalog, refused, None)
+        checked.append(chat)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": body["model"]}}
+
+    checked: list[str] = []
+    monkeypatch.setattr(registry, "PROVIDERS", {_CLAUDE: claude, provider_id: provider})
+    monkeypatch.setattr(registry, "_account_rows", {})
+    monkeypatch.setattr(registry.acp_registry, "refresh_providers", no_agents)
+    monkeypatch.setattr(registry, "host_cli_models", host_cli_models)
+    monkeypatch.setattr(registry, "tagged_rows", tagged_rows)
+    # On the class: the undo of a patch on the shared instance leaves an attribute that hides later patches.
+    monkeypatch.setattr(type(claude), "available", lambda self: False)
+    monkeypatch.setattr(type(provider), "available", lambda self: True)
+    monkeypatch.setattr(type(provider), "list_models", staticmethod(listed))
+    monkeypatch.setattr(type(provider), "list_account_models", staticmethod(listed))
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    body: dict[str, Any] = {
+        "user_message": "x",
+        "chat_history": [],
+        "wizard_state": {},
+        "model": _PICK if chat == "claude" else f"{provider_id}/shared",
+        "persist": chat != "not_stored",
+        "model_tags": [{"value": accepted, "label": "Work"}],
+        **({"subagent_accounts": {provider_id: work}} if chat == "claude" else {"cli_account": work}),
+    }
+    reply = client.post("/optimizations/generalist-agent", json=body)
+    if chat == "saved":
+        meta = json.loads(reply.text.split("data: ", 1)[1].split("\n", 1)[0])
+        saved = {**body, "conversation_id": meta["conversation_id"], "cli_account": None}
+        client.post("/optimizations/generalist-agent", json=saved)
+    assert checked == [chat] * (2 if chat == "saved" else 1)

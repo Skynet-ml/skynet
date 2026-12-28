@@ -86,7 +86,7 @@ ACP_FIELDS: tuple[dict[str, Any], ...] = ({"key": "signInMethod", "kind": "text"
 _ENV_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,127}")
 # A key or token is a sign-in, so the user gives it in the CLI's own sign-in flow.
 _CREDENTIAL_NAME = re.compile(
-    r"API_?KEY|AUTH_?TOKEN|ACCESS_?TOKEN|OAUTH|BEARER|SECRET|PASSWORD|PASSWD|CREDENTIAL|CUSTOM_HEADERS|(^|_)(TOKEN|KEY|PAT)$"
+    r"API_?KEY|AUTH_?TOKEN|AUTH_?CONTENT|ACCESS_?TOKEN|OAUTH|BEARER|SECRET|PASSWORD|PASSWD|CREDENTIAL|CUSTOM_HEADERS|(^|_)(TOKEN|KEY|PAT)$"
 )
 _RESERVED_NAMES = frozenset(
     {

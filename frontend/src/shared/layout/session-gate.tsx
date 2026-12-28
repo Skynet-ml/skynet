@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
+import { useWait } from "@/shared/hooks/use-wait";
 import { askSession } from "@/shared/lib/ask-session";
 import { isEndingSession } from "@/shared/lib/end-session";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { PageLoading } from "@/shared/ui/page-loading";
 
 /**
  * Stands in for the app while this page holds no session.
@@ -19,11 +20,16 @@ export function SessionGate() {
         // A sign-out opens its own page; if it fails, the next check decides.
         if (isEndingSession()) return false;
         const { pathname, search, hash } = window.location;
-        window.location.replace(`/login?callbackUrl=${encodeURIComponent(pathname + search + hash)}`);
+        window.location.replace(
+          `/login?callbackUrl=${encodeURIComponent(pathname + search + hash)}`,
+        );
         return true;
       }),
     [],
   );
 
-  return <LoadingState fullPage className="min-h-dvh" />;
+  // The page goes when the server answers, so no time is learned: the line shows the time so far.
+  const wait = useWait({ key: "session-check", active: true });
+
+  return <PageLoading wait={wait} />;
 }

@@ -3,14 +3,24 @@
 import * as React from "react";
 
 import { listDatasetEntries, type DatasetSummary } from "@/shared/lib/api";
+import { useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { cn } from "@/shared/lib/utils";
 import { Table } from "@/shared/ui/icons";
+import {
+  LIST_ROW_ACTION_DIVIDER_CLASS,
+  LIST_ROW_ACTIONS_CLASS,
+  PANE_ROW_CLASS,
+} from "@/shared/ui/list-row";
+import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import type { DatasetsViewState } from "@/features/datasets";
 
 import { titleDir } from "../components/ArtifactHeader";
 
-import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
+import { CodeLoading, EmptyBones, EmptyState, TabLoadError, useCodeWait } from "./empty-state";
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
 // Loaded on first render: the datasets feature pulls in the connectors and their
@@ -235,12 +245,77 @@ function DataLabel({ tab }: TabProps) {
   );
 }
 
+// The dataset library remembers its count under this key. The feature does not export the key
+// apart from the heavy view that this file loads late.
+const DATASETS_LAYOUT_KEY = "datasets-count";
+
+/** Show the bones of the compact dataset list: the search and its two buttons, then the rows. */
+function DatasetsLoading() {
+  const rows = useSkeletonRows(DATASETS_LAYOUT_KEY, 62, 3);
+  return (
+    <div role="status" className="flex flex-1 flex-col">
+      <span data-loading className="sr-only">
+        {msg("artifacts.loading")}
+      </span>
+      {rows === 0 ? (
+        <EmptyBones text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.data_tab") })} />
+      ) : (
+        <div aria-hidden="true" className="p-3">
+          <div className="flex h-7 items-center gap-2 any-pointer-coarse:h-[44px]">
+            <Skeleton
+              height="100%"
+              borderRadius={6}
+              containerClassName="block h-full flex-1 leading-none"
+            />
+            <Skeleton width={72} height={12} containerClassName="px-2 leading-none" />
+            <Skeleton width={56} height={12} containerClassName="px-2 leading-none" />
+          </div>
+          {/* The list's drop zone has a clear 1 px border. */}
+          <ul className="mt-3 flex flex-col gap-2 border border-transparent">
+            {Array.from({ length: rows }, (_, row) => (
+              <li key={row} className={cn("flex flex-wrap items-center gap-2 sm:flex-nowrap", PANE_ROW_CLASS)}>
+                <Skeleton width={16} height={16} containerClassName="shrink-0 leading-none" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm">
+                    <Skeleton width={row % 2 ? "42%" : "58%"} />
+                  </p>
+                  <p className="mt-1 text-xs">
+                    <Skeleton width="70%" />
+                  </p>
+                </div>
+                {/* An owned dataset's actions: share (not in the Mac app), rename | delete. */}
+                <div className={LIST_ROW_ACTIONS_CLASS}>
+                  {!isLocalMode() && <IconButtonBone />}
+                  <IconButtonBone />
+                  <span className={LIST_ROW_ACTION_DIVIDER_CLASS} />
+                  <IconButtonBone />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The list's bones while its code loads. The list itself draws its read's progress. */
+function DatasetsCodeLoading() {
+  const wait = useCodeWait();
+  return (
+    <div className="relative flex flex-1 flex-col">
+      <DatasetsLoading />
+      <WaitProgress floating wait={wait} label={msg("artifacts.loading")} />
+    </div>
+  );
+}
+
 /**
  * Draw the dataset list's loading, failed and empty states as the Tasks and Artifacts tabs
  * draw theirs.
  */
 function dataState(state: DatasetsViewState): React.ReactNode {
-  if (state.kind === "loading") return <TabLoading />;
+  if (state.kind === "loading") return <DatasetsLoading />;
   if (state.kind === "error")
     return <TabLoadError text={msg("artifacts.data_tab.load_failed")} onRetry={state.retry} />;
   return (
@@ -257,7 +332,7 @@ function DataBody({ tab }: TabProps) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {/* The lazy view, and its read of the URL's search params, need a Suspense boundary. */}
-        <React.Suspense fallback={<TabLoading />}>
+        <React.Suspense fallback={<DatasetsCodeLoading />}>
           <DatasetsView
             onOpen={openDataset}
             onListed={rememberNames}
@@ -271,7 +346,8 @@ function DataBody({ tab }: TabProps) {
   }
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3">
-      <React.Suspense fallback={null}>
+      {/* The editor's own skeleton comes with its code, so its shape is not known before it. */}
+      <React.Suspense fallback={<CodeLoading />}>
         <DatasetEditorView
           key={ref}
           datasetId={ref}

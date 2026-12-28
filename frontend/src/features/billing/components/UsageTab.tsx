@@ -10,6 +10,9 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
+import { useWait } from "@/shared/hooks/use-wait";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { clampSpan, RangePicker } from "@/shared/ui/range-picker";
 import {
   MAX_SPAN_DAYS,
@@ -24,6 +27,7 @@ import { usageReport, type UsagePeriodWindow } from "../lib/usage-report";
 
 const ENTRY_CAP = 200;
 const DAY_MS = 86_400_000;
+const MODELS_KEY = "usage:models:hosted";
 const DEFAULT_PERIOD: UsagePeriod = 7;
 // The share bar and series take the ink color: the web account has no CLI color.
 const SKYNET_COLOR = "var(--foreground)";
@@ -152,9 +156,12 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   const [data, setData] = React.useState<{
     response: BillingUsageResponse;
     window: UsagePeriodWindow;
+    period: UsagePeriod | "custom";
   } | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
+  const [fellBack, setFellBack] = React.useState(false);
+  const [startedAt, setStartedAt] = React.useState<number | null>(null);
   const reqId = React.useRef(0);
 
   const onCustomRange = React.useCallback((from: string | null, to: string | null) => {
@@ -173,12 +180,14 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   const load = React.useCallback(() => {
     const { startIso, endIso, window } = periodBounds(period, customFrom, customTo);
     const id = ++reqId.current;
+    setStartedAt(Date.now());
     setLoading(true);
     setFailed(false);
+    setFellBack(false);
     getUsage(startIso, endIso, source, window.timeZone)
       .then((response) => {
         if (id !== reqId.current) return;
-        setData({ response, window });
+        setData({ response, window, period });
         setDataSource(source);
       })
       .catch(() => {
@@ -195,7 +204,8 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
             startIso,
             endIso,
           );
-          setData({ response, window });
+          setData({ response, window, period });
+          setFellBack(true);
         }
         setDataSource(source);
       })
@@ -215,31 +225,43 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
     [data],
   );
 
+  const shown = view && !swapping && dataSource === source ? view : null;
+  // A new visit starts on the default period, so only that answer helps its skeleton.
+  useRememberedCount(
+    MODELS_KEY,
+    shown && !loading && data?.period === DEFAULT_PERIOD ? (shown.usage?.models.length ?? 0) : null,
+  );
+  const models = useSkeletonRows(MODELS_KEY, 37, 3);
+  const wait = useWait({
+    key: `billing-usage:${period}`,
+    // A refresh or another range replaces the running read, so the time starts again.
+    startedAt,
+    active: source !== "local" && loading,
+    // Only the web account's own answer tells how long its read takes.
+    failed: failed || fellBack || source === "local",
+  });
+
   if (source === "local") {
     return <div className="swap-in">{localPanel}</div>;
   }
 
-  const shown = view && !swapping && dataSource === source ? view : null;
   return (
     <div className="flex flex-col gap-4">
-      {/* The range filter waits for the first report, as on the local tab. */}
-      {shown && (
-        <RangePicker
-          range={period === "custom" ? "custom" : String(period)}
-          customFrom={customFrom}
-          customTo={customTo}
-          // The picker shows `today - days` as the first day. A period of N days starts N - 1 days
-          // back (today included); the past 24 hours start yesterday.
-          presets={USAGE_PERIODS.map((days) => ({
-            value: String(days),
-            label: msg(`localUsage.period.${days}`),
-            days: days === 1 ? 1 : days - 1,
-          }))}
-          maxSpanDays={MAX_SPAN_DAYS}
-          onPreset={(value) => setPeriod(Number(value) as UsagePeriod)}
-          onCustom={onCustomRange}
-        />
-      )}
+      <RangePicker
+        range={period === "custom" ? "custom" : String(period)}
+        customFrom={customFrom}
+        customTo={customTo}
+        // The picker shows `today - days` as the first day. A period of N days starts N - 1 days
+        // back (today included); the past 24 hours start yesterday.
+        presets={USAGE_PERIODS.map((days) => ({
+          value: String(days),
+          label: msg(`localUsage.period.${days}`),
+          days: days === 1 ? 1 : days - 1,
+        }))}
+        maxSpanDays={MAX_SPAN_DAYS}
+        onPreset={(value) => setPeriod(Number(value) as UsagePeriod)}
+        onCustom={onCustomRange}
+      />
       {failed && (
         <InlineErrorRow
           message={msg("usage.load_error")}
@@ -249,16 +271,22 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
           }
         />
       )}
-      {!shown && !failed && <TokenUsageSkeleton label={msg("share.loading")} />}
-      {shown && (
-        <TokenUsageBlocks
-          usage={shown.usage}
-          report={shown.report}
-          color={SKYNET_COLOR}
-          name={APP_NAME}
-          locale={locale}
-          loading={loading}
-        />
+      {(shown || !failed) && (
+        <div className="relative">
+          {shown ? (
+            <TokenUsageBlocks
+              usage={shown.usage}
+              report={shown.report}
+              color={SKYNET_COLOR}
+              name={APP_NAME}
+              locale={locale}
+              loading={loading}
+            />
+          ) : (
+            <TokenUsageSkeleton label={msg("share.loading")} name={APP_NAME} models={models} />
+          )}
+          <WaitProgress floating wait={wait} label={msg("share.loading")} />
+        </div>
       )}
     </div>
   );

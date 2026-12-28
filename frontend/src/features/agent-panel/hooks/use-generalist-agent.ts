@@ -110,6 +110,7 @@ import { editMode, editTarget, retryMode, rollbackRefused } from "../lib/edit-tu
 import { askedQuestions } from "../lib/ask-user";
 import { carriesPicks, lateAnswerMessage } from "../lib/user-input";
 import { BACKGROUND_WAKE, hideKickoffs } from "../lib/screen-agent";
+import { withStarts } from "../lib/start-steps";
 import { noteRunningTurn, runningTurn } from "../lib/stream-events";
 import type {
   ApprovalChoice,
@@ -1637,7 +1638,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onStartSteps: (steps) => {
               if (ended()) return;
-              patchMessages(key, (prev) => withStartSteps(prev, turnStart, prev.length - 1, steps));
+              const now = replaying ? null : Date.now();
+              patchMessages(key, (prev) => {
+                const before = prev.find((m, i) => i >= turnStart && m.startSteps)?.startSteps;
+                const timed = withStarts(steps, before, now);
+                return withStartSteps(prev, turnStart, prev.length - 1, timed);
+              });
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
@@ -2005,7 +2011,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const last = prev[prev.length - 1];
                 if (!last || last.role !== "assistant") return prev;
                 // The server stores a part with only a plan or commentary when a message came before it.
-                const kept = replyBeforeSteer !== null && (last.plan || last.commentary);
+                const kept =
+                  (replyBeforeSteer !== null && (last.plan || last.commentary)) ||
+                  // The move to the next account starts from this notice.
+                  last.notices?.some((notice) => notice.limit);
                 if (!last.content && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos && !kept) {
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);

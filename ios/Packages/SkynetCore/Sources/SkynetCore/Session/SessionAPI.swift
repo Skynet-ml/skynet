@@ -4,6 +4,7 @@ import Foundation
 public struct SessionRequest: Equatable, Sendable {
     public var method: String
     /// The path and the query, already percent-encoded. It starts with one slash.
+    /// Only a `GET` without headers can have a full `https` address here.
     public var path: String
     public var body: Data?
     public var headers: [String: String]

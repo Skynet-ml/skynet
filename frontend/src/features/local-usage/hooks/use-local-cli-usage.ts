@@ -4,7 +4,12 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
-import { ACCOUNT_NAMES_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT, noteSignIn } from "@/features/local-runtime";
+import {
+  ACCOUNT_NAMES_CHANGED_EVENT,
+  ACCOUNTS_CHANGED_EVENT,
+  FIRST_ACCOUNT,
+  noteSignIn,
+} from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
@@ -35,7 +40,27 @@ function readStoredReport(): CliUsageReport | null {
   }
 }
 
+const quotaStarts = new Map<string, number>();
+
+/** When the first read of an account's limits began (`Date.now()`), often before its CLI shows; undefined when unknown. */
+export const quotaStartedAt = (cli: CliProvider, account: string) =>
+  quotaStarts.get(`${cli}/${account}`);
+
+/** The accounts whose limits the backend reads for the first time. */
+function loadingQuotas(report: CliUsageReport | null): string[] {
+  return (report?.clis ?? []).flatMap((entry) =>
+    [{ id: FIRST_ACCOUNT, quota: entry.quota }, ...(entry.accounts ?? [])]
+      .filter((account) => account.quota.status === "loading")
+      .map((account) => `${entry.cli}/${account.id}`),
+  );
+}
+
 function remember(report: CliUsageReport | null): void {
+  // A stored report can already say "loading": that read began before this page, so its start stays unknown.
+  const before = loadingQuotas(lastReport);
+  for (const id of loadingQuotas(report)) {
+    if (!before.includes(id)) quotaStarts.set(id, Date.now());
+  }
   lastReport = report;
   reportListeners.forEach((listener) => listener());
   try {
@@ -258,7 +283,8 @@ export type SetupError = "check" | "install" | "sign_in" | "timeout";
  * Where one CLI's setup is. `step` is the run the app started: "waiting" in the queue, "checking" the folder, "installing",
  * "signing_in" (with the sign-in page `url`, and Codex's `userCode`), then
  * "done" or "failed" (with the `error`, when known). `folder` is the last
- * login-folder read.
+ * login-folder read. `startedAt` is when the step, or the first folder read, began (`Date.now()`):
+ * it can be before the view that shows it opened.
  */
 export interface CliSetup {
   folder: LoginFolderStatus | null;
@@ -266,9 +292,17 @@ export interface CliSetup {
   url: string | null;
   userCode: string | null;
   error: SetupError | null;
+  startedAt: number | null;
 }
 
-const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null, error: null };
+const IDLE: CliSetup = {
+  folder: null,
+  step: "idle",
+  url: null,
+  userCode: null,
+  error: null,
+  startedAt: null,
+};
 
 /** The steps of a setup that is queued or runs. */
 export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set([
@@ -291,14 +325,15 @@ let queue: CliProvider[] = [];
 let running = false;
 // Each step change bumps its CLI's count, so a folder read that started before it is dropped.
 const stepChanges: Record<CliProvider, number> = { claude: 0, codex: 0, antigravity: 0 };
-let folderRead: Promise<void> | null = null;
-// The CLIs that the running read must read once more after it ends.
+const folderReads = new Map<CliProvider, Promise<void>>();
+// The CLIs whose running read must read once more after it ends.
 const readAgain = new Set<CliProvider>();
 let recheck: ReturnType<typeof setTimeout> | null = null;
 
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   if (change.step !== undefined) {
     stepChanges[cli] += 1;
+    change = { ...change, startedAt: Date.now() };
     // Only a failed step keeps an error.
     if (change.step !== "failed") change = { ...change, error: null };
   }
@@ -312,7 +347,7 @@ export function resetSetupsForTests() {
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
   running = false;
-  folderRead = null;
+  folderReads.clear();
   readAgain.clear();
   if (recheck !== null) clearTimeout(recheck);
   recheck = null;
@@ -332,35 +367,43 @@ export const readSetups = () => setups;
  * Read each CLI's login folder again, except a CLI whose setup runs. A "done"
  * or "failed" result that the folder no longer matches (the user signed out
  * or in elsewhere) goes back to "idle", so the row shows the folder state.
- * Each read can start the helper VM, so calls never run reads side by side:
- * a call while a read runs joins it. With `changed`, the caller knows of a
- * change that the running read may have missed, so one more read of `clis`
- * follows it.
+ * Each read can start the helper VM, so one CLI never has two reads side by
+ * side: a call while its read runs joins it. With `changed`, the caller knows
+ * of a change that the running read may have missed, so one more read of that
+ * CLI follows it. No CLI waits for the read of another one.
  */
-export function loadLoginFolders(changed = false, clis: readonly CliProvider[] = SETUP_CLIS): Promise<void> {
-  if (folderRead) {
-    if (changed) clis.forEach((cli) => readAgain.add(cli));
-    return folderRead;
+export async function loadLoginFolders(
+  changed = false,
+  clis: readonly CliProvider[] = SETUP_CLIS,
+): Promise<void> {
+  await Promise.all(clis.map((cli) => loadFolder(cli, changed)));
+}
+
+function loadFolder(cli: CliProvider, changed: boolean): Promise<void> {
+  const running = folderReads.get(cli);
+  if (running) {
+    if (changed) readAgain.add(cli);
+    return running;
   }
   const read = async () => {
     try {
-      let round = clis;
       do {
-        readAgain.clear();
-        await Promise.all(round.map(readFolder));
-        round = SETUP_CLIS.filter((cli) => readAgain.has(cli));
-      } while (round.length > 0);
+        readAgain.delete(cli);
+        await readFolder(cli);
+      } while (readAgain.has(cli));
     } finally {
-      folderRead = null;
+      folderReads.delete(cli);
     }
   };
-  folderRead = read();
-  return folderRead;
+  const started = read();
+  folderReads.set(cli, started);
+  return started;
 }
 
 async function readFolder(cli: CliProvider): Promise<void> {
   // The backend holds a CLI's lock while it installs or signs in, so a read then would wait minutes.
   if (RUNNING_STEPS.has(setups[cli].step)) return;
+  if (setups[cli].folder === null) setSetup(cli, { startedAt: Date.now() });
   const before = stepChanges[cli];
   const folder = await getLoginFolder(cli);
   const { step } = setups[cli];

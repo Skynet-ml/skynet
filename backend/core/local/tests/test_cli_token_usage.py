@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from core.config import settings
-from core.local import cli_accounts
+from core.local import cli_accounts, cli_settings
 from core.local import cli_token_pricing as pricing
 from core.local import cli_token_usage as usage
 
@@ -119,6 +119,505 @@ def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: p
     _write_jsonl(work / "projects" / "b.jsonl", [_claude_line("m2", 9)])
     [bucket] = _report(tmp_path)["buckets"]
     assert bucket["totals"]["output_tokens"] == 14
+
+
+def _owned(owner: str, session: str, *lines: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build a session transcript that names its account.
+
+    Args:
+        owner: Claude's id of the account.
+        session: The session id.
+        lines: The assistant lines.
+
+    Returns:
+        The entries.
+    """
+    head = {"type": "session-owner", "sessionId": session, "accountUuid": owner}
+    return [head, *({**line, "sessionId": session} for line in lines)]
+
+
+@pytest.fixture
+def two_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, Path, Path]:
+    """Sign the first Claude account in as ``owner-1`` and an added one as ``owner-2``.
+
+    Args:
+        tmp_path: The home folder.
+        monkeypatch: The patcher.
+
+    Returns:
+        The id of the added account, and the transcript folders of both.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("claude-code").id
+    folder = cli_accounts.folder("claude-code", work)
+    (tmp_path / ".claude.json").write_text('{"oauthAccount": {"accountUuid": "owner-1"}}')
+    (folder / ".claude.json").write_text('{"oauthAccount": {"accountUuid": "owner-2"}}')
+    return work, tmp_path / ".claude" / "projects" / "p", folder / "projects" / "p"
+
+
+def _output(home: Path, account: str | None = None, provider: str = "claude") -> int:
+    """Sum the output tokens of one account, or of every one.
+
+    Args:
+        home: The home folder.
+        account: The account id, or ``None`` for the total.
+        provider: The CLI.
+
+    Returns:
+        The output tokens.
+    """
+    asked = None if account is None else (provider, account)
+    report = usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=home, account=asked)
+    return sum(bucket["totals"]["output_tokens"] for bucket in report["buckets"])
+
+
+def test_claude_use_counts_for_the_owner_of_the_session(tmp_path: Path, two_accounts: tuple[str, Path, Path]) -> None:
+    """The owner line decides, then the session's owner, then the folder; the parts add up to the total."""
+    work, mine, added = two_accounts
+    # The first folder was signed in to the added account for one session.
+    _write_jsonl(mine / "a.jsonl", _owned("owner-1", "a", _claude_line("m1", 1)))
+    _write_jsonl(mine / "b.jsonl", _owned("owner-2", "b", _claude_line("m2", 10)))
+    # A subagent transcript has the session id and no owner line.
+    _write_jsonl(mine / "b" / "subagents" / "agent-x.jsonl", [{**_claude_line("m3", 100), "sessionId": "b"}])
+    # An older session names no owner at all.
+    _write_jsonl(mine / "c.jsonl", [{**_claude_line("m4", 1000), "sessionId": "c"}])
+    _write_jsonl(added / "d.jsonl", [{**_claude_line("m5", 10000), "sessionId": "d"}])
+    assert _output(tmp_path, cli_accounts.FIRST) == 1001
+    assert _output(tmp_path, work) == 10110
+    assert _output(tmp_path) == 11111
+
+
+def test_one_session_with_two_owners_is_split_at_the_owner_line(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path]
+) -> None:
+    """A sign-in in the middle of a session moves only the calls after it."""
+    work, mine, _ = two_accounts
+    before = _owned("owner-1", "a", _claude_line("m1", 3))
+    after = [{"type": "bridge-session", "ownerAccountUuid": "owner-2"}, {**_claude_line("m2", 40), "sessionId": "a"}]
+    _write_jsonl(mine / "a.jsonl", before + after)
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work), _output(tmp_path)) == (3, 40, 43)
+
+
+@pytest.mark.parametrize("owned_in", ["first", "added", "none"])
+def test_a_transcript_copied_to_another_folder_counts_for_one_account(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path], owned_in: str
+) -> None:
+    """The copies of a call go to one account, and a copy that names the owner decides.
+
+    Args:
+        tmp_path: The home folder.
+        two_accounts: The added account and both folders.
+        owned_in: The folder whose copy names its account.
+    """
+    work, mine, added = two_accounts
+    for place, folder, owner in (("first", mine, "owner-1"), ("added", added, "owner-2")):
+        # The copies have different session ids, as a resumed session gets a new one.
+        line = {**_claude_line("m1", 5), "sessionId": place}
+        _write_jsonl(folder / "a.jsonl", _owned(owner, place, line) if owned_in == place else [line])
+    expected = (0, 5) if owned_in == "added" else (5, 0)
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == expected
+    assert _output(tmp_path) == 5
+    cli_accounts.reorder("claude-code", [work, cli_accounts.FIRST])
+    # When no copy names an owner, the account that is now on top gets the call.
+    expected = (5, 0) if owned_in == "first" else (0, 5)
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == expected
+
+
+@pytest.mark.parametrize("bad", ["missing", "symlink"])
+def test_a_bad_account_folder_hides_only_its_own_use(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path], bad: str
+) -> None:
+    """The accounts after it on the list keep their use.
+
+    Args:
+        tmp_path: The home folder.
+        two_accounts: The added account and both folders.
+        bad: What is wrong with the folder.
+    """
+    work, mine, _ = two_accounts
+    last = cli_accounts.add("claude-code").id
+    (cli_accounts.folder("claude-code", last) / ".claude.json").write_text(
+        '{"oauthAccount": {"accountUuid": "owner-3"}}'
+    )
+    folder = cli_accounts.folder("claude-code", work)
+    folder.rename(tmp_path / "elsewhere")
+    if bad == "symlink":
+        folder.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    _write_jsonl(mine / "a.jsonl", _owned("owner-1", "a", _claude_line("m1", 1)))
+    _write_jsonl(mine / "b.jsonl", _owned("owner-3", "b", _claude_line("m2", 10)))
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, last), _output(tmp_path)) == (1, 10, 11)
+
+
+def test_use_of_an_account_that_is_not_listed_shows_under_no_other_one(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path]
+) -> None:
+    """The total has it; a folder takes it only while the folder's own account is unknown."""
+    work, mine, _ = two_accounts
+    _write_jsonl(mine / "a.jsonl", _owned("owner-3", "a", _claude_line("m1", 5)))
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work), _output(tmp_path)) == (0, 0, 5)
+    (tmp_path / ".claude.json").unlink()
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == (5, 0)
+
+
+def test_codex_use_counts_for_the_account_of_its_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older Codex session names no account, so its folder decides."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("codex-cli").id
+    for number, folder in enumerate((tmp_path / ".codex", cli_accounts.folder("codex-cli", work))):
+        counts = _counts(10, 0, 5 + number)
+        lines = _codex_lines((f"2026-03-10T10:0{number}:00Z", counts, counts))
+        lines[0]["payload"]["id"] = f"session-{number}"
+        _write_jsonl(folder / "sessions" / "2026" / "a.jsonl", lines)
+    assert [_output(tmp_path, account, "codex") for account in (cli_accounts.FIRST, work)] == [5, 6]
+    assert _output(tmp_path) == 11
+
+
+def _codex_session(folder: Path, name: str, owner: str, output: int) -> None:
+    """Write one Codex session that names the account that started it.
+
+    Args:
+        folder: The account's folder.
+        name: The session id.
+        owner: OpenAI's id of the account.
+        output: The output tokens.
+    """
+    counts = _counts(10, 0, output)
+    lines = _codex_lines(("2026-03-10T10:00:00Z", counts, counts))
+    lines[0]["payload"] = {"id": name, "creator_account_id": owner}
+    _write_jsonl(folder / "sessions" / "2026" / f"{name}.jsonl", lines)
+
+
+def _keep_vendor_id(account: str, vendor_id: str) -> None:
+    """Save the id that Codex gave for an account.
+
+    Args:
+        account: The account.
+        vendor_id: OpenAI's id.
+    """
+    cli_accounts.keep_vendor_id("codex-cli", account, vendor_id, cli_accounts.sign_in_generation("codex-cli", account))
+
+
+def test_codex_use_counts_for_the_account_that_the_session_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two accounts used one folder one after the other, and each one gets its own sessions."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("codex-cli").id
+    accounts = (cli_accounts.FIRST, work)
+    mine, added = tmp_path / ".codex", cli_accounts.folder("codex-cli", work)
+    _codex_session(mine, "a", "chatgpt-1", 1)
+    _codex_session(mine, "b", "chatgpt-2", 10)
+    _codex_session(mine, "c", "chatgpt-3", 100)
+    _codex_session(added, "d", "chatgpt-2", 1000)
+    # While no account is known, the folder decides.
+    assert [_output(tmp_path, account, "codex") for account in accounts] == [111, 1000]
+    _keep_vendor_id(cli_accounts.FIRST, "chatgpt-1")
+    _keep_vendor_id(work, "chatgpt-2")
+    # The third account is not in the list, so only the total has its use.
+    assert [_output(tmp_path, account, "codex") for account in accounts] == [1, 1010]
+    assert _output(tmp_path) == 1111
+    # The list still finds the sessions of the first folder when the folder of the added account is gone.
+    for path in sorted(added.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    added.rmdir()
+    assert [_output(tmp_path, account, "codex") for account in accounts] == [1, 10]
+
+
+def _pi_message(at: datetime, output: int) -> dict[str, Any]:
+    """Build one Pi assistant message.
+
+    Args:
+        at: When Pi wrote it.
+        output: The output tokens.
+
+    Returns:
+        The entry.
+    """
+    return {
+        "type": "message",
+        "id": f"m{output}",
+        "timestamp": at.isoformat(),
+        "message": {
+            "role": "assistant",
+            "model": "model-x",
+            "provider": "acme",
+            "timestamp": int(at.timestamp() * 1000),
+            "usage": {"input": 1, "output": output, "cacheRead": 0, "cacheWrite": 0, "cost": {"total": 0.1}},
+        },
+    }
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "pi", "opencode"])
+def test_the_accounts_add_up_to_the_total_in_each_period(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """Two accounts in two folders share the use of 24 hours, 7, 30 and 90 days with nothing lost or doubled.
+
+    Args:
+        tmp_path: The home folder.
+        monkeypatch: The patcher.
+        provider: The CLI.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    provider_id = usage._ACCOUNT_PROVIDERS[provider]
+    work = cli_accounts.add(provider_id).id
+    added = cli_accounts.folder(provider_id, work)
+    first = {
+        "claude": tmp_path / ".claude",
+        "codex": tmp_path / ".codex",
+        "pi": tmp_path / ".pi" / "agent",
+        "opencode": tmp_path / ".local" / "share",
+    }[provider]
+    output = 1
+    for folder in (first, added):
+        rows = []
+        for hours in (2, 24 * 5, 24 * 20, 24 * 80):
+            at = datetime.fromtimestamp(_NOW / 1000 - 3600 * hours, UTC)
+            name = f"s{output}"
+            if provider == "claude":
+                line = {**_claude_line(name, output, at=at.isoformat()), "sessionId": name}
+                _write_jsonl(folder / "projects" / "p" / f"{name}.jsonl", [line])
+            elif provider == "codex":
+                counts = _counts(10, 0, output)
+                lines = _codex_lines((at.isoformat(), counts, counts))
+                lines[0]["payload"]["id"] = name
+                _write_jsonl(folder / "sessions" / f"{name}.jsonl", lines)
+            elif provider == "pi":
+                head = {"type": "session", "id": name, "timestamp": at.isoformat(), "cwd": "/w"}
+                _write_jsonl(folder / "sessions" / "w" / f"{name}.jsonl", [head, _pi_message(at, output)])
+            else:
+                created = int(at.timestamp() * 1000)
+                tokens = {"input": 1, "output": output, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+                message = {"role": "assistant", "modelID": "x", "providerID": "acme", "cost": 0.1, "tokens": tokens}
+                rows.append((name, name, created, {**message, "time": {"created": created}}))
+            output *= 10
+        if rows:
+            _opencode_db(folder / "opencode" / "opencode.db", rows)
+
+    def read(days: int, account: str | None) -> int:
+        """Sum the output tokens of a period.
+
+        Args:
+            days: The period.
+            account: The account, or ``None`` for the total.
+
+        Returns:
+            The tokens.
+        """
+        asked = None if account is None else (provider, account)
+        report = usage.read_token_usage(days, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, account=asked)
+        return sum(bucket["totals"]["output_tokens"] for bucket in report["buckets"])
+
+    found = {days: [read(days, account) for account in (cli_accounts.FIRST, work, None)] for days in (1, 7, 30, 90)}
+    assert found == {
+        1: [1, 10000, 10001],
+        7: [11, 110000, 110011],
+        30: [111, 1110000, 1110111],
+        90: [1111, 11110000, 11111111],
+    }
+
+
+@pytest.mark.parametrize("provider", ["pi", "opencode"])
+def test_a_missing_folder_of_one_account_does_not_hide_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """The use of the other accounts still counts, for each one and in the total."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    gone, work = cli_accounts.add(provider).id, cli_accounts.add(provider).id
+    at = datetime.fromtimestamp(_NOW / 1000 - 3600, UTC)
+    cli_accounts.folder(provider, gone).rmdir()
+    folder = cli_accounts.folder(provider, work)
+    if provider == "pi":
+        head = {"type": "session", "id": "s", "timestamp": at.isoformat(), "cwd": "/w"}
+        _write_jsonl(folder / "sessions" / "w" / "s.jsonl", [head, _pi_message(at, 7)])
+    else:
+        created = int(at.timestamp() * 1000)
+        tokens = {"input": 1, "output": 7, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+        message = {"role": "assistant", "modelID": "x", "providerID": "acme", "cost": 0.1, "tokens": tokens}
+        _opencode_db(
+            folder / "opencode" / "opencode.db", [("m", "s", created, {**message, "time": {"created": created}})]
+        )
+    assert [_output(tmp_path, account, provider) for account in (gone, work, None)] == [0, 7, 7]
+
+
+def _fill_kept_cli(folder: Path, provider: str, ids: str = "") -> None:
+    """Write one Pi or OpenCode call in each of the periods of 1, 7, 30 and 90 days.
+
+    Args:
+        folder: Pi's sessions folder, or OpenCode's data folder.
+        provider: ``pi`` or ``opencode``.
+        ids: A prefix for the ids of OpenCode's messages. A fork copies the messages with new ids.
+    """
+    rows = []
+    for index, hours in enumerate((2, 24 * 5, 24 * 20, 24 * 80)):
+        at, output = datetime.fromtimestamp(_NOW / 1000 - 3600 * hours, UTC), 10**index
+        name = f"{ids}s{output}"
+        if provider == "pi":
+            head = {"type": "session", "id": name, "timestamp": at.isoformat(), "cwd": "/w"}
+            _write_jsonl(folder / "w" / f"{name}.jsonl", [head, _pi_message(at, output)])
+            continue
+        created = int(at.timestamp() * 1000)
+        tokens = {"input": 1, "output": output, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+        message = {"role": "assistant", "modelID": "x", "providerID": "acme", "cost": 0.1, "tokens": tokens}
+        rows.append((name, name, created, {**message, "time": {"created": created}}))
+    if rows:
+        _opencode_db(folder / "opencode" / "opencode.db", rows)
+
+
+def _outputs(home: Path, provider: str, accounts: tuple[str | None, ...], env: dict[str, str] | None) -> dict:
+    """Sum the output tokens of each account in each period.
+
+    Args:
+        home: The home folder.
+        provider: The CLI.
+        accounts: The accounts, with ``None`` for the CLI's total.
+        env: The environment, or ``None`` for the app's own.
+
+    Returns:
+        The sums by period.
+    """
+    found = {}
+    for days in (1, 7, 30, 90):
+        reports = [
+            usage.read_token_usage(
+                days,
+                "UTC",
+                state_dir="",
+                now_ms=_NOW,
+                env=env,
+                home=home,
+                account=None if account is None else (provider, account),
+            )
+            for account in accounts
+        ]
+        found[days] = [sum(row["totals"]["output_tokens"] for row in report["buckets"]) for report in reports]
+    return found
+
+
+@pytest.mark.parametrize("case", ["pi copy", "pi shared", "opencode copy", "opencode fork"])
+def test_a_call_in_two_account_folders_counts_for_one_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A copied, shared or forked session counts for the first account of the list, so the accounts add up."""
+    provider, kind = case.split()
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add(provider).id
+    added = cli_accounts.folder(provider, work)
+    first = tmp_path / (".pi/agent" if provider == "pi" else ".local/share")
+    if kind == "shared":
+        for folder in (first, added):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "settings.json").write_text(json.dumps({"sessionDir": str(tmp_path / "shared")}), "utf-8")
+        _fill_kept_cli(tmp_path / "shared", provider)
+    else:
+        sessions = "sessions" if provider == "pi" else ""
+        _fill_kept_cli(first / sessions, provider)
+        _fill_kept_cli(added / sessions, provider, "fork-" if kind == "fork" else "")
+    assert _outputs(tmp_path, provider, (cli_accounts.FIRST, work, None), {}) == {
+        1: [1, 0, 1],
+        7: [11, 0, 11],
+        30: [111, 0, 111],
+        90: [1111, 0, 1111],
+    }
+
+
+def test_a_shared_call_moves_to_the_other_added_account_after_a_reorder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order of the accounts decides who gets a call of a shared folder, so a new order needs a new report."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    top, other = cli_accounts.add("pi").id, cli_accounts.add("pi").id
+    for account in (top, other):
+        folder = cli_accounts.folder("pi", account)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "settings.json").write_text(json.dumps({"sessionDir": str(tmp_path / "shared")}), "utf-8")
+    _fill_kept_cli(tmp_path / "shared", "pi")
+    accounts = (top, other, None)
+    cli_accounts.reorder("pi", [cli_accounts.FIRST, top, other])
+    before = _outputs(tmp_path, "pi", accounts, {})
+    cli_accounts.reorder("pi", [cli_accounts.FIRST, other, top])
+    after = _outputs(tmp_path, "pi", accounts, {})
+    assert before == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
+    assert after == {1: [0, 1, 1], 7: [0, 11, 11], 30: [0, 111, 111], 90: [0, 1111, 1111]}
+
+
+def test_a_shared_call_leaves_the_first_account_when_another_one_is_above_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI's own account has no special place: the order of the list decides for it too."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    added = cli_accounts.add("pi").id
+    for folder in (tmp_path / ".pi/agent", cli_accounts.folder("pi", added)):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "settings.json").write_text(json.dumps({"sessionDir": str(tmp_path / "shared")}), "utf-8")
+    _fill_kept_cli(tmp_path / "shared", "pi")
+    accounts = (cli_accounts.FIRST, added, None)
+    before = _outputs(tmp_path, "pi", accounts, {})
+    cli_accounts.reorder("pi", [added, cli_accounts.FIRST])
+    after = _outputs(tmp_path, "pi", accounts, {})
+    assert before == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
+    assert after == {1: [0, 1, 1], 7: [0, 11, 11], 30: [0, 111, 111], 90: [0, 1111, 1111]}
+
+
+@pytest.mark.parametrize(
+    ("provider", "name"),
+    [
+        ("pi", "PI_CODING_AGENT_SESSION_DIR"),
+        ("pi", "PI_CODING_AGENT_DIR"),
+        ("opencode", "OPENCODE_DB"),
+        ("opencode", "XDG_DATA_HOME"),
+    ],
+)
+def test_the_count_follows_the_folder_saved_in_the_cli_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, name: str
+) -> None:
+    """Skynet starts the CLI with these variables, so the use is where they point, for this CLI only."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    for variable in ("PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR", "OPENCODE_DB", "XDG_DATA_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    moved = tmp_path / "moved"
+    value = moved / "opencode" / "opencode.db" if name == "OPENCODE_DB" else moved
+    monkeypatch.setattr(cli_settings, "user_env", lambda cli: {name: str(value)} if cli == provider else {})
+    work = cli_accounts.add(provider).id
+    _fill_kept_cli(moved / ("sessions" if name == "PI_CODING_AGENT_DIR" else ""), provider)
+    _write_jsonl(
+        moved / "muse" / "sessions" / "w" / "s.jsonl", [{"type": "session", "id": "s", "timestamp": "2026-03-10"}]
+    )
+    found = _outputs(tmp_path, provider, (cli_accounts.FIRST, work, None), None)
+    assert found == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
+
+
+@pytest.mark.parametrize(
+    ("provider", "settings_id", "name", "sessions"),
+    [
+        ("muse", "muse", "MUSE_SESSIONS_DIR", ""),
+        ("muse", "muse", "XDG_DATA_HOME", "muse/sessions"),
+        ("grok", "acp:grok-build", "GROK_HOME", "sessions"),
+    ],
+)
+def test_the_muse_and_grok_counts_follow_the_folder_saved_in_the_cli_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, settings_id: str, name: str, sessions: str
+) -> None:
+    """Skynet starts these two CLIs with the saved variables also, and another CLI's settings move nothing."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    for variable in ("MUSE_SESSIONS_DIR", "XDG_DATA_HOME", "GROK_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    moved = tmp_path / "moved"
+    cli_settings.save_settings(settings_id, {"env": {name: str(moved)}})
+    row = {"type": "session", "id": "s", "timestamp": "2026-03-10"}
+    _write_jsonl(moved / sessions / "s" / ("session.jsonl" if provider == "muse" else "updates.jsonl"), [row])
+    report = usage.read_token_usage(30, "UTC", state_dir="", now_ms=_NOW, home=tmp_path)
+    assert {source["provider"]: source["scanned_files"] for source in report["sources"]} == {
+        cli: int(cli == provider) for cli in usage.PROVIDERS
+    }
+
+
+def test_muse_sessions_are_in_its_data_folder(tmp_path: Path) -> None:
+    """Muse reads ``MUSE_SESSIONS_DIR`` and ``XDG_DATA_HOME``, and no ``MUSE_HOME``."""
+    read = usage._transcript_roots
+    assert read("muse", {"MUSE_HOME": "/other"}, tmp_path) == [tmp_path / ".local" / "share" / "muse" / "sessions"]
+    assert read("muse", {"XDG_DATA_HOME": "/data"}, tmp_path) == [Path("/data/muse/sessions")]
+    assert read("muse", {"MUSE_SESSIONS_DIR": "/mine"}, tmp_path) == [Path("/mine")]
 
 
 def test_claude_skips_synthetic_and_reads_config_dir(tmp_path: Path) -> None:
@@ -775,7 +1274,14 @@ def mac_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pat
     home, state = tmp_path / "home", tmp_path / "state"
     state.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "MUSE_HOME", "OPENCODE_DATA_DIR", "XDG_DATA_HOME"):
+    for name in (
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GROK_HOME",
+        "MUSE_SESSIONS_DIR",
+        "OPENCODE_DATA_DIR",
+        "XDG_DATA_HOME",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
     monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
@@ -973,3 +1479,75 @@ def test_antigravity_without_conversations_is_missing(tmp_path: Path) -> None:
     """No Antigravity folder reports the source as missing, so the panel shows its empty state."""
     [source] = [source for source in _report(tmp_path)["sources"] if source["provider"] == "antigravity"]
     assert source["status"] == "missing"
+
+
+def test_a_watched_read_reports_its_real_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The progress counts the bytes that must be read, grows to the total, and ends with the read."""
+    folder = tmp_path / ".claude" / "projects" / "p"
+    sizes = {}
+    for index in range(3):
+        path = folder / f"s{index}.jsonl"
+        _write_jsonl(path, [_claude_line(f"m{index}-{line}", 5) for line in range(10)])
+        os.utime(path, (_NOW / 1000, _NOW / 1000))
+        sizes[path.name] = path.stat().st_size
+    size = sum(sizes.values())
+    monkeypatch.setattr(usage, "_PROGRESS_STEP", 5)
+    seen: list[dict[str, int]] = []
+
+    def look() -> None:
+        """Keep the progress of the read as a page sees it."""
+        step = usage.read_progress("page")
+        assert step is not None
+        seen.append(step)
+
+    real_read, real_price = usage._read_jsonl, pricing.price_record
+    monkeypatch.setattr(usage, "_read_jsonl", lambda *args: (look(), real_read(*args))[1])
+    monkeypatch.setattr(pricing, "price_record", lambda *args, **kwargs: (look(), real_price(*args, **kwargs))[1])
+
+    def read(read_id: str | None) -> dict[str, Any]:
+        """Read the usage of the test home.
+
+        Args:
+            read_id: The id of the read.
+
+        Returns:
+            The report.
+        """
+        return usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id=read_id)
+
+    report = read("page")
+    done = [step["done"] for step in seen]
+    assert {step["total"] for step in seen} == {int(size * (1 + usage._SUM_SHARE))}
+    # Before the first file nothing is done, and before the last one the other two are.
+    assert done[0] == 0
+    assert done[2] in {size - one for one in sizes.values()}
+    assert done == sorted(done)
+    assert size < done[-1] < seen[-1]["total"]
+    assert usage.read_progress("page") is None
+
+    # Only a transcript that grew is read again, so only its new bytes count.
+    seen.clear()
+    grown = folder / "s0.jsonl"
+    with grown.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(_claude_line("m-new", 5)) + "\n")
+    os.utime(grown, (_NOW / 1000 + 1, _NOW / 1000 + 1))
+    new = grown.stat().st_size - sizes[grown.name]
+    read("page")
+    assert seen[0]["total"] == int(new + (size + new) * usage._SUM_SHARE)
+
+    # Watching a read changes nothing in its report.
+    usage.reset_cache()
+    monkeypatch.setattr(usage, "_read_jsonl", real_read)
+    monkeypatch.setattr(pricing, "price_record", real_price)
+    grown.write_text("".join(line for line in grown.read_text("utf-8").splitlines(True)[:-1]), "utf-8")
+    os.utime(grown, (_NOW / 1000, _NOW / 1000))
+    assert read(None) == report
+
+
+def test_a_failed_read_leaves_no_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that raises is not watched any more, and the next read is not counted as its plan."""
+    monkeypatch.setattr(usage, "_aggregate_once", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no")))
+    with pytest.raises(RuntimeError):
+        usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id="page")
+    assert usage.read_progress("page") is None
+    assert usage._reading is None

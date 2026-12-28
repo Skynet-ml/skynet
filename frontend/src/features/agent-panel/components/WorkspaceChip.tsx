@@ -46,6 +46,9 @@ import { WORKSPACE_ICONS } from "../lib/workspace-icons";
 import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { SearchInput } from "@/shared/ui/search-input";
+import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 
 const RECENT_LIMIT = 5;
 // The Claude app adds a search field once a list is longer than this.
@@ -142,28 +145,9 @@ export function WorkspaceChip({
     }
   };
 
-  // The open menu lists the bound repository's branches; a failed list leaves the default branch.
   const repository = value && value.provider !== "local" ? value.repository : null;
-  const [branches, setBranches] = React.useState<{
-    repo: string;
-    names: string[];
-    main: string | null;
-  } | null>(null);
-  React.useEffect(() => {
-    // Loaded as soon as a repository is bound: the branch chip names its default branch.
-    if (!repository || branches?.repo === repository) return;
-    let cancelled = false;
-    listGithubBranches(repository)
-      .then((res) => {
-        if (!cancelled)
-          setBranches({ repo: repository, names: res.branches, main: res.default_branch });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [repository, branches?.repo]);
-  const shownBranches = branches?.repo === repository ? branches : null;
+  // Loaded as soon as a repository is bound: the branch chip names its default branch.
+  const shownBranches = useBranches(repository);
   const currentBranch = value?.branch || shownBranches?.main || null;
 
   const folders = allowFolder && bridge;
@@ -331,6 +315,7 @@ export function WorkspaceChip({
         )}
         {value && repository && currentBranch && (
           <BranchChip
+            key={repository}
             current={currentBranch}
             branches={shownBranches}
             onPick={(name) =>
@@ -387,6 +372,44 @@ export function WorkspaceChip({
   );
 }
 
+/** A repository's branches and its default branch. A failed list has no names. */
+interface Branches {
+  names: string[];
+  main: string | null;
+  failed?: boolean;
+}
+
+/**
+ * Load a repository's branches.
+ *
+ * Args:
+ *   repository: The repository, `owner/name`, or null for none.
+ *   active: The list is needed now. A failed list loads again when this turns true.
+ *
+ * Returns:
+ *   The branches of this repository, or null while they load.
+ */
+export function useBranches(repository: string | null, active = true): Branches | null {
+  const [list, setList] = React.useState<(Branches & { repo: string }) | null>(null);
+  const loaded = list?.repo === repository && !list?.failed;
+  React.useEffect(() => {
+    if (!repository || !active || loaded) return;
+    let gone = false;
+    setList(null);
+    listGithubBranches(repository)
+      .then((res) => {
+        if (!gone) setList({ repo: repository, names: res.branches, main: res.default_branch });
+      })
+      .catch(() => {
+        if (!gone) setList({ repo: repository, names: [], main: null, failed: true });
+      });
+    return () => {
+      gone = true;
+    };
+  }, [repository, active, loaded]);
+  return list?.repo === repository ? list : null;
+}
+
 /** One added repository of a web chat: its name, its branches, and the way to remove it. */
 function ExtraRepositoryChip({
   extra,
@@ -397,21 +420,7 @@ function ExtraRepositoryChip({
   onBranch: (branch: string | null) => void;
   onRemove: () => void;
 }) {
-  const [branches, setBranches] = React.useState<{ names: string[]; main: string | null } | null>(
-    null,
-  );
-  React.useEffect(() => {
-    let gone = false;
-    listGithubBranches(extra.repository)
-      .then((list) => {
-        if (!gone) setBranches({ names: list.branches, main: list.default_branch });
-      })
-      // The user can still remove the repository; only its branches are missing.
-      .catch(() => undefined);
-    return () => {
-      gone = true;
-    };
-  }, [extra.repository]);
+  const branches = useBranches(extra.repository);
   return (
     <BranchChip
       name={extra.repository}
@@ -448,7 +457,7 @@ export function BranchChip({
   onRemove,
 }: {
   current: string;
-  branches: { names: string[]; main: string | null } | null;
+  branches: Branches | null;
   onPick: (name: string) => void;
   label?: string;
   name?: string;
@@ -457,6 +466,11 @@ export function BranchChip({
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const names = branches?.names ?? [];
+  const wait = useWait({
+    key: "github-branches",
+    active: branches === null,
+    failed: !!branches?.failed,
+  });
   const needle = query.trim().toLowerCase();
   const shown = needle ? names.filter((name) => name.toLowerCase().includes(needle)) : names;
   return (
@@ -542,8 +556,23 @@ export function BranchChip({
               );
             })}
             {shown.length === 0 && (
-              <div className="px-2.5 py-2 text-sm text-muted-foreground">
-                {msg("app.shell.search.no_matches")}
+              <div role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
+                {branches === null ? (
+                  wait ? (
+                    <WaitProgress wait={wait} label={msg("submit.blackbox.repo.branch_loading")} />
+                  ) : (
+                    <span className="flex items-center gap-2">
+                      <Spinner size="xs" />
+                      {msg("submit.blackbox.repo.branch_loading")}
+                    </span>
+                  )
+                ) : (
+                  msg(
+                    branches.failed
+                      ? "agent.workspace.branches_failed"
+                      : "app.shell.search.no_matches",
+                  )
+                )}
               </div>
             )}
           </div>

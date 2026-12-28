@@ -41,6 +41,7 @@ from ..routers import desktop_link
 from ..routers.account_data import create_account_data_router
 from ..routers.desktop_link import _revoke_link, create_desktop_link_router
 from ..routers.notifications import create_notifications_router
+from .export_rig import download_export
 from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
 from .test_phone_auth import ALICE, FORMS, _delete, _exchange, _headers, _mac, _phone, _refresh, _set_code, _verify
 
@@ -195,7 +196,7 @@ def test_another_user_cannot_read_or_delete_a_device(harness: Any) -> None:
     alice = _bearer(_phone(client, engine)["access_token"])
     bob = _bearer(_bob_phone(client, engine)["access_token"])
     assert _put(client, alice).status_code == 200
-    assert client.get("/account/export", headers=bob).json()["mobile_devices"] == []
+    assert download_export(client, headers=bob).json()["mobile_devices"] == []
     assert client.get(PATH, headers=bob).status_code in (403, 404, 405)
     assert client.delete(PATH, headers=bob).status_code == 200
     assert _devices(engine) == [(ALICE, TOKEN)]
@@ -207,7 +208,7 @@ def test_the_export_names_the_phone_without_its_token(harness: Any) -> None:
     pair = _phone(client, engine)
     headers = _bearer(pair["access_token"])
     _put(client, headers)
-    export = client.get("/account/export", headers=headers)
+    export = download_export(client, headers=headers)
     [device] = export.json()["mobile_devices"]
     assert device.pop("created_at")
     assert device == {

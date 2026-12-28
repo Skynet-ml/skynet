@@ -9,6 +9,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { ArrowClockwise, ArrowsOut, DownloadSimple, WarningCircle } from "@/shared/ui/icons";
 import { CopyButton } from "@/shared/ui/copy-button";
@@ -16,6 +17,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { fillWritten } from "./model-parts";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { UiActionsContext } from "./ui-block-view";
 import {
   CHART_CSP,
@@ -122,6 +124,12 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     setRun(newId());
   }
   const [state, setState] = React.useState<FrameState>({ kind: "loading" });
+  const wait = useWait({
+    key: "visualization",
+    active: state.kind === "loading",
+    subject: run,
+    failed: state.kind === "error",
+  });
   const [blocked, setBlocked] = React.useState<string[]>([]);
   const frame = React.useRef<HTMLElement>(null);
 
@@ -251,7 +259,10 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
   return (
     <div className={className} style={ready ? undefined : { height: LOADING_HEIGHT }}>
       {!ready && (
-        <LoadingState srLabel={msg("shared.agent.visualization_loading")} className="h-full py-0" />
+        <div className="relative h-full">
+          <LoadingState srLabel={msg("shared.agent.visualization_loading")} className="h-full py-0" />
+          <WaitProgress wait={wait} label={msg("shared.agent.visualization_loading")} floating />
+        </div>
       )}
       {src !== null &&
         (webview ? (

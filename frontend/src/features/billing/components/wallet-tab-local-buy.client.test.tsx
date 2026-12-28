@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -99,6 +99,10 @@ const calls: Array<{ path: string; method: string; body: unknown }> = [];
 let hostedCents = 1000;
 let cards: unknown[] = [];
 let hostedWalletStatus = 200;
+/** Holds the web wallet's answer until it resolves. */
+let holdHosted: Promise<void> | null = null;
+/** Holds the answer of a path until it resolves. */
+const holds = new Map<string, Promise<void>>();
 let checkoutStatus = 200;
 let checkoutCode = "billing.not_configured";
 const savedKey = {
@@ -127,12 +131,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://example.test").pathname;
   const method = init?.method ?? "GET";
   calls.push({ path, method, body: JSON.parse(String(init?.body ?? "null")) });
+  await holds.get(path);
   switch (path) {
     case "/billing/wallet":
       return json(wallet(1_000_000));
     case "/local/hosted-link/status":
       return json({ linked: true });
     case "/local/hosted/billing/wallet":
+      await holdHosted;
       return hostedWalletStatus === 200
         ? json(wallet(hostedCents))
         : json({ detail: "down" }, hostedWalletStatus);
@@ -210,8 +216,8 @@ const count = (path: string, method = "GET") =>
 const dialog = () => document.querySelector('[role="dialog"]');
 const toastText = () => document.querySelector(".Toastify")?.textContent ?? "";
 
-/** Render the wallet tab in the Mac app, wait for the linked balance, then click Buy. */
-async function renderAndBuy() {
+/** Render the wallet tab in the Mac app. */
+async function renderTab() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -232,11 +238,6 @@ async function renderAndBuy() {
       </SessionProvider>,
     ),
   );
-  const buy = () =>
-    container.querySelector<HTMLButtonElement>('[data-telemetry="wallet-buy-credits"]');
-  await waitFor(() => buy() !== null, "the buy button");
-  calls.length = 0;
-  await React.act(async () => buy()!.click());
   return {
     container,
     async cleanup() {
@@ -245,6 +246,65 @@ async function renderAndBuy() {
     },
   };
 }
+
+/** Render the wallet tab, wait for the linked balance, then click Buy. */
+async function renderAndBuy() {
+  const view = await renderTab();
+  const buy = () =>
+    view.container.querySelector<HTMLButtonElement>('[data-telemetry="wallet-buy-credits"]');
+  await waitFor(() => buy() !== null, "the buy button");
+  calls.length = 0;
+  await React.act(async () => buy()!.click());
+  return view;
+}
+
+void test("the first wallet read shows bones, and no buy form after an unlinked visit", async () => {
+  const { rememberLayout } = await import("@/shared/lib/layout-hint");
+  const { LINK_NEEDED_KEY } = await import("../providers/balance-provider");
+  const addFunds = msg("billing.action.add_funds");
+  for (const unlinked of [false, true]) {
+    rememberLayout(LINK_NEEDED_KEY, unlinked);
+    let release = () => {};
+    holdHosted = new Promise((resolve) => (release = resolve));
+    const view = await renderTab();
+    try {
+      await settle();
+      assert.ok(view.container.querySelector(".react-loading-skeleton"), "a bone for the balance");
+      assert.equal(view.container.textContent!.includes("—"), false);
+      assert.equal(view.container.textContent!.includes(addFunds), !unlinked);
+      release();
+      await waitFor(() => view.container.textContent!.includes(addFunds), "the buy form");
+    } finally {
+      release();
+      holdHosted = null;
+      await view.cleanup();
+    }
+  }
+});
+
+void test("each first read of the wallet tab shows its own progress when it is slow", async () => {
+  for (const path of ["wallet", "profile", "transactions"]) {
+    let release = () => {};
+    holds.set(`/local/hosted/billing/${path}`, new Promise((resolve) => (release = resolve)));
+    const view = await renderTab();
+    const lines = () => view.container.querySelectorAll("[role=progressbar]").length;
+    try {
+      await settle();
+      assert.equal(lines(), 0, `${path}: no line at first`);
+      const realNow = performance.now.bind(performance);
+      mock.method(performance, "now", () => realNow() + 2000);
+      await React.act(() => new Promise((done) => setTimeout(done, 600)));
+      assert.equal(lines(), 1, `${path}: one line`);
+      release();
+      await waitFor(() => lines() === 0, `the end of the ${path} line`);
+    } finally {
+      mock.restoreAll();
+      release();
+      holds.clear();
+      await view.cleanup();
+    }
+  }
+});
 
 void test("a Mac buy asks the web account for the in-app form and opens it", async () => {
   checkoutStatus = 200;
@@ -388,6 +448,37 @@ void test("closing the form with Escape polls the wallet until the late credit s
     await waitFor(() => view.container.textContent!.includes("$40.00"), "the late credit", 5000);
   } finally {
     await view.cleanup();
+  }
+});
+
+void test("only a payment that lands teaches how long the credit takes", async () => {
+  const { layoutHint } = await import("@/shared/lib/layout-hint");
+  const learned = () => layoutHint<number[]>("wait:billing-sync")?.length ?? 0;
+  const before = learned();
+  const realTimeout = dom.window.setTimeout;
+  // The eight polls end in about 2 s instead of 12 s.
+  dom.window.setTimeout = ((run: () => void, ms?: number) =>
+    realTimeout.call(dom.window, run, ms === 1500 ? 250 : ms)) as never;
+  try {
+    for (const lands of [false, true]) {
+      hostedCents = 1000;
+      checkoutOptions = null;
+      const view = await renderAndBuy();
+      const syncing = () => view.container.querySelector(".animate-pulse") !== null;
+      try {
+        await waitFor(() => checkoutOptions?.onComplete !== undefined, "the Stripe checkout page");
+        await React.act(async () => checkoutOptions!.onComplete!());
+        await waitFor(syncing, "the sync");
+        await settle(1200);
+        if (lands) hostedCents = 5000;
+        await waitFor(() => !syncing(), "the end of the sync", 10_000);
+        assert.equal(learned() - before, lands ? 1 : 0, lands ? "landed" : "timed out");
+      } finally {
+        await view.cleanup();
+      }
+    }
+  } finally {
+    dom.window.setTimeout = realTimeout;
   }
 });
 

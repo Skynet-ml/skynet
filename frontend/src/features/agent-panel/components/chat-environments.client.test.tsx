@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -527,6 +527,91 @@ void test("a new chat keeps its environment when it gets its id; a refused chang
     await settle();
     assert.deepEqual(saves, [["chat-1", null]]);
     assert.equal(environment.of("chat-1"), "env-python");
+  } finally {
+    await view.unmount();
+  }
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+void test("the step at work shows its progress, and a step that ends teaches the next start", async (t) => {
+  const pass = clock(t);
+  const startedAt = Date.now();
+  const step = (state: "active" | "done", key = "live") => (
+    <StartSteps
+      key={key}
+      streaming
+      steps={[{ id: "sandbox", state, ...(key === "live" ? { startedAt } : {}) }]}
+    />
+  );
+  const text = () => document.body.textContent ?? "";
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  // A chat that opens in the middle of a step does not see its whole time, so it teaches nothing.
+  await React.act(async () => root.render(step("active", "joined")));
+  await pass(3000);
+  await React.act(async () => root.render(step("done", "joined")));
+  // The first step of a live start is at work from the first event, and its start is known.
+  await React.act(async () => root.render(step("active")));
+  await pass(8000);
+  assert.match(text(), /0:08/);
+  assert.doesNotMatch(text(), /%/);
+  await React.act(async () => root.render(step("done")));
+  assert.doesNotMatch(text(), /0:08/);
+  await React.act(async () => root.render(step("active")));
+  await pass(2000);
+  assert.match(text(), /\d+%/);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a setup that saves its copy teaches the next setup", async (t) => {
+  const pass = clock(t);
+  const startedAt = Date.now();
+  const setup = (state: "active" | "done") => (
+    <StartSteps
+      streaming
+      steps={[{ id: "setup", state, startedAt, ...(state === "done" ? { savedCopy: true } : {}) }]}
+    />
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  await React.act(async () => root.render(setup("active")));
+  await pass(20_000);
+  assert.doesNotMatch(container.textContent ?? "", /%/);
+  await React.act(async () => root.render(setup("done")));
+  await React.act(async () => root.render(setup("active")));
+  await pass(6000);
+  assert.match(container.textContent ?? "", /about 15 sec left/);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("the environment list keeps its New button while it loads and after it fails", async () => {
+  let fail: () => void = () => {};
+  globalThis.fetch = (() =>
+    new Promise((_, reject) => {
+      fail = () => reject(new Error("offline"));
+    })) as typeof fetch;
+  const view = await openMenu(null);
+  try {
+    assert.ok(document.querySelector(".react-loading-skeleton"), "the rows show as bones");
+    assert.ok(button("New environment…"));
+    await React.act(async () => fail());
+    await settle();
+    assert.ok(document.querySelector('[role="alert"]'));
+    assert.equal(document.querySelector(".react-loading-skeleton"), null);
+    assert.ok(button("New environment…"));
   } finally {
     await view.unmount();
   }

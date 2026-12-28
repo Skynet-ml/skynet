@@ -15,6 +15,7 @@ import {
 } from "@/shared/lib/api";
 import { heldKeyId, joinInFlight, type KeyStatus, type ProviderKey } from "../lib/byok";
 import { invalidateByokModelCatalog } from "@/shared/lib/model-catalog";
+import { timedRead } from "@/shared/hooks/use-first-load-wait";
 import { useHeldDeletes } from "@/shared/ui/undo-delete";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 
@@ -58,6 +59,11 @@ interface ByokContextValue {
   /** Forget one key (by id). */
   removeKey: (id: string) => Promise<void>;
 }
+
+/** The first read of the saved keys, for its loading progress. */
+export const BYOK_KEYS_KEY = "billing:byok-keys";
+
+const readFirstKeys = timedRead(BYOK_KEYS_KEY, () => getProviderKeys());
 
 const ByokContext = React.createContext<ByokContextValue | null>(null);
 
@@ -170,7 +176,7 @@ export function ByokKeysProvider({
     }
     let active = true;
     const gen = keysGen.current;
-    getProviderKeys()
+    readFirstKeys()
       .then((r) => {
         if (!active) return;
         // A save, verify, or remove set the keys meanwhile, so this result may be older: fetch again.

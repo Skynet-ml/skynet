@@ -16,7 +16,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import Connection, or_, select
 from sqlalchemy.orm import Session
 
 from ...async_tasks import cancel_and_wait
@@ -239,8 +239,8 @@ def _add_own_calls(
 def _lms_by_source(usage_sink: list, token_source: str) -> dict[str, list]:
     """Group a turn's LMs by the billing source each one is metered under.
 
-    A Mac app subagent can run on another source than its parent turn, so its
-    LM carries its own ``token_source``; every other LM bills as the turn does.
+    A subagent can run on another source than its parent turn, so its LM
+    carries its own ``token_source``; every other LM bills as the turn does.
 
     Args:
         usage_sink: The turn's LM objects.
@@ -745,7 +745,7 @@ def enforce_job_quota(job_store, username: str, incoming_jobs: int = 1) -> None:
         raise DomainError("quota.reached", status=409, quota=quota)
 
 
-def enforce_storage_quota(job_store, username: str, incoming_bytes: int) -> None:
+def enforce_storage_quota(job_store, username: str, incoming_bytes: int, connection: Connection | None = None) -> None:
     """Raise if persisting ``incoming_bytes`` would exceed the storage budget.
 
     The unified per-user storage total (jobs, datasets, logs, agent chats,
@@ -758,13 +758,16 @@ def enforce_storage_quota(job_store, username: str, incoming_bytes: int) -> None
             ``compute_user_storage``.
         username: The user the budget belongs to.
         incoming_bytes: Size of the not-yet-persisted write (payload or dataset).
+        connection: The open connection of a caller that holds a lock. The check then reads on it, because a second
+            connection from the pool can wait for the callers that wait for the lock.
 
     Raises:
         DomainError: ``user.storage.quota_exceeded`` (HTTP 409) when the user's
             total would cross their budget.
     """
-    quota = job_store.get_effective_user_storage_quota(username)
-    used = job_store.compute_user_storage(username).total
+    on = {} if connection is None else {"connection": connection}
+    quota = job_store.get_effective_user_storage_quota(username, **on)
+    used = job_store.compute_user_storage(username, **on).total
     if used + incoming_bytes <= quota:
         return
     raise DomainError(

@@ -5,9 +5,13 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowSquareOut, GithubLogo, PencilSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SearchField } from "@/shared/ui/search-field";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
+import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { GitLab } from "@/shared/ui/brand-marks";
 import { listGithubRepositories, REPO_HOST_NAMES, type GithubRepository, type RepoHost } from "@/shared/lib/api";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
@@ -145,24 +149,37 @@ function RepoLink({
 }
 
 /**
- * Loading rows at a listed repository's geometry: icon and name, in the list's
- * own gap, so the swap to real rows shifts nothing.
+ * Loading rows at a listed repository's geometry: icon, name and open link, in
+ * the list's own gap and height limit, so the swap to real rows shifts nothing.
  */
 function RepoRowsSkeleton({ layoutKey }: { layoutKey: string }) {
   // The list scrolls past six rows, so more bones are never seen.
   const rows = Math.min(useSkeletonRows(layoutKey, 48, 3), 6);
-  return (
-    <div className="flex flex-col gap-1.5" aria-busy="true">
-      {Array.from({ length: rows }, (_, i) => (
-        <div
-          key={i}
-          className="flex min-h-14 items-center gap-3 rounded-xl border border-border/60 p-3 lg:min-h-12"
-        >
-          <Skeleton width={16} height={16} containerClassName="flex shrink-0 leading-none" />
-          <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
+  // The list was empty the last time, so its bone is the box that it showed.
+  if (rows === 0) {
+    return (
+      <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
+        <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm">
+          <TextBone>{msg("submit.blackbox.repo.repos_empty")}</TextBone>
         </div>
-      ))}
-    </div>
+      </SkeletonStatus>
+    );
+  }
+  return (
+    <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
+      <div className="flex max-h-80 flex-col gap-1.5 overflow-hidden rounded-xl">
+        {Array.from({ length: rows }, (_, i) => (
+          <div
+            key={i}
+            className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border p-3 pe-14 lg:min-h-12 lg:pe-12"
+          >
+            <Skeleton width={16} height={16} containerClassName="flex shrink-0 leading-none" />
+            <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
+            <IconButtonBone className="absolute end-1.5 top-1/2 size-11 -translate-y-1/2 lg:size-8" />
+          </div>
+        ))}
+      </div>
+    </SkeletonStatus>
   );
 }
 
@@ -188,6 +205,9 @@ export function RepoPicker({
   const [search, setSearch] = useState("");
   const [offer, setOffer] = useState<GithubRepository | null>(null);
   const [lookupError, setLookupError] = useState<unknown>(null);
+  // The host answered the lookup, so an empty list means it has no such repository.
+  const [lookedUp, setLookedUp] = useState(false);
+  const wait = useWait({ key: `submit-repos:${host}`, active: repos === null && !failed, failed });
   // A chosen repository folds the list away until the user asks to change it.
   const [browsing, setBrowsing] = useState(() => !isRepoPath(value.trim(), host));
   // The runtime env is read in the browser only.
@@ -223,13 +243,16 @@ export function RepoPicker({
   useEffect(() => {
     setOffer(null);
     setLookupError(null);
+    setLookedUp(false);
     if (!lookup) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       listGithubRepositories(search.trim(), host)
         .then((res) => {
           const found = res.repositories.find((repo) => repo.full_name.toLowerCase() === target);
-          if (!cancelled) setOffer(found ?? null);
+          if (cancelled) return;
+          setOffer(found ?? null);
+          setLookedUp(true);
         })
         .catch((err: unknown) => {
           // The list still works; the row tells why the typed repository is not offered.
@@ -241,6 +264,15 @@ export function RepoPicker({
       window.clearTimeout(timer);
     };
   }, [lookup, search, target, host]);
+
+  const looking = lookup && !lookedUp && lookupError === null;
+  const lookupWait = useWait({
+    key: `submit-repo-lookup:${host}`,
+    active: looking,
+    subject: search,
+    failed: !lookedUp,
+  });
+  const lookupText = msg("submit.blackbox.repo.repos_lookup", { provider: REPO_HOST_NAMES[host] });
 
   if (!browsing && value.trim()) {
     return (
@@ -324,15 +356,29 @@ export function RepoPicker({
         />
       ) : null}
       {failed && rows.length === 0 ? null : repos === null && !failed ? (
-        <RepoRowsSkeleton layoutKey={layoutKey} />
+        <div className="relative">
+          <RepoRowsSkeleton layoutKey={layoutKey} />
+          <WaitProgress floating wait={wait} label={msg("submit.blackbox.repo.repos_loading")} />
+        </div>
       ) : lookupError !== null && rows.length === 0 ? (
         <RepoLookupError error={lookupError} />
       ) : rows.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-          {lookup
-            ? msg("submit.blackbox.repo.repos_lookup", { provider: REPO_HOST_NAMES[host] })
-            : msg("submit.blackbox.repo.repos_empty")}
-        </p>
+        <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+          {looking ? (
+            <>
+              <span
+                role="status"
+                className={lookupWait ? "sr-only" : "inline-flex items-center gap-2"}
+              >
+                <Spinner size="sm" />
+                {lookupText}
+              </span>
+              <WaitProgress className="mx-auto" wait={lookupWait} label={lookupText} />
+            </>
+          ) : (
+            msg("submit.blackbox.repo.repos_empty")
+          )}
+        </div>
       ) : (
         <ul
           aria-label={msg("submit.blackbox.repo.repository_label")}
