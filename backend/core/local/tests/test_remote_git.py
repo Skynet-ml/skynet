@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -405,7 +406,13 @@ def test_a_name_that_a_command_cannot_hold_is_blocked(repo: _Folder, name: str) 
         name: The file name.
     """
     deep = "/".join([name] * 3) if "/" in name else name
-    repo.write(deep, "x")
+    try:
+        repo.write(deep, "x")
+    except OSError as error:
+        # macOS opens no path of more than 1,024 bytes, so no such file can be there.
+        if error.errno != errno.ENAMETOOLONG:
+            raise
+        pytest.skip("This system allows no path that is so long")
 
     (file,) = repo.status().files
 
