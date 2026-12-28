@@ -538,8 +538,8 @@ class SessionControls:
             return new
         new = replace(new, version=new.version + 1)
         if by_phone:
-            # Milliseconds, which are exact in JavaScript.
-            new = replace(new, phone_change=max(new.phone_change + 1, time.time_ns() // 1_000_000))
+            # Microseconds: exact in JavaScript, and the file write takes longer, so no mark comes twice.
+            new = replace(new, phone_change=max(new.phone_change + 1, time.time_ns() // 1_000))
         chats = {**self._chats, chat_id: new}
         try:
             _write(self._path, {chat: asdict(settings) for chat, settings in chats.items()})
