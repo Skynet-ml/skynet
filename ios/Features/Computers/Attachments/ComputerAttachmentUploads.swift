@@ -48,7 +48,7 @@ final class ComputerAttachmentUploads {
 
     private struct Source {
         var file: ComputerAttachmentFile
-        var isPrepared: Bool
+        var isPrepared = false
         /// The transfer that is open on the computer.
         var transferID: String?
         /// All parts arrived, but the answer to the end did not.
@@ -88,20 +88,29 @@ final class ComputerAttachmentUploads {
     /// `waitingForConnection` or `locked` while nothing can go. Then no item is `waiting`, so each file that
     /// did not go offers "Try again".
     @ObservationIgnored private var pause: Phase?
+    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private let busyPause: Duration
     @ObservationIgnored private var worker: Task<Void, Never>?
 
-    init(sender: any ComputerAttachmentSending, photos: any ComputerPhotoPreparing) {
+    init(
+        sender: any ComputerAttachmentSending, photos: any ComputerPhotoPreparing, busyPause: Duration = .seconds(3)
+    ) {
         self.sender = sender
         self.photos = photos
+        self.busyPause = busyPause
     }
 
     func add(_ files: [ComputerAttachmentFile]) {
+        guard !isClosed else {
+            for file in files { delete(file.url) }
+            return
+        }
         let room = max(0, ComputerAttachmentLimits.filesPerMessage - items.count)
         hasTooManyFiles = files.count > room
         for file in files.dropFirst(room) { delete(file.url) }
         for file in files.prefix(room) {
             let id = UUID()
-            sources[id] = Source(file: file, isPrepared: !file.isImage)
+            sources[id] = Source(file: file)
             items.append(Item(id: id, name: file.name, phase: .waiting))
         }
         resume()
@@ -135,7 +144,13 @@ final class ComputerAttachmentUploads {
         }
     }
 
-    /// Empties the draft when the chat closes.
+    /// The chat closed. A photo can finish its load after that, so the draft takes no file any more.
+    func close() {
+        isClosed = true
+        removeAll()
+    }
+
+    /// Empties the draft.
     func removeAll() {
         for item in items { remove(item.id) }
     }
@@ -294,7 +309,7 @@ final class ComputerAttachmentUploads {
         try checkPresent(id)
         let open: ComputerAttachmentTransfer
         do {
-            open = try await sender.begin(offer)
+            open = try await begin(id, offer)
         } catch ComputerAttachmentError.connectionLost {
             if sources[id] == nil { abandoned.append(.unanswered(offer)) }
             sources[id]?.unansweredOffer = offer
@@ -320,6 +335,22 @@ final class ComputerAttachmentUploads {
         return try await end(id, open.id)
     }
 
+    /// The computer is busy for 30 seconds after the last part of a transfer that this phone forgot, for example
+    /// because the system stopped the app. Another chat of this phone can also have a transfer on its way.
+    private func begin(_ id: UUID, _ offer: ComputerAttachmentOffer) async throws -> ComputerAttachmentTransfer {
+        for _ in 0..<Self.busyPauses {
+            do {
+                return try await sender.begin(offer)
+            } catch ComputerAttachmentError.refused("busy") {
+                try await Task.sleep(for: busyPause)
+                try checkPresent(id)
+            }
+        }
+        return try await sender.begin(offer)
+    }
+
+    private static let busyPauses = 11
+
     private func end(_ id: UUID, _ transferID: String) async throws -> String {
         let mediaID = try await sender.end(transferID)
         try checkPresent(id)
@@ -330,6 +361,10 @@ final class ComputerAttachmentUploads {
     private func preparedFile(_ id: UUID) async throws -> ComputerAttachmentFile {
         guard let source = sources[id] else { throw Removed() }
         if source.isPrepared { return source.file }
+        if !source.file.isImage, try await !ComputerAttachmentReader(url: source.file.url).isImage() {
+            sources[id]?.isPrepared = true
+            return source.file
+        }
         let prepared = try await photos.prepare(source.file, maxBytes: ComputerAttachmentLimits.imageBytes)
         guard sources[id] != nil else {
             delete(prepared.url)

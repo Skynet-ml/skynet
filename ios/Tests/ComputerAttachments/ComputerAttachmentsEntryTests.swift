@@ -74,9 +74,14 @@ import Testing
 
     @Test func aPermissionThatEndsDeletesTheCopies() async throws {
         let file = try makeFile()
-        try uploads().add([file])
+        let uploads = try uploads()
+        uploads.add([file])
         allow([.files])
         #expect(panels.context.draftFiles == nil)
         await eventually("the copy is gone") { !FileManager.default.fileExists(atPath: file.url.path) }
+        // The panel is still on the screen for a moment, and a photo can finish its load then.
+        let late = try makeFile()
+        uploads.add([late])
+        #expect(uploads.items.isEmpty && !FileManager.default.fileExists(atPath: late.url.path))
     }
 }

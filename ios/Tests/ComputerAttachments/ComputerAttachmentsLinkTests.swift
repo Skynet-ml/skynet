@@ -130,10 +130,15 @@ private actor FakeAttachmentRelay: ComputerRelay {
         #expect(uploads.items.count == 1 && !uploads.isReady)
     }
 
-    @Test func aPhotoGoesWithoutItsLocation() async throws {
+    @Test(arguments: [
+        ("IMG_1.HEIC", "image/heic", UTType.jpeg), ("IMG_1", "application/octet-stream", .jpeg),
+        ("IMG_1.bin", "application/octet-stream", .png), ("IMG_1.txt", "text/plain", .jpeg),
+        ("IMG_1", "application/octet-stream", .tiff),
+    ])
+    func aPhotoGoesWithoutItsLocation(name: String, type: String, content: UTType) async throws {
         let relay = FakeAttachmentRelay([Self.begun, Self.done, Self.ended])
         let (_, uploads) = try open(relay)
-        uploads.add([try makeFile("IMG_1.HEIC", try photo(), type: "image/heic")])
+        uploads.add([try makeFile(name, try photo(content), type: type)])
         await eventually("ready") { uploads.isReady }
         #expect(uploads.items[0].name == "IMG_1.jpg")
         let begin = try await relay.body(0)
@@ -146,7 +151,7 @@ private actor FakeAttachmentRelay: ComputerRelay {
         #expect(try properties(sent)[kCGImagePropertyGPSDictionary] == nil)
     }
 
-    private func photo() throws -> Data {
+    private func photo(_ type: UTType) throws -> Data {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(
             CGContext(
@@ -155,7 +160,7 @@ private actor FakeAttachmentRelay: ComputerRelay {
         let image = try #require(context.makeImage())
         let data = NSMutableData()
         let file = try #require(
-            CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil))
         let location: [CFString: Any] = [kCGImagePropertyGPSLatitude: 32.0, kCGImagePropertyGPSLatitudeRef: "N"]
         CGImageDestinationAddImage(file, image, [kCGImagePropertyGPSDictionary: location] as CFDictionary)
         #expect(CGImageDestinationFinalize(file))

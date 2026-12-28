@@ -21,13 +21,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryFile
-from threading import RLock, Timer
+from threading import Lock, RLock, Timer
 from typing import Any, BinaryIO
 from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from fastapi.routing import APIRoute
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 
@@ -43,6 +43,7 @@ from ....remote_control.pairing import RemoteControlError, read_base64
 from ....remote_control.protocol import Code, Result
 from ....storage.models import ChatMediaModel
 from ....storage.usage import sweep_unsent_chat_media
+from ..policy import LimitError
 from .base import CommandContext, GroupHandler, PhoneEnd, Run, Services, failed
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,7 @@ class _Transfer:
     """One transfer of one phone.
 
     ``stored`` is the answer to the end, kept so that a repeated end returns it.
+    ``storing`` is held while the end runs. A second end waits for it and gets the same file.
     """
 
     offer: _Offer
@@ -103,6 +105,7 @@ class _Transfer:
     last_seen: float = field(default_factory=time.monotonic)
     digest: Any = field(default_factory=hashlib.sha256)
     stored: dict[str, Any] | None = None
+    storing: Lock = field(default_factory=Lock)
 
 
 # Stores the file: the open file, its offer and whether it is a file original.
@@ -122,7 +125,7 @@ class AttachmentTransfers:
         self._store = store
         self._folder = folder
         self._transfers: dict[str, _Transfer] = {}
-        # The store runs under the lock too, so a second end waits and gets the same file.
+        # The store of a large file takes long, so it runs without this lock.
         self._lock = RLock()
 
     def begin(self, phone_id: str, *, name: str, mime_type: str, size: int, sha256: str) -> dict[str, Any]:
@@ -222,24 +225,46 @@ class AttachmentTransfers:
         """
         with self._lock:
             transfer = self._find(phone_id, transfer_id)
-            if transfer.stored is not None:
-                return transfer.stored
-            if transfer.received != transfer.offer.size:
-                raise self._stop(phone_id, "wrong_size")
-            if transfer.digest.hexdigest() != transfer.offer.sha256:
-                raise self._stop(phone_id, "wrong_hash")
+        with transfer.storing:
+            with self._lock:
+                self._find(phone_id, transfer_id)
+                if transfer.stored is not None:
+                    return transfer.stored
             try:
-                transfer.file.seek(0)
-                transfer.stored = self._store(transfer.file, transfer.offer, transfer.original)
-            except HTTPException as error:
-                raise self._stop(phone_id, _STORE_CODES.get(error.status_code, "not_saved")) from error
-            except Exception as error:
-                # A full disk comes from the database as one of many errors. The text can hold the file, so only the
-                # type goes to the log.
-                logger.warning("Did not store a file from a phone: %s", type(error).__name__)
-                raise self._stop(phone_id, "not_saved") from error
-            transfer.file.close()
+                if transfer.received != transfer.offer.size:
+                    raise AttachmentRefusedError("wrong_size")
+                if transfer.digest.hexdigest() != transfer.offer.sha256:
+                    raise AttachmentRefusedError("wrong_hash")
+                transfer.stored = self._save(transfer)
+            except AttachmentRefusedError:
+                self.cancel(phone_id, transfer_id)
+                raise
+            finally:
+                transfer.file.close()
             return transfer.stored
+
+    def _save(self, transfer: _Transfer) -> dict[str, Any]:
+        """Give a complete file to the store.
+
+        Args:
+            transfer: The transfer.
+
+        Returns:
+            The answer of the store.
+
+        Raises:
+            AttachmentRefusedError: The store refused the file, or failed.
+        """
+        try:
+            transfer.file.seek(0)
+            return self._store(transfer.file, transfer.offer, transfer.original)
+        except HTTPException as error:
+            raise AttachmentRefusedError(_STORE_CODES.get(error.status_code, "not_saved")) from error
+        except Exception as error:
+            # A full disk comes from the database as one of many errors. The text can hold the file, so only the
+            # type goes to the log.
+            logger.warning("Did not store a file from a phone: %s", type(error).__name__)
+            raise AttachmentRefusedError("not_saved") from error
 
     def cancel(self, phone_id: str, transfer_id: str) -> None:
         """Delete a transfer that the phone cancels. A transfer that is gone is no error.
@@ -263,7 +288,9 @@ class AttachmentTransfers:
             transfer = self._transfers.pop(phone_id, None)
             if transfer is not None:
                 transfer.timer.cancel()
-                transfer.file.close()
+                # The store still reads the file. The end closes it.
+                if not transfer.storing.locked():
+                    transfer.file.close()
 
     def _open(self, phone_id: str, offer: _Offer) -> _Transfer:
         """Open the temporary file of a transfer and start its time limit.
@@ -569,17 +596,36 @@ class Handler(GroupHandler):
         Returns:
             The media id, or the reason of the refusal.
         """
+        transfer_id = context.body["transfer_id"]
         try:
-            with context.commit():
-                media_id = self._transfers.end(context.phone_id, context.body["transfer_id"])["id"]
-                try:
-                    self._sent.add(context.phone_id, media_id, self._stored)
-                except OSError:
-                    # The transfer stays, so the phone can end it again. With no record it could not send the file.
-                    return failed("not_saved")
+            # The commit holds back each change of the limits, so the slow store comes before it.
+            media_id = self._transfers.end(context.phone_id, transfer_id)["id"]
         except AttachmentRefusedError as error:
             return failed(error.code)
+        try:
+            with context.commit():
+                self._sent.add(context.phone_id, media_id, self._stored)
+        except OSError:
+            # The transfer stays, so the phone can end it again. With no record it could not send the file.
+            return failed("not_saved")
+        except LimitError:
+            # A repeated end can come after the phone got the file.
+            if not self._sent.has(context.phone_id, media_id):
+                self._transfers.cancel(context.phone_id, transfer_id)
+                self._delete(media_id)
+            raise
         return Result(Code.OK, {"media_id": media_id})
+
+    def _delete(self, media_id: str) -> None:
+        """Delete a stored file that no chat has.
+
+        Args:
+            media_id: The file.
+        """
+        with Session(self.services.engine) as session, session.begin():
+            session.execute(
+                delete(ChatMediaModel).where(ChatMediaModel.id == media_id, ChatMediaModel.conversation_id.is_(None))
+            )
 
     def _cancel(self, context: CommandContext) -> Result:
         """Delete a transfer.

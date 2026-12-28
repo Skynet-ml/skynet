@@ -144,7 +144,7 @@ private func wait(
     private let computer = FakeComputer()
 
     private func uploads(photos: FakePhotos = FakePhotos()) -> ComputerAttachmentUploads {
-        ComputerAttachmentUploads(sender: computer, photos: photos)
+        ComputerAttachmentUploads(sender: computer, photos: photos, busyPause: .milliseconds(20))
     }
 
     @Test func sendsAFileInPartsWithItsHash() async throws {
@@ -462,6 +462,69 @@ private func wait(
         #expect(await computer.steps.isEmpty)
     }
 
+    /// The name says nothing, or something else, but the computer finds an image in the content.
+    @Test(arguments: [
+        Data([0x89]) + Data("PNG\r\n\u{1A}\n".utf8), Data([0xFF, 0xD8, 0xFF, 0xE1]), Data("GIF87a".utf8),
+        Data("GIF89a".utf8), Data("RIFF....WEBP".utf8), Data("....ftypheic".utf8), Data("....ftypavif".utf8),
+    ])
+    func anImageWithAnotherTypeIsNeverSentAsItIs(start: Data) async throws {
+        for type in ["application/octet-stream", "text/plain", "image/svg+xml"] {
+            let uploads = uploads(photos: FakePhotos(fails: true))
+            uploads.add([try makeFile("IMG_0001", start + Data("GPS 32.08 34.78".utf8), type: type)])
+            try await wait { uploads.items[0].phase == .failed(.unreadable) }
+        }
+        #expect(await computer.steps.isEmpty)
+    }
+
+    @Test(arguments: ["RIFF....WAVEfmt ", "....ftypisom", "%PDF-1.4", "#define a_width 8"])
+    func anotherFileGoesAsItIs(content: String) async throws {
+        let uploads = uploads(photos: FakePhotos(fails: true))
+        uploads.add([try makeFile("file", Data(content.utf8), type: "application/octet-stream")])
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [Data(content.utf8)])
+    }
+
+    /// A photo from the cloud can finish its load after the person left the chat.
+    @Test func aClosedDraftTakesNoFileAndDeletesTheCopy() async throws {
+        let uploads = uploads()
+        uploads.close()
+        let photo = try makeFile("IMG_1.HEIC", Data("GPS".utf8), type: "image/heic")
+        uploads.add([photo])
+        #expect(uploads.items.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: photo.url.path))
+        #expect(await computer.steps.isEmpty)
+    }
+
+    /// The system stopped the app during a transfer, so the computer still has one that the phone forgot.
+    @Test func aBusyComputerGetsTheFileALittleLater() async throws {
+        let uploads = uploads()
+        for _ in 0..<3 { await computer.fail(.begin, .refused("busy")) }
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.isReady }
+        #expect(await computer.steps == [.begin, .begin, .begin, .begin, .part(0), .end])
+    }
+
+    @Test func aComputerThatStaysBusyEndsTheWait() async throws {
+        let uploads = uploads()
+        for _ in 0..<50 { await computer.fail(.begin, .refused("busy")) }
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .failed(.notSent) }
+        #expect(await computer.steps.count == 12)
+    }
+
+    @Test func aFileRemovedDuringTheWaitDoesNotGo() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .begin)
+        await computer.fail(.begin, .refused("busy"))
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        await computer.waitUntilHeld()
+        uploads.remove(uploads.items[0].id)
+        await computer.release()
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [Data("abc".utf8)])
+        #expect(await computer.steps == [.begin, .begin, .part(0), .end])
+    }
+
     @Test func anSVGGoesAsItIs() async throws {
         let uploads = uploads(photos: FakePhotos(fails: true))
         uploads.add([try makeFile("logo.svg", Data("<svg/>".utf8), type: "image/svg+xml")])
@@ -482,7 +545,7 @@ private func wait(
         ("storage_full", .storageFull),
         ("disk_full", .diskFull),
         ("rate_limited", .tooManyUploads),
-        ("busy", .notSent),
+        ("not_saved", .notSent),
     ])
     func aRefusalSaysWhy(code: String, failure: ComputerAttachmentUploads.Failure) async throws {
         let uploads = uploads()

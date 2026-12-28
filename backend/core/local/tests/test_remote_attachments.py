@@ -5,6 +5,7 @@ The transfers run against the real chat media store over in-memory SQLite.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import shutil
 import stat
@@ -644,3 +645,98 @@ async def test_a_record_that_does_not_save_keeps_the_transfer(
     ended = await phone.ask("attachments.end", begun["body"])
     with Session(world.engine) as session:
         assert session.scalars(select(ChatMediaModel.id)).all() == [ended["body"]["media_id"]]
+
+
+@pytest.fixture
+def slow_store(files: Handler, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """Hold the media store of the computer in the middle of its work.
+
+    Args:
+        files: The handler.
+        monkeypatch: Swaps in the slow store.
+
+    Yields:
+        ``began`` and ``go_on``: the store runs from the first event, and ends after the second.
+    """
+    began, go_on = threading.Event(), threading.Event()
+    real = files._transfers._store
+
+    def store(*args: Any) -> dict[str, Any]:
+        """Wait, and then store the file."""
+        began.set()
+        assert go_on.wait(10)
+        return real(*args)
+
+    monkeypatch.setattr(files._transfers, "_store", store)
+    yield SimpleNamespace(began=began, go_on=go_on)
+    go_on.set()
+
+
+async def test_a_slow_store_holds_back_nothing(world: World, files: Handler, slow_store: SimpleNamespace) -> None:
+    """The person can change the limits, and another phone can send its file."""
+    phone = await world.phone()
+    second = await world.phone(other_phone(world.relay))
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    await phone.ask("attachments.part", {**begun["body"], "index": 0, "data": to_base64(_TEXT)})
+    end = asyncio.create_task(phone.ask("attachments.end", begun["body"]))
+    await until(slow_store.began.is_set)
+
+    async with asyncio.timeout(3):
+        await on_thread(world.bridge.limits_changed)
+        other = await second.ask("attachments.begin", _offer(b"other"))
+        sent = await second.ask("attachments.part", {**other["body"], "index": 0, "data": to_base64(b"other")})
+    assert sent["code"] == "ok"
+
+    slow_store.go_on.set()
+    ended = await end
+    assert ended["code"] == "ok"
+    assert await on_thread(files.is_own_file, phone.id, ended["body"]["media_id"])
+
+
+@pytest.mark.parametrize("change", ["phone", "switch"])
+async def test_a_file_that_is_not_allowed_at_the_end_does_not_stay(
+    world: World, files: Handler, slow_store: SimpleNamespace, change: str
+) -> None:
+    """The person removes the phone or turns phone control off while the computer stores the file."""
+    phone = await world.phone()
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    await phone.ask("attachments.part", {**begun["body"], "index": 0, "data": to_base64(_TEXT)})
+    end = asyncio.create_task(phone.ask("attachments.end", begun["body"]))
+    await until(slow_store.began.is_set)
+    if change == "phone":
+        await on_thread(policy.remove_phone, world.engine, USER, phone.id)
+    else:
+        await on_thread(policy.set_switch, world.engine, USER, "enabled", False)
+    await on_thread(world.bridge.limits_changed)
+    deleted: list[str] = []
+    real = files._delete
+    files._delete = lambda media_id: (real(media_id), deleted.append(media_id))
+    slow_store.go_on.set()
+
+    await until(lambda: deleted)
+    with Session(world.engine) as session:
+        assert session.scalars(select(ChatMediaModel)).all() == []
+    assert not files._sent.has(phone.id, deleted[0])
+    assert phone.id not in files._transfers._transfers
+    end.cancel()
+
+
+def test_a_transfer_that_stops_during_the_store_closes_its_file_later(computer: SimpleNamespace) -> None:
+    """The store reads the whole file, and the temporary file goes after it."""
+    begun = _begin(computer.transfers, _TEXT, name="notes.txt")
+    _send(computer.transfers, begun["transfer_id"], _TEXT)
+    real = computer.transfers._store
+
+    def store(*args: Any) -> dict[str, Any]:
+        """Lose the transfer, and then store the file."""
+        thread = threading.Thread(target=computer.transfers.drop, args=("phone-a",))
+        thread.start()
+        thread.join(3)
+        assert not thread.is_alive()
+        return real(*args)
+
+    computer.transfers._store = store
+    computer.transfers.end("phone-a", begun["transfer_id"])
+    assert [row.data for row in computer.stored()] == [_TEXT]
+    assert computer.files[0].closed
+    assert computer.transfers._transfers == {}

@@ -20,7 +20,7 @@ final class ComputerAttachmentsEntry: ComputerPanelEntry {
 
     /// The chat closed, or the computer took the permission back. The copies of the files must not stay.
     deinit {
-        Task { @MainActor [uploads] in uploads.removeAll() }
+        Task { @MainActor [uploads] in uploads.close() }
     }
 
     var badge: Int { uploads.items.count }
