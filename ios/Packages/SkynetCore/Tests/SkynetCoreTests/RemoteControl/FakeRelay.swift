@@ -44,6 +44,8 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
         didSet { isHolding = true; logHeld = 0 }
     }
     private var isHolding = false
+    /// Runs before a command is sealed, as the Face ID question does.
+    var question: (@Sendable (RemoteCommand) async -> Void)?
     var refuse: (RemoteCommand) -> RelayFailure? = { _ in nil }
 
     var sessionCount: Int { lock.withLock { nextSession } }
@@ -219,8 +221,9 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
             self.number = number
         }
 
-        func seal(_ command: RemoteCommand) throws -> Data {
-            relay.lock.withLock {
+        func seal(_ command: RemoteCommand) async throws -> Data {
+            if let question = relay.question { await question(command) }
+            return relay.lock.withLock {
                 counter += 1
                 let body = Data("sealed \(number) \(counter)".utf8)
                 relay.sealed[body] = (current, command)

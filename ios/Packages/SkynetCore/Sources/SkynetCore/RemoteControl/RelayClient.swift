@@ -39,6 +39,8 @@ public actor RelayClient {
     }
 
     private struct Pending {
+        /// The same command id can wait again after its first wait ended.
+        let token = UUID()
         var waiters: [CheckedContinuation<Data, any Error>]
         let timeout: Task<Void, Never>
         var isPosted = false
@@ -410,26 +412,35 @@ public actor RelayClient {
         for waiter in command.waiters { waiter.resume(with: result) }
     }
 
+    private struct Sealed {
+        let id: String
+        let token: UUID
+        let body: Data
+    }
+
+    private func isWaiting(_ id: String, _ token: UUID) -> Bool { pending[id]?.token == token }
+
     /// Sends one batch at a time, because the computer refuses a counter that goes back.
     private func postAll(_ session: any RelaySession, epoch: Int) async {
         defer { if self.epoch == epoch { isPosting = false } }
         while self.epoch == epoch, !outbox.isEmpty {
-            var batch: [(id: String, body: Data)] = []
+            var batch: [Sealed] = []
             var bytes = 0
             while let next = outbox.first, batch.isEmpty || bytes + next.body.count <= Self.maxBatchBytes {
                 outbox.removeFirst()
-                guard pending[next.id] != nil else { continue }
+                guard let token = pending[next.id]?.token else { continue }
                 do {
                     let body = try await session.seal(next)
                     guard self.epoch == epoch else { return }
-                    batch.append((next.id, body))
+                    batch.append(Sealed(id: next.id, token: token, body: body))
                     bytes += next.body.count
-                    pending[next.id]?.isPosted = true
                 } catch {
                     guard self.epoch == epoch else { return }
                     let failure = RelayFailure(error)
                     // The command did not leave the phone, and only a new session can send again.
-                    finish(next.id, with: .failure(failure == .sessionEnded ? .unreachable : failure))
+                    if isWaiting(next.id, token) {
+                        finish(next.id, with: .failure(failure == .sessionEnded ? .unreachable : failure))
+                    }
                     if failure == .sessionEnded { drop(failure) }
                 }
             }
@@ -437,7 +448,12 @@ public actor RelayClient {
         }
     }
 
-    private func post(_ batch: [(id: String, body: Data)], epoch: Int) async {
+    private func post(_ sealed: [Sealed], epoch: Int) async {
+        // Face ID can take longer than the time limit. The person already read that such a command was not sent.
+        // The computer accepts the gap in the counters.
+        let batch = sealed.filter { isWaiting($0.id, $0.token) }
+        guard !batch.isEmpty else { return }
+        for item in batch { pending[item.id]?.isPosted = true }
         do {
             try await route.post(batch.map(\.body))
         } catch {
@@ -449,7 +465,9 @@ public actor RelayClient {
                 for item in batch where self.epoch == epoch { await post([item], epoch: epoch) }
                 return
             }
-            for item in batch { finish(item.id, with: .failure(failure ?? .answerLost)) }
+            for item in batch where isWaiting(item.id, item.token) {
+                finish(item.id, with: .failure(failure ?? .answerLost))
+            }
             if let failure, failure.isFinal || failure == .offline { drop(failure) }
         }
     }

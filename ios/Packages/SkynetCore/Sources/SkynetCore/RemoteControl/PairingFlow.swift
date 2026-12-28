@@ -102,7 +102,10 @@ public struct PairingFlow: Sendable {
         }
     }
 
-    /// Answers one offer. Nil means that the offer belongs to another code or already ended.
+    /// Answers one offer. Nil means that the offer belongs to another code.
+    ///
+    /// An offer with a good MAC gets one answer, and a failed answer ends the code. A new answer
+    /// has a new nonce, so each one is one more chance to show the same digits.
     private func ask(_ message: RemoteControlServer.Message, code: PairingCode) async throws -> PhonePairing? {
         if let computerID = code.computerID, computerID != message.computerID { return nil }
         let pairing = try makePairing(code)
@@ -114,8 +117,8 @@ public struct PairingFlow: Sendable {
         }
         do {
             try await server.post([request], to: message.computerID)
-        } catch RelayFailure.refused(code: "remote.not_pairing", _) {
-            return nil
+        } catch RelayFailure.refused(code: "remote.not_pairing", _), RelayFailure.unreachable {
+            throw RemoteControlError.expired
         }
         return pairing
     }

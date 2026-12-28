@@ -273,6 +273,62 @@ struct RelayClientTests {
         #expect(try await second.value == Data("done chats.stop".utf8))
     }
 
+    @Test func aCommandThatEndedDuringTheQuestionIsNotSent() async throws {
+        let client = makeClient()
+        await connect(client)
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        let late = try stopCommand()
+        let asked = AsyncStream.makeStream(of: Void.self)
+        relay.question = { command in
+            guard command.id == late.id else { return }
+            asked.continuation.yield()
+            for await _ in answers { return }
+        }
+        let first = Task { try await client.send(late, timeout: .seconds(5)) }
+        for await _ in asked.stream { break }
+        await eventually("The time limit runs") { clock.delays.contains(.seconds(5)) }
+        clock.advance(by: .seconds(5))
+        await #expect(throws: RelayFailure.unreachable) { try await first.value }
+
+        // The person tries the same command again while the old question is open.
+        relay.question = nil
+        let second = Task { try await client.send(late) }
+        await eventually("The second try waits") { clock.delays.contains(.seconds(60)) }
+        let next = try stopCommand()
+        let third = Task { try await client.send(next) }
+        answer.yield()
+        _ = try await second.value
+        _ = try await third.value
+        #expect(relay.commands.map(\.id).filter { $0 == late.id }.count == 1)
+    }
+
+    @Test func aCommandThatEndedWhileTheNextOneAskedIsNotSent() async throws {
+        let client = makeClient()
+        await connect(client)
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        let first = try stopCommand()
+        let second = try stopCommand()
+        let asked = AsyncStream.makeStream(of: Void.self)
+        let begin = AsyncStream.makeStream(of: Void.self)
+        relay.question = { command in
+            if command.id == first.id { for await _ in begin.stream { return } }
+            guard command.id == second.id else { return }
+            asked.continuation.yield()
+            for await _ in answers { return }
+        }
+        let short = Task { try await client.send(first, timeout: .seconds(5)) }
+        await eventually("The first command waits") { clock.delays.contains(.seconds(5)) }
+        let long = Task { try await client.send(second) }
+        await eventually("The second command waits") { clock.delays.contains(.seconds(60)) }
+        begin.continuation.yield()
+        for await _ in asked.stream { break }
+        clock.advance(by: .seconds(5))
+        await #expect(throws: RelayFailure.unreachable) { try await short.value }
+        answer.yield()
+        _ = try await long.value
+        #expect(relay.commands.map(\.id) == [second.id])
+    }
+
     @Test func aNewFollowerGetsNoEventBeforeItsSnapshot() async {
         relay.write("a")
         let client = makeClient()
@@ -387,7 +443,7 @@ struct RelayClientTests {
         let send = { (command: RemoteCommand) in Task { try await client.send(command) } }
         // The next two commands wait for this one, so they go in one batch.
         let first = send(try RemoteCommand(.chatsDeny, chatID: "c", turnID: "t", callID: "a"))
-        await eventually("held") { clock.delays.first == .seconds(60) }
+        await eventually("held") { relay.held == 1 }
         let stop = send(try stopCommand())
         let text = send(try RemoteCommand(.chatsSend, chatID: "c"))
         await eventually("waiting") { clock.delays.prefix(3) == [.seconds(60), .seconds(60), .seconds(60)] }

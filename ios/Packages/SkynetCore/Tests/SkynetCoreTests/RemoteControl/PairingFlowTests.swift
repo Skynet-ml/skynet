@@ -103,6 +103,29 @@ private let vectors = RemoteVectors.shared
         #expect(await seen.offers.isEmpty)
     }
 
+    /// A second answer to an offer would give the server one more try at the digits.
+    @Test(arguments: [true, false])
+    func aFailedRequestEndsTheCode(_ isRefused: Bool) async throws {
+        if isRefused {
+            await backend.answer(409, #"{"code":"remote.not_pairing"}"#)
+        } else {
+            await backend.fail(with: URLError(.networkConnectionLost))
+        }
+        let (task, seen) = await start(vectors.pairing.typing_code, confirm: true)
+        try await backend.emit(text: vectors.pairing.offer, from: computerID)
+        _ = await request()
+        await backend.fail(with: nil)
+        try await backend.emit(text: vectors.pairing.offer, from: computerID, id: "2")
+        let limit = Task {
+            try await Task.sleep(for: .seconds(3))
+            task.cancel()
+        }
+        await #expect(throws: RemoteControlError.expired) { try await task.value }
+        limit.cancel()
+        #expect(await backend.routes.filter { $0.hasPrefix("POST") }.count == 1)
+        #expect(await seen.offers.isEmpty)
+    }
+
     @Test func theTimeLimitDoesNotEndAStartedPairing() async throws {
         let (task, _) = await start(vectors.pairing.qr_text)
         try await backend.emit(text: vectors.pairing.offer, from: computerID)
