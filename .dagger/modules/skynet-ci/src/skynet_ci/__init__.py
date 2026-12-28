@@ -29,6 +29,8 @@ NODE_IMAGE = "node:22-bookworm-slim"
 SWIFT_IMAGE = "swift:6.4.4-noble"
 # PostgreSQL 16 with the vector extension, as in backend/docker-compose.yml.
 POSTGRES_IMAGE = "pgvector/pgvector:pg16"
+# The Docker engine of the image build test, and its command-line client.
+DOCKER_IMAGE = "docker:29.10.2-dind"
 # One database for each test variable. Each PostgreSQL server has all of them.
 POSTGRES_DATABASES = {
     "APP_BUDGET_TEST_DB_URL": "budget",
@@ -704,7 +706,37 @@ class SkynetCi:
             ),
         )
 
-    def _provider_tests(self, extras: list[str], tests: str) -> Container:
+    def _with_docker(self, container: Container) -> Container:
+        """Add the Docker client and an empty Docker engine of its own.
+
+        Args:
+            container: The container that runs the Docker client.
+
+        Returns:
+            The container, with DOCKER_HOST set to the engine.
+        """
+        docker = core().container().from_(DOCKER_IMAGE)
+        plugin = "/usr/local/libexec/docker/cli-plugins/docker-buildx"
+        engine = (
+            # The engine cannot stack its overlay layers on the overlay of this container.
+            docker.with_mounted_temp("/var/lib/docker")
+            .with_exposed_port(2375)
+            .as_service(
+                args=["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"],
+                use_entrypoint=True,
+                insecure_root_capabilities=True,
+            )
+        )
+        return (
+            container.with_file("/usr/local/bin/docker", docker.file("/usr/local/bin/docker"))
+            .with_file(plugin, docker.file(plugin))
+            .with_service_binding("docker", engine)
+            .with_env_variable("DOCKER_HOST", "tcp://docker:2375")
+        )
+
+    def _provider_tests(
+        self, extras: list[str], tests: str, docker: bool = False
+    ) -> Container:
         """Run sandbox tests with provider extras installed.
 
         The tests use fake clients only: no secrets, no provider network calls.
@@ -712,19 +744,23 @@ class SkynetCi:
         Args:
             extras: The extras to install beside dev.
             tests: The pytest path in backend/.
+            docker: Whether the tests get a Docker engine.
 
         Returns:
             The container that runs the tests.
         """
+        backend = self._backend_with_ci_user(extras)
+        if docker:
+            backend = self._with_docker(backend)
         return (
-            self._backend_with_ci_user(extras)
-            .with_user("ci")
+            backend.with_user("ci")
             .with_env_variable("HOME", "/home/ci")
             .with_env_variable("APP_TEST_STRICT_SKIPS", "core")
-            # required_tests.py allows a skip for a missing SDK, because the
-            # core shards have none. Here, a skip for a missing SDK of an
-            # installed extra means that the extra no longer covers the import
-            # of the test.
+            # required_tests.py allows a skip for a missing SDK or Docker
+            # engine, because the core shards have none. Here, a skip for a
+            # missing SDK of an installed extra means that the extra no longer
+            # covers the import of the test. A skip for a missing engine means
+            # that the engine of this check did not answer.
             .with_exec(
                 [
                     "bash",
@@ -732,9 +768,9 @@ class SkynetCi:
                     "set -o pipefail\n"
                     f"uv run --no-sync pytest {tests} -q -rfEs -n {PROVIDER_WORKERS} | tee /tmp/pytest.log\n"
                     "code=$?\n"
-                    "if grep -E '^SKIPPED' /tmp/pytest.log | grep -E 'extra is not installed|could not import'"
-                    f" | grep -E '{'|'.join(extras)}'; then\n"
-                    "  echo 'Provider tests skipped for an extra that this check installed.' >&2\n"
+                    "if grep -E '^SKIPPED' /tmp/pytest.log | grep -E 'running Docker engine|extra is not installed|could not import'"
+                    f" | grep -E '{'|'.join(['running Docker engine', *extras])}'; then\n"
+                    "  echo 'Provider tests skipped for an extra or a Docker engine that this check has.' >&2\n"
                     "  exit 1\n"
                     "fi\n"
                     'exit "$code"',
@@ -747,10 +783,12 @@ class SkynetCi:
     async def backend_providers_main(self) -> None:
         """Run the sandbox tests with every provider extra except prime.
 
-        The core shards install only the dev extra, so tests that import a
-        provider SDK skip there.
+        The core shards install only the dev extra and have no Docker engine, so
+        tests that import a provider SDK or build a real image skip there.
         """
-        await self._provider_tests(PROVIDER_EXTRAS, "core/sandbox/tests/").sync()
+        await self._provider_tests(
+            PROVIDER_EXTRAS, "core/sandbox/tests/", docker=True
+        ).sync()
 
     @function
     @check

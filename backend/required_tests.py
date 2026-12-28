@@ -56,7 +56,8 @@ _ALLOWED = [
     r"Nothing shows that this run still worked\.",
     r"the bridge repairs the arguments, and the in-process stand-in has none",
     # Known gaps: the core shards have no Docker engine and none of these optional packages.
-    # The provider checks install some of them, and fail on a skip for an extra that they install.
+    # The provider checks install some of the packages, and backend-providers-main has an empty Docker
+    # engine. They fail on a skip for an extra that they install and for a missing engine.
     r"Docker or (?:a|the) local \S+ image (?:with python3 )?is missing\.",
     r"needs a running Docker engine",
     r"The (?:e2b|kernel|langsmith) extra is not installed\.",
