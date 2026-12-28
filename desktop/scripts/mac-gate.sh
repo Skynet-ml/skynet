@@ -5,13 +5,16 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This gate needs macOS on Apple silicon." >&2; exit 2; }
-for tool in docker jq node npm; do
+for tool in docker jq node npm python3; do
     command -v "$tool" >/dev/null || { echo "This gate needs $tool." >&2; exit 2; }
 done
 case "$(node --version)" in
     v22.*) ;;
     *) echo "This gate needs Node 22, as desktop.yml uses. Found $(node --version)." >&2; exit 2 ;;
 esac
+# The Python of macOS is 3.9, and the stop code of the app needs 3.10.
+python=$(python3 -c 'import sys; print(sys.executable); sys.exit(sys.version_info < (3, 10))') \
+    || { echo "This gate needs Python 3.10 or later as python3. Found $(python3 --version)." >&2; exit 2; }
 
 logs=$(mktemp -d "${TMPDIR:-/tmp}/skynet-ci-desktop.XXXXXX") || exit 1
 work=$(mktemp -d "${TMPDIR:-/tmp}/skynet-ci-desktop-work.XXXXXX") || exit 1
@@ -19,7 +22,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM HUP
 # macOS temporary folders are behind a symlink, and the sandbox compares real paths.
 work=$(cd "$work" && pwd -P)
-mkdir "$work/home"
+mkdir "$work/home" "$work/bin"
 echo "Full logs: $logs"
 
 app=$PWD/desktop/dist/mac-arm64/Skynet.app
@@ -58,7 +61,10 @@ unit_tests() {
     cd desktop
     # The tests must not see the settings, keys or app data of the user. They
     # start /bin/ps, which is setuid, so they cannot run inside sandbox-exec.
-    env -i PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" HOME="$work/home" npm test
+    # The folder of node can hold the agent CLIs of the user, so link only these tools.
+    ln -s "$(command -v node)" "$(command -v npm)" "$work/bin/"
+    ln -s "$python" "$work/bin/python3"
+    env -i PATH="$work/bin:/usr/bin:/bin" HOME="$work/home" npm test
 }
 
 build() {

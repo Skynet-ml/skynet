@@ -348,9 +348,10 @@ A manual hold on a change or on a promotion still stops it.
   `backend/**`, `frontend/**` or `desktop.yml`: the app bundles the backend
   and the frontend build, as the old push-to-`main` run checked.
   Use Node 22, then run `just ci-desktop`. It needs macOS on Apple silicon,
-  Xcode 26 or later, Docker and `jq`. It runs the steps of the `desktop.yml`
-  job, prints one line for each step and exits non-zero if one fails. On a Mac
-  its unit tests also run the tests of macOS commands, which skip in `just ci`.
+  Xcode 26 or later, Docker, `jq` and Python 3.10 or later. It runs the steps
+  of the `desktop.yml` job, prints one line for each step and exits non-zero if
+  one fails. On a Mac its unit tests also run the tests of macOS commands,
+  which skip in `just ci`.
   It keeps its buildx builder `skynet-ci-desktop`, so that the next run reuses
   the image layers.
   Put each result in the batch PR body. A step you cannot run is "not run",
