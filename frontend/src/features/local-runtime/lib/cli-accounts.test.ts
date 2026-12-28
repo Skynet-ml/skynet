@@ -69,7 +69,7 @@ test("a paused account is open only to the chat that already uses it", () => {
 });
 
 test("an unknown reason gets the general message", () => {
-  assert.equal(accountErrorKey("in_use"), "cli_accounts.error.in_use");
+  assert.equal(accountErrorKey("too_many"), "cli_accounts.error.too_many");
   assert.equal(accountErrorKey("toString"), "cli_accounts.error.failed");
 });
 

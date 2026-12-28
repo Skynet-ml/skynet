@@ -49,7 +49,7 @@ _BOTH = pytest.mark.parametrize(("provider", "cli"), [("claude-code", "claude"),
 
 @pytest.fixture
 def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """Install the fake CLI, a fake Trash and an empty state folder, and start and end with no cached quota.
+    """Install the fake CLI and an empty state folder, and start and end with no cached quota.
 
     Args:
         tmp_path: A temp folder.
@@ -64,10 +64,6 @@ def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     fake.write_text(_FAKE_CLI.replace("CALLS_LOG", str(log)))
     fake.chmod(0o755)
     (tmp_path / "home").mkdir()
-    (tmp_path / "trash").mkdir()
-    trash = tmp_path / "fake-trash"
-    trash.write_text(f'#!/bin/sh\nmv "$1" "{tmp_path}/trash/"\n')
-    trash.chmod(0o755)
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-token")
@@ -76,7 +72,6 @@ def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: str(fake))
     monkeypatch.setattr(cli_accounts, "claude_login_token", lambda _settings: "skynet-token")
-    monkeypatch.setattr(cli_accounts, "_TRASH_BINARY", str(trash))
     monkeypatch.setattr(cli_quota, "find_codex", lambda: str(fake))
     monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
     cli_quota.clear_quota_cache()
@@ -167,7 +162,7 @@ def test_a_message_reads_the_kept_account_and_starts_no_cli(calls: Path) -> None
     assert _reads(calls) == []
     _shown("codex")
     reads = len(_reads(calls))
-    assert cli_quota.cached_account("codex-cli", account) == {"email": "user@example.com", "plan": "pro"}
+    assert cli_quota.cached_account("codex-cli", account) == {"email": "user@example.com", "plan": "Pro"}
     assert cli_quota.cached_account("codex-cli", "another") is None
     assert len(_reads(calls)) == reads
 
@@ -205,17 +200,16 @@ def test_a_damaged_account_list_shows_no_added_accounts(calls: Path, tmp_path: P
     _add("codex-cli", "Work", 40)
     [saved] = (tmp_path / "state").rglob("*.json")
     saved.write_text("{")
-    none = {"account_name": "", "accounts": []}
+    none = {"account_name": "", "accounts": [], "order": []}
     assert cli_quota.read_account_quotas(wait_seconds=30) == {"claude": none, "codex": none}
     assert saved.read_text() == "{"
 
 
-@pytest.mark.parametrize("how", ["sign_out", "remove"])
 @_BOTH
-async def test_leaving_an_account_stops_its_read_first(
-    calls: Path, monkeypatch: pytest.MonkeyPatch, provider: str, cli: str, how: str
+async def test_a_sign_out_stops_the_read_of_its_account_first(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, provider: str, cli: str
 ) -> None:
-    """No CLI of the account runs after its sign-out, the folder does not come back, and other reads go on."""
+    """No CLI of the account runs after its sign-out, and other reads go on."""
     account, folder = _add(provider, "Work", 40)
     _, other = _add(provider, "Home", 7)
     for each in (folder, other):
@@ -241,18 +235,16 @@ async def test_leaving_an_account_stops_its_read_first(
 
     monkeypatch.setattr(cli_accounts, "_command", after_the_read)
     try:
-        await getattr(cli_accounts, how)(provider, account)
+        await cli_accounts.sign_out(provider, account)
         assert running.poll() is not None
         assert others.poll() is None
-        assert folder.exists() is (how == "sign_out")
     finally:
         cli_quota._forget_account(provider, keys[1].split("@")[1])
         await _until(lambda: not cli_quota._account_processes)
-    if how == "sign_out":
-        (folder / "slow").unlink()
-        (other / "slow").unlink()
-        # The next sign-in can be another person, so the sign-out forgets the email.
-        assert _shown(cli) == [("", "reconnect", []), ("Home", "ok", [7.0])]
+    (folder / "slow").unlink()
+    (other / "slow").unlink()
+    # The next sign-in can be another person, so the sign-out forgets the email.
+    assert _shown(cli) == [("", "reconnect", []), ("Home", "ok", [7.0])]
 
 
 async def test_a_sign_out_stops_each_of_two_reads(calls: Path) -> None:

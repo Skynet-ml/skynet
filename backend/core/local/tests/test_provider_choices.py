@@ -18,6 +18,7 @@ from core.local import cli_accounts
 from core.local.chat_providers import acp_registry, codex, provider_choices, registry
 from core.local.chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from core.local.chat_providers.provider_choices import ProviderChoice
+from core.local.tests.test_cli_accounts import pause
 
 
 class _FakeCli:
@@ -351,10 +352,10 @@ async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
     assert await signed_out(cli_accounts.FIRST) == ["claude-code"]
     assert await signed_out(None) == ["claude-code"]
     # A chat with no account of its own uses the default, and keeps its own account when the user pauses it.
-    cli_accounts.update("claude-code", work, default=True)
+    cli_accounts.reorder("claude-code", [work, cli_accounts.FIRST])
     assert await signed_out(None) == []
-    cli_accounts.update("claude-code", cli_accounts.FIRST, default=True)
-    cli_accounts.update("claude-code", work, paused=True)
+    cli_accounts.reorder("claude-code", [cli_accounts.FIRST, work])
+    pause("claude-code", work)
     assert await signed_out(work) == []
 
 

@@ -25,7 +25,7 @@ from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.api.tests.turn_ends import crash_app, quiet_background
 from core.config import settings
-from core.local import cli_login_folders, cli_session, cli_update
+from core.local import cli_accounts, cli_login_folders, cli_session, cli_update
 from core.local.chat_providers import acp, acp_registry, kept_clis, registry
 from core.local.chat_providers.base import (
     BackgroundEnded,
@@ -952,13 +952,14 @@ async def test_the_end_of_a_kept_cli_leaves_no_lost_task(
 
 
 async def test_a_failed_stop_after_a_sign_in_is_logged_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     """The sign-in goes on without waiting for the stop, so the log is the only place for its failure.
 
     Args:
         monkeypatch: Makes the sign-in work and the stop fail.
         caplog: Records the logs.
+        tmp_path: Holds the state folder.
     """
 
     async def fail(_provider_id: str) -> None:
@@ -987,6 +988,9 @@ async def test_a_failed_stop_after_a_sign_in_is_logged_once(
         return {"status": "ok"}
 
     monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    cli_accounts.add("codex-cli")
+    cli_accounts.mark_limited("codex-cli", cli_accounts.FIRST, None)
     monkeypatch.setattr(kept_clis, "stop_provider", fail)
     monkeypatch.setattr(local_cli_usage_router, "start_cli_login", sign_in)
     app = FastAPI()
@@ -999,4 +1003,6 @@ async def test_a_failed_stop_after_a_sign_in_is_logged_once(
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
     ):
         assert (await client.post("/local/cli-usage/codex/login")).status_code == 200
+        # The new sign-in can be another subscription, so the old limit goes.
+        assert not cli_accounts.find("codex-cli", cli_accounts.FIRST).limited
         errors.append("A task that nobody waits for any more failed")

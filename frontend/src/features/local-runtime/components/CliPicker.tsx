@@ -13,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
+import { StatusPill, type StatusTone } from "@/shared/ui/status-badge";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 export interface CliPickerOption {
@@ -20,7 +21,7 @@ export interface CliPickerOption {
   name: string;
   logo: ReactNode;
   /** What the CLI needs before use, such as "Sign in". */
-  state?: string;
+  state?: { tone: StatusTone; text: string };
 }
 
 // The last item runs an action; no provider has this id.
@@ -58,9 +59,7 @@ export function CliPicker({
                 {option.name}
               </span>
               {option.state && (
-                <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                  {option.state}
-                </span>
+                <StatusPill tone={option.state.tone}>{option.state.text}</StatusPill>
               )}
             </span>
           </SelectItem>

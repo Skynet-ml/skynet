@@ -121,6 +121,153 @@ def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: p
     assert bucket["totals"]["output_tokens"] == 14
 
 
+def _owned(owner: str, session: str, *lines: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build a session transcript that names its account.
+
+    Args:
+        owner: Claude's id of the account.
+        session: The session id.
+        lines: The assistant lines.
+
+    Returns:
+        The entries.
+    """
+    head = {"type": "session-owner", "sessionId": session, "accountUuid": owner}
+    return [head, *({**line, "sessionId": session} for line in lines)]
+
+
+@pytest.fixture
+def two_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, Path, Path]:
+    """Sign the first Claude account in as ``owner-1`` and an added one as ``owner-2``.
+
+    Args:
+        tmp_path: The home folder.
+        monkeypatch: The patcher.
+
+    Returns:
+        The id of the added account, and the transcript folders of both.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("claude-code").id
+    folder = cli_accounts.folder("claude-code", work)
+    (tmp_path / ".claude.json").write_text('{"oauthAccount": {"accountUuid": "owner-1"}}')
+    (folder / ".claude.json").write_text('{"oauthAccount": {"accountUuid": "owner-2"}}')
+    return work, tmp_path / ".claude" / "projects" / "p", folder / "projects" / "p"
+
+
+def _output(home: Path, account: str | None = None, provider: str = "claude") -> int:
+    """Sum the output tokens of one account, or of every one.
+
+    Args:
+        home: The home folder.
+        account: The account id, or ``None`` for the total.
+        provider: The CLI.
+
+    Returns:
+        The output tokens.
+    """
+    asked = None if account is None else (provider, account)
+    report = usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=home, account=asked)
+    return sum(bucket["totals"]["output_tokens"] for bucket in report["buckets"])
+
+
+def test_claude_use_counts_for_the_owner_of_the_session(tmp_path: Path, two_accounts: tuple[str, Path, Path]) -> None:
+    """The owner line decides, then the session's owner, then the folder; the parts add up to the total."""
+    work, mine, added = two_accounts
+    # The first folder was signed in to the added account for one session.
+    _write_jsonl(mine / "a.jsonl", _owned("owner-1", "a", _claude_line("m1", 1)))
+    _write_jsonl(mine / "b.jsonl", _owned("owner-2", "b", _claude_line("m2", 10)))
+    # A subagent transcript has the session id and no owner line.
+    _write_jsonl(mine / "b" / "subagents" / "agent-x.jsonl", [{**_claude_line("m3", 100), "sessionId": "b"}])
+    # An older session names no owner at all.
+    _write_jsonl(mine / "c.jsonl", [{**_claude_line("m4", 1000), "sessionId": "c"}])
+    _write_jsonl(added / "d.jsonl", [{**_claude_line("m5", 10000), "sessionId": "d"}])
+    assert _output(tmp_path, cli_accounts.FIRST) == 1001
+    assert _output(tmp_path, work) == 10110
+    assert _output(tmp_path) == 11111
+
+
+def test_one_session_with_two_owners_is_split_at_the_owner_line(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path]
+) -> None:
+    """A sign-in in the middle of a session moves only the calls after it."""
+    work, mine, _ = two_accounts
+    before = _owned("owner-1", "a", _claude_line("m1", 3))
+    after = [{"type": "bridge-session", "ownerAccountUuid": "owner-2"}, {**_claude_line("m2", 40), "sessionId": "a"}]
+    _write_jsonl(mine / "a.jsonl", before + after)
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work), _output(tmp_path)) == (3, 40, 43)
+
+
+@pytest.mark.parametrize("owned_in", ["first", "added", "none"])
+def test_a_transcript_copied_to_another_folder_counts_for_one_account(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path], owned_in: str
+) -> None:
+    """The copies of a call go to one account, and a copy that names the owner decides.
+
+    Args:
+        tmp_path: The home folder.
+        two_accounts: The added account and both folders.
+        owned_in: The folder whose copy names its account.
+    """
+    work, mine, added = two_accounts
+    for place, folder, owner in (("first", mine, "owner-1"), ("added", added, "owner-2")):
+        # The copies have different session ids, as a resumed session gets a new one.
+        line = {**_claude_line("m1", 5), "sessionId": place}
+        _write_jsonl(folder / "a.jsonl", _owned(owner, place, line) if owned_in == place else [line])
+    expected = (0, 5) if owned_in == "added" else (5, 0)
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == expected
+    assert _output(tmp_path) == 5
+
+
+@pytest.mark.parametrize("bad", ["missing", "symlink"])
+def test_a_bad_account_folder_hides_only_its_own_use(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path], bad: str
+) -> None:
+    """The accounts after it on the list keep their use.
+
+    Args:
+        tmp_path: The home folder.
+        two_accounts: The added account and both folders.
+        bad: What is wrong with the folder.
+    """
+    work, mine, _ = two_accounts
+    last = cli_accounts.add("claude-code").id
+    (cli_accounts.folder("claude-code", last) / ".claude.json").write_text(
+        '{"oauthAccount": {"accountUuid": "owner-3"}}'
+    )
+    folder = cli_accounts.folder("claude-code", work)
+    folder.rename(tmp_path / "elsewhere")
+    if bad == "symlink":
+        folder.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    _write_jsonl(mine / "a.jsonl", _owned("owner-1", "a", _claude_line("m1", 1)))
+    _write_jsonl(mine / "b.jsonl", _owned("owner-3", "b", _claude_line("m2", 10)))
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, last), _output(tmp_path)) == (1, 10, 11)
+
+
+def test_use_of_an_account_that_is_not_listed_shows_under_no_other_one(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path]
+) -> None:
+    """The total has it; a folder takes it only while the folder's own account is unknown."""
+    work, mine, _ = two_accounts
+    _write_jsonl(mine / "a.jsonl", _owned("owner-3", "a", _claude_line("m1", 5)))
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work), _output(tmp_path)) == (0, 0, 5)
+    (tmp_path / ".claude.json").unlink()
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, work)) == (5, 0)
+
+
+def test_codex_use_counts_for_the_account_of_its_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex transcripts name no owner."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add("codex-cli").id
+    for number, folder in enumerate((tmp_path / ".codex", cli_accounts.folder("codex-cli", work))):
+        counts = _counts(10, 0, 5 + number)
+        lines = _codex_lines((f"2026-03-10T10:0{number}:00Z", counts, counts))
+        lines[0]["payload"]["id"] = f"session-{number}"
+        _write_jsonl(folder / "sessions" / "2026" / "a.jsonl", lines)
+    assert [_output(tmp_path, account, "codex") for account in (cli_accounts.FIRST, work)] == [5, 6]
+    assert _output(tmp_path) == 11
+
+
 def test_claude_skips_synthetic_and_reads_config_dir(tmp_path: Path) -> None:
     """``<synthetic>`` messages bill nothing, and ``CLAUDE_CONFIG_DIR`` moves the root."""
     line = _claude_line("m1", 5)

@@ -34,6 +34,72 @@ function timeZone(): string {
   }
 }
 
+/** The period of a token report. */
+interface TokenPeriod {
+  days: UsagePeriod | "custom";
+  customFrom: string | null;
+  customTo: string | null;
+}
+
+/** The query of a period; null while a custom range has only one end. */
+function periodQuery({ days, customFrom, customTo }: TokenPeriod): URLSearchParams | null {
+  if (days !== "custom") return new URLSearchParams({ days: String(days), tz: timeZone() });
+  if (!customFrom || !customTo) return null;
+  return new URLSearchParams({ since: customFrom, until: customTo, tz: timeZone() });
+}
+
+async function fetchTokenReport(query: string): Promise<TokenReport> {
+  const res = await fetchWithAuthRetry(
+    `${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}`,
+    { method: "GET" },
+  );
+  if (!res.ok) throw new Error(`local token usage ${res.status}`);
+  const next = parseTokenReport(await res.json());
+  if (!next) throw new Error("local token usage shape");
+  return next;
+}
+
+/** The cost and tokens of one account of a CLI. Reads nothing without an account. */
+export function useAccountTokenUsage(
+  account: { cli: string; id: string } | null,
+  period: TokenPeriod | undefined,
+): { report: TokenReport | null; loading: boolean; failed: boolean } {
+  const owner = account ? `${account.cli}/${account.id}` : null;
+  const [held, setHeld] = React.useState<{
+    owner: string;
+    query: string;
+    report: TokenReport | null;
+  } | null>(null);
+  const params = account && period && isLocalMode() ? periodQuery(period) : null;
+  if (params && account) {
+    params.set("cli", account.cli);
+    params.set("account", account.id);
+  }
+  const query = params?.toString() ?? null;
+
+  React.useEffect(() => {
+    if (!query || !owner) return;
+    let current = true;
+    void fetchTokenReport(query)
+      .catch(() => null)
+      .then((report) => {
+        if (current) setHeld({ owner, query, report });
+      });
+    return () => {
+      current = false;
+    };
+  }, [owner, query]);
+
+  // The numbers of one account must never stand under the name of another one.
+  const shown = held?.owner === owner ? held : null;
+  const loading = query !== null && shown?.query !== query;
+  return {
+    report: shown?.report ?? null,
+    loading,
+    failed: !loading && shown !== null && shown.report === null,
+  };
+}
+
 /**
  * The token and cost report of the local CLIs for the picked period or from/to range.
  *
@@ -72,12 +138,7 @@ export function useCliTokenUsage(): {
 
   React.useEffect(() => {
     if (!enabled || !ready) return;
-    const query =
-      days !== "custom"
-        ? new URLSearchParams({ days: String(days), tz: timeZone() })
-        : customFrom && customTo
-          ? new URLSearchParams({ since: customFrom, until: customTo, tz: timeZone() })
-          : null;
+    const query = periodQuery({ days, customFrom, customTo })?.toString();
     // A half-set range reads nothing; the cleanup of a read in flight left `loading` on.
     if (!query) {
       setLoading(false);
@@ -85,15 +146,10 @@ export function useCliTokenUsage(): {
     }
     let current = true;
     setLoading(true);
-    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}`, {
-      method: "GET",
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`local token usage ${res.status}`);
-        const next = parseTokenReport(await res.json());
-        if (!next) throw new Error("local token usage shape");
+    fetchTokenReport(query)
+      .then((next) => {
         if (!current) return;
-        heldQuery.current = query.toString();
+        heldQuery.current = query;
         setReport(next);
         setFailed(false);
       })
@@ -101,7 +157,7 @@ export function useCliTokenUsage(): {
         if (!current) return;
         setFailed(true);
         // A report of another period or range must not stand under the picked one.
-        if (heldQuery.current !== query.toString()) {
+        if (heldQuery.current !== query) {
           heldQuery.current = null;
           setReport(null);
         }

@@ -772,7 +772,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
     # Claude Code runs the files of ``session-env/<session>``, so the turn gets the folder of its own session only.
     session = str(uuid.uuid4()) if cli == "claude-code" else None
     args = (*options.args, *(["--session-id", session] if session else []))
-    with cli_accounts.using(cli, account.id), _cache_folders(f"{root.name}-mac") as caches:
+    with _cache_folders(f"{root.name}-mac") as caches:
         env = {
             **await asyncio.to_thread(_account_env, factory, account.id),
             **options.env,

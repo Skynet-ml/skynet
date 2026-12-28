@@ -170,6 +170,7 @@ const limited: AgentMessage = {
       message: "",
       retryInS: null,
       limit: {
+        id: "",
         provider: "claude-code",
         account: { id: "first", name: "" },
         others: [
@@ -214,9 +215,9 @@ void test("an account limit offers the choice and continues only on a click", as
   const labels = () => [...m.container.querySelectorAll("button")].map((b) => b.textContent);
   try {
     const text = m.container.textContent ?? "";
-    assert.match(text, /^This account reached its Claude Code usage limit\. Limit resets: /);
+    assert.match(text, /^Account 1 reached its Claude Code usage limit\. Limit resets: /);
     assert.match(text, /starts a new session with the text of this chat/);
-    assert.deepEqual(labels(), ["Wait", "Continue with work@example.com", `Continue with ${"x".repeat(64)}`]);
+    assert.deepEqual(labels(), ["Wait", "Continue with Account 2 (work@example.com)", `Continue with Account 3 (${"x".repeat(64)})`]);
     assert.deepEqual(picks, []);
     await click(m.container.querySelectorAll("button")[1]);
     await flush();
@@ -230,7 +231,7 @@ void test("an account limit offers the choice and continues only on a click", as
   }
 });
 
-void test("a limit notice shows the emails of the accounts that this computer knows now", async () => {
+void test("a limit notice shows the numbers and emails of the accounts that this computer knows now", async () => {
   Object.assign(signedIn, { a1: true, a2: true });
   const show = async (message: AgentMessage, accounts?: typeof rows) => {
     const m = await mount(<parts.CliTurnParts message={message} accounts={accounts} onContinueWith={() => {}} />);
@@ -245,8 +246,8 @@ void test("a limit notice shows the emails of the accounts that this computer kn
     limited,
     rows.map((row, i) => ({ ...row, name: emails[i]! })),
   );
-  assert.match(known.text, /^home@example\.com reached its Claude Code usage limit/);
-  assert.deepEqual(known.labels, ["Wait", "Continue with New account", "Continue with New account 2"]);
+  assert.match(known.text, /^Account 1 \(home@example\.com\) reached its Claude Code usage limit/);
+  assert.deepEqual(known.labels, ["Wait", "Continue with Account 2", "Continue with Account 3"]);
   // The account is gone, or the list did not load.
   assert.match((await show(limited)).text, /^This account reached its Claude Code usage limit/);
   // A notice that an older version stored still names its account.
@@ -279,7 +280,7 @@ void test("an account limit offers only the accounts that can take the chat now"
   signedIn.a1 = true;
   const m = await show(rows.slice(0, 2));
   await flush();
-  assert.deepEqual(labels(m), ["Wait", "Continue with work@example.com"]);
+  assert.deepEqual(labels(m), ["Wait", "Continue with Account 2 (work@example.com)"]);
   signedIn.a1 = false;
   asked = [];
   await click(m.container.querySelectorAll("button")[1]);
@@ -922,6 +923,141 @@ void test("the limit card offers an account when another screen reads it after t
   await flush();
   assert.equal(view.container.querySelectorAll("button").length, 2);
   await view.unmount();
+});
+
+/** The limited turn with an id on its limit. */
+const limitedAs = (id: string): AgentMessage => {
+  const [notice] = limited.notices!;
+  return { ...limited, notices: [{ ...notice!, limit: { ...notice!.limit!, id } }] };
+};
+
+/** Mount the limit card of a chat at work, and record each account it continues with. */
+const mountAtWork = async (message = limited) => {
+  const picks: string[] = [];
+  const m = await mount(
+    <parts.CliTurnParts
+      message={message}
+      accounts={rows}
+      live
+      onContinueWith={(_, id) => picks.push(id)}
+    />,
+  );
+  return { ...m, picks, buttons: () => [...m.container.querySelectorAll("button")].map((b) => b.textContent) };
+};
+const accountsChanged = async () => {
+  await React.act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
+  await flush();
+};
+
+void test("a chat at work moves one time to the first account in the order that can take it", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const both = await mountAtWork();
+  await flush();
+  await accountsChanged();
+  assert.deepEqual(both.picks, ["a1"]);
+  assert.match(both.container.textContent ?? "", /Account 2 \(work@example\.com\)/);
+  assert.deepEqual(both.buttons(), []);
+  await both.unmount();
+
+  signedIn.a1 = false;
+  const second = await mountAtWork();
+  await flush();
+  assert.deepEqual(second.picks, ["a2"]);
+  await second.unmount();
+});
+
+void test("a chat at work that no account can take keeps its choice, and does not try again", async () => {
+  Object.assign(signedIn, { a1: false, a2: false });
+  const m = await mountAtWork();
+  await flush();
+  assert.deepEqual(m.buttons(), ["Wait"]);
+  signedIn.a1 = true;
+  await accountsChanged();
+  assert.deepEqual(m.picks, []);
+  assert.deepEqual(m.buttons(), ["Wait", "Continue with Account 2 (work@example.com)"]);
+  await m.unmount();
+});
+
+void test("a reply with two limit notices moves the chat one time", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const [notice] = limited.notices!;
+  const m = await mountAtWork({ ...limited, notices: [notice!, notice!] });
+  await flush();
+  assert.deepEqual(m.picks, ["a1"]);
+  await m.unmount();
+});
+
+void test("two windows on one chat move it one time, and a later limit moves it again", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const first = await mountAtWork(limitedAs("moved-1"));
+  const second = await mountAtWork(limitedAs("moved-1"));
+  await flush();
+  assert.deepEqual([...first.picks, ...second.picks], ["a1"]);
+  // The window that did not move the chat still lets the user choose.
+  assert.equal(second.buttons().length, 3);
+  const later = await mountAtWork(limitedAs("moved-2"));
+  await flush();
+  assert.deepEqual(later.picks, ["a1"]);
+  for (const m of [first, second, later]) await m.unmount();
+});
+
+void test("Wait in one window holds the chat in the other windows", async () => {
+  Object.assign(signedIn, { a1: false, a2: false });
+  const first = await mountAtWork(limitedAs("waits-1"));
+  await flush();
+  await click(first.container.querySelector("button"));
+  Object.assign(signedIn, { a1: true, a2: true });
+  const second = await mountAtWork(limitedAs("waits-1"));
+  await flush();
+  assert.deepEqual([...first.picks, ...second.picks], []);
+  for (const m of [first, second]) await m.unmount();
+});
+
+void test("Wait stops the move while the accounts are still being asked", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const answer = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = async (...call) => {
+    await held;
+    return answer(...call);
+  };
+  try {
+    const m = await mountAtWork();
+    const wait = [...m.container.querySelectorAll("button")].find((b) => b.textContent === "Wait");
+    assert.ok(wait, m.container.innerHTML);
+    await click(wait);
+    release();
+    await flush();
+    assert.deepEqual(m.picks, []);
+    await m.unmount();
+  } finally {
+    globalThis.fetch = answer;
+  }
+});
+
+void test("a click on an account wins over the move that is still asking another one", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const answer = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = async (...call) => {
+    if (String(call[0]).includes("/a1/")) await held;
+    return answer(...call);
+  };
+  try {
+    const m = await mountAtWork();
+    const second = [...m.container.querySelectorAll("button")].at(-1);
+    assert.match(second?.textContent ?? "", /^Continue with Account 3/);
+    await click(second);
+    await flush();
+    release();
+    await flush();
+    assert.deepEqual(m.picks, ["a2"]);
+    await m.unmount();
+  } finally {
+    globalThis.fetch = answer;
+  }
 });
 
 void test("a late CLI question says that its answer goes as the next message", async () => {

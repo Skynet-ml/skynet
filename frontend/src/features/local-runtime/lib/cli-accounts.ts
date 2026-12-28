@@ -10,6 +10,8 @@ export interface CliAccount {
   default: boolean;
   /** New chats and subagents cannot use it; a chat already on it continues. */
   paused: boolean;
+  /** Its usage limit is reached, so the next account in the order is used until the limit resets. */
+  limited?: boolean;
 }
 
 /** The accounts of each CLI that can have several, and the account each CLI uses in one chat. */
@@ -194,10 +196,7 @@ export function carriedAccounts(
 const ERROR_KEYS: Record<string, MessageKey> = {
   removed: "cli_accounts.error.removed",
   too_many: "cli_accounts.error.too_many",
-  is_default: "cli_accounts.error.is_default",
   not_installed: "cli_accounts.error.not_installed",
-  trash_failed: "cli_accounts.error.trash_failed",
-  in_use: "cli_accounts.error.in_use",
   logout_failed: "cli_accounts.error.logout_failed",
   unreadable: "cli_accounts.error.unreadable",
 };
