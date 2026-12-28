@@ -11,6 +11,7 @@ final class RunsFakeTable {
         var status = "success"
         var role: String?
         var pausable = false
+        var resumable = false
         var username = "dana"
     }
 
@@ -29,7 +30,7 @@ final class RunsFakeTable {
         let offset = Int(value("offset")!)!
         let all = rows.filter { value("status") == nil || $0.status == value("status") }
         let items = all.dropFirst(offset).prefix(limit).map {
-            #"{"optimization_id":"\#($0.id)","name":"Run \#($0.id)","status":"\#($0.status)","pausable":\#($0.pausable),"username":"\#($0.username)","role":\#($0.role.map { "\"\($0)\"" } ?? "null")}"#
+            #"{"optimization_id":"\#($0.id)","name":"Run \#($0.id)","status":"\#($0.status)","pausable":\#($0.pausable),"resumable":\#($0.resumable),"username":"\#($0.username)","role":\#($0.role.map { "\"\($0)\"" } ?? "null")}"#
         }
         return .ok(#"{"items":[\#(items.joined(separator: ","))],"total":\#(all.count),"limit":\#(limit),"offset":\#(offset)}"#)
     }
@@ -248,6 +249,32 @@ struct RunListModelTests {
         #expect(model.state.runs[0].status == .cancelled)
         #expect(model.state.busyRunID == nil)
         #expect(model.state.notice == nil)
+    }
+
+    /// The answers of the person: to the first question, and to the one after a refusal.
+    @Test(arguments: [[false], [true, false], [true, true]])
+    func aResumeNeedsTheConsent(answers: [Bool]) async {
+        let table = RunsFakeTable(2)
+        (table.rows[0].status, table.rows[0].resumable) = ("paused", true)
+        var asked: [Bool] = []
+        server.answer = { request in
+            guard request.method == .post else { return table.answer(request) }
+            guard asked.count == 2 else { return .error(403, "ai_consent.required") }
+            (table.rows[0].status, table.rows[0].resumable) = ("pending", false)
+            return .ok(#"{"optimization_id":"r0","status":"pending"}"#)
+        }
+        let model = RunListModel(connection: server, me: "dana", pace: clock.pace)
+        model.requireConsent = { wasRefused in
+            asked.append(wasRefused)
+            return answers[asked.count - 1]
+        }
+        await model.refresh()
+        await model.confirm(.init(run: model.state.runs[0], control: .resume))
+        #expect(asked == Array([false, true].prefix(answers.count)))
+        #expect(server.requests.filter { $0.hasPrefix("POST") }.count == answers.filter { $0 }.count)
+        #expect(model.state.runs[0].status == (answers == [true, true] ? .pending : .paused))
+        #expect(model.state.notice == nil)
+        #expect(model.state.busyRunID == nil)
     }
 
     // MARK: Long lists

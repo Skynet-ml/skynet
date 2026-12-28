@@ -53,6 +53,8 @@ public final class RunListModel {
         didSet { onChange?(state) }
     }
     public var onChange: ((State) -> Void)?
+    /// Runs before a resume. Nil asks nothing.
+    public var requireConsent: RunConsent?
 
     private static let firstPage = 25
 
@@ -183,18 +185,25 @@ public final class RunListModel {
             return
         }
         state.busyRunID = id
-        dropWork()
-        do {
-            try await client.send(prompt.control, to: id)
-        } catch {
-            state.notice = RunControlNotice(runID: id, control: prompt.control, problem: .init(RunFailure(error)))
+        defer { state.busyRunID = nil }
+        // The list goes on while the person reads the question, so the check before the send sees the run's state.
+        let outcome = await client.send(prompt.control, to: id, consent: requireConsent) {
+            state.held.first { $0.id == id }?.controls.contains(prompt.control) == true
+        }
+        switch outcome {
+        case .sent: break
+        case .notNow: return
+        case .stateChanged:
+            state.notice = RunControlNotice(runID: id, control: prompt.control, problem: .stateChanged)
+            return
+        case .failed(let failure):
+            state.notice = RunControlNotice(runID: id, control: prompt.control, problem: .init(failure))
         }
         // Only the server says which state the run has now. Answers from before the control are dropped.
         dropWork()
         changedRunID = id
         requestReload()
         await loadTask?.value
-        state.busyRunID = nil
     }
 
     // MARK: Loading
