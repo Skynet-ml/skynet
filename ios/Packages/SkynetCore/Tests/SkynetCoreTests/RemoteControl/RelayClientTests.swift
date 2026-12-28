@@ -482,6 +482,37 @@ struct RelayClientTests {
         #expect(relay.openedAfter.count == 1)
     }
 
+    /// The server can also refuse the post, because the computer is offline.
+    @Test(arguments: [true, false], [nil, RelayFailure.offline])
+    func aFollowThatWaitsForAnOfflineComputerRunsAgain(_ comesBackAtOnce: Bool, _ error: RelayFailure?) async {
+        let client = makeClient()
+        await connect(client)
+        let states = StateLog(await client.states())
+        await eventually("first state") { states.items == [.connected] }
+        let gate = AsyncStream<Void>.makeStream()
+        relay.hold = { for await _ in gate.stream { return } }
+        let follower = await follow(client)
+        await eventually("held") { relay.held == 1 }
+        relay.setOnline(false)
+        if !comesBackAtOnce { await reaches(.waiting(.offline), client) }
+        relay.postErrors = error.map { [$0] } ?? []
+        if comesBackAtOnce { relay.setOnline(true) }
+        await eventually("offline") { states.items.contains(.waiting(.offline)) }
+        gate.continuation.finish()
+        await eventually("the first follow arrives") { relay.commands.count >= 1 }
+        if !comesBackAtOnce {
+            // A wrong end of the stream needs a moment to show.
+            try? await Task.sleep(for: .milliseconds(50))
+            relay.setOnline(true)
+        }
+        await eventually("followed again") { relay.commands.count == 2 }
+        relay.write("a")
+        await eventually("event") { follower.texts.last == "a" }
+        #expect(states.items == [.connected, .waiting(.offline), .connected])
+        #expect(relay.openedAfter.count == 1)
+        #expect(relay.endedSessions.isEmpty)
+    }
+
     @Test func aCompleteStateCanComeAgain() async {
         let client = makeClient()
         let follower = await follow(client)
@@ -569,6 +600,19 @@ private final class Follower: @unchecked Sendable {
                 lock.withLock { _failure = error as? RelayFailure }
             }
             lock.withLock { _isDone = true }
+        }
+    }
+}
+
+private final class StateLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _items: [RelayState] = []
+
+    var items: [RelayState] { lock.withLock { _items } }
+
+    init(_ states: AsyncStream<RelayState>) {
+        Task {
+            for await state in states { lock.withLock { _items.append(state) } }
         }
     }
 }
