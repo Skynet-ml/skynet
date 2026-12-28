@@ -512,10 +512,11 @@ private func wait(
         uploads.add(mediaIDs: ["m1"], names: ["back.txt"])
 
         uploads.removeMissing(mediaIDs: ["media-1", "media-2", "m1"])
-        #expect(uploads.items.map(\.name) == ["new.txt", "last.txt"])
+        // The computer renewed the age of the file that came back.
+        #expect(uploads.items.map(\.name) == ["new.txt", "last.txt", "back.txt"])
         // No file is old, so the phone does not know which one is missing.
         uploads.removeMissing(mediaIDs: ["media-2"])
-        #expect(uploads.items.map(\.name) == ["last.txt"])
+        #expect(uploads.items.map(\.name) == ["last.txt", "back.txt"])
     }
 
     @Test func aFileOverTwentyMegabytesNeverLeavesThePhone() async throws {

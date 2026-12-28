@@ -46,7 +46,8 @@ final class ComputerAttachmentUploads {
         fileprivate(set) var phase: Phase
         /// From 0 to 1.
         fileprivate(set) var progress: Double = 0
-        /// Before the computer stored the file. A file of a message that the person took back has no time.
+        /// Before the computer stored the file, or when the person took its message back. A file that is not ready
+        /// has no time.
         fileprivate var storedAfter: ContinuousClock.Instant?
     }
 
@@ -138,10 +139,11 @@ final class ComputerAttachmentUploads {
 
     func hasRoom(for count: Int) -> Bool { items.count + count <= ComputerAttachmentLimits.filesPerMessage }
 
-    /// Puts back the files of a message. They are on the computer, so nothing goes again.
+    /// Puts back the files of a message. They are on the computer, so nothing goes again. The computer starts
+    /// their age again.
     func add(mediaIDs: [String], names: [String]) {
         items += zip(mediaIDs, names).map { mediaID, name in
-            Item(id: UUID(), name: name, phase: .ready(mediaID: mediaID), progress: 1)
+            Item(id: UUID(), name: name, phase: .ready(mediaID: mediaID), progress: 1, storedAfter: now())
         }
         // The person can pick files while the computer answers.
         hasTooManyFiles = !hasRoom(for: 0)

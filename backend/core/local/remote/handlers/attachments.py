@@ -18,6 +18,7 @@ import re
 import shutil
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -42,7 +43,7 @@ from ....config import settings
 from ....remote_control.pairing import RemoteControlError, read_base64
 from ....remote_control.protocol import Code, Result
 from ....storage.models import ChatMediaModel
-from ....storage.usage import sweep_unsent_chat_media
+from ....storage.usage import queued_chat_media, sweep_unsent_chat_media
 from ..policy import LimitError
 from .base import CommandContext, GroupHandler, PhoneEnd, Run, Services, failed
 
@@ -266,17 +267,22 @@ class AttachmentTransfers:
             logger.warning("Did not store a file from a phone: %s", type(error).__name__)
             raise AttachmentRefusedError("not_saved") from error
 
-    def cancel(self, phone_id: str, transfer_id: str) -> None:
+    def cancel(self, phone_id: str, transfer_id: str) -> str | None:
         """Delete a transfer that the phone cancels. A transfer that is gone is no error.
 
         Args:
             phone_id: The phone that sends.
             transfer_id: The transfer.
+
+        Returns:
+            The media id, when the store already has the file of this transfer.
         """
         with self._lock:
             transfer = self._transfers.get(phone_id)
-            if transfer is not None and transfer.id == transfer_id:
-                self.drop(phone_id)
+            if transfer is None or transfer.id != transfer_id:
+                return None
+            self.drop(phone_id)
+            return transfer.stored["id"] if transfer.stored else None
 
     def drop(self, phone_id: str) -> None:
         """Delete the transfer of a phone.
@@ -415,6 +421,19 @@ class SentFiles:
             if media_id not in files:
                 files.append(media_id)
             self._write({phone: files for phone, files in kept.items() if files})
+
+    def remove(self, phone_id: str, media_id: str) -> None:
+        """Take out a file that is gone.
+
+        Args:
+            phone_id: The phone that sent it.
+            media_id: The file.
+        """
+        with self._lock:
+            sent = self._read()
+            if media_id in sent.get(phone_id, ()):
+                sent[phone_id].remove(media_id)
+                self._write({phone: files for phone, files in sent.items() if files})
 
     def forget(self, phone_id: str) -> None:
         """Forget the files of a phone that the person removed.
@@ -617,18 +636,22 @@ class Handler(GroupHandler):
         return Result(Code.OK, {"media_id": media_id})
 
     def _delete(self, media_id: str) -> None:
-        """Delete a stored file that no chat has.
+        """Delete a stored file that no chat and no message in a queue has.
 
         Args:
             media_id: The file.
         """
         with Session(self.services.engine) as session, session.begin():
             session.execute(
-                delete(ChatMediaModel).where(ChatMediaModel.id == media_id, ChatMediaModel.conversation_id.is_(None))
+                delete(ChatMediaModel).where(
+                    ChatMediaModel.id == media_id,
+                    ChatMediaModel.conversation_id.is_(None),
+                    ChatMediaModel.id.not_in(queued_chat_media(session, self.services.user.username)),
+                )
             )
 
     def _cancel(self, context: CommandContext) -> Result:
-        """Delete a transfer.
+        """Delete a transfer, and its file when the store already has it and no message uses it.
 
         Args:
             context: The command.
@@ -636,5 +659,11 @@ class Handler(GroupHandler):
         Returns:
             An empty result, also when the transfer is gone.
         """
-        self._transfers.cancel(context.phone_id, context.body["transfer_id"])
+        media_id = self._transfers.cancel(context.phone_id, context.body["transfer_id"])
+        if media_id is not None:
+            self._delete(media_id)
+            if not self._stored([media_id]):
+                # On a full disk the id stays, and the record of the next file leaves it out.
+                with suppress(OSError):
+                    self._sent.remove(context.phone_id, media_id)
         return Result(Code.OK)

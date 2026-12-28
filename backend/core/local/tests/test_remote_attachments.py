@@ -728,6 +728,98 @@ async def test_a_record_that_does_not_save_keeps_the_transfer(
         assert session.scalars(select(ChatMediaModel.id)).all() == [ended["body"]["media_id"]]
 
 
+async def test_a_try_again_after_a_record_that_does_not_save_leaves_one_copy(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The phone cancels the failed transfer, and the person sends the file from the start."""
+    phone = await world.phone()
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    await phone.ask("attachments.part", {**begun["body"], "index": 0, "data": to_base64(_TEXT)})
+
+    def full(*_args: Any) -> None:
+        """Fail as a full disk does."""
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files._sent, "_write", full)
+        assert (await phone.ask("attachments.end", begun["body"]))["reason"] == "not_saved"
+        assert (await phone.ask("attachments.cancel", begun["body"]))["code"] == "ok"
+    media_id = await _upload(phone)
+    assert _stored_ids(world) == [media_id]
+
+
+def _stored_ids(world: World) -> list[str]:
+    """Return the ids of the stored files.
+
+    Args:
+        world: The computer.
+    """
+    with Session(world.engine) as session:
+        return list(session.scalars(select(ChatMediaModel.id)))
+
+
+async def _stored_transfer(phone: FakePhone) -> tuple[dict[str, Any], str]:
+    """Send a file, and keep the id of its transfer.
+
+    Args:
+        phone: The phone.
+
+    Returns:
+        The body that names the transfer, and the media id.
+    """
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    named = {"transfer_id": begun["body"]["transfer_id"]}
+    await phone.ask("attachments.part", {**named, "index": 0, "data": to_base64(_TEXT)})
+    return named, (await phone.ask("attachments.end", named))["body"]["media_id"]
+
+
+async def test_a_cancel_after_the_store_leaves_no_file(world: World, files: Handler) -> None:
+    """The person removes the file before the phone has the answer to the end."""
+    phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    named, media_id = await _stored_transfer(phone)
+    assert (await second.ask("attachments.cancel", named))["code"] == "ok"
+    assert _stored_ids(world) == [media_id]
+    assert (await phone.ask("attachments.cancel", named))["code"] == "ok"
+    assert _stored_ids(world) == []
+    assert not files._sent.has(phone.id, media_id)
+
+
+async def test_a_cancel_during_the_store_leaves_no_file(
+    world: World, files: Handler, slow_store: SimpleNamespace
+) -> None:
+    """The cancel waits for the end, because the computer keeps the order of these commands."""
+    phone = await world.phone()
+    begun = await phone.ask("attachments.begin", _offer(_TEXT))
+    named = {"transfer_id": begun["body"]["transfer_id"]}
+    await phone.ask("attachments.part", {**named, "index": 0, "data": to_base64(_TEXT)})
+    end = phone.command("attachments.end", named)
+    await until(slow_store.began.is_set)
+    cancel = phone.command("attachments.cancel", named)
+    slow_store.go_on.set()
+    media_id = (await phone.result(end))["body"]["media_id"]
+    assert (await phone.result(cancel))["code"] == "ok"
+    assert _stored_ids(world) == []
+    assert not files._sent.has(phone.id, media_id)
+
+
+@pytest.mark.parametrize("place", ["message", "queue"])
+async def test_a_late_cancel_keeps_a_file_in_use(world: World, files: Handler, place: str) -> None:
+    """A message or a message in the queue has the file, so the cancel ends only the transfer."""
+    phone = await world.phone()
+    world.script = holding(asyncio.Event())
+    if place == "queue":
+        await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    named, media_id = await _stored_transfer(phone)
+    if place == "queue":
+        await put(phone, "read it", media_ids=[media_id])
+    else:
+        body = {"client_turn_id": "1", "text": "read it", "media_ids": [media_id]}
+        assert (await phone.ask("chats.send", body, chat=CHAT))["code"] == "ok"
+    assert (await phone.ask("attachments.cancel", named))["code"] == "ok"
+    assert _stored_ids(world) == [media_id]
+    assert await on_thread(files.is_own_file, phone.id, media_id)
+
+
 @pytest.fixture
 def slow_store(files: Handler, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """Hold the media store of the computer in the middle of its work.
