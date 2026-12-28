@@ -297,6 +297,39 @@ struct ComputerNewChatModelTests {
         #expect(model.settings?.model == "credit/one" && model.settings?.accountID == nil && model.canSend)
     }
 
+    /// The first model that can run is one with another payer, because the computer did not list the CLI yet.
+    private static var withoutCLIModels: ComputerNewChatReport {
+        var report = ComputerNewChatReport.full
+        report.hasAllModels = false
+        report.models.removeAll { $0.id == "codex/big" || $0.id == "claude/one" }
+        report.defaultModel = "credit/one"
+        return report
+    }
+
+    @Test func aListThatIsNotCompleteGivesNoDefault() async throws {
+        await world.ready(Self.withoutCLIModels)
+        #expect(model.settings == ComputerNewChatSettings() && model.gone.isEmpty)
+        try #require(model.obstacle == .missing(.model) && !model.canSend)
+        #expect(model.canCheckModels)
+        await model.send()
+        #expect(world.link.starts.inputs.isEmpty)
+
+        await world.update { $0.folders.removeLast() }
+        #expect(model.settings == ComputerNewChatSettings() && !model.canSend)
+        await world.update { $0 = .full }
+        #expect(model.settings == ComputerNewChatReport.full.settle(nil).settings && model.gone.isEmpty)
+        #expect(model.settings?.model == "codex/big" && model.canSend && !model.canCheckModels)
+    }
+
+    @Test func aModelOfThePersonStaysWhenTheListIsComplete() async {
+        await world.ready(Self.withoutCLIModels)
+        model.choose(model: "credit/one")
+        let chosen = ComputerNewChatSettings(model: "credit/one", mode: .supervised)
+        #expect(model.settings == chosen && model.canSend && !model.canCheckModels)
+        await world.update { $0 = .full }
+        #expect(model.settings == chosen && model.gone.isEmpty && model.canSend)
+    }
+
     // MARK: Model, account and modes
 
     @Test func aModelThatCannotRunCannotBeChosen() async {

@@ -422,6 +422,11 @@ final class ComputerNewChatModel {
         return trimmedText.isEmpty ? .noText : nil
     }
 
+    /// The missing model can be in the complete list.
+    var canCheckModels: Bool {
+        obstacle == .modelsIncomplete || obstacle == .missing(.model) && report?.hasAllModels == false
+    }
+
     var canSend: Bool { place != .cloud && canChange && obstacle == nil }
 
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

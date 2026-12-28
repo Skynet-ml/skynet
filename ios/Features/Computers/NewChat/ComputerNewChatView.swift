@@ -118,7 +118,7 @@ struct ComputerNewChatNotices: View {
             if let key = model.obstacle?.textKey {
                 Text(Localized.text(key)).foregroundStyle(.secondary)
             }
-            if model.obstacle == .modelsIncomplete {
+            if model.canCheckModels {
                 Button("mobile.computer_new_chat.check_again") { Task { await model.load() } }
             }
             if model.obstacle == .noConsent { Button("mobile.consent.allow", action: askConsent) }

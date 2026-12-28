@@ -39,6 +39,8 @@ extension ComputerNewChatReport {
         _ wanted: ComputerNewChatSettings?
     ) -> (settings: ComputerNewChatSettings, gone: Set<ComputerNewChatPart>) {
         var wanted = wanted ?? ComputerNewChatSettings()
+        // The default of a list that is not complete can have another payer, so only the person chooses then.
+        if wanted.model == nil, !hasAllModels { return (wanted, []) }
         var gone: Set<ComputerNewChatPart> = []
         var model = usableModel(wanted.model)
         if model == nil {
