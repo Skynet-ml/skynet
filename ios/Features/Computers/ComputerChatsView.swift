@@ -6,8 +6,6 @@ import SwiftUI
 /// The chats of one computer. The title is always the name of the computer.
 struct ComputerChatsView: View {
     let model: ComputerChatsModel
-    /// The terminals of this computer. Nothing while nobody gives this list the limits of the computer.
-    var terminals: ComputerTerminals?
     let pairAgain: () -> Void
 
     var body: some View {
@@ -36,7 +34,7 @@ struct ComputerChatsView: View {
             } else if model.chats == nil {
                 ProgressView("mobile.computers.connecting")
             }
-            if let terminals { ComputerTerminalRow(terminals: terminals) }
+            if let terminals = model.terminals { ComputerTerminalRow(terminals: terminals) }
             if let chats = model.chats {
                 ForEach(chats) { chat in
                     NavigationLink(value: chat) { ComputerChatRow(chat: chat) }

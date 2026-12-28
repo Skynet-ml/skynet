@@ -11,8 +11,8 @@ final class ComputerTerminalEntry: ComputerPanelEntry {
     init(context: ComputerPanelContext) {
         self.context = context
         terminals = ComputerTerminals(
-            computer: context.computer, unlock: context.unlock, policy: { context.policy },
-            connection: { context.connection })
+            computer: context.computer, relay: context.relay, unlock: context.unlock,
+            policy: { context.policy }, connection: { context.connection })
         terminals.limitsChanged(context.policy, firstFolderID: context.folderID)
     }
 

@@ -63,6 +63,55 @@ struct PairedRelaySessionTests {
         await client.stop()
     }
 
+    private func output(_ data: String, _ position: Int) -> String {
+        "\"terminal_id\":\"t\",\"shell_id\":\"s\",\"position\":\(position),\"data\":\"\(data)\",\"skipped\":0"
+    }
+
+    @Test func aTerminalGoesOnAfterItsLastOutput() async throws {
+        let (first, opened) = ("{\(output("ab", 2))}", "{\(output("e", 5))}")
+        await computer.setAnswer { $0.type == "terminal.open" ? opened : first }
+        let client = try makeClient()
+        var updates = await client.follow(PairedRelaySession.terminalTopic("t")) {
+            try RemoteCommand(.terminalFollow, body: ["terminal_id": "t", "after": $0 ?? "none"])
+        }.makeAsyncIterator()
+        await client.start()
+        guard case .snapshot = try await updates.next() else {
+            Issue.record("no snapshot")
+            return
+        }
+        // An output of another terminal and a repeated output go to nobody.
+        let other = "{\"type\":\"terminal.output\",\(output("x", 9))}"
+            .replacingOccurrences(of: "\"t\"", with: "\"other\"")
+        let next = "{\"type\":\"terminal.output\",\(output("cd", 4))}"
+        for event in [other, next, next] { try await computer.events(event) }
+        guard case .event("s:4", let body) = try await updates.next() else {
+            Issue.record("no output")
+            return
+        }
+        #expect(try object(body)?["data"] as? String == "cd")
+        // The output of an open terminal can also come with the answer of another "open".
+        let answer = try await client.send(try RemoteCommand(.terminalOpen, body: ["terminal_id": "t"]))
+        #expect(try object(answer)?["data"] as? String == "e")
+        guard case .event("s:5", _) = try await updates.next() else {
+            Issue.record("no output of the answer")
+            return
+        }
+
+        await computer.restart()
+        await eventually("new follow") { await computer.received.last?.body["after"] == "s:5" }
+        guard case .snapshot = try await updates.next() else {
+            Issue.record("no second snapshot")
+            return
+        }
+        try await computer.events("{\"type\":\"terminal.ended\",\"terminal_id\":\"t\",\"reason\":\"idle\"}")
+        guard case .event(nil, let end) = try await updates.next() else {
+            Issue.record("no end")
+            return
+        }
+        #expect(try object(end)?["reason"] as? String == "idle")
+        await client.stop()
+    }
+
     @Test func aCommandGetsItsResultOrItsRefusal() async throws {
         let client = try makeClient()
         await client.start()

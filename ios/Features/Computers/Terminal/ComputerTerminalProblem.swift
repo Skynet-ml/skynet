@@ -8,6 +8,8 @@ enum ComputerTerminalProblem: CaseIterable, Equatable {
     case tooMany
     case gone
     case tooFast
+    case busy
+    case otherShell
     case other
     /// The computer did not take the last input, because the person must open the terminal again.
     case inputRefused
@@ -34,6 +36,8 @@ enum ComputerTerminalProblem: CaseIterable, Equatable {
                 case .tooMany: .tooMany
                 case .gone: .gone
                 case .tooFast: .tooFast
+                case .busy: .busy
+                case .otherShell: .otherShell
                 case .other: .other
                 }
             default: .answerLost

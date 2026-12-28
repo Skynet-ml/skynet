@@ -18,9 +18,12 @@ final class ComputerChatsModel {
     /// Nothing before the first list arrives. The list stays when the computer goes offline.
     private(set) var chats: [ComputerChat]?
     private(set) var listFailure: RelayFailure?
+    /// The terminals of this computer. They show only while the computer allows them.
+    private(set) var terminals: ComputerTerminals?
 
     @ObservationIgnored private let services: ComputerServices
     @ObservationIgnored private var link: (any ComputerConnection)?
+    @ObservationIgnored private var policy: ComputerPolicy?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var isClosed = false
@@ -102,6 +105,8 @@ final class ComputerChatsModel {
 
     private func disconnect() {
         for task in tasks { task.cancel() }
+        limitsChanged(nil)
+        terminals = nil
         if let link {
             // The start can still run, and a start after the stop would connect again.
             Task { [tasks] in
@@ -118,7 +123,19 @@ final class ComputerChatsModel {
         self.link = link
         connection = .connecting
         listFailure = nil
+        policy = nil
+        terminals = link.relay.map { relay in
+            ComputerTerminals(
+                computer: computer, relay: relay, unlock: services.unlock, policy: { [weak self] in self?.policy },
+                connection: { [weak self] in self?.connection ?? .connecting })
+        }
         tasks = [
+            Task { [weak self] in
+                for await policy in await link.policies() {
+                    guard !Task.isCancelled else { return }
+                    self?.limitsChanged(policy)
+                }
+            },
             Task { [weak self] in
                 for await state in await link.states() {
                     guard !Task.isCancelled else { return }
@@ -143,6 +160,11 @@ final class ComputerChatsModel {
         ]
     }
 
+    private func limitsChanged(_ policy: ComputerPolicy?) {
+        self.policy = policy
+        terminals?.limitsChanged(policy)
+    }
+
     /// The list and the state come from two streams, so a list can arrive after the removal.
     private func update(_ chats: [ComputerChat]) {
         if connection != .stopped(.removed) { self.chats = chats }
@@ -150,9 +172,14 @@ final class ComputerChatsModel {
 
     private func update(_ state: RelayState) {
         connection = state
+        // This loads the list again after a lost connection. It never asks for Face ID.
+        if state == .connected, let terminals, terminals.problem == .notSent, services.unlock.isOpen(computer.id) {
+            Task { await terminals.load() }
+        }
         if state == .stopped(.removed) {
             // The keys have no use now, and this phone must not show the content any more.
             chats = nil
+            limitsChanged(nil)
             try? services.store.delete(computer.id)
         }
     }

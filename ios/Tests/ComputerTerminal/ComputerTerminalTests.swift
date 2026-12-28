@@ -282,6 +282,26 @@ import Testing
         #expect(terminal.isControlOn && terminal.notice != nil)
     }
 
+    @Test func aProgramThatDoesNotReadShowsAndTheTerminalStaysOpen() async {
+        await open()
+        computer.fail(ComputerTerminalError.refused(.busy), isSend)
+        type("a")
+        await waitUntil { terminal.notice == .busy }
+        #expect(terminal.state == .running && computer.reads == [nil])
+    }
+
+    @Test func anotherShellShowsAndGetsNoPartOfTheOldInput() async {
+        await startLongPaste()
+        computer.answer()
+        await waitUntil { computer.sent.count == 2 }
+        computer.holds = { _ in false }
+        computer.answer(ComputerTerminalError.refused(.otherShell))
+        await waitUntil { computer.reads.count == 2 }
+        await settleTasks()
+        #expect(terminal.notice == .otherShell && computer.reads == [nil, nil])
+        #expect(computer.sent.count == 2)
+    }
+
     @Test func aPasteThatDidNotStartNeedsNoEnd() async {
         await startLongPaste()
         computer.holds = { _ in false }

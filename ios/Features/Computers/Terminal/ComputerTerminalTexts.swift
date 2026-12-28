@@ -11,6 +11,8 @@ extension ComputerTerminalProblem {
         case .tooMany: "mobile.computer_terminal.problem.too_many"
         case .gone: "mobile.computer_terminal.end.other"
         case .tooFast: "mobile.computer_terminal.problem.too_fast"
+        case .busy: "mobile.computer_terminal.problem.busy"
+        case .otherShell: "mobile.computer_terminal.problem.other_shell"
         case .other: "mobile.computer_terminal.problem.other"
         case .inputRefused: "mobile.computer_terminal.problem.input_refused"
         case .badOutput: "mobile.computer_terminal.problem.bad_output"

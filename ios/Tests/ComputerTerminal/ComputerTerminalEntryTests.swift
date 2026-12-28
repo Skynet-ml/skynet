@@ -11,7 +11,7 @@ import Testing
     init() {
         panels = ComputerPanels(
             context: ComputerPanelContext(
-                computer: World.studio, chatID: "chat", relay: NoRelay(), unlock: world.unlock, hasConsent: true))
+                computer: World.studio, chatID: "chat", relay: FakeTerminalRelay(), unlock: world.unlock, hasConsent: true))
         allow([.terminal])
     }
 
@@ -63,8 +63,8 @@ import Testing
         #expect(world.key.questions == 3 && terminals.lockReason == nil)
         await terminals.start(in: terminals.folders[0])
         #expect(world.key.questions == 4)
-        // The real commands wait for SKY-1733.
-        #expect(terminals.problem == .notSent && terminals.current?.state == .failed(.notSent))
+        #expect(terminals.running == [] && terminals.current?.state == .running)
+        #expect(terminals.current?.info == ComputerTerminalInfo(id: "t1", folderName: "web"))
     }
 
     @Test func aPermissionThatEndsDuringFaceIDStartsNothing() async throws {

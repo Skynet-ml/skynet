@@ -162,9 +162,26 @@ final class RelayComputerConnection: ComputerConnection {
 
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { RelayChatLink(client: client, chatID: id) }
 
+    var relay: (any ComputerRelay)? { client }
+
+    func policies() async -> AsyncStream<ComputerPolicy> { await client.policies() }
+
     func start() async { await client.start() }
     func returnToFront() async { await client.start(isNewNetwork: true) }
     func stop() async { await client.stop() }
+}
+
+extension RelayClient {
+    fileprivate func policies() -> AsyncStream<ComputerPolicy> {
+        let updates = limitUpdates()
+        return AsyncStream { continuation in
+            let task = Task {
+                for await limits in updates { continuation.yield(ComputerPolicy(limits)) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
 
 /// One chat over the connection of its computer.
@@ -183,16 +200,7 @@ private final class RelayChatLink: ComputerChatLink {
 
     func states() async -> AsyncStream<RelayState> { await client.states() }
 
-    func policies() async -> AsyncStream<ComputerPolicy> {
-        let updates = await client.limitUpdates()
-        return AsyncStream { continuation in
-            let task = Task {
-                for await limits in updates { continuation.yield(ComputerPolicy(limits)) }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
+    func policies() async -> AsyncStream<ComputerPolicy> { await client.policies() }
 
     func contents() async -> AsyncThrowingStream<ComputerChatContent<ChatTranscript>, any Error> {
         await session.contents()
@@ -212,6 +220,8 @@ private struct UnreadableConnection: ComputerConnection {
     }
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error> { AsyncThrowingStream { $0.finish() } }
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { nil }
+    var relay: (any ComputerRelay)? { nil }
+    func policies() async -> AsyncStream<ComputerPolicy> { AsyncStream { $0.finish() } }
     func start() async {}
     func returnToFront() async {}
     func stop() async {}

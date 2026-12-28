@@ -58,6 +58,10 @@ enum ComputerTerminalError: Error, Equatable {
         /// The terminal does not run now.
         case gone
         case tooFast
+        /// The program does not read its input. The computer did not type the text.
+        case busy
+        /// Another shell runs now. The computer did not type the text.
+        case otherShell
         case other
     }
 

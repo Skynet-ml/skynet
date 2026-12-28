@@ -4,6 +4,9 @@ import Foundation
 public actor PairedRelaySession: RelaySession {
     /// The topic of the chat list. A chat has its id as its topic.
     public static let chatsTopic = "chats"
+    /// The topic of a terminal. Its snapshot is the answer of `terminal.follow`. The id of an event is
+    /// the shell and the position after the output, as "shell:position".
+    public static func terminalTopic(_ terminalID: String) -> String { "terminal.\(terminalID)" }
 
     private struct Kind: Decodable { let kind: String }
 
@@ -109,6 +112,15 @@ public actor PairedRelaySession: RelaySession {
             {
                 messages.append(try self.snapshot(snapshot))
             }
+            if result.type == RemoteCommandType.terminalFollow.rawValue {
+                let (topic, id) = try terminalPlace(object(result.body))
+                messages.append(.snapshot(topic: topic, lastEventID: id, body: result.body))
+            }
+            if result.type == RemoteCommandType.terminalOpen.rawValue {
+                // The computer now goes on after this output, also for a phone that already follows the terminal.
+                let (topic, id) = try terminalPlace(object(result.body))
+                messages.append(.event(topic: topic, id: id, body: result.body))
+            }
             return messages + [.answer(commandID: result.commandID, body: result.body)]
         case .events(let events, let json):
             guard let objects = try object(json)["events"] as? [[String: Any]], objects.count == events.count else {
@@ -117,11 +129,25 @@ public actor PairedRelaySession: RelaySession {
             return try zip(events, objects).compactMap { event, object in
                 if let limits = event.limits { return .limits(limits) }
                 if let snapshot = object["snapshot"] { return try self.snapshot(snapshot) }
+                if let terminalID = event.terminalID {
+                    let id = event.type == "terminal.output" ? try terminalPlace(object).id : nil
+                    return .event(
+                        topic: Self.terminalTopic(terminalID), id: id,
+                        body: try JSONSerialization.data(withJSONObject: object))
+                }
                 guard let topic = event.type.hasPrefix("list.") ? Self.chatsTopic : event.chatID else { return nil }
                 return .event(
                     topic: topic, id: event.eventID, body: try JSONSerialization.data(withJSONObject: object))
             }
         }
+    }
+
+    /// The topic of a terminal, and an id for the end of this output. The computer gives output no event id.
+    private func terminalPlace(_ output: [String: Any]) throws -> (topic: String, id: String) {
+        guard let terminal = output["terminal_id"] as? String, let shell = output["shell_id"] as? String,
+            let position = output["position"] as? Int
+        else { throw RemoteControlError.malformed }
+        return (Self.terminalTopic(terminal), "\(shell):\(position)")
     }
 
     /// The content of the chat list, or of one chat.

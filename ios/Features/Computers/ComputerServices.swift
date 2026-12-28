@@ -58,6 +58,10 @@ protocol ComputerConnection {
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error>
     /// One chat over this connection. Nothing when the connection cannot read a chat.
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)?
+    /// Sends the commands that belong to no chat. Nothing when the connection cannot send.
+    var relay: (any ComputerRelay)? { get }
+    /// What the computer allows this phone. The last limits come first.
+    func policies() async -> AsyncStream<ComputerPolicy>
     /// Connects, or tries again at once.
     func start() async
     /// The app is in front again, so the open stream can be dead.

@@ -28,6 +28,28 @@ struct ComputerChatsModelTests {
         #expect(world.connections.isEmpty)
     }
 
+    @Test func theTerminalsShowOnlyWhileTheComputerAllowsThem() async throws {
+        let (model, connection) = try await world.openStudio()
+        let terminals = try #require(model.terminals)
+        #expect(!terminals.isAllowed)
+        func allow(_ groups: Set<ComputerCommandGroup>) {
+            connection.limits.continuation.yield(
+                ComputerPolicy(
+                    highestMode: .supervised, supportedGroups: [.terminal], allowedGroups: groups,
+                    folders: [.init(id: "f1", name: "web")]))
+        }
+        allow([.terminal])
+        await eventually("allowed") { terminals.isAllowed && terminals.folders.map(\.id) == ["f1"] }
+        allow([])
+        await eventually("not allowed") { !terminals.isAllowed }
+        allow([.terminal])
+        await eventually("allowed again") { terminals.isAllowed }
+        connection.state.continuation.yield(.stopped(.removed))
+        await eventually("removed") { !terminals.isAllowed }
+        model.close()
+        #expect(model.terminals == nil)
+    }
+
     @Test func aReconnectAndAReturnToTheListDoNotAsk() async throws {
         let (model, connection) = try await world.openStudio()
         connection.state.continuation.yield(.waiting(.unreachable))

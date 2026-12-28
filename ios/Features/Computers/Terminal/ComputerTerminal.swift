@@ -488,7 +488,13 @@ final class ComputerTerminal: Identifiable {
 
     private func inputFailed(_ problem: ComputerTerminalProblem) {
         if problem == .inputRefused { return lockWithoutInput() }
-        if !finishes(problem) { notice = problem }
+        if finishes(problem) { return }
+        notice = problem
+        if problem == .otherShell, let info {
+            // The output on the screen and the open paste are of the old shell.
+            input.pasteEnd = nil
+            read(info.id, after: nil)
+        }
     }
 
     private func dropInput() {
