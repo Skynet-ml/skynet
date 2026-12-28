@@ -43,6 +43,9 @@ _last_cli_rows: list[dict[str, Any]] | None = None
 # The background first listing. The reference keeps the task from garbage collection, and lets
 # only one run at a time.
 _cli_warmup: asyncio.Task[list[dict[str, Any]]] | None = None
+# Whether each saved-key and Managed model of the last menu sees images, by plain id. The catalog of the
+# Mac app is empty, because it has no platform key. Each menu read replaces the whole map.
+_vision: dict[str, bool] = {}
 
 
 def _keyed(row: CatalogModel) -> CatalogModel:
@@ -115,6 +118,18 @@ def _managed_models(engine: Any, username: str) -> list[CatalogModel]:
     return managed
 
 
+def menu_sees_images(model: str) -> bool | None:
+    """Tell whether a model of the last menu read sees images, from memory only.
+
+    Args:
+        model: The plain model id, without the name of a key in front.
+
+    Returns:
+        The answer, or ``None`` when that menu did not list the model or only a key with an own endpoint did.
+    """
+    return _vision.get(model)
+
+
 def key_and_managed_models(engine: Any, username: str) -> list[CatalogModel]:
     """List the menu's saved-key and Managed models, which a Skynet model call can run.
 
@@ -128,9 +143,17 @@ def key_and_managed_models(engine: Any, username: str) -> list[CatalogModel]:
         The saved keys' models (an OpenRouter key's rows under their keyed id),
         then the linked account's Managed models, each id once.
     """
-    keyed = [_keyed(row) for row in byok_catalog_for_user(ProviderKeyVault(engine=engine), username).models]
+    global _vision
+    own = byok_catalog_for_user(ProviderKeyVault(engine=engine), username).models
     managed = _managed_models(engine, username) if hosted_link.link_status(engine, username) is not None else []
-    return _unique([*keyed, *managed])
+    vision: dict[str, bool] = {}
+    for row in [*own, *managed]:
+        # An own endpoint's row names its key, and that endpoint does not declare images. When two rows of one
+        # model differ, "sees images" wins, because a wrong "no" refuses a good message.
+        if "::" not in row.value:
+            vision[row.value] = row.supports_vision or vision.get(row.value, False)
+    _vision = vision
+    return _unique([*(_keyed(row) for row in own), *managed])
 
 
 def _host_cli_row(row: dict[str, Any]) -> CatalogModel:

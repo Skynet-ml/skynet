@@ -46,13 +46,14 @@ _KEYED = [
 
 @pytest.fixture(autouse=True)
 def _no_cached_cli_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with no host CLI rows and no background listing, so no test leaks them.
+    """Start each test with no host CLI rows, no background listing and no known menu, so no test leaks them.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
     """
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", None)
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
+    monkeypatch.setattr(local_model_menu, "_vision", {})
 
 
 @pytest.fixture
@@ -119,6 +120,27 @@ def test_managed_lists_the_hosted_catalogue_as_the_composer_does(
         "anthropic/claude-k",
         "openrouter/a/managed",
     ]
+
+
+def test_the_last_menu_says_which_models_see_images(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each read replaces the answers, "sees images" wins between two rows, and an own endpoint gives none.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(local_model_menu, "_vision", {"openrouter/old/model": False})
+    _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
+    keyed = [
+        _KEYED[0].model_copy(update={"supports_vision": True}),
+        CatalogModel(value="lab::openai/local-1", label="Local", provider="lab", byok_provider="lab"),
+    ]
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
+
+    local_model_menu.key_and_managed_models(engine, "u")
+
+    assert local_model_menu._vision == {"openrouter/a/managed": True}
+    assert local_model_menu.menu_sees_images("openrouter/old/model") is None
 
 
 def test_a_hosted_failure_leaves_managed_empty(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
