@@ -40,7 +40,7 @@ private actor FakeRelay: ComputerRelay {
     }
 
     func fail(_ failure: RelayFailure?) { self.failure = failure }
-    func answer(_ text: String) { self.text = text }
+    func answer(_ text: String?) { self.text = text }
 
     func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data {
         sent.append(command.type)
@@ -90,6 +90,7 @@ private actor FakeRelay: ComputerRelay {
 
     @Test func theChangesOfTheComputerShow() async throws {
         panels.update(connection: .connected)
+        for _ in 0..<20 { await Task.yield() }
         let (entry, _) = try entries()
         await entry.changes.load()
         let list = try #require(entry.changes.list)
@@ -108,6 +109,7 @@ private actor FakeRelay: ComputerRelay {
 
     @Test func theTasksOfTheComputerShowAndOneStops() async throws {
         panels.update(connection: .connected)
+        for _ in 0..<20 { await Task.yield() }
         let (_, entry) = try entries()
         await entry.tasks.load()
         let list = try #require(entry.tasks.list)
@@ -253,7 +255,59 @@ private actor FakeRelay: ComputerRelay {
         await relay.fail(.locked)
         await relay.release()
         try await Task.sleep(for: .milliseconds(200))
-        #expect(entry.changes.list != nil && entry.changes.listFailure == nil)
+        #expect(entry.changes.list != nil && entry.changes.listFailure == nil && entry.changes.isPaused)
+    }
+
+    @Test func anEmptyTaskListSaysThatItIsOldAfterTheKeyCloses() async throws {
+        panels.update(connection: .connected)
+        let (_, entry) = try entries()
+        await relay.answer(#"{"tasks":[]}"#)
+        await entry.tasks.load()
+        #expect(entry.tasks.list?.tasks.isEmpty == true && !entry.tasks.isPaused)
+        world.unlock.lock()
+        await relay.answer(nil)
+        panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
+        await eventually("the panel says it") { entry.tasks.isPaused }
+        #expect(entry.tasks.list?.tasks.isEmpty == true && world.key.questions == 1)
+
+        await entry.tasks.load()
+        #expect(!entry.tasks.isPaused && entry.badge == 1 && world.key.questions == 2)
+    }
+
+    @Test(arguments: [#"{"files":[],"truncated":false}"#, nil])
+    func theChangesSayThatTheyAreOldAfterTheKeyCloses(_ answer: String?) async throws {
+        panels.update(connection: .connected)
+        let (entry, _) = try entries()
+        await relay.answer(answer)
+        await entry.changes.load()
+        await relay.answer(nil)
+        if answer == nil { await entry.changes.open("new.py") }
+        let (list, diff) = (entry.changes.list, entry.changes.diff)
+        #expect(list != nil && (diff != nil) == (answer == nil) && !entry.changes.isPaused)
+        world.unlock.lock()
+        panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
+        await eventually("the panel says it") { entry.changes.isPaused }
+        #expect(entry.changes.list == list && entry.changes.diff == diff && world.key.questions == 1)
+
+        await entry.changes.load()
+        #expect(!entry.changes.isPaused && entry.changes.list?.files.count == 2 && world.key.questions == 2)
+    }
+
+    @Test func aChangeDuringTheFirstReadIsNotLostWhenTheKeyCloses() async throws {
+        panels.update(connection: .connected)
+        let (changes, tasks) = try entries()
+        try await world.unlock.unlock(World.studio.id)
+        await relay.hold(.changesList)
+        let load = Task { await changes.changes.load() }
+        while await !relay.isHeld() { await Task.yield() }
+        world.unlock.lock()
+        panels.update(status: ComputerChatStatus(mode: .supervised, workChanges: 1))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!changes.changes.isPaused && changes.changes.list == nil)
+        await relay.release()
+        await load.value
+        #expect(changes.changes.isPaused && changes.changes.list != nil && world.key.questions == 1)
+        #expect(tasks.tasks.listFailure == nil)
     }
 
     @Test func aRunningTaskSaysThatNothingReadsItAfterTheKeyCloses() async throws {

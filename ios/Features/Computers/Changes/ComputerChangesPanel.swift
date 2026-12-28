@@ -32,6 +32,9 @@ struct ComputerChangesPanel<DiffBlock: View>: View {
                 // The texts for a refused file do not fit the list.
                 ComputerChangesFailureRow(failure: failure == .offline ? .offline : .other) { await changes.load() }
             }
+            if changes.isPaused {
+                ComputerChangesFailureRow(failure: .locked(.cancelled)) { await changes.load() }
+            }
             if let list = changes.list {
                 Section {
                     if list.files.isEmpty {
@@ -116,6 +119,8 @@ private struct ComputerDiffView<DiffBlock: View>: View {
             VStack(alignment: .leading) {
                 if let failure = changes.diffFailure {
                     ComputerChangesFailureRow(failure: failure) { await changes.tryDiffAgain() }
+                } else if changes.isPaused {
+                    ComputerChangesFailureRow(failure: .locked(.cancelled)) { await changes.load() }
                 }
                 if let diff = changes.diff {
                     ComputerChangedFileRow(file: diff.file)

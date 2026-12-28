@@ -15,7 +15,7 @@ final class ComputerChangesEntry: ComputerPanelEntry {
         changes = ComputerChanges(reader: ComputerChangesLink(context: context))
     }
 
-    /// Keeps a list that the person opened up to date. It never asks for Face ID.
+    /// Keeps a list that the person opened up to date, or says that it can be old. It never asks for Face ID.
     func contextChanged() {
         Task { await load() }
     }
@@ -23,9 +23,7 @@ final class ComputerChangesEntry: ComputerPanelEntry {
     func workChanged() { work.readAgain() }
 
     private func load() async {
-        guard changes.list != nil || changes.listFailure == .offline, context.connection == .connected,
-            context.unlock.isOpen(context.computer.id)
-        else { return }
+        guard changes.isStarted, context.connection == .connected else { return }
         await changes.load(asks: false)
     }
 

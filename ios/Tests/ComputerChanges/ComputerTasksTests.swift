@@ -7,6 +7,7 @@ import Testing
 private final class FakeComputer: ComputerTasksControlling {
     var tasks: [ComputerTask] = []
     var listError: ComputerTasksError?
+    var isKeyClosed = false
     var stopError: ComputerTasksError?
     /// The list after a failed stop.
     var nextTasks: [ComputerTask]?
@@ -22,6 +23,7 @@ private final class FakeComputer: ComputerTasksControlling {
 
     func list(asks: Bool) async throws -> ComputerTaskList {
         loads += 1
+        if !asks, isKeyClosed { throw ComputerTasksError.keyClosed }
         let answer = ComputerTaskList(tasks: tasks, isCut: false)
         if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let listError { throw listError }
@@ -255,6 +257,32 @@ private func task(
         computer.end("dev", .failed)
         await tasks.load()
         #expect(tasks.list?.tasks[1].state == .failed)
+    }
+
+    @Test(arguments: [true, false])
+    func anAnswerFromBeforeTheKeyClosedIsOld(staysClosed: Bool) async {
+        computer.tasks = []
+        computer.holdsLists = true
+        let first = Task { await tasks.load() }
+        await computer.waitForLists(1)
+        computer.isKeyClosed = true
+        await tasks.load(asks: false)
+        #expect(!tasks.isPaused)
+        computer.tasks = [task("dev")]
+        computer.holdsLists = false
+        computer.isKeyClosed = staysClosed
+        computer.releaseList(0)
+        await first.value
+        #expect(tasks.isPaused == staysClosed && tasks.runningCount == (staysClosed ? 0 : 1))
+    }
+
+    @Test func aReadAfterTheConnectionCameBackSaysOnlyThatTheKeyIsClosed() async {
+        await tasks.load()
+        computer.listError = .connectionLost
+        await tasks.load()
+        computer.isKeyClosed = true
+        await tasks.load(asks: false)
+        #expect(tasks.isPaused && tasks.listFailure == nil && tasks.runningCount == 3)
     }
 
     @Test func aSlowListShowsAndNeverReplacesANewerOne() async {

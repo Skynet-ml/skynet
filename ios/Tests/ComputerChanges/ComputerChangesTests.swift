@@ -17,6 +17,8 @@ private final class FakeComputer: ComputerChangesReading {
     var cutPaths: Set<String> = []
     var error: ComputerChangesError?
     var isKeyClosed = false
+    /// The key closes before the list, not only before the diff.
+    var isListClosed = false
     /// The paths whose diff waits for `release`.
     var held: Set<String> = []
     /// Each list waits for `releaseList`, with the files of its start.
@@ -26,6 +28,7 @@ private final class FakeComputer: ComputerChangesReading {
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     func list(asks: Bool) async throws -> ComputerChangeList {
+        if !asks, isListClosed { throw ComputerChangesError.keyClosed }
         let answer = ComputerChangeList(files: files, hidden: hidden, isCut: isCut)
         if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let error { throw error }
@@ -183,10 +186,16 @@ private func file(
         return window
     }
 
+    private func collection(in view: UIView) -> UICollectionView? {
+        (view as? UICollectionView) ?? view.subviews.lazy.compactMap(collection).first
+    }
+
+    private func sections(in window: UIWindow) -> Int {
+        window.layoutIfNeeded()
+        return collection(in: window)?.numberOfSections ?? 0
+    }
+
     private func rowHeights(in window: UIWindow) -> [CGFloat] {
-        func collection(in view: UIView) -> UICollectionView? {
-            (view as? UICollectionView) ?? view.subviews.lazy.compactMap(collection).first
-        }
         window.layoutIfNeeded()
         guard let list = collection(in: window), list.numberOfSections > 0 else { return [] }
         return (0..<list.numberOfItems(inSection: 0)).compactMap {
@@ -342,10 +351,69 @@ private func file(
         await changes.load(asks: false)
         #expect(changes.list?.files.first?.path == "b.py")
         #expect(changes.openPath == "a.py" && changes.diff?.text == "old" && changes.diffFailure == nil)
+        #expect(changes.isPaused)
 
         computer.isKeyClosed = false
         await changes.load(asks: false)
-        #expect(changes.openPath == "b.py" && changes.diff?.text == "new")
+        #expect(changes.openPath == "b.py" && changes.diff?.text == "new" && !changes.isPaused)
+    }
+
+    @Test(arguments: [true, false])
+    func anAnswerFromBeforeTheKeyClosedIsOld(staysClosed: Bool) async {
+        computer.files = [file("a.py")]
+        computer.holdsLists = true
+        let first = Task { await changes.load() }
+        await computer.waitForLists(1)
+        computer.isListClosed = true
+        await changes.load(asks: false)
+        #expect(!changes.isPaused)
+        computer.files = [file("b.py")]
+        computer.holdsLists = false
+        computer.isListClosed = staysClosed
+        computer.releaseList(0)
+        await first.value
+        #expect(changes.isPaused == staysClosed)
+        #expect(changes.list?.files.map(\.path) == [staysClosed ? "a.py" : "b.py"])
+    }
+
+    @Test func aFileThatOpensTheKeyBringsTheListUpToDate() async {
+        computer.files = [file("a.py")]
+        await changes.load()
+        computer.isListClosed = true
+        await changes.load(asks: false)
+        #expect(changes.isPaused)
+        computer.isListClosed = false
+        computer.files = [file("a.py"), file("b.py")]
+        await changes.open("a.py")
+        #expect(!changes.isPaused && changes.list?.files.count == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func aReadAfterTheConnectionCameBackSaysOnlyThatTheKeyIsClosed(isRefused: Bool) async {
+        await changes.load()
+        computer.error = .connectionLost
+        await changes.load()
+        #expect(changes.listFailure == .offline && !changes.isPaused)
+        computer.isListClosed = true
+        await changes.load(asks: false)
+        #expect(changes.isPaused && changes.listFailure == nil && changes.list != nil)
+
+        computer.error = isRefused ? .refused("not_allowed") : .locked(.cancelled)
+        await changes.load()
+        #expect(!changes.isPaused && changes.list == nil && changes.listFailure != nil)
+    }
+
+    @Test func thePanelShowsOneMoreRowWhileItIsOld() async throws {
+        let window = try show(NavigationStack { ComputerChangesPanel(changes: changes, openFile: nil) { Text($0) } })
+        defer { window.isHidden = true }
+        #expect(await pushEventually { rowHeights(in: window).count == 1 })
+        #expect(sections(in: window) == 1)
+        computer.isListClosed = true
+        await changes.load(asks: false)
+        #expect(await pushEventually { sections(in: window) == 2 })
+        computer.isListClosed = false
+        await changes.load()
+        #expect(await pushEventually { sections(in: window) == 1 })
     }
 
     @Test func offlineKeepsWhatIsOnTheScreen() async {

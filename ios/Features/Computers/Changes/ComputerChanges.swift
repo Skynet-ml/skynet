@@ -31,6 +31,11 @@ final class ComputerChanges {
     /// The diff of `openPath`; `nil` while it loads or after a failure.
     private(set) var diff: ComputerFileDiff?
     private(set) var diffFailure: Failure?
+    /// A read of the list or of the open diff found the key closed, so what shows can be old. The panel says so.
+    private(set) var isPaused = false
+
+    /// The person opened the panel at least one time.
+    var isStarted: Bool { listRequest > 0 }
 
     var nextPath: String? { neighbor(1) }
     var previousPath: String? { neighbor(-1) }
@@ -40,6 +45,8 @@ final class ComputerChanges {
     /// computer answers, so each answer shows until a newer one is here.
     @ObservationIgnored private var listRequest = 0
     @ObservationIgnored private var listAnswer = 0
+    /// The last list request that found the key closed.
+    @ObservationIgnored private var closedRequest = 0
     @ObservationIgnored private var diffRequest = 0
     @ObservationIgnored private var diffAnswer = 0
 
@@ -60,7 +67,13 @@ final class ComputerChanges {
             known = self.list?.files.first { $0.path == openPath } ?? diff?.file
             self.list = list
             listFailure = nil
+            isPaused = false
         } catch ComputerChangesError.keyClosed {
+            closedRequest = max(closedRequest, request)
+            if request > listAnswer, list != nil {
+                isPaused = true
+                listFailure = nil
+            }
             return
         } catch {
             guard request > listAnswer else { return }
@@ -69,11 +82,14 @@ final class ComputerChanges {
             listFailure = failure
             if failure != .offline {
                 list = nil
+                isPaused = false
                 if openPath != nil { dropDiff(failure) }
             }
             return
         }
         await follow(known, asks: asks)
+        // This answer can be older than the change that a later request could not read.
+        if closedRequest > request { await load(asks: false) }
     }
 
     func open(_ path: String) async {
@@ -143,8 +159,10 @@ final class ComputerChanges {
             openPath = path
             self.diff = diff
             diffFailure = nil
+            // The key can be open again.
+            if isPaused { await load(asks: false) }
         } catch ComputerChangesError.keyClosed {
-            return
+            if request > diffAnswer, diffFailure == nil { isPaused = true }
         } catch {
             guard request > diffAnswer else { return }
             diffAnswer = request

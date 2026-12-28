@@ -36,7 +36,7 @@ final class ComputerTasks {
     /// `nil` until the first list is here, after a refusal, and while the key is closed. Offline keeps the last list.
     private(set) var list: ComputerTaskList?
     private(set) var listFailure: ListFailure?
-    /// The key closed while a task ran, so nothing reads its end. The panel says so.
+    /// A read found the key closed, so the list can be old. The panel says so.
     private(set) var isPaused = false
     /// The task that the person must confirm to stop.
     private(set) var toConfirm: ComputerTask?
@@ -59,6 +59,8 @@ final class ComputerTasks {
     /// computer answers, so each answer shows until a newer one is here.
     @ObservationIgnored private var request = 0
     @ObservationIgnored private var answer = 0
+    /// The last request that found the key closed.
+    @ObservationIgnored private var closedRequest = 0
     /// The confirmed ends. A list can still say for a moment that such a task runs.
     @ObservationIgnored private var ends: [String: ComputerTask.State] = [:]
 
@@ -80,7 +82,11 @@ final class ComputerTasks {
             showEnds()
             listFailure = nil
         } catch ComputerTasksError.keyClosed {
-            if request > answer { isPaused = runningCount > 0 }
+            closedRequest = max(closedRequest, request)
+            if request > answer, list != nil {
+                isPaused = true
+                listFailure = nil
+            }
             return
         } catch {
             guard request > answer else { return }
@@ -100,6 +106,8 @@ final class ComputerTasks {
         if let id = toConfirm?.id, !canStop(id) { toConfirm = nil }
         // The row of an ended task shows its end. In each other case the person must still see the reason.
         stopFailures = stopFailures.filter { listed($0.key).map { $0.state == .running } ?? true }
+        // This answer can be older than the change that a later request could not read.
+        if closedRequest > request { await load(asks: false) }
     }
 
     /// Shows the confirmation. It stops nothing.
