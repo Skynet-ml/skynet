@@ -74,6 +74,8 @@ struct RoutedRelayTests {
         home.set(Self.wifi.host, .silent)
         await relay.start()
         await reaches(.server, relay)
+        // The server client has its own wait of 60 seconds. It must not look like the next test.
+        await eventually("server timer") { clock.delays.contains(.seconds(60)) }
         await pass(.seconds(2))
         await eventually("next test") { clock.delays.contains(.seconds(60)) }
     }
