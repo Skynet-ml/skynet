@@ -1,0 +1,62 @@
+{
+  "user_message": "Fix the test",
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-steer",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "First part.",
+        "thinking": [
+          {
+            "text": "I start.",
+            "after_tools": 0
+          }
+        ],
+        "tools": [
+          {
+            "id": "l1",
+            "tool": "read_file",
+            "status": "done",
+            "arguments": {
+              "path": "add.py"
+            },
+            "result": "2"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "id": 102,
+        "text": "Also fix the docs",
+        "steer": true
+      },
+      {
+        "role": "assistant",
+        "text": "Second part.",
+        "thinking": [
+          {
+            "text": "The docs too.",
+            "after_tools": 0,
+            "summary": "Plan the docs"
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

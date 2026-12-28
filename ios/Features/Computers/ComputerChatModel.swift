@@ -25,7 +25,7 @@ final class ComputerChatModel<Transcript: Sendable> {
         case send, steer, queue
     }
 
-    let computer: PairedComputer
+    let computer: SavedComputer
     let chatID: String
     let panels: ComputerPanels
 
@@ -53,7 +53,12 @@ final class ComputerChatModel<Transcript: Sendable> {
     @ObservationIgnored private let link: any ComputerChatLink<Transcript>
     @ObservationIgnored private let unlock: ComputerUnlock
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    @ObservationIgnored private var isClosed = false
+    /// The model has no use any more, for example after a sign-out.
+    private(set) var isClosed = false
+    /// Runs with each new content, so that the transcript on the screen does not compare all of it.
+    @ObservationIgnored var onContent: ((Transcript, ComputerChatStatus) -> Void)?
+    /// What the person picked or typed for a question that waits.
+    private var questionAnswers: [String: ComputerQuestionAnswers] = [:]
     /// After a lost answer, the number of the load that shows what the computer did.
     private var awaitedLoad = 0
     /// The reloads that have no number yet.
@@ -63,7 +68,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     @ObservationIgnored private var maybeTakenBack: ComputerChatQueuedMessage?
 
     init(
-        computer: PairedComputer, chatID: String, title: String, link: any ComputerChatLink<Transcript>,
+        computer: SavedComputer, chatID: String, title: String, link: any ComputerChatLink<Transcript>,
         unlock: ComputerUnlock, hasConsent: Bool,
         makePanel: @escaping ComputerPanels.Make = ComputerPanels.entry
     ) {
@@ -75,6 +80,10 @@ final class ComputerChatModel<Transcript: Sendable> {
             computer: computer, chatID: chatID, title: title, relay: link.relay, unlock: unlock,
             hasConsent: hasConsent)
         panels = ComputerPanels(context: context, make: makePanel)
+    }
+
+    deinit {
+        for task in tasks { task.cancel() }
     }
 
     // MARK: State
@@ -115,8 +124,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     var waitsForFiles: Bool { panels.context.draftFiles?.isReady == false }
 
     var canSendDraft: Bool {
-        obstacle == nil && !isWorking && !waitsForFiles
-            && !(text.isEmpty && (panels.context.draftFiles?.mediaIDs ?? []).isEmpty)
+        // The computer refuses files with no text.
+        obstacle == nil && !isWorking && !waitsForFiles && !text.isEmpty
     }
 
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -220,6 +229,7 @@ final class ComputerChatModel<Transcript: Sendable> {
         isResultUnknown = false
         maybeTakenBack = nil
         answeredHere = []
+        questionAnswers = [:]
         panels.update(status: nil)
         panels.update(policy: nil)
     }
@@ -231,6 +241,7 @@ final class ComputerChatModel<Transcript: Sendable> {
         transcript = content.transcript
         status = content.status
         panels.update(status: content.status)
+        onContent?(content.transcript, content.status)
         if let old { explainRequests(old, content.status) }
         checkTakenBack()
     }
@@ -247,6 +258,7 @@ final class ComputerChatModel<Transcript: Sendable> {
         let waiting = Set(new.waitingIDs)
         for id in old.waitingIDs where !waiting.contains(id) {
             if answeredHere.remove(id) != nil { continue }
+            keepTypedAnswer(id)
             if let device = new.answeredBy[id] {
                 notice = .answered(device: device)
             } else if !isStopping, !isResultUnknown {
@@ -260,6 +272,20 @@ final class ComputerChatModel<Transcript: Sendable> {
         }
     }
 
+    func answers(to question: ComputerChatQuestion) -> ComputerQuestionAnswers {
+        questionAnswers[question.id] ?? ComputerQuestionAnswers()
+    }
+
+    func setAnswers(_ answers: ComputerQuestionAnswers, to question: ComputerChatQuestion) {
+        questionAnswers[question.id] = answers
+    }
+
+    /// The question ended without the answer of this phone. The person does not lose what they typed.
+    private func keepTypedAnswer(_ id: String) {
+        guard let text = questionAnswers.removeValue(forKey: id)?.typedText, !text.isEmpty else { return }
+        returnToDraft(text)
+    }
+
     // MARK: Actions
 
     /// Sends the draft. It stays until the computer has it.
@@ -269,12 +295,15 @@ final class ComputerChatModel<Transcript: Sendable> {
         let files = panels.context.draftFiles
         let sent = files?.mediaIDs ?? []
         let text = ComputerChatText(text, mediaIDs: sent)
-        let action: ComputerChatAction =
-            switch delivery {
-            case .send: .send(text)
-            case .steer: .steer(text)
-            case .queue: .queue(text)
-            }
+        let action: ComputerChatAction
+        switch delivery {
+        case .send: action = .send(text)
+        case .queue: action = .queue(text)
+        case .steer:
+            // The text is for the turn on the screen, not for one that starts during Face ID.
+            guard let turnID = status?.turnID else { return }
+            action = .steer(text, turnID: turnID)
+        }
         // The person can take a file out while Face ID asks. It must not go then.
         let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
         guard failure == nil else { return }
@@ -286,18 +315,33 @@ final class ComputerChatModel<Transcript: Sendable> {
         _ = await work(.compact)
     }
 
+    /// Starts the queue again after a stop.
+    func resumeQueue() async {
+        _ = await work(.resumeQueue)
+    }
+
+    /// The draft cannot hold the files of a message, so a take-back would lose them.
+    func canTakeBack(_ message: ComputerChatQueuedMessage) -> Bool { message.mediaNames.isEmpty }
+
     /// Puts a queued message back into the draft.
     func takeBack(_ message: ComputerChatQueuedMessage) async {
+        guard canTakeBack(message) else { return }
         switch await work(.takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }) {
         case nil where !isClosed: returnToDraft(message.text)
-        case .refused(let code) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
+        case .refused(let code, _) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
         default: break
         }
     }
 
-    /// The name of the folder of a request. The computer sends only an id with the request.
+    /// The name of the folder of a request: the approved one, or the one in the request.
     func folderName(_ approval: ComputerChatApproval) -> String {
-        panels.context.policy?.folders.first { $0.id == approval.folder }?.name ?? approval.folder
+        if let folder = panels.context.policy?.folders.first(where: { $0.id == approval.folder }) { return folder.name }
+        return approval.folderName.isEmpty ? approval.folder : approval.folderName
+    }
+
+    /// The folder name in the request, when the card shows another name for the folder.
+    func otherFolderName(_ approval: ComputerChatApproval) -> String? {
+        approval.folderName.isEmpty || approval.folderName == folderName(approval) ? nil : approval.folderName
     }
 
     /// Approves the request one time. The value is the one that the card shows.
@@ -315,6 +359,13 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     func answer(_ question: ComputerChatQuestion, _ answers: [String: [String]]) async {
         await answer(question.id, with: .answer(question, answers)) { $0.questions.contains(question) }
+    }
+
+    func accept(_ question: ComputerChatQuestion) async { await answer(question, question.acceptance) }
+
+    /// Ends the question without an answer. For a confirmation, this declines it.
+    func skip(_ question: ComputerChatQuestion) async {
+        await answer(question.id, with: .skip(question)) { $0.questions.contains(question) }
     }
 
     func stop() async {
@@ -346,9 +397,13 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     /// Ends the answer to a request.
     private func settle(_ id: String, after failure: RelayFailure?) {
-        guard let failure, !isClosed else { return }
+        guard let failure, !isClosed else {
+            questionAnswers[id] = nil
+            return
+        }
         answeredHere.remove(id)
-        if case .refused(let code) = failure, !Self.isPolicy(code) {
+        if case .refused(let code, _) = failure, !Self.isPolicy(code) {
+            keepTypedAnswer(id)
             // Another device was first, the time is over, or the request changed.
             notice = status?.answeredBy[id].map { .answered(device: $0) } ?? .requestClosed
             Task { await self.reload() }

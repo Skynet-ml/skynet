@@ -117,3 +117,31 @@ void test("a prompt keeps the exact text of its numbers", () => {
   assert.deepEqual(big.pending[0]?.exact_numbers, exact_numbers);
   assert.equal(dispatch("pending_approval", { id: "b", tool: "x" }).pending[0]?.exact_numbers, undefined);
 });
+
+void test("a resolution names the device that answered, and an odd value drops out", () => {
+  const phone = dispatch("approval_resolved", { id: "a", tool: "x", approved: true, answered_by: "My iPhone" });
+  assert.equal(phone.resolved[0]?.answered_by, "My iPhone");
+  for (const answered_by of ["", 1, null]) {
+    const odd = dispatch("approval_resolved", { id: "a", tool: "x", approved: true, answered_by });
+    assert.deepEqual(odd.resolved[0], { id: "a", tool: "x", approved: true });
+  }
+});
+
+void test("a question and a user message name the phone", () => {
+  const got: unknown[] = [];
+  const handlers: GeneralistAgentHandlers = {
+    onUserInputResolved: (...args) => got.push(args),
+    onSteerApplied: (ev) => got.push(ev.from_device),
+    onConversationMeta: (ev) => got.push(ev.from_device),
+    onDone: () => {},
+    onError: () => {},
+  };
+  const send = (event: string, data: Record<string, unknown>) =>
+    dispatchGeneralistEvent(handlers, event, data, () => "unknown");
+  send("user_input_resolved", { request_id: "q", answered_by: "My iPhone" });
+  send("user_input_resolved", { request_id: "q" });
+  send("steer_applied", { ids: ["s"], text: "hi", from_device: "My iPhone" });
+  send("conversation_meta", { conversation_id: "c", from_device: "My iPhone" });
+  send("conversation_meta", { conversation_id: "c", from_device: 1 });
+  assert.deepEqual(got, [["q", false, "My iPhone"], ["q", false], "My iPhone", "My iPhone", undefined]);
+});

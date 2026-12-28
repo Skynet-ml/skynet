@@ -12,6 +12,7 @@ extension View {
         sheet(isPresented: isPresented) {
             SkynetSheet(title: title, content: content())
         }
+        .closesForNewScreen(isPresented)
     }
 }
 

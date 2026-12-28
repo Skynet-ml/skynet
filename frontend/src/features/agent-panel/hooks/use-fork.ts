@@ -91,6 +91,7 @@ export function useFork({ agent, store, liveChatRef, fillChat, restoreMedia }: U
         }
         agent.openConversation(forked.id, forkOpening(slice.history, saved), {
           savedAt: load.detail?.updatedAt,
+          keyPick: load.detail?.keyPick,
         });
         store.setActiveId(forked.id);
         store.markSeen(forked.id);

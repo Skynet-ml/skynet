@@ -8,21 +8,22 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     private var stream: AsyncThrowingStream<RelayFrame, any Error>.Continuation?
     private var frames: [RelayFrame] = []
     private var messages: [Data: (session: Int, message: RelayMessage)] = [:]
-    private var sealed: [Data: (session: Int, command: RelayCommand)] = [:]
+    private var sealed: [Data: (session: Int, command: RemoteCommand)] = [:]
     private var logs: [String: [String]] = [:]
     private var oldestID: [String: Int] = [:]
     private var followed: Set<String> = []
     private var session = 0
     private var nextSession = 0
+    private var nextHello = 0
     private var firstFrame = 0
     private var results: [String: Data] = [:]
-    private var logPosts: [[RelayCommand]] = []
+    private var logPosts: [[RemoteCommand]] = []
     private var logOpenedAfter: [String?] = []
     private var logRuns: [String] = []
     private var logEndedSessions: [Int] = []
     private var logHeld = 0
 
-    var posts: [[RelayCommand]] { lock.withLock { logPosts } }
+    var posts: [[RemoteCommand]] { lock.withLock { logPosts } }
     var openedAfter: [String?] { lock.withLock { logOpenedAfter } }
     var runs: [String] { lock.withLock { logRuns } }
     var endedSessions: [Int] { lock.withLock { logEndedSessions } }
@@ -34,19 +35,23 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     var postErrors: [any Error] = []
     var startError: RelayFailure?
     var isSilent = false
+    private var isOnline = true
     var losesAnswers = false
-    var lifetime = Duration.seconds(24 * 60 * 60)
     /// Decides on a batch before the computer gets it.
-    var check: ([RelayCommand]) -> RelayFailure? = { _ in nil }
+    var check: ([RemoteCommand]) -> RelayFailure? = { _ in nil }
     /// Holds a batch before the server gets it.
     var hold: @Sendable () async -> Void = {} {
         didSet { isHolding = true; logHeld = 0 }
     }
     private var isHolding = false
-    var refuse: (RelayCommand) -> RelayFailure? = { _ in nil }
+    /// Runs before a command is sealed, as the Face ID question does.
+    var question: (@Sendable (RemoteCommand) async -> Void)?
+    /// What the computer says about an earlier command.
+    var status: String?
+    var refuse: (RemoteCommand) -> RelayFailure? = { _ in nil }
 
     var sessionCount: Int { lock.withLock { nextSession } }
-    var commands: [RelayCommand] { lock.withLock { logPosts.flatMap { $0 } } }
+    var commands: [RemoteCommand] { lock.withLock { logPosts.flatMap { $0 } } }
 
     // MARK: Route
 
@@ -54,12 +59,14 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
         try lock.withLock {
             logOpenedAfter.append(lastEventID)
             if !openErrors.isEmpty { throw openErrors.removeFirst() }
-            let start = lastEventID.flatMap(Int.init).map { $0 + 1 } ?? firstFrame
+            let start = lastEventID.flatMap(Int.init).map { $0 + 1 } ?? frames.count
             if start < firstFrame { throw RelayFailure.eventExpired }
             let (new, continuation) = AsyncThrowingStream<RelayFrame, any Error>.makeStream()
             // One frame more than asked, as a careless route does.
+            continuation.yield(.computerOnline(isOnline))
             for frame in frames.dropFirst(max(firstFrame, start - 1)) { continuation.yield(frame) }
             stream = continuation
+            if lastEventID == nil { sayHello() }
             return new
         }
     }
@@ -75,7 +82,7 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
                 if !postErrors.isEmpty { throw postErrors.removeFirst() }
                 session = Int(text.dropFirst(6))!
                 followed = []
-                if !isSilent { emit(.ready(lifetime: lifetime)) }
+                emit(.ready)
                 return
             }
             let commands = batch.compactMap { sealed[$0] }
@@ -88,17 +95,23 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
 
     // MARK: Computer
 
-    private func run(_ command: RelayCommand) {
+    private func run(_ command: RemoteCommand) {
         if let failure = refuse(command) {
             emit(.refusal(commandID: command.id, failure: failure))
             return
         }
-        if command.type == "follow" {
-            let parts = String(decoding: command.body, as: UTF8.self).split(separator: "@", omittingEmptySubsequences: false)
-            follow(String(parts[0]), after: Int(parts[1]))
+        if command.type == .chatsFollowList {
+            let body = try? JSONDecoder().decode([String: String].self, from: command.body)
+            follow("chats", after: body?["after"].flatMap(Int.init))
+        } else if command.type == .chatsFollow {
+            let body = try? JSONDecoder().decode([String: String].self, from: command.body)
+            follow(command.chatID, after: body?["after"].flatMap(Int.init))
+        } else if command.type == .commandStatus, let status {
+            emit(.answer(commandID: command.id, body: Data(status.utf8)))
+            return
         } else if results[command.id] == nil {
             logRuns.append(command.id)
-            results[command.id] = Data("done \(command.type)".utf8)
+            results[command.id] = Data("done \(command.type.rawValue)".utf8)
         }
         if !losesAnswers { emit(.answer(commandID: command.id, body: results[command.id] ?? Data())) }
     }
@@ -119,13 +132,35 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     private func emit(_ message: RelayMessage) {
         let body = Data("frame \(frames.count)".utf8)
         messages[body] = (session, message)
-        let frame = RelayFrame(id: String(frames.count), body: body)
+        let frame = RelayFrame.message(id: String(frames.count), body: body)
         frames.append(frame)
         stream?.yield(frame)
     }
 
+    /// The computer starts a session.
+    private func sayHello() {
+        guard isOnline, !isSilent else { return }
+        nextHello += 1
+        session = nextHello
+        followed = []
+        emit(.hello(answer: Data("hello \(nextHello)".utf8)))
+    }
+
+    /// The computer goes away or comes back. The server tells the phone.
+    func setOnline(_ value: Bool) {
+        lock.withLock {
+            isOnline = value
+            stream?.yield(.computerOnline(value))
+        }
+    }
+
+    /// An event with no id: a complete state.
+    func writeState(_ text: String) {
+        lock.withLock { emit(.event(topic: "chats", id: nil, body: Data(text.utf8))) }
+    }
+
     /// The computer sends the answer to a command that ran before.
-    func answer(_ command: RelayCommand) {
+    func answer(_ command: RemoteCommand) {
         lock.withLock { emit(.answer(commandID: command.id, body: results[command.id] ?? Data())) }
     }
 
@@ -141,7 +176,7 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     /// Sends a frame that no session can open.
     func writeBadFrame() {
         lock.withLock {
-            let frame = RelayFrame(id: String(frames.count), body: Data("bad \(frames.count)".utf8))
+            let frame = RelayFrame.message(id: String(frames.count), body: Data("bad \(frames.count)".utf8))
             frames.append(frame)
             stream?.yield(frame)
         }
@@ -157,62 +192,67 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     /// The server loses one frame and forgets the older ones, as after 10 minutes.
     func expireFrames() {
         lock.withLock {
-            frames.append(RelayFrame(id: nil, body: Data()))
+            frames.append(.message(id: nil, body: Data()))
             firstFrame = frames.count
         }
     }
 
-    /// The computer forgets the events of a topic.
+    /// The computer starts again and starts a new session on the open stream.
+    func restartComputer(losingLogAfter text: String? = nil) {
+        lock.withLock {
+            if let text {
+                logs["chats", default: []].append(text)
+                oldestID["chats"] = logs["chats"]?.count
+            }
+            sayHello()
+        }
+    }
+
     func expireLog(_ topic: String = "chats") {
         lock.withLock { oldestID[topic] = logs[topic]?.count ?? 0 }
     }
 
-    /// The computer starts again and knows no session.
-    func restartComputer() {
-        lock.withLock {
-            followed = []
-            session = -1
-            emit(.otherSession)
-        }
-    }
-
     // MARK: Session
 
-    func makeSession() -> any RemoteSession {
+    func makeSession() -> any RelaySession {
         lock.withLock {
             nextSession += 1
             return FakeSession(relay: self, number: nextSession)
         }
     }
 
-    final class FakeSession: RemoteSession, @unchecked Sendable {
+    final class FakeSession: RelaySession, @unchecked Sendable {
         let relay: FakeRelay
         let number: Int
         private var counter = 0
+        /// The session that this side answered last.
+        private var current = 0
 
         init(relay: FakeRelay, number: Int) {
             self.relay = relay
             self.number = number
         }
 
-        func start() throws -> Data {
-            if let error = relay.startError { throw error }
-            return Data("hello \(number)".utf8)
+        func seal(_ command: RemoteCommand) async throws -> Data {
+            if let question = relay.question { await question(command) }
+            return relay.lock.withLock {
+                counter += 1
+                let body = Data("sealed \(number) \(counter)".utf8)
+                relay.sealed[body] = (current, command)
+                return body
+            }
         }
 
-        func seal(_ command: RelayCommand) throws -> Data {
-            counter += 1
-            let body = Data("sealed \(number) \(counter)".utf8)
-            relay.lock.withLock { relay.sealed[body] = (number, command) }
-            return body
-        }
-
-        func open(_ body: Data) throws -> RelayMessage {
+        func open(_ body: Data) throws -> [RelayMessage] {
             guard let (session, message) = relay.lock.withLock({ relay.messages[body] }) else {
                 throw RelayFailure.badEvent
             }
-            if session == -1 { throw RelayFailure.sessionEnded }
-            return session == number ? message : .otherSession
+            if case .hello = message {
+                if let error = relay.startError { throw error }
+                relay.lock.withLock { current = session }
+                return [message]
+            }
+            return relay.lock.withLock { session == current } ? [message] : []
         }
 
         func end() { relay.lock.withLock { relay.logEndedSessions.append(number) } }

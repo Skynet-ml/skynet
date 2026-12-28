@@ -35,7 +35,7 @@ from ...billing import mcp_oauth_client
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError
 from ...billing.model_dispatch import ModelHTTPResult
 from ...config import settings
-from ...connectors import dataset_mcp, langfuse, notion, registry
+from ...connectors import dataset_mcp, github, langfuse, notion, registry
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
 from ...connectors.base import Credential, Entry
@@ -43,7 +43,7 @@ from ...connectors.github_repo import RepoFetchError
 from ...connectors.vault import ConnectorVault
 from ...local import git_access, hosted_link
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
-from ...storage.models import Base, McpServerConnectionModel, UserConnectorModel
+from ...storage.models import Base, McpServerConnectionModel, UserConnectorModel, WebAuthnChallengeModel
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -2003,3 +2003,246 @@ def test_a_credential_value_has_a_length_cap(bound_store: Any, monkeypatch: pyte
 
     assert response.status_code == 422
     assert checked == []
+
+
+_BOB = AuthenticatedUser(username="bob", role="user", groups=())
+_PHONES = {"production": ("ios", "skynet-ios"), "staging": ("ios-staging", "skynet-ios-staging")}
+
+
+@pytest.fixture
+def github_on(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register a GitHub OAuth app on a staging deployment."""
+    monkeypatch.setattr(settings, "github_app_client_id", None)
+    monkeypatch.setattr(settings, "github_oauth_client_id", "gh-client")
+    monkeypatch.setattr(settings, "github_oauth_client_secret", SecretStr("gh-secret"))
+    monkeypatch.setattr(settings, "github_oauth_redirect_uri", None)
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    monkeypatch.setattr(settings, "app_environment", "staging")
+
+
+def _phone_state(client: TestClient, phone: str = "ios-staging") -> str:
+    """Start a GitHub sign-in from a phone and return the state.
+
+    Args:
+        client: The test client.
+        phone: The phone app that starts it.
+
+    Returns:
+        The encrypted state from the authorize URL.
+    """
+    start = client.post("/connectors/github/oauth/start", json={"client": phone})
+    assert start.status_code == 200, start.text
+    return parse_qs(urlparse(start.json()["authorize_url"]).query)["state"][0]
+
+
+def _github_callback(client: TestClient, **params: str) -> str:
+    """Call the GitHub callback and return where it sends the browser.
+
+    Args:
+        client: The test client.
+        **params: The query that GitHub sends.
+
+    Returns:
+        The redirect target.
+    """
+    callback = client.get("/connectors/github/oauth/callback", params=params, follow_redirects=False)
+    assert callback.status_code == 303
+    return callback.headers["location"]
+
+
+def _phone_finish(client: TestClient, state: str, on_exchange: Callable[[], None] | None = None) -> tuple[Any, Any]:
+    """Finish a GitHub sign-in with GitHub mocked.
+
+    Args:
+        client: The test client.
+        state: The state from the callback.
+        on_exchange: Runs while the server trades the code.
+
+    Returns:
+        The finish response and the mock of the code trade.
+    """
+
+    def exchange(*_args: Any) -> generic_oauth.TokenSet:
+        """Give the tokens of the linked account."""
+        if on_exchange:
+            on_exchange()
+        return generic_oauth.TokenSet("gho_access", "ghr_refresh", datetime.now(UTC) + timedelta(hours=8), "repo")
+
+    with (
+        patch.object(generic_oauth, "exchange_code", side_effect=exchange) as post,
+        patch.object(github, "fetch_account_label", return_value="octo"),
+    ):
+        return client.post("/connectors/github/oauth/finish", json={"state": state, "code": "c-1"}), post
+
+
+@pytest.mark.usefixtures("github_on")
+@pytest.mark.parametrize("environment", ["production", "staging"])
+def test_a_phone_connect_returns_only_to_the_app_of_its_environment(
+    environment: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The callback sends the state and code, encoded, to the one fixed app URL (SKY-1704)."""
+    monkeypatch.setattr(settings, "app_environment", environment)
+    phone, scheme = _PHONES[environment]
+    client, _ = _make_client()
+    state = _phone_state(client, phone)
+    code = "c 1+2&error=x#f/é"
+
+    location = _github_callback(client, state=state, code=code, installation_id="42", setup_action="install")
+
+    assert location.startswith(f"{scheme}://connectors/callback?")
+    assert "+" not in location
+    assert "#" not in location
+    assert parse_qs(urlparse(location).query, strict_parsing=True) == {"state": [state], "code": [code]}
+
+
+@pytest.mark.usefixtures("github_on")
+@pytest.mark.parametrize(
+    ("environment", "phone"),
+    [("production", "ios-staging"), ("staging", "ios"), ("", "ios"), ("", "ios-staging"), ("app-pr-7", "ios-staging")],
+)
+def test_a_phone_app_of_another_environment_is_refused(
+    environment: str, phone: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Start, callback and finish all refuse an app that the deployment does not serve."""
+    client, _ = _make_client()
+    home = next(name for name, (app, _scheme) in _PHONES.items() if app == phone)
+    monkeypatch.setattr(settings, "app_environment", home)
+    state = _phone_state(client, phone)
+    monkeypatch.setattr(settings, "app_environment", environment)
+
+    start = client.post("/connectors/github/oauth/start", json={"client": phone})
+    assert (start.status_code, start.json()["code"]) == (400, "connectors.phone_client_refused")
+    assert _github_callback(client, state=state, code="c-1") == (
+        "https://app.example/?settings=connectors&connector_error=connectors.oauth_failed"
+    )
+    finish, post = _phone_finish(client, state)
+    assert (finish.status_code, finish.json()["code"]) == (400, "connectors.oauth_state_invalid")
+    post.assert_not_called()
+
+
+@pytest.mark.usefixtures("github_on")
+@pytest.mark.parametrize("params", [{"error": "access_denied", "error_description": "secret"}, {}, {"code": ""}])
+def test_a_failed_phone_connect_returns_only_an_error_code(params: dict[str, str]) -> None:
+    """The app URL never repeats GitHub's own error text."""
+    client, _ = _make_client()
+    location = _github_callback(client, state=_phone_state(client), **params)
+    assert location == "skynet-ios-staging://connectors/callback?error=connectors.oauth_failed"
+
+
+@pytest.mark.usefixtures("github_on")
+@pytest.mark.parametrize("field", ["redirect_uri", "return_url", "callback"])
+def test_a_start_with_a_return_url_is_refused(field: str) -> None:
+    """A client cannot name where a sign-in returns, in the body or in the query."""
+    client, store = _make_client()
+    url = "https://evil.example"
+    for body in ({"client": "ios-staging", field: url}, {field: url}, {"client": url}):
+        assert client.post("/connectors/github/oauth/start", json=body).status_code == 422
+    query = client.post("/connectors/github/oauth/start", params={field: url}, json={"client": "ios-staging"})
+    assert query.status_code == 400
+    with Session(store.engine) as session:
+        assert session.scalars(select(WebAuthnChallengeModel)).all() == []
+
+
+@pytest.mark.usefixtures("github_on")
+def test_a_phone_connects_only_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another OAuth provider refuses the phone app."""
+    monkeypatch.setattr(settings, "notion_oauth_client_id", "notion-client")
+    client, _ = _make_client()
+    start = client.post("/connectors/notion/oauth/start", json={"client": "ios-staging"})
+    assert (start.status_code, start.json()["code"]) == (404, "connectors.unknown_provider")
+
+
+@pytest.mark.usefixtures("github_on")
+def test_a_phone_state_works_one_time_and_only_for_its_person() -> None:
+    """Another person's try fails and does not use up the state; the second own use fails."""
+    client, store = _make_client()
+    state = _phone_state(client)
+
+    _as(client, _BOB)
+    other, post = _phone_finish(client, state)
+    assert (other.status_code, other.json()["code"]) == (403, "connectors.oauth_state_invalid")
+    post.assert_not_called()
+
+    _as(client, _ALICE)
+    first, _ = _phone_finish(client, state)
+    assert first.status_code == 200, first.text
+    again, post = _phone_finish(client, state)
+    assert (again.status_code, again.json()["code"]) == (400, "connectors.oauth_state_invalid")
+    post.assert_not_called()
+    assert ConnectorVault(store.engine).resolve("bob", "github") is None
+
+
+@pytest.mark.usefixtures("github_on")
+def test_a_second_finish_during_the_code_trade_is_refused() -> None:
+    """The state is used up before the code trade, so a request that overlaps it cannot use it."""
+    client, _ = _make_client()
+    state = _phone_state(client)
+    overlapping: list[int] = []
+
+    first, post = _phone_finish(
+        client,
+        state,
+        lambda: overlapping.append(
+            client.post("/connectors/github/oauth/finish", json={"state": state, "code": "c-1"}).status_code
+        ),
+    )
+
+    assert (first.status_code, overlapping) == (200, [400])
+    assert post.call_count == 1
+
+
+@pytest.mark.usefixtures("github_on")
+def test_an_old_phone_state_returns_to_the_app_and_fails_at_finish() -> None:
+    """An expired state still ends in the app, where the finish refuses it."""
+    client, _ = _make_client()
+    state = _phone_state(client)
+    with patch("cryptography.fernet.time.time", return_value=time.time() + generic_oauth.STATE_TTL_SECONDS + 5):
+        location = _github_callback(client, state=state, code="c-1")
+        finish, post = _phone_finish(client, state)
+    assert location.startswith("skynet-ios-staging://connectors/callback?state=")
+    assert (finish.status_code, finish.json()["code"]) == (400, "connectors.oauth_state_invalid")
+    post.assert_not_called()
+
+
+@pytest.mark.usefixtures("github_on")
+@pytest.mark.parametrize("sent", [{}, {"json": {}}, {"json": {"client": None}}])
+def test_a_web_connect_is_unchanged(sent: dict[str, Any]) -> None:
+    """Without a phone app the state, the callback and the finish are as before, and no row is stored."""
+    client, store = _make_client()
+    start = client.post("/connectors/github/oauth/start", **sent)
+    assert start.status_code == 200, start.text
+    assert list(start.json()) == ["authorize_url"]
+    state = parse_qs(urlparse(start.json()["authorize_url"]).query)["state"][0]
+    assert set(generic_oauth.parse_state(github.oauth_app(), state)) == {"p", "u", "v", "r"}
+    with Session(store.engine) as session:
+        assert session.scalars(select(WebAuthnChallengeModel)).all() == []
+
+    location = _github_callback(client, state=state, code="c-1")
+    assert location.startswith("https://app.example/?settings=connectors#")
+    assert parse_qs(urlparse(location).fragment) == {
+        "oauth_flow": ["connector:github"],
+        "oauth_state": [state],
+        "oauth_code": ["c-1"],
+    }
+    # The web state has no one-time value: GitHub refuses a used code, as before.
+    assert [_phone_finish(client, state)[0].status_code for _ in range(2)] == [200, 200]
+
+
+@pytest.mark.usefixtures("github_on")
+def test_a_person_disconnects_only_their_own_github_and_no_answer_holds_a_token() -> None:
+    """Alice's disconnect keeps Bob's link, and no answer of the flow holds a token."""
+    client, store = _make_client()
+    vault = ConnectorVault(store.engine)
+    vault.save("bob", "github", access_token="gho_bob", auth_method="oauth", account_label="bob")
+
+    finish, _ = _phone_finish(client, _phone_state(client))
+    listed = client.get("/connectors")
+    removed = client.delete("/connectors/github")
+
+    assert [answer.status_code for answer in (finish, listed, removed)] == [200, 200, 200]
+    for answer in (finish, listed, removed):
+        assert not any(secret in answer.text for secret in ("gho_", "ghr_", "gh-secret"))
+    assert vault.resolve("alice", "github") is None
+    kept = vault.resolve("bob", "github")
+    assert kept is not None
+    assert kept.access_token == "gho_bob"

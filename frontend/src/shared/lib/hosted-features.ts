@@ -8,8 +8,9 @@
  */
 
 /**
- * Settings tabs the Mac app never shows. Security acts on the local user's
- * sign-in, which is a placeholder, even after a link.
+ * Settings tabs whose web content the Mac app never shows. Security acts on the
+ * local user's sign-in, which is a placeholder, even after a link. On macOS and
+ * Windows `visibleSettingsTabs` adds that tab again, only for phone control.
  */
 export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security"]);
 
