@@ -94,6 +94,7 @@ from ...storage.models import (
     RemoteControlChatModel,
     RemoteControlCommandModel,
     RemoteControlFolderModel,
+    RemoteControlGitProgramsModel,
     RemoteControlLimitsModel,
     RemoteControlPhoneModel,
     RemoteControlQueueModel,
@@ -368,6 +369,9 @@ def _seed_phone_control(engine: Engine, username: str) -> None:
             [
                 RemoteControlLimitsModel(username=username, enabled=True, full_access=True),
                 RemoteControlFolderModel(username=username, path=f"/code/{username}"),
+                RemoteControlGitProgramsModel(
+                    username=username, place="p", path="/code", digest="d", approved_at=datetime.now(UTC)
+                ),
                 RemoteControlChatModel(conversation_id=f"phone-chat-{username}"[:36], username=username, allowed=False),
                 RemoteControlQueueModel(
                     conversation_id=f"phone-chat-{username}"[:36],
@@ -455,6 +459,7 @@ def test_delete_turns_phone_control_off_and_removes_the_phones(
         for model in (
             RemoteControlLimitsModel,
             RemoteControlFolderModel,
+            RemoteControlGitProgramsModel,
             RemoteControlChatModel,
             RemoteControlQueueModel,
             RemoteControlPhoneModel,

@@ -136,6 +136,7 @@ from ..storage.models import (
     RemoteControlChatModel,
     RemoteControlCommandModel,
     RemoteControlFolderModel,
+    RemoteControlGitProgramsModel,
     RemoteControlLimitsModel,
     RemoteControlPhoneModel,
     RemoteControlQueueModel,
@@ -1201,6 +1202,7 @@ def delete_account(
     dialog_proof.drop_all(username)
     _run_delete(delete(RemoteControlPhoneModel).where(RemoteControlPhoneModel.username == username))
     _run_delete(delete(RemoteControlFolderModel).where(RemoteControlFolderModel.username == username))
+    _run_delete(delete(RemoteControlGitProgramsModel).where(RemoteControlGitProgramsModel.username == username))
     _run_delete(delete(RemoteControlChatModel).where(RemoteControlChatModel.username == username))
     _run_delete(delete(RemoteControlQueueModel).where(RemoteControlQueueModel.username == username))
     _run_delete(delete(RemoteControlCommandModel).where(RemoteControlCommandModel.username == username))

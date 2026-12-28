@@ -3423,6 +3423,22 @@ class RemoteControlFolderModel(Base):
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="folder")
 
 
+class RemoteControlGitProgramsModel(Base):
+    """The Git hooks and other programs that the person approved for a phone (SKY-1715).
+
+    ``digest`` covers them all. ``place`` is the SHA-256 of ``path``, the top folder of a repository. The programs in
+    the settings of the user belong to each repository: there ``path`` is empty and ``place`` is the digest.
+    """
+
+    __tablename__ = "remote_control_git_programs"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    place: Mapped[str] = mapped_column(String(64), primary_key=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class RemoteControlChatModel(Base):
     """The person's choice for one chat: ``allowed`` puts it on the phone, false takes it out."""
 
