@@ -80,7 +80,7 @@ type ModuleTypes {
         )
         .withFunction(
           function("docker_pip_path", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Build the backend image with PKG_MANAGER=pip and check its packages.\n\nEvery other check installs through uv. The pip path installs the\ncompiled requirements.txt with --no-deps, so pip never notices a package\nthat the file forgot. `stripe` was absent once, and the billing import\nwould have failed in the image.\n\nRaises:\n    RuntimeError: One or more of the image checks failed.")
+            .withDescription("Build the backend image with PKG_MANAGER=pip and check its packages.\n\nThe other backend checks install through uv. The pip path installs the\ncompiled requirements.txt with --no-deps, so pip never notices a package\nthat the file forgot. `stripe` was absent once, and the billing import\nwould have failed in the image.\n\nRaises:\n    RuntimeError: One or more of the image checks failed.")
             .withCheck
         )
         .withFunction(

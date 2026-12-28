@@ -739,7 +739,7 @@ class SkynetCi:
     ) -> Container:
         """Run sandbox tests with provider extras installed.
 
-        The tests use fake clients only: no secrets, no provider network calls.
+        The provider clients are fake: no secrets, no provider network calls.
 
         Args:
             extras: The extras to install beside dev.
@@ -807,7 +807,7 @@ class SkynetCi:
     async def docker_pip_path(self) -> None:
         """Build the backend image with PKG_MANAGER=pip and check its packages.
 
-        Every other check installs through uv. The pip path installs the
+        The other backend checks install through uv. The pip path installs the
         compiled requirements.txt with --no-deps, so pip never notices a package
         that the file forgot. `stripe` was absent once, and the billing import
         would have failed in the image.
@@ -823,7 +823,7 @@ class SkynetCi:
             # package that the file forgot and two pins that cannot coexist.
             image.with_exec(["pip", "check"]),
             image.with_exec(["python", "-c", PIP_IMAGE_IMPORTS]),
-            # Only root with all capabilities can create a network namespace.
+            # A new network namespace needs a capability that Dagger gives only with this flag.
             image.with_user("root").with_exec(
                 ["python", "-c", PIP_IMAGE_NODE], insecure_root_capabilities=True
             ),
