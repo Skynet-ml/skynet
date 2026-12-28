@@ -23,6 +23,9 @@ from .brand import APP_NAME
 
 ENGLISH_MESSAGES: dict[str, str] = {
     "submit.preflight.scorer_model": "Set the model with llm(model=...) in the metric code.",
+    "ai_consent.required": "Allow the use of outside AI services before you do this.",
+    "ai_consent.text_outdated": "The consent text changed. Read the new text and choose again.",
+    "content_reports.message_not_found": "This AI answer was not found.",
     "agent.approval.unknown_call_id": "No pending approval for the given call_id.",
     "agent.own_key.failed": (
         "Your {provider} key failed. No credit paid for the model. Check the key in Settings, or pick another model. "

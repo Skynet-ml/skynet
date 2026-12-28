@@ -1049,7 +1049,7 @@ export interface PhoneControlComputer {
   enabled: boolean;
   /** True when the sign-in of the computer ended. */
   signed_out: boolean;
-  /** True for a removed computer that did not delete its phones yet. It leaves the list after 24 hours. */
+  /** True for a removed computer that did not confirm the end of its pairings. It leaves the list after 24 hours. */
   removed: boolean;
   last_seen_at: string;
   phones: PairedPhone[];
