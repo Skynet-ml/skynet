@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "已經喺 {device} 回答",
   "mobile.computer_chat.notice.chat_changed": "對話有變。乜都冇傳送。請睇清楚再試。",
   "mobile.computer_chat.notice.files_missing": "呢個訊息嘅檔案用唔到。請再加過。",
+  "mobile.computer_chat.notice.files_of_other_phone": "呢個訊息嘅檔案係由另一部電話傳送。請喺嗰部電話收回訊息。",
   "mobile.computer_chat.notice.not_confirmed": "你冇確認。乜都冇傳送。",
   "mobile.computer_chat.notice.request_closed": "呢個請求有變，或者已經唔使等。",
   "mobile.computer_chat.panel.attachments": "附件",

@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "{device} पर जवाब दिया गया",
   "mobile.computer_chat.notice.chat_changed": "चैट बदल गई। कुछ नहीं भेजा गया। इसे देखें और फिर से कोशिश करें।",
   "mobile.computer_chat.notice.files_missing": "इस संदेश की फ़ाइलें उपलब्ध नहीं हैं। उन्हें फिर से जोड़ें।",
+  "mobile.computer_chat.notice.files_of_other_phone": "इस संदेश की फ़ाइलें किसी दूसरे फ़ोन ने भेजी थीं। संदेश को उसी फ़ोन पर वापस लें।",
   "mobile.computer_chat.notice.not_confirmed": "आपने पुष्टि नहीं की। कुछ नहीं भेजा गया।",
   "mobile.computer_chat.notice.request_closed": "यह अनुरोध बदल गया है या अब इंतज़ार में नहीं है।",
   "mobile.computer_chat.panel.attachments": "अटैचमेंट",

@@ -38,6 +38,7 @@ extension ComputerChatNotice {
         case .answered: "mobile.computer_chat.notice.answered"
         case .alreadyRead: "mobile.computer_chat.notice.already_read"
         case .filesMissing: "mobile.computer_chat.notice.files_missing"
+        case .filesOfOtherPhone: "mobile.computer_chat.notice.files_of_other_phone"
         case .failed(let failure): failure.textKey
         }
     }

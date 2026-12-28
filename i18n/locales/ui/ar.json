@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "تمت الإجابة على {device}",
   "mobile.computer_chat.notice.chat_changed": "تغيّرت المحادثة. لم يُرسل شيء. راجعها ثم أعد المحاولة.",
   "mobile.computer_chat.notice.files_missing": "ملفات هذه الرسالة غير متاحة. أضفها مرة أخرى.",
+  "mobile.computer_chat.notice.files_of_other_phone": "أُرسلت ملفات هذه الرسالة من هاتف آخر. اسحب الرسالة على ذلك الهاتف.",
   "mobile.computer_chat.notice.not_confirmed": "لم يتم التأكيد. لم يُرسل شيء.",
   "mobile.computer_chat.notice.request_closed": "تغيّر هذا الطلب أو لم يعد في الانتظار.",
   "mobile.computer_chat.panel.attachments": "المرفقات",

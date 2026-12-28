@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "{device} で回答済み",
   "mobile.computer_chat.notice.chat_changed": "チャットが変わりました。何も送信していません。確認してからもう一度お試しください。",
   "mobile.computer_chat.notice.files_missing": "このメッセージのファイルは利用できません。もう一度追加してください。",
+  "mobile.computer_chat.notice.files_of_other_phone": "このメッセージのファイルは別の電話から送信されました。その電話でメッセージを取り消してください。",
   "mobile.computer_chat.notice.not_confirmed": "確認されませんでした。何も送信していません。",
   "mobile.computer_chat.notice.request_closed": "このリクエストは変更されたか、すでに待機していません。",
   "mobile.computer_chat.panel.attachments": "添付ファイル",

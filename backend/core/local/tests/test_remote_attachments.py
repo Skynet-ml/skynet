@@ -671,28 +671,39 @@ async def test_an_old_file_that_the_phone_takes_back_reaches_the_next_turn(world
         assert session.scalars(select(ChatMediaModel.conversation_id)).all() == [CHAT]
 
 
-@pytest.mark.parametrize("who", ["another phone", "a removed phone"])
-async def test_a_take_back_that_gives_no_file_renews_none(world: World, files: Handler, who: str) -> None:
-    """The file keeps its age when its phone does not get it back."""
+async def test_only_the_phone_of_a_file_takes_its_message_back(world: World, files: Handler) -> None:
+    """Another phone could not send the file, so it gets a refusal and the message keeps its file."""
     phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    world.script = holding(asyncio.Event())
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    media_id = await _upload(phone)
+    named = {"queued_message_id": await put(phone, "read it", media_ids=[media_id])}
+    before, old = queue_of(world), _make_old(world)
+    refused = await second.ask("chats.take_back", named, chat=CHAT)
+    assert (refused["code"], refused["reason"]) == ("failed", "other_phone")
+    assert queue_of(world) == before
+    assert _stored_at(world) == old
+    taken = await phone.ask("chats.take_back", named, chat=CHAT)
+    assert taken["body"] == {"text": "read it", "media_ids": [media_id]}
+
+
+async def test_a_take_back_of_a_removed_phone_renews_no_file(world: World, files: Handler) -> None:
+    """The file keeps its age when its phone does not get it back."""
+    phone = await world.phone()
     world.script = holding(asyncio.Event())
     await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
     waiting = await put(phone, "read it", media_ids=[await _upload(phone)])
     old = _make_old(world)
-    if who == "another phone":
-        taken = await second.ask("chats.take_back", {"queued_message_id": waiting}, chat=CHAT)
-        assert taken["body"] == {"text": "read it"}
-    else:
 
-        def refuse() -> AbstractContextManager[None]:
-            """Refuse the commit, as the bridge does for a removed phone."""
-            raise policy.LimitError("phone")
+    def refuse() -> AbstractContextManager[None]:
+        """Refuse the commit, as the bridge does for a removed phone."""
+        raise policy.LimitError("phone")
 
-        [message] = queue_of(world).messages
-        queues = world.bridge.handlers["chats"].queues
-        with pytest.raises(policy.LimitError):
-            await queues.change(CHAT, lambda queue: queue.without(waiting), refuse, [message.media[0][0]])
-        assert queue_of(world).find(waiting)
+    [message] = queue_of(world).messages
+    queues = world.bridge.handlers["chats"].queues
+    with pytest.raises(policy.LimitError):
+        await queues.change(CHAT, lambda queue: queue.without(waiting), refuse, [message.media[0][0]])
+    assert queue_of(world).find(waiting)
     assert _stored_at(world) == old
 
 

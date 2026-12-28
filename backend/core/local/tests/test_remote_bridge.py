@@ -2009,9 +2009,11 @@ async def test_the_files_of_a_message_stay_with_their_phone(world: World) -> Non
     named = [{"queued_message_id": await put(phone, text, media_ids=["file-1"])} for text in ("a", "b", "c")]
     for each in named:
         assert (await second.ask("chats.edit_queued", {**each, "text": "better"}, chat=CHAT))["code"] == "ok"
-    assert (await second.ask("chats.take_back", named[0], chat=CHAT))["body"] == {"text": "better"}
-    taken = await phone.ask("chats.take_back", named[1], chat=CHAT)
-    assert taken["body"] == {"text": "better", "media_ids": ["file-1"]}
+    # The second phone cannot send the file, so its take-back would lose it.
+    assert (await second.ask("chats.take_back", named[0], chat=CHAT))["reason"] == "other_phone"
+    for each in named[:2]:
+        taken = await phone.ask("chats.take_back", each, chat=CHAT)
+        assert taken["body"] == {"text": "better", "media_ids": ["file-1"]}
     [stored] = queue_of(world).messages
     assert chats.QueuedMessage.read(json.loads(json.dumps(stored.stored()))) == stored
     # The person removes the first phone. The text is from the second one, and the file is not.
@@ -2019,6 +2021,7 @@ async def test_the_files_of_a_message_stay_with_their_phone(world: World) -> Non
     await on_thread(world.bridge.limits_changed)
     await until(lambda: queue_of(world).messages[0].media == ())
     assert queue_of(world).messages[0].text == "better"
+    assert (await second.ask("chats.take_back", named[2], chat=CHAT))["body"] == {"text": "better"}
 
 
 @pytest.mark.parametrize("way", ["end", "off"])
@@ -2201,7 +2204,9 @@ async def test_an_edit_makes_the_message_the_phones_own(world: World) -> None:
     assert (await second.event("chat.queue"))["queue"]["messages"][0]["media_names"] == ["file-2.png"]
     # The files go back only to the phone that sent them.
     named = {"queued_message_id": message_id}
-    assert (await phone.ask("chats.take_back", named, chat=CHAT))["body"] == {"text": "better"}
+    assert (await phone.ask("chats.take_back", named, chat=CHAT))["reason"] == "other_phone"
+    taken = await second.ask("chats.take_back", named, chat=CHAT)
+    assert taken["body"] == {"text": "better", "media_ids": ["file-2"]}
     message_id = await put(phone, "three", media_ids=["file-1"])
     taken = await phone.ask("chats.take_back", {"queued_message_id": message_id}, chat=CHAT)
     assert taken["body"] == {"text": "three", "media_ids": ["file-1"]}

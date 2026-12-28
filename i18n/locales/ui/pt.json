@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "Respondido em {device}",
   "mobile.computer_chat.notice.chat_changed": "O chat mudou. Nada foi enviado. Verifique e tente novamente.",
   "mobile.computer_chat.notice.files_missing": "Os arquivos desta mensagem não estão disponíveis. Adicione-os de novo.",
+  "mobile.computer_chat.notice.files_of_other_phone": "Outro telefone enviou os arquivos desta mensagem. Retire a mensagem naquele telefone.",
   "mobile.computer_chat.notice.not_confirmed": "Você não confirmou. Nada foi enviado.",
   "mobile.computer_chat.notice.request_closed": "Esta solicitação mudou ou não está mais em espera.",
   "mobile.computer_chat.panel.attachments": "Anexos",

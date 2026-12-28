@@ -6748,6 +6748,7 @@
   "mobile.computer_chat.notice.answered": "Respondido en {device}",
   "mobile.computer_chat.notice.chat_changed": "El chat cambió. No se envió nada. Revísalo e inténtalo de nuevo.",
   "mobile.computer_chat.notice.files_missing": "Los archivos de este mensaje no están disponibles. Añádelos de nuevo.",
+  "mobile.computer_chat.notice.files_of_other_phone": "Otro teléfono envió los archivos de este mensaje. Retira el mensaje en ese teléfono.",
   "mobile.computer_chat.notice.not_confirmed": "No confirmaste. No se envió nada.",
   "mobile.computer_chat.notice.request_closed": "Esta solicitud cambió o ya no está en espera.",
   "mobile.computer_chat.panel.attachments": "Adjuntos",

@@ -44,6 +44,7 @@ CLAIM_SECONDS = 4.0
 _BUSY = failed("turn_running", FixedText("The agent works on another message now."))
 _OTHER_TURN = failed("other_turn", FixedText("Another turn runs now."))
 _ALREADY_STARTED = failed("already_started", FixedText("This message does not wait any more."))
+_OTHER_PHONE = failed("other_phone", FixedText("Another phone sent the files of this message. Take it back there."))
 _QUEUE_FULL = failed("queue_full", FixedText("Too many messages wait in this chat."))
 
 
@@ -323,7 +324,8 @@ class Handler(GroupHandler):
             context: The command.
 
         Returns:
-            The result with the text, and with the files when they are from this phone.
+            The result with the text and the files. A refusal when the files are from another phone, because this one
+            could not send them.
         """
         chat_id, message_id = context.command.chat_id, context.body["queued_message_id"]
         taken: list[QueuedMessage] = []
@@ -332,15 +334,19 @@ class Handler(GroupHandler):
         def take(queue: Queue) -> Queue:
             """Leave the message out."""
             message = self._waiting(queue, message_id)
-            taken.append(message)
             if message.file_owner == context.phone_id:
                 files.extend(file for file, _name in message.media)
+            elif message.media and self.services.turns.is_known_phone(message.file_owner):
+                raise _OtherPhoneError
+            taken.append(message)
             return queue.without(message_id)
 
         try:
             await self.queues.change(chat_id, take, context.commit, files)
         except _StartedError:
             return _ALREADY_STARTED
+        except _OtherPhoneError:
+            return _OTHER_PHONE
         [message] = taken
         return Result(Code.OK, {"text": message.text, **({"media_ids": files} if files else {})})
 
@@ -924,6 +930,10 @@ class _QueueFullError(Exception):
 
 class _StartedError(Exception):
     """The message does not wait any more."""
+
+
+class _OtherPhoneError(Exception):
+    """The files of the message are from another phone."""
 
 
 def _with_problem(queue: Queue, message_id: str, problem: str) -> Queue:

@@ -16,6 +16,8 @@ enum ComputerChatNotice: Equatable {
     case alreadyRead
     /// The computer does not have the files of the message for this phone.
     case filesMissing
+    /// Only the phone that sent the files of the message can take it back.
+    case filesOfOtherPhone
     case failed(RelayFailure)
 }
 
@@ -344,6 +346,7 @@ final class ComputerChatModel<Transcript: Sendable> {
             .takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }, onAnswer: { mediaIDs = $0 })
         switch failure {
         case nil where !isClosed: returnToDraft(message, mediaIDs: mediaIDs)
+        case .refused(_, "other_phone") where !isClosed: notice = .filesOfOtherPhone
         case .refused(let code, _) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
         default: break
         }

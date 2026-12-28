@@ -272,7 +272,22 @@ struct ComputerChatModelTests {
         #expect(link.sent.last == .send(ComputerChatText("look", mediaIDs: ["f1", "f2"])))
     }
 
-    /// The files of another device do not come back.
+    /// The message stays in the queue, with its files, for the phone that sent them.
+    @Test func aMessageWithFilesOfAnotherPhoneStaysThere() async {
+        let model = await open()
+        let files = FakeFiles()
+        model.panels.context.draftFiles = files
+        model.draft = "mine"
+        link.errors = [.refused(code: "failed", reason: "other_phone")]
+        await model.takeBack(Self.withFiles)
+        #expect(model.notice == .filesOfOtherPhone)
+        await write(model) { $0.queue = [Self.withFiles] }
+        await write(model) { $0.queue = [] }
+        #expect(model.draft == "mine")
+        #expect(files.mediaIDs.isEmpty)
+    }
+
+    /// The files of a removed phone do not come back.
     @Test func aTakeBackWithNoFilesSaysSo() async {
         let model = await open()
         let files = FakeFiles()
