@@ -84,10 +84,38 @@ struct ComputerChatModelTests {
             #expect(model.draft.isEmpty)
         }
         let text = ComputerChatText("fix it")
-        #expect(link.sent == [.send(text), .steer(text), .queue(text)])
+        #expect(link.sent == [.send(text), .steer(text, turnID: "t1"), .queue(text)])
         // The key stays open in a supervised chat.
         #expect(world.key.questions == 1)
         #expect(model.notice == nil)
+    }
+
+    @Test func aSteerDuringFaceIDIsForTheTurnOnTheScreen() async {
+        let model = await open()
+        model.draft = "a"
+        await duringFaceID({ await model.sendDraft(.steer) }) { await write(model) { $0.turnID = "t2" } }
+        #expect(!link.sent.contains(.steer(ComputerChatText("a"), turnID: "t2")))
+    }
+
+    @Test func aHeldQueueStartsOnlyWhenThePersonSaysSo() async {
+        let model = await open { $0.isQueueHeld = true }
+        #expect(link.sent.isEmpty)
+        await model.resumeQueue()
+        #expect(link.sent == [.resumeQueue])
+        #expect(world.key.questions == 1)
+    }
+
+    @Test func aConfirmationIsAcceptedOrDeclined() async {
+        func confirmation(_ id: String) -> ComputerChatQuestion {
+            ComputerChatQuestion(
+                id: id, turnID: "t1",
+                items: [.init(id: "$action", text: "Sign in", options: [], isSkippable: true, isConfirmation: true)])
+        }
+        let model = await open { $0.questions = [confirmation("q1"), confirmation("q2")] }
+        await model.accept(confirmation("q1"))
+        await model.skip(confirmation("q2"))
+        #expect(link.sent == [.answer(confirmation("q1"), ["$action": ["accept"]]), .skip(confirmation("q2"))])
+        #expect(model.answeredHere.isSuperset(of: ["q1", "q2"]))
     }
 
     @Test func anEmptyDraftIsNotSent() async {
@@ -107,7 +135,8 @@ struct ComputerChatModelTests {
         #expect(world.key.questions == 2)
         await model.answer(Self.question, ["1": ["A"]])
         #expect(world.key.questions == 3)
-        #expect(link.sent.count == 3)
+        let steer = ComputerChatAction.steer(ComputerChatText("a"), turnID: "t1")
+        #expect(link.sent == [steer, steer, .answer(Self.question, ["1": ["A"]])])
     }
 
     @Test func noFaceIDGivesNoCommandAndKeepsTheDraft() async {
@@ -210,6 +239,17 @@ struct ComputerChatModelTests {
         #expect(model.draft == "first\nlater")
     }
 
+    /// The draft cannot hold the files of the message, so a take-back would lose them.
+    @Test func aMessageWithFilesStaysInTheQueue() async {
+        let model = await open()
+        let message = ComputerChatQueuedMessage(id: "m2", text: "look", mediaNames: ["a.png"])
+        #expect(!model.canTakeBack(message))
+        #expect(model.canTakeBack(Self.queued))
+        await model.takeBack(message)
+        #expect(link.sent.isEmpty)
+        #expect(model.draft.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func aLostTakeBackLosesNoText(_ isGone: Bool) async {
         let model = await open()
@@ -237,7 +277,7 @@ struct ComputerChatModelTests {
 
     @Test func aMessageThatTheAgentReadStaysThere() async {
         let model = await open()
-        link.errors = [.refused(code: "already_read")]
+        link.errors = [.refused(code: "already_read", reason: "")]
         await model.takeBack(Self.queued)
         #expect(model.notice == .alreadyRead)
         #expect(model.draft.isEmpty)
@@ -289,7 +329,7 @@ struct ComputerChatModelTests {
 
     @Test func anApprovalThatTheComputerRefusesIsLoadedAgain() async {
         let model = await open()
-        link.errors = [.refused(code: "changed")]
+        link.errors = [.refused(code: "changed", reason: "")]
         await model.approve(Self.approval)
         #expect(model.notice == .requestClosed)
         #expect(!model.answeredHere.contains("a1"))
@@ -298,9 +338,9 @@ struct ComputerChatModelTests {
 
     @Test func aPolicyRefusalSaysSoAndKeepsTheCard() async {
         let model = await open()
-        link.errors = [.refused(code: "not_allowed")]
+        link.errors = [.refused(code: "not_allowed", reason: "")]
         await model.approve(Self.approval)
-        #expect(model.notice == .failed(.refused(code: "not_allowed")))
+        #expect(model.notice == .failed(.refused(code: "not_allowed", reason: "")))
         #expect(model.status?.approvals == [Self.approval])
         #expect(model.answeredHere.isEmpty)
     }
@@ -327,9 +367,45 @@ struct ComputerChatModelTests {
         #expect(model.notice == .requestClosed)
     }
 
+    @Test func aTypedAnswerThatCameTooLateIsInTheDraft() async {
+        let model = await open()
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = " C "
+        model.setAnswers(answers, to: Self.question)
+        #expect(model.answers(to: Self.question).typed["1"] == " C ")
+        await write(model) {
+            $0.questions = []
+            $0.answeredBy = ["q1": "Studio"]
+        }
+        #expect(model.draft == "C")
+        #expect(link.sent.isEmpty)
+    }
+
+    @Test func aTypedAnswerThatTheComputerRefusesIsInTheDraftOneTime() async {
+        let model = await open()
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "C"
+        model.setAnswers(answers, to: Self.question)
+        link.errors = [.refused(code: "already_answered", reason: "")]
+        await model.answer(Self.question, ["1": ["C"]])
+        #expect(model.draft == "C")
+        await write(model) { $0.questions = [] }
+        #expect(model.draft == "C")
+    }
+
+    @Test func aTypedAnswerThatArrivedIsNotInTheDraft() async {
+        let model = await open()
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "C"
+        model.setAnswers(answers, to: Self.question)
+        await model.answer(Self.question, ["1": ["C"]])
+        await write(model) { $0.questions = [] }
+        #expect(model.draft.isEmpty)
+    }
+
     @Test func aDeskThatIsFasterNamesTheDevice() async {
         let model = await open()
-        link.errors = [.refused(code: "already_answered")]
+        link.errors = [.refused(code: "already_answered", reason: "")]
         await beforeTheAnswer({ await model.approve(Self.approval) }) {
             await write(model) {
                 $0.approvals = []
@@ -384,14 +460,33 @@ struct ComputerChatModelTests {
         #expect(!model.isResultUnknown)
     }
 
+    @Test func thePhoneShowsAllTextsOfAnApproval() {
+        func approval(detail: String) -> ComputerChatApproval {
+            ComputerChatApproval(
+                id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "ls", folder: "web",
+                title: "Run", detail: detail, reason: "", sessionWarning: "All tools")
+        }
+        #expect(approval(detail: "all").explanations == ["Run", "all", "All tools"])
+        #expect(!approval(detail: "all").hasHiddenCharacters)
+        #expect(approval(detail: "a\u{202E}b").hasHiddenCharacters)
+        #expect(approval(detail: String(repeating: "a", count: 33 * 1024)).shownCommand == nil)
+    }
+
     @Test func anApprovalNamesItsFolder() async {
         let model = await open()
+        let request = ComputerChatApproval(
+            id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "ls", folder: "web", folderName: "Shop")
         #expect(model.folderName(Self.approval) == "web")
+        #expect(model.folderName(request) == "Shop")
+        #expect(model.otherFolderName(request) == nil)
         link.policy.continuation.yield(
             ComputerPolicy(
                 highestMode: .supervised, supportedGroups: [.chats], allowedGroups: [.chats],
                 folders: [.init(id: "web", name: "Shop front")]))
         await eventually("folders") { model.folderName(Self.approval) == "Shop front" }
+        #expect(model.folderName(request) == "Shop front")
+        #expect(model.otherFolderName(request) == "Shop")
+        #expect(model.otherFolderName(Self.approval) == nil)
     }
 
     @Test func stopWorksWhileATextIsOnItsWay() async {
@@ -469,7 +564,7 @@ struct ComputerChatModelTests {
 
     @Test func aChatThatIsTakenOutShowsNoContent() async {
         let model = await open()
-        link.fail(.refused(code: "not_allowed"))
+        link.fail(.refused(code: "not_allowed", reason: ""))
         await eventually("refused") { model.connectionFailure != nil }
         #expect(model.transcript == nil)
         #expect(model.status == nil)
@@ -526,7 +621,7 @@ struct ComputerChatModelTests {
         #expect(model.draft.isEmpty)
     }
 
-    @Test(arguments: [RelayFailure?.none, .answerLost, .refused(code: "changed")])
+    @Test(arguments: [RelayFailure?.none, .answerLost, .refused(code: "changed", reason: "")])
     func aCloseBeforeTheAnswerIsFinal(_ failure: RelayFailure?) async {
         let model = await open()
         if let failure { link.errors = [failure] }
@@ -559,6 +654,7 @@ struct ComputerChatModelTests {
         files.mediaIDs = ["f1"]
         files.isReady = false
         model.panels.context.draftFiles = files
+        model.draft = "look"
         #expect(model.waitsForFiles)
         await model.sendDraft(.send)
         #expect(link.sent.isEmpty)
@@ -567,8 +663,24 @@ struct ComputerChatModelTests {
         await model.sendDraft(.send)
         #expect(files.mediaIDs == ["f1"])
         await model.sendDraft(.send)
-        #expect(link.sent.last == .send(ComputerChatText("", mediaIDs: ["f1"])))
+        #expect(link.sent.last == .send(ComputerChatText("look", mediaIDs: ["f1"])))
         #expect(files.mediaIDs.isEmpty)
+    }
+
+    /// The computer refuses a message with no text.
+    @Test(arguments: ["", " \n"], [ComputerChatModel<[String]>.Delivery.send, .queue, .steer])
+    func filesWithNoTextDoNotGo(_ draft: String, _ delivery: ComputerChatModel<[String]>.Delivery) async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        model.panels.context.draftFiles = files
+        model.draft = draft
+        #expect(!model.canSendDraft)
+        await model.sendDraft(delivery)
+        #expect(link.sent.isEmpty)
+        #expect(files.mediaIDs == ["f1"])
+        model.draft = "a"
+        #expect(model.canSendDraft)
     }
 
     @Test func aFileThatComesDuringTheSendStaysInTheDraft() async {
@@ -608,6 +720,22 @@ struct ComputerChatModelTests {
 }
 
 struct ComputerQuestionAnswersTests {
+    @Test func aTextIsNoAnswerToAConfirmation() {
+        let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [], isConfirmation: true)
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "yes"
+        #expect(answers.complete(for: ComputerChatQuestion(id: "q", turnID: "t", items: [item])) == nil)
+    }
+
+    @Test(arguments: [
+        ("https://example.com/a?b=1", true), ("http://example.com", false), ("javascript:alert(1)", false),
+        ("https:///a", false), ("https://example.com/\u{202E}a", false), ("", false),
+    ])
+    func onlyAWebPageThatShowsCompletelyOpens(link: String, opens: Bool) {
+        let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [], link: link)
+        #expect((item.page != nil) == opens)
+    }
+
     @Test func oneOptionOrOneText() {
         let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [.init(label: "A"), .init(label: "B")])
         let question = ComputerChatQuestion(id: "q", turnID: "t", items: [item])

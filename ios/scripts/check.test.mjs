@@ -26,7 +26,7 @@ async function freePort() {
 }
 
 /** A machine with fake tools. `hook` is bash code that each fake runs with its command in $CALL. */
-async function machine(t, { devices = DEVICES, tools = ["xcodebuild", "xcrun", "xcodegen"], hook = "" } = {}) {
+async function machine(t, { devices = DEVICES, tools = ["xcodebuild", "xcrun", "xcodegen", "swift"], hook = "" } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ios-check-"));
   const bin = path.join(root, "bin");
   const logFile = path.join(root, "log");
@@ -47,7 +47,11 @@ async function machine(t, { devices = DEVICES, tools = ["xcodebuild", "xcrun", "
     ].join("\n");
     fs.writeFileSync(path.join(bin, tool), body, { mode: 0o755 });
   }
-  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, SKYNET_IOS_LOCK_PORT: String(await freePort()) };
+  // Only these system tools: a Mac has a real xcodebuild and xcrun in /usr/bin.
+  for (const tool of ["bash", "cat", "dirname", "find", "mkdir", "sleep", "sort"]) {
+    fs.symlinkSync(["/bin", "/usr/bin"].map((folder) => path.join(folder, tool)).find(fs.existsSync), path.join(bin, tool));
+  }
+  const env = { ...process.env, PATH: bin, SKYNET_IOS_LOCK_PORT: String(await freePort()) };
   const children = [];
   t.after(() => {
     for (const child of children) child.kill("SIGKILL");
@@ -87,6 +91,7 @@ test("it generates, builds, starts the newest iPhone, tests and shuts it down", 
   assert.deepEqual(calls, [
     "xcrun simctl list devices available --json",
     "xcodegen generate",
+    "swift test --package-path Packages/SkynetAPI",
     "xcodebuild build-for-testing NEW",
     BOOT,
     "xcodebuild test-without-building NEW",

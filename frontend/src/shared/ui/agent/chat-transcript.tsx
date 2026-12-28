@@ -15,7 +15,7 @@ import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
 import { ToolNamesContext, type ToolNameLookup } from "./tool-names";
 import { TtftIndicator } from "./ttft-indicator";
-import { UserBubble } from "./user-bubble";
+import { FromDevice, UserBubble } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
 import { asMessage, NO_PARTS, type Message } from "./model-parts";
 import type {
@@ -300,6 +300,7 @@ const Turn = React.memo(function Turn({
       {separatorAt !== null && <TimestampSeparator at={separatorAt} now={now} />}
       {rows("before")}
       {pair.user && renderBeforeUser?.(pair.user.index)}
+      {pair.user?.msg.fromDevice && <FromDevice name={pair.user.msg.fromDevice} />}
       {pair.user &&
         (answered ? (
           <AnsweredQuestion

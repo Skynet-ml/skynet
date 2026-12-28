@@ -1,0 +1,88 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-subagents", "title": "Review this", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: tool_start
+data: {"id": "s1", "tool": "subagent", "reason": "", "arguments": {"task": "Review the diff", "model": "acme/small"}, "kind": "subagent", "stoppable": true, "uncollected": true, "not_started": true}
+
+id: 3
+event: subagent_waiting
+data: {"id": "s1", "waiting": true}
+
+id: 4
+event: subagent_waiting
+data: {"id": "s1", "waiting": false}
+
+id: 5
+event: reasoning_patch
+data: {"chunk": "Look at the diff.", "parent_id": "s1"}
+
+id: 6
+event: tool_start
+data: {"id": "s1a", "tool": "read_file", "reason": "", "arguments": {"path": "add.py"}, "parent_id": "s1"}
+
+id: 7
+event: tool_end
+data: {"id": "s1a", "tool": "read_file", "status": "ok", "result": "2", "parent_id": "s1"}
+
+id: 8
+event: message_patch
+data: {"chunk": "The diff is ", "parent_id": "s1"}
+
+id: 9
+event: message_patch
+data: {"chunk": "fine.", "parent_id": "s1"}
+
+id: 10
+event: tool_end
+data: {"id": "s1", "tool": "subagent", "status": "ok", "result": "The diff is fine."}
+
+id: 11
+event: tool_start
+data: {"id": "s2", "tool": "subagent", "reason": "", "arguments": {"task": "Run all tests"}, "kind": "subagent", "stoppable": true}
+
+id: 12
+event: tool_end
+data: {"id": "s2", "tool": "subagent", "status": "ok", "result": "", "background": true}
+
+id: 13
+event: tool_start
+data: {"id": "s3", "tool": "subagent", "reason": "", "arguments": {"task": "Never ends"}, "kind": "subagent", "stoppable": true}
+
+id: 14
+event: tool_end
+data: {"id": "s3", "tool": "subagent", "status": "stopped", "result": "The user stopped it."}
+
+id: 15
+event: tool_start
+data: {"id": "s4", "tool": "subagent", "reason": "", "arguments": {"model": "acme/none"}, "kind": "subagent", "stoppable": false}
+
+id: 16
+event: tool_end
+data: {"id": "s4", "tool": "subagent", "status": "error", "result": "no credit", "startFailure": "credit"}
+
+id: 17
+event: tool_start
+data: {"id": "s5", "tool": "exec_command", "reason": "", "arguments": {"cmd": "npm run dev"}, "kind": "command"}
+
+id: 18
+event: tool_end
+data: {"id": "s5", "tool": "exec_command", "status": "ok", "result": "", "background": true, "stoppable": false}
+
+id: 19
+event: background_end
+data: {"id": "s5", "backgroundEnd": "failed", "backgroundEndedAt": 1798365600000, "backgroundReason": "time_limit", "backgroundExitCode": 137, "backgroundOutput": "killed"}
+
+id: 20
+event: background_end
+data: {"id": "s2", "backgroundEnd": "completed", "backgroundEndedAt": 1798365600000, "backgroundReport": "All tests pass."}
+
+id: 21
+event: message_patch
+data: {"chunk": "One review is done."}
+
+id: 22
+event: done
+data: {"assistant_message": "One review is done.", "model": "acme/large", "served_model": null, "stats": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": null, "own_key_usd": null, "cost_partial": false, "reply_output_tokens": 80, "cents": 0.4, "duration_ms": 4200, "ttft_ms": 600, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}, "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:05+00:00"}
+

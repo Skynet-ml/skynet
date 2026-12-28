@@ -75,7 +75,13 @@ struct AddComputerView: View {
                     .environment(\.layoutDirection, .leftToRight)
                     .speechSpellsOutCharacters()
                 Text("mobile.computers.compare.text")
-                ProgressView("mobile.computers.compare.waiting")
+                if offer.needsConfirmation {
+                    Text("mobile.computers.compare.question")
+                    Button("mobile.computers.compare.same") { model.confirm(true) }
+                    Button("mobile.computers.compare.different", role: .destructive) { model.confirm(false) }
+                } else {
+                    ProgressView("mobile.computers.compare.waiting")
+                }
             }
         case .paired(let computer):
             Section {
