@@ -493,6 +493,13 @@ void it("each new open of the pane shows an Overview tab first, and the open tab
 
 const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
 
+// The frame hashes its content on another thread, so one flush can end before the build starts.
+const settle = async (done: (host: HTMLElement) => boolean, host: HTMLElement) => {
+  for (let i = 0; i < 500 && !done(host); i++) await flush();
+};
+const building = (host: HTMLElement) =>
+  !!host.textContent?.includes(msg("artifacts.runtime.building"));
+
 async function mount(node: React.ReactNode) {
   const host = document.createElement("div");
   document.body.append(host);
@@ -2303,7 +2310,7 @@ void it("a built app shows its bundle in a srcdoc frame with scripts and no same
     const view = await mount(
       <AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />,
     );
-    for (let i = 0; i < 50 && !view.host.querySelector("iframe"); i++) await flush();
+    await settle((host) => !!host.querySelector("iframe"), view.host);
     const frame = view.host.querySelector("iframe");
     assert.ok(frame, "the pane shows the built bundle");
     assert.deepEqual(calls, ["open", "status"]);
@@ -2970,7 +2977,7 @@ void it("a long app build shows one progress line in place of its caption", asyn
   mock.method(performance, "now", () => now);
   const view = await mount(<AppFrame artifactId="a1" content='{"long":1}' title="App" onError={() => {}} />);
   try {
-    await flush();
+    await settle(building, view.host);
     assert.ok(!view.host.querySelector('[role="progressbar"]'));
     now += 3000;
     await act(async () => mock.timers.tick(3000));
@@ -3067,11 +3074,6 @@ void it("a pane that joins a running build shows its whole time and teaches noth
       : RESPOND(url);
   const clock = waitClock();
   const app = <AppFrame artifactId="a1" content='{"join":1}' title="App" onError={() => {}} />;
-  const settle = async (done: (host: HTMLElement) => boolean, host: HTMLElement) => {
-    for (let i = 0; i < 50 && !done(host); i++) await flush();
-  };
-  const building = (host: HTMLElement) =>
-    !!host.textContent?.includes(msg("artifacts.runtime.building"));
   const first = await mount(app);
   await settle(building, first.host);
   await clock.pass(60_000);
