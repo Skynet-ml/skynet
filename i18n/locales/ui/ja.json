@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "上矢印",
   "mobile.computer_terminal.link_question": "このリンクを開きますか？",
-  "mobile.computer_terminal.locked": "スマートフォンがロックされたため、ターミナルはロックされています。",
+  "mobile.computer_terminal.locked": "アプリを離れたか、スマートフォンがロックされたため、ターミナルはロックされています。",
   "mobile.computer_terminal.locked.no_input": "5分間入力がなかったため、ターミナルはロックされています。",
   "mobile.computer_terminal.new": "新しいターミナルを開くフォルダ",
   "mobile.computer_terminal.no_folders": "先にコンピュータで、このスマートフォン用のフォルダを承認してください。",

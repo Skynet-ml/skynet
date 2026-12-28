@@ -59,7 +59,8 @@ final class ComputerTerminal: Identifiable {
     /// It changes when the phone locks and when the person leaves. An earlier Face ID then counts no more.
     @ObservationIgnored private var visit = 0
     @ObservationIgnored private var hasLeft = false
-    @ObservationIgnored private var endsAfterStart = false
+    /// The start that waits for its answer.
+    @ObservationIgnored private var starting: Task<ComputerTerminalInfo, any Error>?
 
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var readerNumber = 0
@@ -142,7 +143,10 @@ final class ComputerTerminal: Identifiable {
                 try await commands.open(info.id, size: size)
                 opened = info
             } else if case .folder(let folder) = target {
-                opened = try await commands.start(in: folder.id, size: size)
+                let start = Task { [commands] in try await commands.start(in: folder.id, size: size) }
+                starting = start
+                defer { starting = nil }
+                opened = try await start.value
             } else {
                 return
             }
@@ -150,7 +154,6 @@ final class ComputerTerminal: Identifiable {
             return openFailed(ComputerTerminalProblem(error))
         }
         info = opened
-        if endsAfterStart { try? await commands.end(opened.id) }
         guard !hasLeft, !isEnded else { return }
         sentSize = size
         connections += 1
@@ -187,7 +190,7 @@ final class ComputerTerminal: Identifiable {
         return true
     }
 
-    /// Call it when the phone locks.
+    /// The phone locked, or the app went to the background.
     func phoneLocked() {
         visit += 1
         dropInput()
@@ -237,13 +240,20 @@ final class ComputerTerminal: Identifiable {
 
     func end() async {
         guard !isEnded, !isEnding else { return }
-        guard let info else {
-            endsAfterStart = isOpening
-            return finish(.endedOnPhone)
-        }
         isEnding = true
         defer { isEnding = false }
         dropInput()
+        var info = info
+        if info == nil, let starting {
+            do {
+                info = try await starting.value
+            } catch {
+                // The shell can run after a lost answer, so `open` says that.
+                if !ComputerTerminalProblem(error).isCertain { return }
+            }
+        }
+        guard !isEnded else { return }
+        guard let info else { return finish(.endedOnPhone) }
         let visit = visit
         do {
             try await confirming.confirm(.end)

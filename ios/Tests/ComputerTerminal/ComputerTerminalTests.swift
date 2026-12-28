@@ -823,10 +823,45 @@ import Testing
         computer.holds = isStart
         let opening = Task { await terminal.open() }
         await waitUntil { !computer.heldCommands.isEmpty }
-        await terminal.end()
+        let ending = Task { await terminal.end() }
+        await settleTasks()
         computer.answer()
         await opening.value
-        #expect(computer.commands.last == .end("t1") && terminal.state == .ended(.endedOnPhone) && computer.reads.isEmpty)
+        await ending.value
+        #expect(computer.commands.last == .end("t1") && terminal.state == .ended(.endedOnPhone))
+        #expect(computer.commands.count == 2)
+    }
+
+    @Test(arguments: [ComputerTerminalError.notSent, .answerLost])
+    func aFailedEndDuringTheStartKeepsAWayToEnd(error: ComputerTerminalError) async {
+        computer.holds = isStart
+        computer.fail(error, isEnd)
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        let ending = Task { await terminal.end() }
+        await settleTasks()
+        computer.answer()
+        await opening.value
+        await ending.value
+        #expect(terminal.notice == ComputerTerminalProblem(error) && terminal.state == .running && !terminal.isEnding)
+        #expect(computer.commands.filter(isEnd).count == 1)
+        await terminal.end()
+        #expect(terminal.state == .ended(.endedOnPhone) && computer.commands.filter(isEnd).count == 2)
+    }
+
+    /// With a lost answer the shell can run, so the person must read that.
+    @Test(arguments: [ComputerTerminalError.notSent, .answerLost])
+    func anEndDuringAStartThatFailsSendsNothing(error: ComputerTerminalError) async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        let ending = Task { await terminal.end() }
+        await settleTasks()
+        computer.answer(error)
+        await opening.value
+        await ending.value
+        #expect(computer.commands.count == 1 && !terminal.isEnding)
+        #expect(terminal.state == (error == .notSent ? .ended(.endedOnPhone) : .failed(.answerLost)))
     }
 
     @Test func anEndDuringFaceIDStartsNothing() async {

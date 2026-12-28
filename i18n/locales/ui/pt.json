@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "Seta para cima",
   "mobile.computer_terminal.link_question": "Abrir este link?",
-  "mobile.computer_terminal.locked": "O terminal está bloqueado porque o seu telefone foi bloqueado.",
+  "mobile.computer_terminal.locked": "O terminal está bloqueado porque você saiu do app ou o seu telefone foi bloqueado.",
   "mobile.computer_terminal.locked.no_input": "O terminal foi bloqueado após 5 minutos sem entrada.",
   "mobile.computer_terminal.new": "Novo terminal em",
   "mobile.computer_terminal.no_folders": "Primeiro, aprove no computador uma pasta para este telefone.",

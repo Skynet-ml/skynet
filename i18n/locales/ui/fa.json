@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "پیکان بالا",
   "mobile.computer_terminal.link_question": "این پیوند باز شود؟",
-  "mobile.computer_terminal.locked": "ترمینال قفل است، چون تلفن شما قفل شد.",
+  "mobile.computer_terminal.locked": "ترمینال قفل است، چون از برنامه خارج شدید یا تلفن شما قفل شد.",
   "mobile.computer_terminal.locked.no_input": "ترمینال پس از ۵ دقیقه بدون ورودی قفل شد.",
   "mobile.computer_terminal.new": "ترمینال جدید در",
   "mobile.computer_terminal.no_folders": "ابتدا در رایانهٔ خود پوشه‌ای را برای این تلفن تأیید کنید.",

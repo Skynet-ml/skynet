@@ -1,6 +1,8 @@
+import Combine
 import Foundation
 import Observation
 import SkynetCore
+import UIKit
 
 /// The terminals of this phone on one computer. A chat and the row of a computer can both show it.
 @MainActor
@@ -28,16 +30,26 @@ final class ComputerTerminals {
     @ObservationIgnored private var left: [String: ComputerTerminal] = [:]
     /// The number of the last load. An older answer does not count.
     @ObservationIgnored private var loads = 0
+    @ObservationIgnored private var locks: AnyCancellable?
 
     init(
         computerName: String, commands: any ComputerTerminalCommanding, confirming: any ComputerTerminalConfirming,
-        now: @escaping () -> ContinuousClock.Instant = { .now }, makeScreen: @escaping () -> any ComputerTerminalScreen
+        now: @escaping () -> ContinuousClock.Instant = { .now }, notifications: NotificationCenter = .default,
+        makeScreen: @escaping () -> any ComputerTerminalScreen
     ) {
         self.computerName = computerName
         self.commands = commands
         self.confirming = confirming
         self.now = now
         self.makeScreen = makeScreen
+        // The same signals as the key of this phone in the Secure Enclave. The lock notice can come after iOS
+        // suspends the app, so the move to the background also locks. Face ID does not move the app there.
+        locks = notifications.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .merge(with: notifications.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification))
+            .sink { [weak self] _ in
+                guard let self, current != nil else { return }
+                phoneLocked()
+            }
     }
 
     /// Call it at the start and when the computer sends new limits. No policy means that the
@@ -126,7 +138,7 @@ final class ComputerTerminals {
         await load()
     }
 
-    /// Call it when the phone locks.
+    /// The phone locked, or the app went to the background.
     func phoneLocked() {
         loads += 1
         current?.phoneLocked()

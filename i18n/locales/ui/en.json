@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "Up arrow",
   "mobile.computer_terminal.link_question": "Open this link?",
-  "mobile.computer_terminal.locked": "The terminal is locked because your phone was locked.",
+  "mobile.computer_terminal.locked": "The terminal is locked because you left the app or your phone was locked.",
   "mobile.computer_terminal.locked.no_input": "The terminal is locked after 5 minutes with no input.",
   "mobile.computer_terminal.new": "New terminal in",
   "mobile.computer_terminal.no_folders": "Approve a folder for this phone on your computer first.",

@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "टैब",
   "mobile.computer_terminal.key.up": "ऊपर तीर",
   "mobile.computer_terminal.link_question": "यह लिंक खोलें?",
-  "mobile.computer_terminal.locked": "टर्मिनल लॉक है क्योंकि आपका फ़ोन लॉक हो गया था।",
+  "mobile.computer_terminal.locked": "टर्मिनल लॉक है क्योंकि आप ऐप से बाहर गए थे या आपका फ़ोन लॉक हो गया था।",
   "mobile.computer_terminal.locked.no_input": "5 मिनट तक कोई इनपुट न होने पर टर्मिनल लॉक हो गया।",
   "mobile.computer_terminal.new": "नया टर्मिनल यहाँ",
   "mobile.computer_terminal.no_folders": "पहले अपने कंप्यूटर पर इस फ़ोन के लिए एक फ़ोल्डर स्वीकृत करें।",

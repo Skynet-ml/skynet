@@ -1,5 +1,6 @@
 import SkynetCore
 import Testing
+import UIKit
 
 @testable import Skynet
 
@@ -7,12 +8,14 @@ import Testing
 @Suite struct ComputerTerminalsTests {
     private let computer = FakeTerminalComputer()
     private let confirming = FakeTerminalConfirming()
+    private let notifications = NotificationCenter()
     private let terminals: ComputerTerminals
     private let folder = ComputerPolicy.Folder(id: "folder-1", name: "app")
 
     init() {
         terminals = ComputerTerminals(
-            computerName: "Studio", commands: computer, confirming: confirming, makeScreen: { FakeTerminalScreen() })
+            computerName: "Studio", commands: computer, confirming: confirming, notifications: notifications,
+            makeScreen: { FakeTerminalScreen() })
         terminals.limitsChanged(policy())
     }
 
@@ -105,6 +108,21 @@ import Testing
         #expect(terminals.current?.notice == .notSent)
     }
 
+    @Test func aTerminalThatDidNotEndDuringItsStartStaysOnTheScreen() async {
+        computer.holds = isStart
+        computer.fail(ComputerTerminalError.notSent) { if case .end = $0 { true } else { false } }
+        let start = Task { await terminals.start(in: folder) }
+        await waitUntil { computer.heldCommands.count == 1 }
+        let ending = Task { await terminals.endCurrent() }
+        await settleTasks()
+        computer.answer()
+        await start.value
+        await ending.value
+        #expect(terminals.current?.notice == .notSent && terminals.current?.state == .running)
+        await terminals.endCurrent()
+        #expect(terminals.current == nil && terminals.running?.isEmpty == true)
+    }
+
     @Test func aTerminalThatStartsAfterThePersonLeftIsInTheList() async {
         computer.holds = isStart
         let start = Task { await terminals.start(in: folder) }
@@ -176,9 +194,48 @@ import Testing
         await settleTasks()
     }
 
-    @Test func thePhoneLockReachesTheOpenTerminal() async {
+    @Test(arguments: [
+        UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
+    ])
+    func theBackgroundAndThePhoneLockLockTheOpenTerminal(notice: Notification.Name) async throws {
         await terminals.start(in: folder)
-        terminals.phoneLocked()
-        #expect(terminals.current?.lock == .phoneLocked)
+        await reloadCurrent(reads: 1)
+        let terminal = try #require(terminals.current)
+        #expect(terminal.canType)
+        notifications.post(name: notice, object: nil)
+        #expect(terminal.lock == .phoneLocked && !terminal.canType)
+        terminal.typed(Array("a".utf8))
+        await settleTasks()
+        #expect(computer.sent.isEmpty && computer.terminals.map(\.id) == ["t1"])
+        await terminal.open()
+        #expect(terminal.lock == nil && terminal.canType && confirming.asked == [.open, .open])
+    }
+
+    @Test func aMoveToInactiveDoesNotLockTheTerminal() async {
+        await terminals.start(in: folder)
+        notifications.post(name: UIApplication.willResignActiveNotification, object: nil)
+        #expect(terminals.current?.lock == nil && terminals.current?.canType == true)
+    }
+
+    /// The Face ID of a start also covers its answer, so the lock must stay.
+    @Test func theBackgroundDuringTheStartKeepsTheLock() async {
+        computer.holds = isStart
+        let start = Task { await terminals.start(in: folder) }
+        await waitUntil { computer.heldCommands.count == 1 }
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        computer.answer()
+        await start.value
+        #expect(terminals.current?.lock == .phoneLocked && terminals.current?.canType == false)
+    }
+
+    @Test func theBackgroundDoesNotStopALoadOfTheList() async {
+        computer.holds = isList
+        computer.terminals = [.init(id: "t1", folderName: "app")]
+        let load = Task { await terminals.load() }
+        await waitUntil { computer.heldCommands.count == 1 }
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        computer.answer()
+        await load.value
+        #expect(terminals.running?.map(\.id) == ["t1"])
     }
 }

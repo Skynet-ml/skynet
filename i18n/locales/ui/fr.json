@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tabulation",
   "mobile.computer_terminal.key.up": "Flèche haut",
   "mobile.computer_terminal.link_question": "Ouvrir ce lien ?",
-  "mobile.computer_terminal.locked": "Le terminal est verrouillé, car votre téléphone a été verrouillé.",
+  "mobile.computer_terminal.locked": "Le terminal est verrouillé, car vous avez quitté l’app ou votre téléphone a été verrouillé.",
   "mobile.computer_terminal.locked.no_input": "Le terminal est verrouillé après 5 minutes sans saisie.",
   "mobile.computer_terminal.new": "Nouveau terminal dans",
   "mobile.computer_terminal.no_folders": "Approuvez d’abord un dossier pour ce téléphone sur votre ordinateur.",

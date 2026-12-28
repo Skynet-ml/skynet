@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "Pfeil nach oben",
   "mobile.computer_terminal.link_question": "Diesen Link öffnen?",
-  "mobile.computer_terminal.locked": "Das Terminal ist gesperrt, weil dein Telefon gesperrt war.",
+  "mobile.computer_terminal.locked": "Das Terminal ist gesperrt, weil du die App verlassen hast oder dein Telefon gesperrt war.",
   "mobile.computer_terminal.locked.no_input": "Das Terminal ist nach 5 Minuten ohne Eingabe gesperrt.",
   "mobile.computer_terminal.new": "Neues Terminal in",
   "mobile.computer_terminal.no_folders": "Gib zuerst auf deinem Computer einen Ordner für dieses Telefon frei.",

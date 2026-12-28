@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "חץ למעלה",
   "mobile.computer_terminal.link_question": "לפתוח את הקישור הזה?",
-  "mobile.computer_terminal.locked": "המסוף נעול כי הטלפון ננעל.",
+  "mobile.computer_terminal.locked": "המסוף נעול כי יצאת מהאפליקציה או שהטלפון ננעל.",
   "mobile.computer_terminal.locked.no_input": "המסוף ננעל אחרי 5 דקות ללא הקלדה.",
   "mobile.computer_terminal.new": "מסוף חדש בתיקייה",
   "mobile.computer_terminal.no_folders": "קודם צריך לאשר במחשב תיקייה לטלפון הזה.",

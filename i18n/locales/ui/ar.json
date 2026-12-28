@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "سهم لأعلى",
   "mobile.computer_terminal.link_question": "هل تريد فتح هذا الرابط؟",
-  "mobile.computer_terminal.locked": "الطرفية مقفلة لأن هاتفك كان مقفلاً.",
+  "mobile.computer_terminal.locked": "الطرفية مقفلة لأنك غادرت التطبيق أو لأن هاتفك كان مقفلاً.",
   "mobile.computer_terminal.locked.no_input": "قُفلت الطرفية بعد 5 دقائق دون إدخال.",
   "mobile.computer_terminal.new": "طرفية جديدة في",
   "mobile.computer_terminal.no_folders": "وافق أولاً على مجلد لهذا الهاتف على الكمبيوتر.",

@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "向上箭嘴",
   "mobile.computer_terminal.link_question": "開呢條連結？",
-  "mobile.computer_terminal.locked": "因為你部電話鎖咗，終端機已經鎖定。",
+  "mobile.computer_terminal.locked": "因為你離開咗個 app 或者部電話鎖咗，終端機已經鎖定。",
   "mobile.computer_terminal.locked.no_input": "5 分鐘冇輸入，終端機已經鎖定。",
   "mobile.computer_terminal.new": "喺以下資料夾開新終端機",
   "mobile.computer_terminal.no_folders": "請先喺你部電腦批准一個資料夾畀呢部電話用。",

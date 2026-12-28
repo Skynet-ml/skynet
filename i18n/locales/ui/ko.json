@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "위쪽 화살표",
   "mobile.computer_terminal.link_question": "이 링크를 열까요?",
-  "mobile.computer_terminal.locked": "휴대폰이 잠겨 터미널이 잠겼습니다.",
+  "mobile.computer_terminal.locked": "앱을 나갔거나 휴대폰이 잠겨 터미널이 잠겼습니다.",
   "mobile.computer_terminal.locked.no_input": "5분 동안 입력이 없어 터미널이 잠겼습니다.",
   "mobile.computer_terminal.new": "새 터미널을 열 폴더",
   "mobile.computer_terminal.no_folders": "먼저 컴퓨터에서 이 휴대폰용 폴더를 승인하세요.",

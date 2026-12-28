@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Sekme",
   "mobile.computer_terminal.key.up": "Yukarı ok",
   "mobile.computer_terminal.link_question": "Bu bağlantı açılsın mı?",
-  "mobile.computer_terminal.locked": "Telefonunuz kilitlendiği için terminal kilitli.",
+  "mobile.computer_terminal.locked": "Uygulamadan çıktığınız veya telefonunuz kilitlendiği için terminal kilitli.",
   "mobile.computer_terminal.locked.no_input": "Terminal, 5 dakika giriş olmadığı için kilitlendi.",
   "mobile.computer_terminal.new": "Şurada yeni terminal",
   "mobile.computer_terminal.no_folders": "Önce bilgisayarınızda bu telefon için bir klasör onaylayın.",

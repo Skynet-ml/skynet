@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "向上箭头",
   "mobile.computer_terminal.link_question": "打开此链接？",
-  "mobile.computer_terminal.locked": "由于你的手机已锁定，终端已锁定。",
+  "mobile.computer_terminal.locked": "由于你离开了应用或手机已锁定，终端已锁定。",
   "mobile.computer_terminal.locked.no_input": "5 分钟没有输入，终端已锁定。",
   "mobile.computer_terminal.new": "在以下文件夹中新建终端",
   "mobile.computer_terminal.no_folders": "请先在你的电脑上为此手机批准一个文件夹。",

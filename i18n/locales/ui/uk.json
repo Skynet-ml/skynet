@@ -6777,7 +6777,7 @@
   "mobile.computer_terminal.key.tab": "Tab",
   "mobile.computer_terminal.key.up": "Стрілка вгору",
   "mobile.computer_terminal.link_question": "Відкрити це посилання?",
-  "mobile.computer_terminal.locked": "Термінал заблоковано, бо телефон було заблоковано.",
+  "mobile.computer_terminal.locked": "Термінал заблоковано, бо ви вийшли із застосунку або телефон було заблоковано.",
   "mobile.computer_terminal.locked.no_input": "Термінал заблоковано після 5 хвилин без введення.",
   "mobile.computer_terminal.new": "Новий термінал у теці",
   "mobile.computer_terminal.no_folders": "Спершу дозвольте на комп’ютері теку для цього телефона.",

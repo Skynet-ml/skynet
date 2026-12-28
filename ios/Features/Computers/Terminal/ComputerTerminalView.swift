@@ -33,9 +33,6 @@ struct ComputerTerminalView: View {
         .coveredInAppSwitcher()
         // An alert is above the cover, and the address in it can hold a secret.
         .onChange(of: scenePhase) { _, phase in if phase != .active { terminal.closeLink() } }
-        .onReceive(
-            NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
-        ) { _ in terminals.phoneLocked() }
         .confirmationDialog(
             "mobile.computer_terminal.close_question", isPresented: $isClosing, titleVisibility: .visible
         ) {
