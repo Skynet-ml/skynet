@@ -441,4 +441,19 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         await model.choose(web)
         #expect(!model.wasTurnedOff)
     }
+    @Test func theFolderOfTheChatDoesNotReplaceAFolderInUse() async {
+        let computer = FakeComputer(["": [file("a")]], files: ["a": .init(data: Data("1\n2\n".utf8))])
+        let read = await openModel(computer, [app, web])
+        read.update(folders: [app, web], chatFolderID: "f2")
+        #expect(read.folder == app)
+
+        let named = ComputerFilesModel(computer: computer)
+        named.update(folders: [app, web])
+        await named.open("a", in: "f1")
+        #expect(named.file?.text == "1\n2")
+        named.closeFile()
+        #expect(named.file?.text == nil)
+        named.update(folders: [app, web], chatFolderID: "f2")
+        #expect(named.folder == app)
+    }
 }

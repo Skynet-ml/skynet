@@ -618,6 +618,22 @@ def test_a_file_that_the_user_may_not_read(computer: Computer, monkeypatch: pyte
     assert _refusal(lambda: computer.read("README.md")) == "unreadable"
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="The administrator may read each folder.")
+@pytest.mark.parametrize("mode", [0o000, 0o400, 0o100])
+def test_a_folder_that_the_user_may_not_read(computer: Computer, mode: int) -> None:
+    """The phone learns that the computer could not open it, and a private name below it stays private."""
+    shut = _write(computer.root / "shut", {"a.txt": "a", "in/b.txt": "b", ".env": "KEY=1"})
+    shut.chmod(mode)
+    try:
+        assert _refused_everywhere(computer, "shut/a.txt") == {"unreadable"}
+        assert _refused_everywhere(computer, "shut/in/b.txt") == {"unreadable"}
+        assert _refusal(lambda: computer.names("shut")) == "unreadable"
+        assert _refused_everywhere(computer, "shut/.env") == {"private"}
+        assert "shut" in computer.names()
+    finally:
+        shut.chmod(0o700)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Only Unix has named pipes.")
 def test_a_pipe_that_replaces_a_file_does_not_block(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
     """The computer opens without a wait, and reads only a real file."""

@@ -56,6 +56,12 @@ final class ComputerFilesModel {
         /// False shows a Markdown file as its source.
         fileprivate(set) var showsMarkdown: Bool
 
+        /// The text to copy: all lines that the phone has. Each line ends in the same way.
+        var text: String? {
+            guard case .ready(.text(let lines, _)) = phase, !lines.isEmpty else { return nil }
+            return lines.joined(separator: "\n")
+        }
+
         var name: String { path.split(separator: "/").last.map(String.init) ?? path }
 
         var isMarkdown: Bool {
@@ -92,6 +98,8 @@ final class ComputerFilesModel {
 
     private var listings: [String: Listing] = [:]
     private var openFolders: Set<String> = []
+    /// The person, a chat or a diff named the folder.
+    @ObservationIgnored private var isFolderNamed = false
 
     @ObservationIgnored private let computer: any ComputerFileReading
     /// An answer of an earlier search or file does not count.
@@ -109,22 +117,29 @@ final class ComputerFilesModel {
 
     /// Call it with the limits that the computer sends, at the start and after each change. It reads nothing,
     /// because a closed panel must not ask for Face ID.
-    func update(folders: [ComputerFileFolder]) {
+    ///
+    /// The panel starts in the folder of the chat. That folder can come after the limits, and it then replaces
+    /// the first folder only while nobody used the panel.
+    func update(folders: [ComputerFileFolder], chatFolderID: String? = nil) {
         self.folders = folders
+        let chatFolder = folders.first { $0.id == chatFolderID }
         if let folder {
-            if let present = folders.first(where: { $0.id == folder.id }) {
+            if let chatFolder, chatFolder.id != folder.id, !isFolderNamed, needsTree, search == .none {
+                select(chatFolder)
+            } else if let present = folders.first(where: { $0.id == folder.id }) {
                 self.folder = present
             } else {
                 turnOff()
             }
-        } else if let first = folders.first {
-            select(first)
+        } else if let start = chatFolder ?? folders.first {
+            select(start)
         }
     }
 
     func choose(_ folder: ComputerFileFolder) async {
         guard folders.contains(folder) else { return }
         select(folder)
+        isFolderNamed = true
         await start()
     }
 
@@ -144,6 +159,7 @@ final class ComputerFilesModel {
     private func select(_ folder: ComputerFileFolder) {
         clear()
         self.folder = folder
+        isFolderNamed = false
         wasTurnedOff = false
     }
 
@@ -241,6 +257,7 @@ final class ComputerFilesModel {
             guard let named = folders.first(where: { $0.id == folderID }) else { return }
             select(named)
         }
+        if folderID != nil { isFolderNamed = true }
         guard let folder else { return }
         let request = UUID()
         fileRequest = request

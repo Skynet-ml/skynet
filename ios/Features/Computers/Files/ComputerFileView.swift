@@ -1,4 +1,5 @@
 #if canImport(SwiftUI) && canImport(UIKit)
+import Accessibility
 import SkynetUI
 import SwiftUI
 import UIKit
@@ -44,6 +45,8 @@ struct ComputerFileView: View {
             }
             .navigationTitle(Text(verbatim: ComputerText.path(file.name)))
             .toolbar {
+                // A selection stays in one line, because each line is a text of its own.
+                if let text = file.text { ComputerFileCopyButton(text: text) }
                 if file.isMarkdown, case .ready(.text) = file.phase {
                     Button {
                         model.showMarkdown(!file.showsMarkdown)
@@ -77,12 +80,15 @@ struct ComputerFileView: View {
             blocks.code(ComputerFileCode(
                 lines: lines, language: (file.name as NSString).pathExtension.lowercased(), shownLine: file.shownLine))
         case .picture(let data):
-            if let image = UIImage(data: data) {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel(Text(verbatim: ComputerText.path(file.name)))
-            } else {
-                size(of: file, note: "mobile.computer_files.binary")
+            ComputerFilePictureView(data: data) { reading in
+                switch reading {
+                case .picture(let image):
+                    Image(uiImage: UIImage(cgImage: image)).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel(Text(verbatim: ComputerText.path(file.name)))
+                case .tooLarge: size(of: file, note: "mobile.computer_files.picture_too_large")
+                case .unreadable: size(of: file, note: "mobile.computer_files.binary")
+                }
             }
         case .pictureTooLarge:
             size(of: file, note: "mobile.computer_files.picture_too_large")
@@ -97,6 +103,52 @@ struct ComputerFileView: View {
         } description: {
             Text(note)
             Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file).locale(Localized.locale)))
+        }
+    }
+}
+
+private struct ComputerFilePictureView<Content: View>: View {
+    let data: Data
+    @ViewBuilder let content: (ComputerFilePicture.Reading) -> Content
+    @State private var reading: ComputerFilePicture.Reading?
+
+    var body: some View {
+        Group {
+            if let reading {
+                content(reading)
+            } else {
+                ProgressView("mobile.computer_files.loading")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: data) {
+            reading = nil
+            let read = await ComputerFilePicture.read(data)
+            if !Task.isCancelled { reading = read }
+        }
+    }
+}
+
+/// Copies all the text that the phone has of the file.
+private struct ComputerFileCopyButton: View {
+    let text: String
+    @State private var copies = 0
+    @State private var isCopied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            isCopied = true
+            copies += 1
+            AccessibilityNotification.Announcement(Localized.text("clipboard.copied_short")).post()
+        } label: {
+            Label(
+                isCopied ? "clipboard.copied_short" : "mobile.computer_files.copy",
+                systemImage: isCopied ? "checkmark" : "doc.on.doc")
+        }
+        .task(id: copies) {
+            guard isCopied, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            isCopied = false
         }
     }
 }

@@ -31,7 +31,7 @@ from ....remote_control.protocol import FILE_PART_BYTES, Code, Result
 from ....safe_paths import check_links, open_file
 from ...folder_tree import FOLDER_ENTRIES_MAX, ListedChild, ListedFolder, open_listed
 from ..policy import LimitError
-from ..private_files import is_private_file
+from ..private_files import is_private_file, is_private_or_denied
 from .base import CommandContext, GroupHandler, Run, failed
 
 PAGE_ENTRIES = 500
@@ -125,6 +125,9 @@ def list_folder(root: Path, path: str = "", after: str | None = None) -> dict[st
     start = None if after is None else _read_mark(after)
     with _opened(root, path) as top, top.below(path) as folder:
         _check_opened(folder.path, folder.descriptor)
+        if not IS_WINDOWS:
+            # A folder that gives its names but not its files would look empty. This look at itself needs the same right.
+            os.stat(".", dir_fd=folder.descriptor)
         prefix = f"{path}/" if path else ""
         # A phone cannot send a longer path back.
         children = sorted((child for child in folder.children() if is_plain_path(prefix + child.name)), key=_order)
@@ -224,7 +227,7 @@ def _opened(root: Path, path: str = "") -> Generator[ListedFolder]:
     try:
         # Windows would send the user's login to a server that a link leads to.
         check_links(root)
-        if path and is_private_file(root, path):
+        if path and is_private_or_denied(root, path):
             raise FileRefusedError("private")
         with open_listed(root, _is_hidden) as top:
             _check_opened(root, top.descriptor)

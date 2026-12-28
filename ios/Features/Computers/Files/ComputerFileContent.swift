@@ -34,6 +34,8 @@ enum ComputerFileFailure: Equatable, Sendable {
     case notFound
     case unreadable
     case changed
+    /// The computer does too many commands. The permission stays.
+    case busy
     case other
 
     init(_ error: any Error) {
@@ -44,6 +46,7 @@ enum ComputerFileFailure: Equatable, Sendable {
         case .refused("not_found"): .notFound
         case .refused("unreadable"): .unreadable
         case .refused("changed"): .changed
+        case .refused("busy"): .busy
         case .refused, nil: .other
         }
     }
@@ -58,6 +61,7 @@ enum ComputerFileFailure: Equatable, Sendable {
         case .notFound: "mobile.computer_files.error.not_found"
         case .unreadable: "mobile.computer_files.error.unreadable"
         case .changed: "mobile.computer_files.error.changed"
+        case .busy: "mobile.computer_files.error.busy"
         case .other: "mobile.computer_files.error.other"
         }
     }

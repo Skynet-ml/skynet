@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import os
+import re
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -402,3 +405,32 @@ def test_an_open_listing_refuses_a_linked_root(tmp_path: Path) -> None:
     (tmp_path / "link").symlink_to(real, target_is_directory=True)
     with pytest.raises(OSError), folder_tree.open_listed(tmp_path / "link", lambda _folder, _name: False):
         pass
+
+
+def test_a_large_gitignore_is_compiled_one_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """More lines than the cache of ``re`` holds do not compile again for each file."""
+    lines = 600
+    _write(tmp_path, {f"f{index}.txt": "" for index in range(5)})
+    (tmp_path / ".gitignore").write_text("".join(f"/Large{index}/*.log\n" for index in range(lines)))
+    compiled: list[object] = []
+    compiler = importlib.import_module("re._compiler")
+    compile_pattern = compiler.compile
+
+    def counted(pattern: object, *args: Any) -> re.Pattern[str]:
+        """Compile a pattern and remember it.
+
+        Args:
+            pattern: The pattern.
+            *args: The flags.
+
+        Returns:
+            The compiled pattern.
+        """
+        compiled.append(pattern)
+        return compile_pattern(pattern, *args)
+
+    monkeypatch.setattr(compiler, "compile", counted)
+    with folder_tree.open_listed(tmp_path, lambda _folder, _name: False) as top:
+        assert len(list(top.children())) == 6
+    # One for the exact letter case, and one for any.
+    assert len(compiled) == 2 * lines

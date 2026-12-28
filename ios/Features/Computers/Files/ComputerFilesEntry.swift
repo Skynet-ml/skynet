@@ -15,7 +15,9 @@ final class ComputerFilesEntry: ComputerPanelEntry {
     }
 
     func contextChanged() {
-        model.update(folders: (context.policy?.folders ?? []).map { ComputerFileFolder(id: $0.id, name: $0.name) })
+        model.update(
+            folders: (context.policy?.folders ?? []).map { ComputerFileFolder(id: $0.id, name: $0.name) },
+            chatFolderID: context.folderID)
     }
 
     /// Opens a path such as `src/main.py:12`. A text that names no file only opens the panel.
@@ -83,7 +85,8 @@ private struct ComputerFilesLink: ComputerFileReading {
                 Answer.self, from: try await context.relay.send(command, timeout: .seconds(30)))
         } catch RelayFailure.refused(let code, let reason) {
             // `failed` says nothing alone. A plain `not_allowed` means that the person ended the permission.
-            throw ComputerFileError.refused(code == "failed" || reason == "private" ? reason ?? code : code)
+            let saysMore = code == "failed" || reason == "private" || reason == "busy"
+            throw ComputerFileError.refused(saysMore ? reason ?? code : code)
         } catch RelayFailure.locked {
             throw ComputerFileError.locked(.cancelled)
         } catch is DecodingError {

@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import SkynetUI
 import Testing
 
@@ -111,6 +113,19 @@ private actor FakeRelay: ComputerRelay {
         #expect(model.file?.path == "src/main.py")
     }
 
+    @Test func thePanelStartsInTheFolderOfItsChat() throws {
+        allow(folders: ["f1", "f2"])
+        let model = try entry().model
+        #expect(model.folder?.id == "f1")
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2"))
+        #expect(model.folder?.id == "f2")
+        // The computer does not allow the folder of this chat.
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f3"))
+        allow(folders: ["f1"])
+        allow(folders: ["f1", "f4"])
+        #expect(model.folder?.id == "f1")
+    }
+
     private static func part(
         _ data: String, kind: String = "text", size: Int, next: Int? = nil, cut: Bool = false
     ) -> String {
@@ -185,6 +200,7 @@ private actor FakeRelay: ComputerRelay {
         (RelayFailure.refused(code: "not_allowed", reason: "private"), ComputerFileFailure.isPrivate),
         (.refused(code: "not_found"), .notFound), (.refused(code: "failed", reason: "changed"), .changed),
         (.refused(code: "failed", reason: "unreadable"), .unreadable), (.refused(code: "limit"), .other),
+        (.refused(code: "not_allowed", reason: "busy"), .busy),
         (.answerLost, .offline), (.locked, .locked(.cancelled)),
     ])
     func aRefusedReadSaysWhy(_ failure: RelayFailure, _ shown: ComputerFileFailure) async throws {
@@ -193,6 +209,7 @@ private actor FakeRelay: ComputerRelay {
         await relay.fail(failure)
         await model.open("a.txt")
         #expect(model.file?.phase == .failed(shown))
+        #expect(model.folder?.id == "f1" && !model.wasTurnedOff)
     }
 
     @Test func anAnswerThatNobodyCanReadIsAFailure() async throws {
@@ -231,5 +248,62 @@ private actor FakeRelay: ComputerRelay {
         let pieces = await ComputerFileText.pieces(of: code)
         #expect(pieces.map { $0.map(\.text).joined() } == lines)
         #expect(pieces[1].first?.kind == .comment)
+    }
+    @Test func aVeryLongLineShowsInPartsWithAllItsText() async throws {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+        let long = "let x = \"" + String(repeating: "שלום a" + family, count: 3000) + "\" // end"
+        let accents = "e" + String(repeating: "\u{301}", count: 5000)
+        let lines = ["a", long, "", accents, "b"]
+        let code = ComputerFileCode(lines: lines, language: "swift", shownLine: nil)
+        let plain = await ComputerFileText.rows(of: code)
+        let colored = await ComputerFileText.rows(of: code, pieces: ComputerFileText.pieces(of: code))
+        for rows in [plain, colored] {
+            let texts = rows.map { $0.pieces.map(\.text).joined() }
+            #expect(texts.allSatisfy { $0.unicodeScalars.count <= ComputerFileText.rowLength })
+            for (index, line) in lines.enumerated() {
+                #expect(zip(rows, texts).filter { $0.0.line == index + 1 }.map(\.1).joined() == line)
+            }
+            #expect(rows.filter(\.isStart).map(\.line) == [1, 2, 3, 4, 5])
+            // No row starts or ends inside an emoji.
+            let parts = zip(rows, texts).filter { $0.0.line == 2 }.map(\.1)
+            #expect(parts.map(\.count).reduce(0, +) == long.count)
+        }
+        // The colors come later, and the lines must not move then.
+        #expect(plain.map { $0.pieces.map(\.text).joined() } == colored.map { $0.pieces.map(\.text).joined() })
+        #expect(colored.last { $0.line == 2 }?.pieces.last?.kind == .comment)
+    }
+
+    private func png(width: Int, height: Int) throws -> Data {
+        let space = try #require(CGColorSpace(name: CGColorSpace.genericGrayGamma2_2))
+        let image = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue)?.makeImage())
+        let data = NSMutableData()
+        let file = try #require(
+            CGImageDestinationCreateWithData(data as CFMutableData, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(file, image, nil)
+        #expect(CGImageDestinationFinalize(file))
+        return data as Data
+    }
+
+    @Test func aPictureShowsInASizeThatThePhoneCanHold() async throws {
+        guard case .picture(let small) = await ComputerFilePicture.read(try png(width: 40, height: 20)) else {
+            Issue.record("no picture")
+            return
+        }
+        #expect(small.width == 40 && small.height == 20)
+        guard case .picture(let large) = await ComputerFilePicture.read(try png(width: 6000, height: 2000)) else {
+            Issue.record("no picture")
+            return
+        }
+        #expect(large.width == 3000 && large.height == 1000)
+    }
+
+    @Test func aSmallFileWithAHugePictureIsRefused() async throws {
+        let data = try png(width: 10_000, height: 6_000)
+        #expect(data.count < ComputerFileLimits.pictureBytes)
+        #expect(await ComputerFilePicture.read(data) == .tooLarge)
+        #expect(await ComputerFilePicture.read(Data("png".utf8)) == .unreadable)
     }
 }

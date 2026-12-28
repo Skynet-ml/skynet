@@ -57,6 +57,26 @@ def is_private_file(folder: StrPath, path: str) -> bool:
     Returns:
         True also when the disk gives an error, because then nobody knows.
     """
+    try:
+        return is_private_or_denied(folder, path)
+    except PermissionError:
+        return True
+
+
+def is_private_or_denied(folder: StrPath, path: str) -> bool:
+    """Do the check of :func:`is_private_file`, but tell when the user may not look at a folder on the way.
+
+    Args:
+        folder: The real path of the approved folder.
+        path: The path below it.
+
+    Returns:
+        What :func:`is_private_file` returns.
+
+    Raises:
+        PermissionError: The system does not let the user look. The path has no private name. The caller must not
+            show or read the file.
+    """
     parts = path.split("/")
     if not {"", ".", ".."}.isdisjoint(parts) or "\0" in path or "\\" in path or _DRIVE.match(path):
         return True
@@ -69,6 +89,8 @@ def is_private_file(folder: StrPath, path: str) -> bool:
             return stat.S_ISLNK(entry_mode(parent, name))
     except FileNotFoundError:
         return False
+    except PermissionError:
+        raise
     except OSError:
         return True
 

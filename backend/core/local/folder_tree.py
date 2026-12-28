@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import hashlib
 import os
 import re
@@ -71,6 +72,17 @@ class _Rule:
     regex: re.Pattern[str]
     negated: bool
     dir_only: bool
+
+    @functools.cached_property
+    def any_case(self) -> re.Pattern[str]:
+        """Compile the line without regard to letter case.
+
+        The rule keeps the result, because the cache of ``re`` is smaller than a large ``.gitignore``.
+
+        Returns:
+            The expression.
+        """
+        return re.compile(self.regex.pattern, self.regex.flags | re.IGNORECASE)
 
 
 def is_env_name(name: str) -> bool:
@@ -638,9 +650,7 @@ def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]], *, an
         for rule in reversed(level):
             if rule.dir_only and not is_dir:
                 continue
-            if rule.regex.fullmatch(sub) or (
-                any_case and re.fullmatch(rule.regex.pattern, sub, re.DOTALL | re.IGNORECASE)
-            ):
+            if rule.regex.fullmatch(sub) or (any_case and rule.any_case.fullmatch(sub)):
                 return not rule.negated
     return False
 
