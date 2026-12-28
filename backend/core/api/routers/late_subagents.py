@@ -354,6 +354,7 @@ def chat_rows(session: Session, conversation_id: str) -> Sequence[Any]:
             AgentMessageModel.content,
             AgentMessageModel.tool_calls,
             AgentMessageModel.router_metadata,
+            AgentMessageModel.model,
         )
         .where(AgentMessageModel.conversation_id == conversation_id)
         .order_by(AgentMessageModel.created_at, AgentMessageModel.id)

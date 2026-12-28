@@ -230,7 +230,13 @@ from ..phone_turn import PhoneTurn
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
 from ._chat_window import misses_newest_turn, misses_scheduled_turn, stored_window
-from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
+from ._helpers import (
+    _lms_by_source,
+    enforce_llm_balance,
+    enforce_storage_quota,
+    sse_from_events,
+    stream_with_llm_metering,
+)
 from .agent_history import (
     ACTIVITY_APPROVAL,
     ACTIVITY_BEAT_SECONDS,
@@ -2495,6 +2501,34 @@ def _may_have_helpers(session: Session, conversation_id: str) -> bool:
     return bool(session.scalar(select(exists().where(AgentMessageModel.conversation_id == conversation_id, found))))
 
 
+def _with_key_models(calls: list[Any], reply_model: str | None) -> list[Any]:
+    """Name the key of the subagents that ran on an own-key reply's own model.
+
+    An older reply stored them under the model's plain id, which now means the hosted model.
+
+    Args:
+        calls: The reply's stored calls.
+        reply_model: The reply's stored model pick.
+
+    Returns:
+        The calls, where a subagent on the reply's own model has the reply's keyed pick.
+    """
+    if not is_hosted_key_pick(reply_model):
+        return calls
+    named = []
+    for call in calls:
+        payload = call.get("payload") if isinstance(call, dict) else None
+        arguments = payload.get("arguments") if isinstance(payload, dict) else None
+        if (
+            isinstance(payload, dict)
+            and isinstance(arguments, dict)
+            and arguments.get("model") == str(reply_model).partition("::")[2]
+        ):
+            call = {**call, "payload": {**payload, "arguments": {**arguments, "model": reply_model}}}
+        named.append(call)
+    return named
+
+
 def _chat_helpers(
     engine: Engine | None, conversation_id: str, username: str, *, away: bool = False
 ) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
@@ -2526,6 +2560,8 @@ def _chat_helpers(
     except Exception:
         logger.exception("Failed to read the chat's finished subagents")
         return (), ()
+    # The rows of :func:`own_rows` have no model.
+    models = [row.model for row in rows]
     if away:
         # An empty row keeps the place of what is left out, and whose message a reply answers.
         rows = [
@@ -2554,7 +2590,8 @@ def _chat_helpers(
         if row.role == "assistant" and isinstance(row.tool_calls, list):
             # A reply that stands after a newer message names whom it answers.
             by = (row.router_metadata or {}).get(AUTHOR_KEY, author)
-            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [], by)
+            ended = with_lost_ends(row.tool_calls, row.router_metadata, live) or []
+            add(_with_key_models(ended, models[index]), by)
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
         if row.role == "user" and not (row.router_metadata or {}).get("steer"):
@@ -4590,20 +4627,18 @@ def _codex_account(chat_folder: Path | None, picked: str | None = None) -> str |
         return None
 
 
-def _own_key_rows(engine: Any, username: str, parent: ModelConfig) -> list[Any]:
-    """List the models that the subagents of a hosted turn can run on the turn's own key.
+def _own_key_rows(engine: Any, username: str) -> list[Any]:
+    """List the models that the subagents of a hosted own-key turn can run on the user's saved keys.
 
-    The user's catalog can ask the provider for its models, so a slow answer gives no rows for this turn. A
+    The user's catalog can ask the providers for their models, so a slow answer gives no rows for this turn. A
     later turn reads the cached answer.
 
     Args:
         engine: The database engine of the key vault.
-        username: The person who sent the message and owns the key.
-        parent: The turn's config on the key.
+        username: The person who sent the message and owns the keys.
 
     Returns:
-        The catalogue rows, each with the id that :func:`route_local_byok_model` runs on this key. The turn's own
-        model keeps its plain id, which the turn's subagents already run on.
+        The catalogue rows, each with the id that :func:`route_local_byok_model` runs on its key.
     """
     lookup = _byok_limits_pool.submit(
         byok_catalog_for_user, ProviderKeyVault(engine=engine), username, endpoint_models=True
@@ -4611,15 +4646,14 @@ def _own_key_rows(engine: Any, username: str, parent: ModelConfig) -> list[Any]:
     try:
         catalog = lookup.result(timeout=_BYOK_LIMITS_WAIT_SECONDS)
     except TimeoutError:
-        logger.warning("The BYOK catalog of %s is slow; the subagents run on the turn's own model", username)
+        logger.warning("The BYOK catalog of %s is slow; the subagents get no other model of the saved keys", username)
         return []
-    provider = str(parent.byok_provider)
     rows = []
     for row in catalog.models:
-        if row.available and row.byok_provider == provider:
+        provider = row.byok_provider
+        if row.available and provider:
             name = row.value.removeprefix(keyed_custom_pick(provider, ""))
-            value = name if name == parent.name else keyed_custom_pick(provider, name)
-            rows.append(row.model_copy(update={"value": value}))
+            rows.append(row.model_copy(update={"value": keyed_custom_pick(provider, name)}))
     return rows
 
 
@@ -4635,10 +4669,12 @@ async def _subagent_catalog(
 ) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
-    On the server a subagent is metered with its turn, under the parent's
-    billing source, so the catalogue lists only the hosted models, or only the
-    models of the key that the turn runs on. In the
-    Mac app each subagent LM is metered under its own source, so the
+    Each subagent LM is metered under its own source. On the server a turn on
+    Skynet credit lists the hosted models. A turn on the user's own key also
+    lists the models of every saved key, each under an id that names the key: the
+    chat stores that id, so a later follow-up cannot move to another payer. The
+    hosted row of the turn's own model is left out, because older replies stored
+    their subagents on the key under that plain id. In the Mac app the
     catalogue is the composer's Local menu, one-to-one: the host CLIs, the
     saved keys' models and, with a linked account, Managed (SKY-1373). A
     BYOK registry model whose provider has no saved key is left out, and a
@@ -4658,12 +4694,14 @@ async def _subagent_catalog(
     """
     effort = model_config.extra.get("reasoning_effort")
     parent_effort = effort if isinstance(effort, str) else None
-    if not settings.local_mode and engine is not None and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
-        rows = await asyncio.to_thread(_own_key_rows, engine, username, model_config)
-        return build_catalog(rows, model_config.name, parent_effort)
     if not settings.local_mode or engine is None:
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
+        if not settings.local_mode and engine is not None and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
+            rows = await asyncio.to_thread(_own_key_rows, engine, username)
+            entries = [*rows, *(entry for entry in entries if entry.value != model_config.name)]
+            own = keyed_custom_pick(str(model_config.byok_provider), model_config.name)
+            return build_catalog(entries, own, parent_effort)
         return build_catalog(entries, model_config.name, parent_effort)
     account = await asyncio.to_thread(_codex_account, chat_folder, codex_pick)
     entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account, tagged=tagged)
@@ -4776,13 +4814,13 @@ async def _subagent_config(
     Raises:
         SubagentPickError: When the model runs on a host CLI, when the
             route refuses the model, when the catalogue refuses the effort,
-            or, on the server, when it bills under another source than the
-            parent: a server turn meters all its calls under one source.
+            or, on the server, when a turn on Skynet credit picks a model of
+            a saved key: only a turn on an own key lists those.
     """
     # A host CLI model runs as a child CLI turn; a route, hold and meter of it would bill a model call that never runs.
     if is_host_cli_model(model):
         raise SubagentPickError(f"Model {model!r} runs on a coding CLI, so Skynet cannot route a subagent to it.")
-    if model == parent.name:
+    if model == catalog.parent_model:
         # The parent's name is a routed id: a server default or a custom endpoint's
         # stripped name may not route again, and the parent already runs on it.
         routed = parent_standard.model_copy(
@@ -4795,14 +4833,15 @@ async def _subagent_config(
         except DomainError as error:
             raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
     config = _with_subagent_effort(routed, catalog, model, effort)
-    # The Mac app meters each subagent LM under its own source (stream_with_llm_metering), and
-    # _subagent_hold still holds wallet headroom for a managed one.
-    if not settings.local_mode and (metering_token_source(config), config.byok_provider) != (
-        metering_token_source(parent),
-        parent.byok_provider,
+    # Each subagent LM is metered under its own source (stream_with_llm_metering), and _subagent_hold holds
+    # wallet headroom for a managed one. The events of a turn on credit do not hide the text of a saved key.
+    if (
+        not settings.local_mode
+        and metering_token_source(parent) == TOKEN_SOURCE_MANAGED
+        and metering_token_source(config) != TOKEN_SOURCE_MANAGED
     ):
         raise SubagentPickError(
-            f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
+            f"Model {model!r} bills another way than this chat's model. Pick a model your chat's plan serves."
         )
     return config
 
@@ -5246,8 +5285,35 @@ def _needs_sandbox(
     return _repo_checkout(dict(_plain_chat_state(job_store, chat, wizard_state))) is not None
 
 
+def _own_key_of(config: ModelConfig) -> str:
+    """Return the saved key that a config calls with.
+
+    Args:
+        config: The routed config.
+
+    Returns:
+        The key; empty for a model on credit.
+    """
+    return str(config.extra.get("api_key") or "") if config.token_source == TOKEN_SOURCE_BYOK else ""
+
+
+def _without_keys(event: dict[str, Any], keys: set[str]) -> dict[str, Any]:
+    """Remove the text of saved keys from an event.
+
+    Args:
+        event: The stream event.
+        keys: The keys.
+
+    Returns:
+        A copy of the event with no key in it.
+    """
+    fragments = {part for key in keys for part in credential_fragments(key)}
+    # A key can hold a shorter one, so the longest goes first.
+    return redact_secret_value(event, sorted(fragments, key=len, reverse=True))
+
+
 async def _own_key_events(
-    events: AsyncIterator[dict[str, Any]], pick: str, config: ModelConfig, usage_sink: list[Any]
+    events: AsyncIterator[dict[str, Any]], pick: str, config: ModelConfig, usage_sink: list[Any], keys: set[str]
 ) -> AsyncIterator[dict[str, Any]]:
     """Adapt the events of a hosted turn that runs on the user's saved key (SKY-1708).
 
@@ -5256,16 +5322,16 @@ async def _own_key_events(
         pick: The ``<provider>::<model>`` pick of the message.
         config: The turn's config, with the key.
         usage_sink: The turn's model clients, which tell whether the key's call failed.
+        keys: Every saved key that the turn uses. It grows when a subagent starts on another key.
 
     Yields:
-        The same events with no text of the key. ``done`` names the pick, so the stored reply does too, and an
-        error of the key names its provider.
+        The same events with no text of these keys. ``done`` names the pick, so the stored reply does too, and
+        an error of the turn's key names its provider.
     """
-    fragments = credential_fragments(str(config.extra.get("api_key") or ""))
     async with contextlib.aclosing(cast(AsyncGenerator[dict[str, Any]], events)) as stream:
         async for event in stream:
-            event = redact_secret_value(event, fragments)
-            data = event.get("data")
+            event = _without_keys(event, keys)
+            data = event.get("data") or {}
             if event.get("event") == "done" and "model" in data:
                 event = {**event, "data": {**data, "model": pick}}
             elif event.get("event") == "compaction_error":
@@ -6584,6 +6650,32 @@ def create_generalist_agent_router(
                 else ""
             )
             usage_sink: list = []
+            used_keys = {_own_key_of(model_config)} if own_key else set()
+
+            async def subagent_config(catalog: SubagentCatalog, model: str, effort: str | None) -> ModelConfig:
+                """Route a subagent's pick, and note its key before its first event.
+
+                The model clients cannot tell the keys: the ones of a late subagent leave the turn with the reply.
+
+                Args:
+                    catalog: The subagent catalogue.
+                    model: The subagent's model.
+                    effort: The subagent's effort, or ``None`` for the model's default.
+
+                Returns:
+                    The subagent's model config.
+                """
+                config = await _subagent_config(
+                    partial(_turn_model_config, current_user.username),
+                    model_config,
+                    standard_config,
+                    catalog,
+                    model,
+                    effort,
+                )
+                if own_key:
+                    used_keys.add(_own_key_of(config))
+                return config
 
             def subagent_balance(held_cents: int) -> None:
                 """Refuse a subagent when the balance, less the turn's spend and held headroom, is below the minimum.
@@ -6599,10 +6691,13 @@ def create_generalist_agent_router(
                 try:
                     # The subagents of earlier replies bill at their own end, so this turn's spend leaves them out.
                     late = late_cents(current_user.username, hold=max(1, settings.interactive_min_balance_cents))
+                    # The calls on the user's own keys charge no wallet.
+                    by_source = _lms_by_source(usage_sink, metering_token_source(model_config))
+                    spent = estimate_run_cents(by_source.get(TOKEN_SOURCE_MANAGED, []))
                     enforce_llm_balance(
                         job_store,
                         current_user.username,
-                        spent_cents=estimate_run_cents(usage_sink) + held_cents + late,
+                        spent_cents=spent + held_cents + late,
                     )
                 except DomainError as error:
                     raise SubagentPickError(
@@ -6623,13 +6718,7 @@ def create_generalist_agent_router(
                 """
                 return SubagentRouting(
                     catalog=catalog,
-                    route=partial(
-                        _subagent_config,
-                        partial(_turn_model_config, current_user.username),
-                        model_config,
-                        standard_config,
-                        catalog,
-                    ),
+                    route=partial(subagent_config, catalog),
                     hold=partial(_subagent_hold, headroom),
                     accounts=req.subagent_accounts,
                 )
@@ -7221,7 +7310,7 @@ def create_generalist_agent_router(
         stream_started = threading.Event()
         source = _turn_source()
         if own_key:
-            source = _own_key_events(source, str(req.model).strip(), model_config, usage_sink)
+            source = _own_key_events(source, str(req.model).strip(), model_config, usage_sink, used_keys)
         metered = stream_with_llm_metering(
             source,
             job_store=job_store,
@@ -7256,7 +7345,8 @@ def create_generalist_agent_router(
                 LateSubagents(
                     late_turn,
                     engine,
-                    fold=_fold_late_event,
+                    # These events do not pass through _own_key_events.
+                    fold=lambda calls, event: _fold_late_event(calls, _without_keys(event, used_keys)),
                     bill=_bill_late,
                     wake=partial(_wake_for_results, engine, late_turn),
                 )
@@ -7523,7 +7613,8 @@ def create_generalist_agent_router(
 
         source = _source()
         if is_hosted_key_pick(req.model):
-            source = _own_key_events(source, str(req.model).strip(), model_config, usage_sink)
+            keys = {_own_key_of(model_config)}
+            source = _own_key_events(source, str(req.model).strip(), model_config, usage_sink, keys)
         watched = _while_chat_exists(source, job_store, stored_chat) if stored_chat else source
         metered = stream_with_llm_metering(
             watched,

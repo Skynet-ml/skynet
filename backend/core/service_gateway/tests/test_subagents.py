@@ -962,6 +962,33 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     assert inner["data"]["parent_id"] == start["data"]["id"] == end["data"]["id"]
 
 
+async def test_a_report_never_holds_the_subagents_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parent can run on another provider, so the report hides the key before the parent reads it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    turn = _Turn()
+    child_lm = _ScriptedLM([("submit", {"report": "the key is fake-child-key."})])
+
+    async def route(model: str, _effort: str | None) -> ModelConfig:
+        """Route every pick to a saved key."""
+        return ModelConfig(name=model, token_source=TOKEN_SOURCE_BYOK, extra={"api_key": "fake-child-key"})
+
+    tool = waiting_subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=route),
+        tools=[],
+        build_lm=lambda _config: child_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+    )
+    answer = await asyncio.to_thread(tool, task="find a", model="openrouter/d/odd")
+    assert "the key is [REDACTED]." in str(answer)
+    assert "fake-child-key" not in f"{answer} {turn.events}"
+
+
 async def _build_streaming(
     monkeypatch: pytest.MonkeyPatch,
     turn: _Turn,
@@ -2160,9 +2187,7 @@ async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None
 
 
 async def test_subagent_config_refuses_another_billing_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On the server, a model that bills under another source than the parent is refused.
-
-    A server turn meters all its calls under one source.
+    """On the server, a turn on credit refuses a model of a saved key, and a turn on a key takes a hosted model.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -2172,6 +2197,10 @@ async def test_subagent_config_refuses_another_billing_source(monkeypatch: pytes
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
     with pytest.raises(SubagentPickError, match="bills another way"):
         await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+    keyed = ModelConfig(name=_PARENT.name, token_source=TOKEN_SOURCE_BYOK)
+    hosted = _TurnConfig(ModelConfig(name="openrouter/b/wide"))
+    config = await router_module._subagent_config(hosted, keyed, keyed, catalog, "openrouter/b/wide", "high")
+    assert config.token_source is None
 
 
 @pytest.mark.parametrize(("parent_source", "pick_source"), [(None, TOKEN_SOURCE_BYOK), (TOKEN_SOURCE_BYOK, None)])
