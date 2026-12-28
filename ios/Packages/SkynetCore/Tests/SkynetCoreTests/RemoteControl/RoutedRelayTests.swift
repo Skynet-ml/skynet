@@ -886,8 +886,8 @@ struct RoutedRelayTests {
             await relay.enterBackground()
         case .pairingRemoved:
             home.serverFailure = .removed
-            home.drop("server")
-            await relay.start()
+            // The return of the app connects the server route again at once.
+            await relay.enterForeground()
             await eventually("stopped") { await status(relay).state == .stopped(.removed) }
         case .stop:
             await relay.stop()
