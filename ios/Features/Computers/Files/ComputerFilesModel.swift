@@ -118,21 +118,23 @@ final class ComputerFilesModel {
     /// Call it with the limits that the computer sends, at the start and after each change. It reads nothing,
     /// because a closed panel must not ask for Face ID.
     ///
-    /// The panel starts in the folder of the chat. That folder can come after the limits, and it then replaces
-    /// the first folder only while nobody used the panel.
-    func update(folders: [ComputerFileFolder], chatFolderID: String? = nil) {
+    /// The panel starts in the approved folder of the chat, open down to the folder that the chat works in. That
+    /// folder can come after the limits, and it then replaces the first folder only while nobody used the panel.
+    func update(folders: [ComputerFileFolder], chatFolderID: String? = nil, chatFolderPath: String? = nil) {
+        // The text that the files are off stays until the person chooses another folder.
+        let canStart = !wasTurnedOff || self.folders.isEmpty
         self.folders = folders
         let chatFolder = folders.first { $0.id == chatFolderID }
         if let folder {
-            if let chatFolder, chatFolder.id != folder.id, !isFolderNamed, needsTree, search == .none {
-                select(chatFolder)
+            if let chatFolder, !isFolderNamed, needsTree, search == .none {
+                select(chatFolder, openTo: chatFolderPath)
             } else if let present = folders.first(where: { $0.id == folder.id }) {
                 self.folder = present
             } else {
                 turnOff()
             }
-        } else if let start = chatFolder ?? folders.first {
-            select(start)
+        } else if canStart, let start = chatFolder ?? folders.first {
+            select(start, openTo: start == chatFolder ? chatFolderPath : nil)
         }
     }
 
@@ -148,7 +150,7 @@ final class ComputerFilesModel {
     var needsTree: Bool { folder != nil && file == nil && listings[""] == nil }
 
     func start() async {
-        if needsTree { await load("") }
+        if needsTree { await loadTree() }
     }
 
     /// Why the whole panel is closed.
@@ -156,8 +158,10 @@ final class ComputerFilesModel {
         if case .locked(let reason) = listings[""]?.failure { reason } else { nil }
     }
 
-    private func select(_ folder: ComputerFileFolder) {
+    private func select(_ folder: ComputerFileFolder, openTo path: String? = nil) {
         clear()
+        let names = (path ?? "").split(separator: "/")
+        openFolders = Set(names.indices.map { names[...$0].joined(separator: "/") })
         self.folder = folder
         isFolderNamed = false
         wasTurnedOff = false
@@ -180,10 +184,26 @@ final class ComputerFilesModel {
     /// Loads the first page of each open folder again.
     func refresh() async {
         guard folder != nil else { return }
-        let paths = openFolders.filter { listings[$0] != nil }.sorted()
         listings = [:]
+        await loadTree()
+    }
+
+    /// Loads the first page of the top folder and of each open folder. Each read of a closed key asks for Face ID,
+    /// so it asks for nothing more after the first answer that is no.
+    private func loadTree() async {
         await load("")
-        for path in paths where openFolders.contains(path) { await load(path) }
+        var paths = openFolders.sorted()[...]
+        while lock == nil, let path = paths.popFirst() {
+            // The person can close or open a folder in the meantime.
+            guard openFolders.contains(path), listings[path] == nil else { continue }
+            await load(path)
+            guard let failure = listings[path]?.failure, case .locked = failure else { continue }
+            // Each other folder says why it is empty, and the person can open it.
+            for path in paths where openFolders.contains(path) {
+                listings[path] = Listing(isLoading: false, failure: failure)
+            }
+            return
+        }
     }
 
     private func load(_ path: String, after last: Listing? = nil) async {

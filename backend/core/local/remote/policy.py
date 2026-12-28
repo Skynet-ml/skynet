@@ -129,6 +129,19 @@ def normalize_mode(value: str | None) -> ChatMode | None:
 def _holds(root: str, folder: str) -> bool:
     """Tell whether an approved folder is or holds another folder now, after links.
 
+    Args:
+        root: The real path that the person approved.
+        folder: The absolute path to look for. Its last parts may be missing.
+
+    Returns:
+        False when :func:`path_in` finds no way.
+    """
+    return path_in(root, folder) is not None
+
+
+def path_in(root: str, folder: str) -> str | None:
+    """Find the way from an approved folder to a folder that it is or holds now, after links.
+
     The folders compare by their identity on the disk, not by their text. So letter case counts only on a disk
     where it makes another folder.
 
@@ -137,30 +150,31 @@ def _holds(root: str, folder: str) -> bool:
         folder: The absolute path to look for. Its last parts may be missing.
 
     Returns:
-        False also when a link replaced the approved folder or a folder above it, and when the disk gives an error.
+        The path with ``/``, empty for the approved folder itself. ``None`` when the folder is not in it, when a link
+        replaced the approved folder or a folder above it, and when the disk gives an error.
     """
     if not Path(folder).is_absolute():
-        return False
+        return None
     try:
         # Before anything follows a link: Windows would send the user's login to the server that it leads to.
         check_links(root)
         check_links(folder)
         if os.path.realpath(root) != root:
-            return False
+            return None
         approved = os.lstat(root)
         # Without an identity, two folders of the disk would look the same.
         if not stat.S_ISDIR(approved.st_mode) or not approved.st_ino:
-            return False
+            return None
         real = Path(folder).resolve()
         for step in (real, *real.parents):
             try:
                 if os.path.samestat(os.lstat(step), approved):
-                    return True
+                    return "" if step == real else real.relative_to(step).as_posix()
             except FileNotFoundError:
                 continue
     except (OSError, ValueError, RuntimeError):
-        return False
-    return False
+        return None
+    return None
 
 
 def chat_folders(row: AgentConversationModel) -> list[str]:

@@ -363,6 +363,9 @@ LIMITS = _object(
 )
 READY = _object({"time": COUNT, "app_version": NAME, "limits": LIMITS, "features": _list(WORD, 100)})
 
+# The way from the approved folder to the folder of the chat. It is empty when they are the same folder. An older
+# computer does not send it.
+_FOLDER_PATH: Schema = {**PROJECT_PATH, "pattern": rf"^(?!\n)$|{PROJECT_PATH['pattern']}"}
 CHAT = _object(
     {
         "chat_id": ID,
@@ -370,7 +373,7 @@ CHAT = _object(
         "state": _one_of("idle", "working", "needs_you", "done", "failed"),
         "updated_at": COUNT,
     },
-    {"folder_id": OPAQUE_ID, "folder_name": NAME, "model": MODEL, "model_label": NAME},
+    {"folder_id": OPAQUE_ID, "folder_name": NAME, "folder_path": _FOLDER_PATH, "model": MODEL, "model_label": NAME},
 )
 _SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": ID, "name": NAME})}
 APPROVAL = _object(

@@ -20,6 +20,7 @@ private actor FakeComputer: ComputerFileReading {
     private var matches = ComputerFileMatches(paths: [], isCut: false)
     private var refusals: [any Error] = []
     private var isOff = false
+    private var locksLater = false
     private var version = 1
     private var holds = false
     private var held: [CheckedContinuation<Void, Never>] = []
@@ -32,6 +33,8 @@ private actor FakeComputer: ComputerFileReading {
 
     func refuse(_ errors: ComputerFileError...) { refusals = errors }
     func turnOff() { isOff = true }
+    /// The commands that wait get their answer, and each later one finds a closed key.
+    func lockAfterTheNextAnswer() { locksLater = true }
     func write(_ path: String, _ text: String) {
         files[path] = File(data: Data(text.utf8))
         version += 1
@@ -81,6 +84,10 @@ private actor FakeComputer: ComputerFileReading {
         if holds { await withCheckedContinuation { held.append($0) } }
         if isOff { throw ComputerFileError.refused("not_allowed") }
         if !refusals.isEmpty { throw refusals.removeFirst() }
+        if locksLater {
+            locksLater = false
+            refusals = [ComputerFileError](repeating: .locked(.cancelled), count: 3)
+        }
     }
 }
 
@@ -158,6 +165,61 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         await computer.set("src", [file("b")])
         await model.refresh()
         #expect(shape(model) == ["v src", " src/b"])
+    }
+
+    @Test func aClosedKeyStopsTheRefreshAndTheNextOneLoadsAll() async {
+        let computer = FakeComputer([
+            "": [folder("a"), folder("b")], "a": [file("1")], "b": [file("2")],
+        ])
+        let model = await openModel(computer)
+        await model.toggle("a")
+        await model.toggle("b")
+        var count = await computer.commands.count
+        await computer.refuse(.locked(.cancelled), .locked(.cancelled), .locked(.cancelled))
+        await model.refresh()
+        #expect(model.lock == .cancelled)
+        #expect(await computer.commands.count == count + 1)
+
+        // The key ends after the top folder is here.
+        await computer.refuse()
+        await computer.hold()
+        let refresh = Task { await model.refresh() }
+        try? await computer.waitForHeld(1)
+        count = await computer.commands.count
+        await computer.lockAfterTheNextAnswer()
+        await computer.release()
+        await refresh.value
+        #expect(await computer.commands.count == count + 1)
+        #expect(model.lock == nil)
+        #expect(model.rows.map(\.kind) == [
+            .folder(isOpen: true), .failed(.locked(.cancelled)), .folder(isOpen: true), .failed(.locked(.cancelled)),
+        ])
+
+        await computer.refuse()
+        await model.refresh()
+        #expect(shape(model) == ["v a", " a/1", "v b", " b/2"])
+    }
+
+    @Test func theTreeStartsOpenDownToTheFolderOfTheChat() async {
+        let computer = FakeComputer([
+            "": [folder("apps"), folder("lib")], "apps": [folder("web")], "apps/web": [file("a")],
+        ])
+        let model = ComputerFilesModel(computer: computer)
+        model.update(folders: [app])
+        // The chat comes after the limits.
+        model.update(folders: [app], chatFolderID: "f1", chatFolderPath: "apps/web")
+        #expect(await computer.commands.isEmpty)
+        await model.start()
+        #expect(shape(model) == ["v apps", " v apps/web", "  apps/web/a", "> lib"])
+        // The person closed the folder, and a later update does not open it again.
+        await model.toggle("apps")
+        model.update(folders: [app], chatFolderID: "f1", chatFolderPath: "apps/web")
+        #expect(shape(model) == ["> apps", "> lib"])
+
+        let other = ComputerFilesModel(computer: computer)
+        other.update(folders: [app], chatFolderID: "f2", chatFolderPath: "apps")
+        await other.start()
+        #expect(shape(other) == ["> apps", "> lib"])
     }
 
     @Test func anotherFolderDropsALateAnswer() async throws {
@@ -314,7 +376,8 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         ("src/main.py", "src/main.py", nil), ("src/main.py:12", "src/main.py", 12), ("a.py:12:5", "a.py", 12),
         ("./a.py#L7", "a.py", 7), ("a.py#L7-L9", "a.py", 7), ("src\\a.py:3", "src/a.py", 3),
         ("קבצים/קובץ.txt:4", "קבצים/קובץ.txt", 4), ("a.py:0", "a.py", nil),
-        ("./Makefile", "Makefile", nil), ("./Makefile:3", "Makefile", 3),
+        ("./Makefile", "Makefile", nil), ("./Makefile:3", "Makefile", 3), ("src/../a.py", "a.py", nil),
+        ("src/./a.py", "src/a.py", nil),
     ] as [(String, String, Int?)])
     func aPathInAChatNamesAFile(_ text: String, _ path: String, _ line: Int?) {
         let reference = ComputerFileReference(text)
@@ -323,8 +386,17 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
     }
 
     @Test(arguments: [
+        ("src/a.py:3", "apps/web/src/a.py"), ("./Makefile", "apps/web/Makefile"), ("../a.py", "apps/a.py"),
+        ("../../a.py", "a.py"), ("x/../../../a.py", "a.py"), ("../../../a.py", nil), ("../..", nil), ("main", nil),
+        ("/etc/passwd", nil), ("~/a.py", nil), ("https://example.com/a.py", nil),
+    ] as [(String, String?)])
+    func aPathStartsInTheFolderOfTheChat(_ text: String, _ path: String?) {
+        #expect(ComputerFileReference(text, below: "apps/web")?.path == path)
+    }
+
+    @Test(arguments: [
         "", "main", "https://example.com/a.py", "/etc/passwd", "C:\\a.py", "\\\\server\\a.py", "~/a.py", "../a.py",
-        "src/../../a.py", "12:30", "src/", "./", "./../a",
+        "src/../../a.py", "12:30", "src/", "./", "./../a", "src/..", "src/.",
     ])
     func anotherTextNamesNoFile(_ text: String) {
         #expect(ComputerFileReference(text) == nil)
@@ -438,6 +510,9 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         model.update(folders: [web])
         #expect(model.file == nil)
         #expect(model.wasTurnedOff)
+        // Another update is no choice of the person.
+        model.update(folders: [web, app], chatFolderID: "f1")
+        #expect(model.wasTurnedOff && model.folder == nil)
         await model.choose(web)
         #expect(!model.wasTurnedOff)
     }

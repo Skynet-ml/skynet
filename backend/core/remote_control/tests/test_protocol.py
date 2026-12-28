@@ -370,6 +370,7 @@ def test_no_answer_has_a_secret() -> None:
     assert found == {
         "path",  # of a file inside the project
         "old_path",
+        "folder_path",  # from the approved folder to the folder of a chat
         "paths",
         "url",  # of a pull request
         "remote_key",

@@ -36,14 +36,14 @@ struct ComputerChatProtocolTests {
     /// `message` has more fields of the first message, and `extra` more fields of the snapshot.
     private static func snapshot(
         turn: Bool = true, mode: String = "supervised", hasOlder: Bool = false, message: String = "",
-        turnCut: Bool = false, extra: String = ""
+        turnCut: Bool = false, folderPath: String = "", extra: String = ""
     ) -> Data {
         let running =
             #","turn":{"turn_id":"t1","started_at":2000,"data":"{\"events\":["# + text("Hel")
             + #"],\"cut\":\#(turnCut)}"}"#
         return Data(
             """
-            {"chat":{"chat_id":"c1","title":"Fix","state":"working","updated_at":1,"folder_id":"f1"},"log_id":"log",\
+            {"chat":{"chat_id":"c1","title":"Fix","state":"working","updated_at":1,"folder_id":"f1"\(folderPath)},"log_id":"log",\
             "messages":[{"message_id":"7","data":"{\\"role\\":\\"user\\",\\"content\\":\\"hello\\"\(message)}"}],\
             "has_older":\(hasOlder),"approvals":[\(approval("a1"))],"questions":[],\
             "queue":{"held":false,"messages":[]},\
@@ -81,6 +81,14 @@ struct ComputerChatProtocolTests {
         #expect(reducer.status.approvals.map(\.id) == ["a1"])
         #expect(reducer.status.approvals.first?.command == "ls")
         #expect(reducer.status.approvals.first?.folderName == "web")
+    }
+
+    /// An older computer does not say where the chat works in its approved folder.
+    @Test(arguments: [("", nil), (#","folder_path":"""#, ""), (#","folder_path":"apps/web""#, "apps/web")])
+    func aSnapshotSaysWhereTheChatWorks(_ field: String, _ path: String?) throws {
+        var reducer = ComputerChatReducer()
+        try reducer.load(Self.snapshot(folderPath: field))
+        #expect(reducer.status.folderID == "f1" && reducer.status.folderPath == path)
     }
 
     @Test func eventsContinueTheTurnOfTheSnapshot() throws {

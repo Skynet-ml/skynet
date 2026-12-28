@@ -38,7 +38,7 @@ struct ComputerPanelsTests {
     @Test func aPanelThatIsTurnedOffClosesAndForgets() throws {
         let panels = fakePanels()
         panels.update(policy: policy())
-        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2"))
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2", folderPath: ""))
         panels.context.draftFiles = FakeFiles()
         let changes = try #require(panels.entry(.changes) as? FakePanel)
         let files = try #require(panels.entry(.files) as? FakePanel)
@@ -60,14 +60,18 @@ struct ComputerPanelsTests {
         context.open(.files, item: "a")
         #expect(panels.current == .files)
         #expect(files.items.isEmpty)
+        // An older computer does not say where the chat works in the approved folder.
         panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2"))
+        context.open(.files, item: "a")
+        #expect(files.items.isEmpty)
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2", folderPath: "app"))
         context.open(.files, item: "b")
         context.open(.files, item: "c", in: "f1")
         // The person did not approve this folder, or took it back.
         context.open(.files, item: "d", in: "f3")
         #expect(files.items == ["b", "c"])
-        #expect(files.folderIDs == ["f2", "f1"])
-        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f3"))
+        #expect(files.folderIDs == [nil, "f1"])
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f3", folderPath: ""))
         context.open(.files, item: "e")
         #expect(files.items == ["b", "c"])
     }
@@ -93,9 +97,13 @@ struct ComputerPanelsTests {
         panels.update(status: status)
         #expect(tasks.changes == 5)
         #expect(tasks.context.folderID == "f1")
-        status.title = "Fix the login"
+        status.folderPath = "app"
         panels.update(status: status)
         #expect(tasks.changes == 6)
+        #expect(tasks.context.folderPath == "app")
+        status.title = "Fix the login"
+        panels.update(status: status)
+        #expect(tasks.changes == 7)
         #expect(tasks.context.title == "Fix the login")
         tasks.badge = 2
         (panels.entry(.changes) as? FakePanel)?.badge = 1

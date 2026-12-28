@@ -201,6 +201,9 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var mode: ComputerChatMode
     /// The id of the approved folder of the chat. Nothing when the computer does not send it.
     public var folderID: String?
+    /// The way from the approved folder to the folder of the chat; empty when they are the same folder. Nothing
+    /// when the computer does not send it.
+    public var folderPath: String?
     public var title: String?
     /// Nothing when no turn runs.
     public var turnID: String?
@@ -218,13 +221,14 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var isCut: Bool
 
     public init(
-        mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
-        turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
+        mode: ComputerChatMode, folderID: String? = nil, folderPath: String? = nil, title: String? = nil,
+        turnID: String? = nil, turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
         queue: [ComputerChatQueuedMessage] = [], isQueueHeld: Bool = false, answeredBy: [String: String] = [:],
         hasOlder: Bool = false, isCut: Bool = false
     ) {
         self.mode = mode
         self.folderID = folderID
+        self.folderPath = folderPath
         self.title = title
         self.turnID = turnID
         self.turnStartedAt = turnStartedAt

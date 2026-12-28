@@ -99,7 +99,7 @@ public struct ComputerChatReducer: ComputerChatReducing {
     private struct Snapshot: Decodable {
         struct Chat: Decodable {
             let chat_id, title: String
-            let folder_id: String?
+            let folder_id, folder_path: String?
         }
         struct Message: Decodable { let message_id, data: String }
         struct Turn: Decodable {
@@ -174,7 +174,8 @@ public struct ComputerChatReducer: ComputerChatReducing {
         }
         self.transcript = transcript
         status = ComputerChatStatus(
-            mode: mode, folderID: snapshot.chat.folder_id, title: snapshot.chat.title, turnID: snapshot.turn?.turn_id,
+            mode: mode, folderID: snapshot.chat.folder_id, folderPath: snapshot.chat.folder_path,
+            title: snapshot.chat.title, turnID: snapshot.turn?.turn_id,
             turnStartedAt: snapshot.turn.map { Date(timeIntervalSince1970: $0.started_at / 1000) },
             approvals: snapshot.approvals.map(ComputerChatApproval.init),
             questions: snapshot.questions.map(Self.question), queue: Self.queue(snapshot.queue),

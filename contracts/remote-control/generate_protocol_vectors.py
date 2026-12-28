@@ -105,6 +105,7 @@ EXAMPLES = {
     protocol.MEDIA_TYPE["pattern"]: "image/png",
     protocol.BASE64["pattern"]: "AAAA",
     protocol.APPROVAL["properties"]["folder_id"]["pattern"]: "folder-1",
+    protocol.CHAT["properties"]["folder_path"]["pattern"]: "apps/שלום",
     protocol.COMMANDS["route.addresses"].result["properties"]["addresses"]["items"]["properties"]["host"][
         "pattern"
     ]: "192.168.1.20",

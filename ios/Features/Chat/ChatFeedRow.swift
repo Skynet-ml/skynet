@@ -71,7 +71,7 @@ private struct ChatAnswerBlock: View {
         MarkdownBlockView(part.block).contextMenu {
             if store.isMirror {
                 if let open = store.onOpenFile {
-                    ForEach(ComputerFileReference.names(in: part.block), id: \.self) { name in
+                    ForEach(ComputerFileReference.names(in: part.block, below: store.answerFolder), id: \.self) { name in
                         Button { open(name) } label: {
                             Label { Text(verbatim: ComputerText.path(name)) } icon: { Image(systemName: "doc.text") }
                         }

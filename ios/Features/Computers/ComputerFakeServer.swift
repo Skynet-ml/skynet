@@ -33,7 +33,8 @@ enum ComputerFakeServer {
     }
 
     private static let chat = """
-        {"chat_id":"chat","title":"Clean the build","state":"needs_you","updated_at":1,"folder_id":"web"}
+        {"chat_id":"chat","title":"Clean the build","state":"needs_you","updated_at":1,"folder_id":"web",\
+        "folder_path":""}
         """
 
     private static let snapshot = """

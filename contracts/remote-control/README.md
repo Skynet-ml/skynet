@@ -445,6 +445,10 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
   again from the last event id that came before the gap. So no event is lost, and none is applied two times. An event
   with no id has a complete state, so it can come again.
 * A chat and the chat list work in the same way: first the state with the id of its last event, then the events after it.
+* `folder_path` of a chat is the way from the approved folder `folder_id` to the folder of the chat, after links. It is
+  empty when they are the same folder. A path in an answer starts in the folder of the chat, but a file command reads
+  from the approved folder, so the phone joins the two. With no `folder_path`, as from an older computer, the phone
+  opens no path of an answer: it could be another file.
 
 | | State | Live events after an id | Events |
 | --- | --- | --- | --- |

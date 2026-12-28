@@ -623,6 +623,31 @@ async def test_a_hidden_chat_is_not_listed_and_gets_no_command(world: World) -> 
     assert world.calls == []
 
 
+async def test_the_phone_learns_where_a_chat_works_in_its_approved_folder(world: World, tmp_path: Path) -> None:
+    """The path goes from the approved folder to the folder of the chat, after links. It never leaves the folder."""
+    project = tmp_path / "project"
+    (project / "apps" / "שלום").mkdir(parents=True)
+    (project / "a:b").mkdir()
+    (tmp_path / "link").symlink_to(project / "apps", target_is_directory=True)
+    phone = await world.phone()
+    for folder, path in (
+        (project, ""),
+        (project / "apps" / "שלום", "apps/שלום"),
+        (project / "apps" / ".." / "apps", "apps"),
+        (tmp_path / "link" / "שלום", "apps/שלום"),
+        # The contract has no form for this name, so the phone offers no paths of this chat.
+        (project / "a:b", None),
+    ):
+        with Session(world.engine) as session, session.begin():
+            session.get_one(AgentConversationModel, CHAT).repo_path = str(folder)
+        for chat in (
+            (await phone.ask("chats.list"))["body"]["chats"][0],
+            (await phone.ask("chats.open", chat=CHAT))["body"]["chat"],
+        ):
+            assert chat["folder_id"] == phone.ready["limits"]["folders"][0]["folder_id"]
+            assert chat.get("folder_path") == path, folder
+
+
 async def test_a_wider_turn_of_the_desk_refuses_work(world: World) -> None:
     """While a desk turn runs in a wider mode, the phone cannot send or steer, but it can stop."""
     release = asyncio.Event()

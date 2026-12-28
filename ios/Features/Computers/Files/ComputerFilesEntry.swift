@@ -17,12 +17,14 @@ final class ComputerFilesEntry: ComputerPanelEntry {
     func contextChanged() {
         model.update(
             folders: (context.policy?.folders ?? []).map { ComputerFileFolder(id: $0.id, name: $0.name) },
-            chatFolderID: context.folderID)
+            chatFolderID: context.folderID, chatFolderPath: context.folderPath)
     }
 
     /// Opens a path such as `src/main.py:12`. A text that names no file only opens the panel.
     func show(_ item: String, in folderID: String?) {
-        guard let folderID, let file = ComputerFileReference(item) else { return }
+        guard let start = folderID == nil ? context.folderPath : "", let folderID = folderID ?? context.folderID,
+            let file = ComputerFileReference(item, below: start)
+        else { return }
         Task { [model] in await model.open(file.path, line: file.line, in: folderID) }
     }
 

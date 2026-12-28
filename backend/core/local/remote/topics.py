@@ -29,7 +29,7 @@ from ...remote_control.pairing import RemoteControlError
 from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .feed import Feed
-from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders
+from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders, path_in
 from .restart import lost_turn
 from .turns import DESK, SETTINGS_KEY, LiveTurn, LiveTurns, TurnSettings
 
@@ -449,6 +449,10 @@ class Topics:
             folder = approved_folder(limits, folders[0]) if limits is not None else None
             if folder is not None:
                 chat["folder_id"] = folder.id
+                # A path in an answer starts in the folder of the chat, and the phone reads from the approved folder.
+                path = path_in(folder.path, folders[0])
+                if path is not None and _is(path, CHAT["properties"]["folder_path"]):
+                    chat["folder_path"] = path
         _check(chat, CHAT)
         return chat
 

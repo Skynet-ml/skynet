@@ -28,8 +28,9 @@ struct ComputerChatScreen: View {
                 } transcript: { _, report in
                     ComputerTranscript(store: store, report: report)
                 }
-                .onChange(of: model.panels.canOpenFiles, initial: true) { _, canOpen in
-                    store.onOpenFile = canOpen ? { [panels = model.panels] in panels.open(.files, item: $0) } : nil
+                .onChange(of: model.panels.answerFolder, initial: true) { _, folder in
+                    store.answerFolder = folder ?? ""
+                    store.onOpenFile = folder.map { _ in { [panels = model.panels] in panels.open(.files, item: $0) } }
                 }
                 .onChange(of: consent.status) { model.hasConsent = consent.isAccepted }
                 .onChange(of: model.hasConsent) { _, hasConsent in

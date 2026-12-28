@@ -57,6 +57,8 @@ final class ChatStore {
     let isMirror: Bool
     /// Opens a file that an answer names, such as `src/main.py:12`. Nil when the chat has no files to open.
     var onOpenFile: ((String) -> Void)?
+    /// Where the path of such a file starts, below the approved folder of the computer.
+    var answerFolder = ""
 
     @ObservationIgnored let model: ChatModel
     /// Sends the newest message again. Nil until the composer sets it; the row of a failed turn then has no button.

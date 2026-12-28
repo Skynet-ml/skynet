@@ -91,7 +91,7 @@ private actor FakeRelay: ComputerRelay {
     }
 
     @Test func aPathOfAnotherPanelOpensItsFile() async throws {
-        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1", folderPath: ""))
         let model = try entry().model
         panels.context.open(.files, item: "src/main.py:12")
         #expect(panels.current == .files)
@@ -100,6 +100,48 @@ private actor FakeRelay: ComputerRelay {
         model.closeFile()
         panels.context.open(.files, item: "https://example.com/a.py")
         #expect(model.file == nil)
+    }
+
+    /// The approved folder is `code`, and the chat works in `code/app`.
+    @Test func aPathStartsInTheFolderThatTheChatWorksIn() async throws {
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1", folderPath: "app"))
+        let model = try entry().model
+        panels.context.open(.files, item: "src/main.py:12")
+        await eventually("the file opens") { model.file?.path == "app/src/main.py" }
+        #expect(model.file?.line == 12)
+        panels.context.open(.files, item: "../lib/a.py")
+        await eventually("the file opens") { model.file?.path == "lib/a.py" }
+        panels.context.open(.files, item: "src/main.py", in: "f1")
+        await eventually("the file opens") { model.file?.path == "src/main.py" }
+        model.closeFile()
+        panels.context.open(.files, item: "../../a.py")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.file == nil)
+    }
+
+    @Test func aPathOfAnOlderComputerOpensNoFile() async throws {
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
+        #expect(panels.answerFolder == nil)
+        panels.context.open(.files, item: "src/main.py")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(panels.current == .files)
+        #expect(try entry().model.file == nil)
+    }
+
+    @Test func aCancelAsksOneTimeForAllOpenFolders() async throws {
+        panels.update(connection: .connected)
+        let model = try entry().model
+        await relay.answer(
+            #"{"entries":[{"name":"a","kind":"folder"},{"name":"b","kind":"folder"}]}"#, #"{"entries":[]}"#,
+            #"{"entries":[]}"#)
+        await model.start()
+        await model.toggle("a")
+        await model.toggle("b")
+        world.unlock.lock()
+        world.key.error = .cancelled
+        let questions = world.key.questions
+        await model.refresh()
+        #expect(world.key.questions == questions + 1 && model.lock == .cancelled)
     }
 
     @Test func aPathOpensInTheFolderOfItsChat() async throws {
@@ -122,6 +164,9 @@ private actor FakeRelay: ComputerRelay {
         // The computer does not allow the folder of this chat.
         panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f3"))
         allow(folders: ["f1"])
+        allow(folders: ["f1", "f4"])
+        #expect(model.folder == nil && model.wasTurnedOff)
+        allow(folders: [])
         allow(folders: ["f1", "f4"])
         #expect(model.folder?.id == "f1")
     }
@@ -224,11 +269,11 @@ private actor FakeRelay: ComputerRelay {
     }
 
     @Test func aPathOpensOnlyWhenTheFolderOfTheChatIsAllowed() {
-        #expect(!panels.canOpenFiles)
-        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
-        #expect(panels.canOpenFiles)
+        #expect(panels.answerFolder == nil)
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1", folderPath: "app"))
+        #expect(panels.answerFolder == "app")
         allow(folders: ["f2"])
-        #expect(!panels.canOpenFiles)
+        #expect(panels.answerFolder == nil)
     }
 
     @Test(arguments: [
@@ -239,7 +284,14 @@ private actor FakeRelay: ComputerRelay {
         ("ערכתי את `src/שלום.py`", ["src/שלום.py"]),
     ])
     func anAnswerNamesItsFiles(_ text: String, _ names: [String]) {
-        #expect(MarkdownDocument(text).blocks.flatMap(ComputerFileReference.names) == names)
+        #expect(MarkdownDocument(text).blocks.flatMap { ComputerFileReference.names(in: $0, below: "") } == names)
+    }
+
+    @Test func anAnswerNamesNoFileOutsideTheApprovedFolder() {
+        let text = "See `../lib/a.py`, `../../a.py`, main.py and e.g. this and/or that."
+        #expect(
+            MarkdownDocument(text).blocks.flatMap { ComputerFileReference.names(in: $0, below: "app") }
+                == ["../lib/a.py"])
     }
 
     @Test func colorsKeepTheTextOfEachLine() async {
