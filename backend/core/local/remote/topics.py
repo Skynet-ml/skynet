@@ -214,7 +214,8 @@ class Topics:
             turn: The turn.
         """
         self.refresh_chat(turn.chat_id)
-        if self.push is not None:
+        # Nobody wrote for a self-started turn, so the answer before it is still news.
+        if self.push is not None and not turn.is_wake:
             self.push.started(turn.chat_id)
 
     def turn_event(self, turn: LiveTurn, event: Mapping[str, Any], text: str) -> None:
@@ -303,7 +304,9 @@ class Topics:
             cause = turn.end.cause
             # The app can also close just after the answer, and that answer is ready.
             is_cut_off = cause in ("app_closed", "connection_lost") and not turn.is_answered
-            self.push.ended(turn.chat_id, f"{turn.id}:end", None if cause == "stopped" or is_cut_off else end)
+            is_empty = turn.is_silent and end == "done"
+            is_quiet = cause == "stopped" or is_cut_off or is_empty
+            self.push.ended(turn.chat_id, f"{turn.id}:end", None if is_quiet else end)
         self.after_turn(turn)
 
     async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:

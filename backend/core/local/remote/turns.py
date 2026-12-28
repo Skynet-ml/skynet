@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
+from ...constants import WAKE_MARK
 from ...remote_control.protocol import approval_to_show
 from ...service_gateway.agents.chat_stop import TurnEnd, stop_ending
 from ...service_gateway.agents.generalist import APPROVAL_TIMEOUT_SECONDS, TurnContext
@@ -187,6 +188,9 @@ class LiveTurn:
     last_event: str | None = None
     # The answer is complete. The turn can still wait for late thinking labels.
     is_answered: bool = False
+    # The CLI started this turn by itself, and such a turn can end with no reply.
+    is_wake: bool = False
+    is_silent: bool = False
     # The memory of the texts, in bytes.
     size: int = 0
     dropped: int = 0
@@ -423,6 +427,7 @@ class LiveTurns:
             username=username,
             settings=TurnSettings.of_request(request),
             end=end,
+            is_wake=request.user_message == WAKE_MARK,
             steer_key=request.steer_key,
             phone_id=remote.phone_id if remote else None,
             device=remote.device if remote else None,

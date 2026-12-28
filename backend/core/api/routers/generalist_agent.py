@@ -3862,6 +3862,8 @@ async def _wrap_with_persistence(
         if persisted or not (conversation_id and job_store is not None):
             return
         if wake and not content.strip() and not tool_calls and not parts:
+            if (live := live_turn()) is not None:
+                live.is_silent = True
             return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
@@ -4232,7 +4234,7 @@ async def _wrap_with_persistence(
                 notices.append({**notice, "at": int(datetime.now(UTC).timestamp() * 1000)})
                 late_notices = late_notices or persisted
             yield event
-        if not persisted:
+        if not persisted and finished is None:
             # Without ``done``, the work itself broke off.
             turn_end.record("failed")
     except Exception:

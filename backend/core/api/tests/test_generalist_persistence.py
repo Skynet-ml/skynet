@@ -1692,14 +1692,20 @@ async def test_the_stored_reply_keeps_its_to_do_list_as_the_turn_ended(
     assert todos.get("cut_short", False) == cut
 
 
-@pytest.mark.parametrize(("wake", "rows"), [(True, 0), (False, 1)])
-async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine, wake: bool, rows: int) -> None:
-    """A wake turn that streamed nothing leaves no empty reply in the chat.
+@pytest.mark.parametrize(
+    ("wake", "is_done", "rows", "cause"), [(True, True, 0, None), (False, True, 1, None), (True, False, 0, "failed")]
+)
+async def test_a_wake_turn_with_no_output_stores_no_reply(
+    wrapper_engine: Engine, wake: bool, is_done: bool, rows: int, cause: TurnCause | None
+) -> None:
+    """A wake turn that streamed nothing leaves no empty reply in the chat, and it failed only without its end.
 
     Args:
         wrapper_engine: SQLite engine with a seeded conversation.
         wake: Whether the turn is a wake turn.
+        is_done: Whether the turn sends its end.
         rows: The stored assistant rows.
+        cause: Why the turn ended, or ``None`` for a normal end.
     """
 
     async def source() -> AsyncIterator[dict[str, Any]]:
@@ -1708,8 +1714,10 @@ async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine
         Yields:
             The done event.
         """
-        yield {"event": "done", "data": {"assistant_message": ""}}
+        if is_done:
+            yield {"event": "done", "data": {"assistant_message": ""}}
 
+    turn_end = TurnEnd()
     wrapped: Any = agent_mod._wrap_with_persistence(
         source(),
         job_store=_StubStore(wrapper_engine),
@@ -1717,9 +1725,10 @@ async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine
         title="hi",
         wizard_state_before={},
         wake=wake,
+        turn_end=turn_end,
     )
     _ = [event async for event in wrapped]
-    assert len(_assistant_rows(wrapper_engine)) == rows
+    assert (len(_assistant_rows(wrapper_engine)), turn_end.cause) == (rows, cause)
 
 
 async def test_a_stopped_turn_stores_its_last_context_state(wrapper_engine: Engine) -> None:
