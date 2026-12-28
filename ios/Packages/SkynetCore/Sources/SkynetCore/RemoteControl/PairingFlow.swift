@@ -92,8 +92,7 @@ public struct PairingFlow: Sendable {
                     lastEventID = message.id ?? lastEventID
                     guard let kind = kind(of: message.text) else { continue }
                     if kind == "pair.offer", asked == nil {
-                        asked = try await ask(message, code: code).map { ($0, message.computerID) }
-                        if asked != nil { found() }
+                        asked = try await ask(message, code: code, found: found).map { ($0, message.computerID) }
                     } else if let (pairing, computerID) = asked, message.computerID == computerID {
                         if kind == "pair.reveal", !isCompared {
                             isCompared = true
@@ -121,7 +120,9 @@ public struct PairingFlow: Sendable {
     ///
     /// An offer with a good MAC gets one answer, and a failed answer ends the code. A new answer
     /// has a new nonce, so each one is one more chance to show the same digits.
-    private func ask(_ message: RemoteControlServer.Message, code: PairingCode) async throws -> PhonePairing? {
+    private func ask(
+        _ message: RemoteControlServer.Message, code: PairingCode, found: @Sendable () -> Void
+    ) async throws -> PhonePairing? {
         if let computerID = code.computerID, computerID != message.computerID { return nil }
         let pairing = try makePairing(code)
         let request: String
@@ -130,6 +131,8 @@ public struct PairingFlow: Sendable {
         } catch RemoteControlError.badMAC {
             return nil
         }
+        // Before the post: the computer can have the request while the post still waits for its answer.
+        found()
         do {
             try await server.post([request], to: message.computerID)
         } catch RelayFailure.refused(code: "remote.not_pairing", _), RelayFailure.unreachable,
