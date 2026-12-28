@@ -98,7 +98,8 @@ just ci                                # run every check, one line per check
 - The checks use cache volumes for uv, npm and pip. The engine deletes them
   after each session when the Docker disk has less than 20% free space. Then
   the next session downloads all dependencies again.
-  `just ci` needs about 8 GB of free Docker disk. To check the free space:
+  A `just ci` run that downloads the packages again adds about 9 GB to that disk.
+  To check the free space:
   `docker exec dagger-engine-v1.0.0-beta.25 df -h /var/lib/dagger`.
 - `backend-run-once` proves that each collected core test ran in exactly one
   shard. Alone, it runs all six shards.

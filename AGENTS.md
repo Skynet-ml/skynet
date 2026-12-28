@@ -55,6 +55,7 @@ dagger generate -y                          # after a module change; commit sdk/
 dagger check -l                             # list the checks
 dagger check skynet-ci/backend-gates        # one check
 just ci                                     # all checks in one session, one line per check
+just ci-desktop                             # on a Mac: build and check the Mac app
 ```
 
 - PRs to `staging` run no CI (SKY-570). This local gate is the PR check.
