@@ -58,6 +58,9 @@ jobs:
     needs: sandbox-image
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      # The runner's default Xcode 16 cannot compile build/Icon.icon.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -313,6 +316,9 @@ jobs:
     needs: [sandbox-image, build, windows]
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # The runner's default Xcode 16 cannot compile build/Icon.icon.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     permissions:
       contents: write
     steps:

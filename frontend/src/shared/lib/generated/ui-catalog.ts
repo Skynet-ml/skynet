@@ -2398,6 +2398,7 @@ export type MessageKey =
   | "connectors.mcp.reconnect"
   | "connectors.mcp.search"
   | "connectors.mcp.search_own"
+  | "connectors.mcp.show_row"
   | "connectors.mcp.status.connected"
   | "connectors.mcp.status.disabled"
   | "connectors.mcp.status.failed"

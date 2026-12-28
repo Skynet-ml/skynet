@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "英小文字、数字、'-'、'_' を 1～40 文字で使い、先頭は英字にしてください。",
   "connectors.mcp.url_invalid": "クエリのない HTTPS URL を入力してください（例: https://mcp.example.com/mcp）。",
   "connectors.mcp.connect_button": "接続",
+  "connectors.mcp.show_row": "リストに表示",
   "connectors.mcp.cancel": "キャンセル",
   "connectors.mcp.connect": "{name} を接続",
   "connectors.mcp.reconnect": "{name} を再接続",

@@ -484,7 +484,7 @@ export function ImportDialog({
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium">{msg("agent.browser.import_from")}</span>
           <Select value={sourceId} onValueChange={setSourceId} disabled={!sources.length}>
-            <SelectTrigger aria-label={msg("agent.browser.import_from")}>
+            <SelectTrigger className="w-full" aria-label={msg("agent.browser.import_from")}>
               <SelectValue placeholder={msg("agent.browser.import_choose_browser")} />
             </SelectTrigger>
             <SelectContent>

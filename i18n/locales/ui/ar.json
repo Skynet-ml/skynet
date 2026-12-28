@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "استخدم من 1 إلى 40 حرفًا لاتينيًا صغيرًا أو أرقامًا أو '-' أو '_'، تبدأ بحرف.",
   "connectors.mcp.url_invalid": "أدخل عنوان HTTPS بدون استعلام، مثل https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "ربط",
+  "connectors.mcp.show_row": "إظهار في القائمة",
   "connectors.mcp.cancel": "إلغاء",
   "connectors.mcp.connect": "ربط {name}",
   "connectors.mcp.reconnect": "إعادة ربط {name}",

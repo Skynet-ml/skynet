@@ -267,6 +267,42 @@ void test("the install button of the plugin's own page asks too", async () => {
   assert.deepEqual(changes(), []);
 });
 
+void test("the moving logos are known products, and a click opens the plugin", async () => {
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("Linear", { author: "OpenAI", has_logo: true, description: "Your issues" })],
+  };
+  answers["GET /local/plugins/directory"] = {
+    plugins: [
+      // Another CLI can spell the name of the same plugin in another way.
+      entry("LINEAR", { id: "Linear", author: "OpenAI", has_logo: true }),
+      entry("Build Web Apps", { author: "OpenAI", has_logo: true }),
+      entry("Acme", { author: "Acme Inc", has_logo: true }),
+      entry("No Logo", { author: "Acme Inc" }),
+      entry("No Author", { has_logo: true }),
+    ],
+  };
+  await mount(<InstalledPlugins />);
+  const logos = await until("the logos", () => {
+    const found = [...document.querySelectorAll<HTMLElement>("[data-marquee-item]")];
+    return found.length > 0 && found;
+  });
+  const nameOf = (node: HTMLElement) => node.querySelector("[dir=auto]")?.textContent;
+  assert.deepEqual([...new Set(logos.map(nameOf))].sort(), ["Acme", "Linear"]);
+  // The rows repeat a short list, and a screen reader gets each plugin one time.
+  assert.deepEqual(
+    logos
+      .filter((node) => !node.closest("[aria-hidden]"))
+      .map(nameOf)
+      .sort(),
+    ["Acme", "Linear"],
+  );
+
+  // The installed plugin opens as installed, not as an entry of the directory.
+  await React.act(async () => logos.find((node) => nameOf(node) === "Linear")!.click());
+  const page = await until("the page", () => dialog("Your issues"));
+  assert.ok(button("Uninstall", page) ?? button("Uninstall Linear", page));
+});
+
 void test("an uninstall asks first, and names every CLI that loses the plugin", async () => {
   answers["DELETE /local/plugins/notes"] = { plugin: null };
   await mount(<InstalledPlugins />);
