@@ -472,8 +472,9 @@ struct RoutedRelayTests {
     @Test func aStaleListWinsOverAConsentRefusal() async throws {
         let relay = makeRelay()
         await startOnDirect(relay)
+        // The question for the addresses can still be on the way, so it gets no refusal.
         home.refusal = { route, command in
-            if route == "server" { return nil }
+            if route == "server" || command.type == .routeAddresses { return nil }
             return command.idBytes == Data("new".utf8) ? Self.consent : Self.stale
         }
         #expect(try await relay.send(command("new")) == Data("result 1".utf8))
