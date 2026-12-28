@@ -22,7 +22,7 @@ import type { RawExtraRepository, RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import { CONNECTION_LOST } from "./pending-tool-calls";
-import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
+import { dispatchGeneralistEvent, parseEventId, type SubagentPatch } from "./stream-events";
 import {
   announceWalletChange,
   apiUrl,
@@ -97,6 +97,15 @@ export interface GeneralistAgentRequest {
   extra_repositories?: RawExtraRepository[];
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
+  /** The turn goes on when this client leaves, and any client of the user can follow it again. Only the web app sends it. */
+  detach?: boolean;
+  /** Random id of this message. A request that repeats it returns the first turn and starts none. */
+  client_turn_id?: string;
+}
+
+/** A turn that runs already: follow it from its first event. */
+export interface TurnToFollow {
+  turnId: string;
 }
 
 /** Steered messages that the agent read: their ids and joined text, and the places the user did not write. */
@@ -105,6 +114,8 @@ export interface SteerApplied {
   text: string;
   modelParts?: ModelParts;
   message_id?: number;
+  /** The paired phone that sent the message. */
+  from_device?: string;
 }
 
 /** One write of the chat by this turn, so the tab knows which saved state it shows. */
@@ -120,8 +131,20 @@ interface ConversationMetaPayload extends SavedTimes {
   title: string;
   /** The saved row of the turn's user message. */
   user_message_id?: number;
+  /** The paired phone that sent the turn's user message. */
+  from_device?: string;
   /** The server ran a turn by itself just before this one, and this tab may not show it. */
   after_wake?: boolean;
+  /** The id with which a client follows a detached turn again. */
+  turn_id?: string;
+}
+
+/** Why a detached turn has no more events for this client. */
+export interface TurnGone {
+  /** The chat, when only the server's answer names it. */
+  conversationId?: string;
+  /** Whether this client had events of the turn. Its log can start again then. */
+  hadEvents: boolean;
 }
 
 /** The end of work that a call left running, as the backend saves it on the call's payload. */
@@ -179,8 +202,11 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
-  onUserInputResolved?: (requestId: string, expired: boolean) => void;
+  /**
+   * The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer.
+   * `answeredBy` is the phone that gave the answers; none when this desk did.
+   */
+  onUserInputResolved?: (requestId: string, expired: boolean, answeredBy?: string) => void;
   /** The user answered these questions, but the CLI could no longer take the answers. */
   onUserInputUndelivered?: (ev: {
     questions: UserInputQuestion[];
@@ -226,6 +252,15 @@ export interface GeneralistAgentHandlers {
   onError: (message: string, code?: string, params?: Record<string, unknown>) => void;
   /** The request surely did not reach the backend and goes again; null once it connects or gives up. */
   onReconnect?: (progress: ReconnectProgress | null) => void;
+  /** The server lets this client follow the turn that runs already; its events come next. */
+  onFollow?: () => void;
+  /** Whether the next events of a followed turn are older than this client's join, so they only show. */
+  onReplay?: (replaying: boolean) => void;
+  /**
+   * The turn ended, or its events are gone: only the saved chat tells the rest. Nothing comes after it,
+   * but an error with the code that it resolves to, when the saved chat could not be shown.
+   */
+  onGone?: (gone: TurnGone) => Promise<string | null>;
   signal?: AbortSignal;
 }
 
@@ -281,24 +316,39 @@ async function readErrorBody(res: Response): Promise<ErrorBody> {
   }
 }
 
+/** Tries in a row to reach a detached turn again, before the turn shows an error: about seven minutes. */
+export const MAX_REJOINS = 20;
+const MAX_REJOIN_DELAY_MS = 30_000;
+// The server sends a comment every 15 seconds. A connection that is silent for longer is dead, also when the
+// browser did not see it break.
+const SILENT_MS = 50_000;
+
+/** The wait before try `attempt` (1-based) to reach a detached turn again. */
+export function rejoinDelayMs(attempt: number): number {
+  return Math.min(reconnectDelayMs(attempt), MAX_REJOIN_DELAY_MS);
+}
+
 /** The wait before reconnect `attempt` (1-based): 0.5 s, then twice as long each time. */
 export function reconnectDelayMs(attempt: number): number {
   return 500 * 2 ** (attempt - 1);
 }
 
-/** Resolve after `ms`, or early with false when `signal` aborts. */
-function waitUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+/** Resolve after `ms`, or early with false when `signal` aborts. With `orOnline` a network that comes back ends the wait. */
+function waitUnlessAborted(ms: number, signal: AbortSignal | undefined, orOnline = false): Promise<boolean> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve(false);
-    const id = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = () => {
+    const page = orOnline && typeof window !== "undefined" ? window : null;
+    const end = (waited: boolean) => {
       clearTimeout(id);
-      resolve(false);
+      signal?.removeEventListener("abort", onAbort);
+      page?.removeEventListener("online", onOnline);
+      resolve(waited);
     };
+    const onAbort = () => end(false);
+    const onOnline = () => end(true);
+    const id = setTimeout(onOnline, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
+    page?.addEventListener("online", onOnline, { once: true });
   });
 }
 
@@ -317,18 +367,21 @@ export interface CompactChatRequest {
 /**
  * Stream generalist-agent events via SSE. `source` "hosted" runs the turn on
  * the linked web account; `req.conversation_id` is then that account's id.
+ * A turn that detaches, or that runs already, is followed to its end over every lost connection.
  */
 export function streamGeneralistAgent(
-  req: GeneralistAgentRequest,
+  req: GeneralistAgentRequest | TurnToFollow,
   handlers: GeneralistAgentHandlers,
   source: ApiSource = "local",
 ): Promise<void> {
+  if ("turnId" in req) return followTurn(null, req.turnId, handlers, source);
   // An empty account means "not known" (ASK_ACCOUNT). The backend would take the default one,
   // which the user did not choose, so the turn stops here and Retry works after a pick.
   if (req.cli_account === "") {
     handlers.onError?.(msg("cli_accounts.unknown"));
     return Promise.resolve();
   }
+  if (req.detach) return followTurn(req, null, handlers, source);
   return streamAgentRoute("/optimizations/generalist-agent", req, handlers, source);
 }
 
@@ -339,6 +392,190 @@ export function streamCompaction(
   source: ApiSource = "local",
 ): Promise<void> {
   return streamAgentRoute("/optimizations/generalist-agent/compact", req, handlers, source);
+}
+
+/** Pass the bytes on, and call `onSilent` when none come for SILENT_MS. */
+function watched(body: ReadableStream<Uint8Array>, onSilent: () => void): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream({
+    async pull(controller) {
+      const timer = setTimeout(onSilent, SILENT_MS);
+      try {
+        const { value, done } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}
+
+/**
+ * Follow a detached turn to its end. `req` starts it, or `followed` runs already.
+ *
+ * The contract is in the backend's `turn_events.py`. The turn goes on without this client, so a lost
+ * connection only joins it again after the last event. Before the first event the client does not know
+ * the turn, so it sends the same request again: its `client_turn_id` starts no second turn. After the
+ * first event it never sends the request again.
+ */
+async function followTurn(
+  req: GeneralistAgentRequest | null,
+  followed: string | null,
+  handlers: GeneralistAgentHandlers,
+  source: ApiSource,
+): Promise<void> {
+  const { signal } = handlers;
+  const account = getApiAuthAccount();
+  let turnId = followed;
+  let last: { log: string; n: number } | null = null;
+  // `done` or `error` ends the turn once. The title and the cost can still follow, until `turn_end`.
+  let finished = false;
+  let over = false;
+  // The log is another one than before, so its events do not go on from the last one.
+  let newLog = false;
+  // A server that does not know detached turns sends events without an id. No request can go on after them.
+  let plain = false;
+  let replayUntil = 0;
+  let failures = 0;
+  let noticed = false;
+  let connection = new AbortController();
+  const leave = () => connection.abort();
+  signal?.addEventListener("abort", leave);
+
+  const lost = (code = CONNECTION_LOST) => {
+    if (finished) return;
+    // Without any event the server was not reached at all.
+    const text = last ? "auto.features.agent.panel.lib.stream.literal.3" : "auto.features.agent.panel.lib.stream.literal.1";
+    handlers.onError(msg(text), code);
+  };
+  const gone = async (conversationId?: string) => {
+    if (finished) return;
+    const hadEvents = last !== null;
+    const code = await handlers.onGone?.({ hadEvents, ...(conversationId ? { conversationId } : {}) });
+    if (code) lost(code);
+  };
+  const processEvent = ({ event, data, id }: { event: string; data: Record<string, unknown>; id?: string }) => {
+    if (over || newLog || signal?.aborted) return;
+    if (event === "turn_replay") {
+      // A repeated request also gets the first events, but nobody on this page saw them.
+      if (followed && !last) replayUntil = Number(data.last) || 0;
+      if (replayUntil) handlers.onReplay?.(true);
+      return;
+    }
+    const at = parseEventId(id);
+    if (at) {
+      if (last && last.log !== at.log) {
+        newLog = true;
+        connection.abort();
+        return;
+      }
+      if (last && at.n <= last.n) return;
+      last = at;
+      failures = 0;
+      if (replayUntil && at.n > replayUntil) {
+        replayUntil = 0;
+        handlers.onReplay?.(false);
+      }
+    } else plain = true;
+    if (event === "turn_end") {
+      over = true;
+      return;
+    }
+    if (event === "conversation_meta" && typeof data.turn_id === "string") turnId = data.turn_id;
+    if (event === "done" || event === "error") {
+      if (finished) return;
+      finished = true;
+    }
+    dispatchGeneralistEvent(handlers, event, data, () => msg("auto.features.agent.panel.lib.stream.literal.2"));
+    if (event === "turn_billed") announceWalletChange();
+  };
+  const connect = (): Promise<Response> => {
+    const at = last ? `?last_event_id=${last.log}:${last.n}` : "";
+    return turnId || !req
+      ? fetchWithAuthRetry(
+          agentUrl(`/optimizations/generalist-agent/turns/${encodeURIComponent(turnId ?? "")}/events${at}`, source),
+          { method: "GET", headers: { Accept: "text/event-stream" }, signal: connection.signal },
+        )
+      : fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent", source), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+          body: JSON.stringify(req),
+          signal: connection.signal,
+        });
+  };
+
+  try {
+    while (!signal?.aborted) {
+      if (failures > 0) {
+        if (failures > MAX_REJOINS) return lost();
+        if (!finished) handlers.onReconnect?.({ attempt: failures, maxAttempts: MAX_REJOINS });
+        noticed = !finished;
+        if (!(await waitUnlessAborted(rejoinDelayMs(failures), signal, true))) return;
+        // Never send one user's message as another user.
+        if (account !== getApiAuthAccount()) return lost();
+      }
+      failures += 1;
+      connection = new AbortController();
+      const joining = turnId !== null;
+      let since = Date.now();
+      let answered = false;
+      const offlineBeforeSend = offline();
+      try {
+        const res = await connect();
+        answered = true;
+        if (signal?.aborted) return;
+        if (!res.ok || !res.body) {
+          if (joining) {
+            // A 401 stays after the session was renewed. Any other refusal is about this turn.
+            if (res.status === 401) return lost();
+            if (res.status >= 400 && res.status < 500 && res.status !== 429) return await gone();
+            continue;
+          }
+          const { detail, code } = await readErrorBody(res);
+          // An edge page says nothing about the turn. A Skynet server says why it refused it.
+          if (res.status > 500 && detail === undefined && code === undefined) continue;
+          handlers.onError(
+            detail ?? formatMsg("auto.features.agent.panel.lib.stream.template.1", { p1: res.status }),
+            code,
+          );
+          return;
+        }
+        since = Date.now();
+        if (noticed) handlers.onReconnect?.(null);
+        noticed = false;
+        if (res.headers.get("Content-Type")?.includes("application/json")) {
+          // The request is a repeated one, and nobody can follow its first turn.
+          const first = (await res.json()) as { conversation_id?: string };
+          return await gone(first.conversation_id);
+        }
+        if (followed && !last) handlers.onFollow?.();
+        await readServerSentEvents(watched(res.body, () => connection.abort()), processEvent);
+      } catch {
+        // The connection broke, or it was silent for too long.
+      }
+      if (signal?.aborted) return;
+      // A turn that another tab stopped has no `done` or `error`, and the saved chat shows how it ended.
+      if (over) return await gone();
+      // A first request that fails at once with the network up shows the error and the manual retry, as in the
+      // Mac app. That retry keeps the message's id, so it takes the turn if the server started one.
+      if (!answered && !joining && failures === 1 && !last && !offlineBeforeSend && !offline()) return lost();
+      if (newLog) return await gone();
+      if (plain) return lost();
+      // Only the chat's owner gets the id of a turn. The same request again could start a second turn here, when the
+      // message was edited or deleted meanwhile, so an editor reads the saved chat.
+      if (last && turnId === null) return await gone();
+      // A quiet turn sends no event for a long time, so a connection that held counts as a success too.
+      if (Date.now() - since > MAX_REJOIN_DELAY_MS) failures = 0;
+    }
+  } finally {
+    signal?.removeEventListener("abort", leave);
+    connection.abort();
+    if (noticed) handlers.onReconnect?.(null);
+    // The turn is debited as it ends on the server.
+    announceWalletChange();
+  }
 }
 
 async function streamAgentRoute(
@@ -436,13 +673,13 @@ async function streamAgentRoute(
   }
 }
 
-/** Resolve a pending approval via the companion confirm endpoint. */
+/** Resolve a pending approval via the companion confirm endpoint. `answered`: a phone answered it first. */
 export async function confirmGeneralistApproval(
   callId: string,
   approved: boolean,
   source: ApiSource = "local",
   choice: ApprovalChoice = {},
-): Promise<boolean> {
+): Promise<boolean | "answered"> {
   let res: Response;
   try {
     res = await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/confirm", source), {
@@ -459,8 +696,8 @@ export async function confirmGeneralistApproval(
     return false;
   }
   if (!res.ok) return false;
-  const data = (await res.json().catch(() => ({ resolved: false }))) as { resolved?: boolean };
-  return Boolean(data.resolved);
+  const data = (await res.json().catch(() => ({}))) as { resolved?: boolean };
+  return data.resolved === false ? "answered" : Boolean(data.resolved);
 }
 
 /**
@@ -495,16 +732,24 @@ export async function stopCliSubagent(
 /**
  * Tell the server that the user stopped the turn. A stream that only closes looks like a closed
  * app or a lost network, so the turn's open work would be saved as lost and not as stopped.
+ * A `detached` turn ends only by this call, so it goes again until the server has it.
  */
-export async function stopTurn(steerKey: string, source: ApiSource = "local"): Promise<void> {
-  try {
-    await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ steer_key: steerKey }),
-    });
-  } catch {
-    // The caller closes the stream next, which ends the turn too.
+export async function stopTurn(steerKey: string, source: ApiSource = "local", detached = false): Promise<void> {
+  const account = getApiAuthAccount();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ steer_key: steerKey }),
+      });
+      if (res.status < 500 && res.status !== 429) return;
+    } catch {
+      // Without `detached` the caller closes the stream next, which ends the turn too.
+    }
+    if (!detached || attempt > MAX_REJOINS) return;
+    await waitUnlessAborted(rejoinDelayMs(attempt), undefined, true);
+    if (account !== getApiAuthAccount()) return;
   }
 }
 
@@ -533,14 +778,14 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
 
 /**
  * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
- * waits for them. `failed`: the answers may not have arrived. A lost response asks
+ * waits for them. `answered`: a phone answered first. `failed`: the answers may not have arrived. A lost response asks
  * once more: the server takes the same answers for one request id only once.
  */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
-): Promise<"sent" | "gone" | "failed"> {
+): Promise<"sent" | "gone" | "answered" | "failed"> {
   const body = JSON.stringify({ call_id: requestId, answers });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -556,6 +801,7 @@ export async function submitUserInput(
       );
       if (res.ok) return "sent";
       if (res.status === 404) return "gone";
+      if (res.status === 409) return "answered";
       if (res.status < 500) return "failed";
     } catch {
       // The answers may have arrived all the same.

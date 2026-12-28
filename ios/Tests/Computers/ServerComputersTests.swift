@@ -1,0 +1,188 @@
+import Foundation
+import SkynetCore
+import Testing
+
+@testable import Skynet
+
+private final class MemoryItem: TokenStore, @unchecked Sendable {
+    var data: Data?
+    func load() throws -> Data? { data }
+    func save(_ data: Data) throws { self.data = data }
+    func clear() throws { data = nil }
+}
+
+@MainActor
+struct ServerComputersTests {
+    private static let code = "00000000000000000000000000"
+    private static let limits = """
+        {"all_chats":true,"folders":[],"highest_mode":"supervised","groups":[],"session_approval":false}
+        """
+
+    private let computer: SoftwareComputer
+    private let server: RemoteControlServer
+    private let item = MemoryItem()
+
+    init() throws {
+        computer = try SoftwareComputer(
+            name: "Studio", account: "person@example.com", code: Self.code, limits: Self.limits
+        ) { command, _ in
+            #"{"snapshot":{"chats":[]}}"#
+        }
+        server = RemoteControlServer(requests: computer, streams: computer)
+    }
+
+    private func saved(_ account: String = "person@example.com") -> SavedComputers {
+        SavedComputers(item: item, account: account, maker: .software)
+    }
+
+    private func pairing() -> ServerComputerPairing {
+        ServerComputerPairing(server: server, account: "person@example.com", maker: .software)
+    }
+
+    private func pair() async throws -> SavedComputer {
+        let pairing = pairing()
+        _ = try await pairing.start(code: Self.code)
+        pairing.confirm(true)
+        return try await pairing.waitForAllow()
+    }
+
+    // MARK: Pairing
+
+    @Test func aTypedCodePairsAfterThePersonComparesTheDigits() async throws {
+        let pairing = pairing()
+        let offer = try await pairing.start(code: Self.code)
+        #expect(offer.computerName == "Studio")
+        #expect(offer.digits.count == 6)
+        #expect(offer.needsConfirmation)
+        pairing.confirm(true)
+        let result = try await pairing.waitForAllow()
+        #expect(result.id == computer.id)
+        #expect(result.name == "Studio")
+        // The saved data opens the same phone again.
+        #expect(try saved().keys(of: result).paired.computerID == computer.id)
+    }
+
+    @Test func otherDigitsEndThePairing() async throws {
+        let pairing = pairing()
+        _ = try await pairing.start(code: Self.code)
+        pairing.confirm(false)
+        await #expect(throws: RemoteControlError.digitsNotConfirmed) { try await pairing.waitForAllow() }
+    }
+
+    @Test func cancelEndsThePairing() async throws {
+        let pairing = pairing()
+        _ = try await pairing.start(code: Self.code)
+        pairing.cancel()
+        await #expect(throws: CancellationError.self) { try await pairing.waitForAllow() }
+    }
+
+    // MARK: Directory
+
+    @Test func thePhoneSeesOnlyTheNameBeforeThePairing() async throws {
+        let directory = ServerComputerDirectory(server: server)
+        let before = try #require(try await directory.computers().first)
+        #expect(before.name == "Studio")
+        #expect(before.platform == nil && before.lastSeen == nil && !before.isOnline)
+        await #expect(throws: RelayFailure.removed) { try await directory.remove(before.id) }
+
+        _ = try await pair()
+        let after = try #require(try await directory.computers().first)
+        #expect(after.id == computer.id)
+        #expect(after.platform == .mac)
+        #expect(after.isOnline)
+        let later = ServerComputerDirectory(server: server, now: { .now + 300 })
+        #expect(try await later.computers().first?.isOnline == false)
+
+        try await directory.remove(computer.id)
+        #expect(try await directory.computers().first?.platform == nil)
+    }
+
+    // MARK: Saved keys
+
+    @Test func theKeysStayOnThePhoneUntilTheyAreDeleted() async throws {
+        let studio = try await pair()
+        try saved().save(studio)
+        #expect(try saved().pairings() == [studio])
+        #expect(try saved("other@example.com").pairings().isEmpty)
+        try saved().delete(studio.id)
+        #expect(try saved().pairings().isEmpty)
+        try saved().save(studio)
+        try saved().deleteAll()
+        #expect(item.data == nil)
+    }
+
+    @Test func unlockOpensTheKeyAndLockEndsIt() async throws {
+        let saved = saved()
+        let studio = try await pair()
+        try saved.save(studio)
+        let key = try #require(try saved.keys(of: studio).command as? SoftwareCommandKey)
+        await #expect(throws: UnlockFailure.cancelled) { try await key.signature(for: Data()) }
+        // The lock before a question must not end the key that the question opens.
+        saved.lock()
+        try await saved.unlock(studio.id)
+        #expect(await key.isOpen)
+        #expect(try await !key.signature(for: Data()).isEmpty)
+        saved.lock()
+        for _ in 0..<1000 where await key.isOpen { await Task.yield() }
+        #expect(await !key.isOpen)
+    }
+
+    // MARK: Connection
+
+    @Test func aPairedPhoneReadsTheChats() async throws {
+        let studio = try await pair()
+        let services = ComputerServices.live(
+            server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
+            item: item, maker: .software)
+        let connection = services.connect(studio)
+        let lists = await connection.chats()
+        await connection.start()
+        for try await list in lists {
+            #expect(list.isEmpty)
+            break
+        }
+        await connection.stop()
+    }
+
+    @Test func aPhoneReadsAChatAndApprovesItsCommand() async throws {
+        let studio = try #require(ComputerFakeServer.make())
+        let server = RemoteControlServer(requests: studio, streams: studio)
+        let pairing = ServerComputerPairing(server: server, account: "person@example.com", maker: .software)
+        _ = try await pairing.start(code: ComputerFakeServer.code)
+        pairing.confirm(true)
+        let computer = try await pairing.waitForAllow()
+        try saved().save(computer)
+        let services = ComputerServices.live(
+            server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
+            item: item, maker: .software)
+        let chats = ComputerChatsModel(computer: computer, services: services)
+        let row = ComputerChat(id: "chat", title: "Clean the build", mark: .needsYou)
+        #expect(chats.makeChat(row, hasConsent: true) == nil)
+        await chats.open()
+
+        let model = try #require(chats.makeChat(row, hasConsent: true))
+        model.open()
+        await eventually("The approval and the limits arrive") {
+            model.status?.approvals.isEmpty == false && model.obstacle == nil
+        }
+        let approval = try #require(model.status?.approvals.first)
+        #expect(approval.command == ComputerFakeServer.command)
+        #expect(model.folderName(approval) == "web")
+        await model.approve(approval)
+        await eventually("The computer goes on") {
+            model.status?.approvals.isEmpty == true
+                && model.transcript.map { String(describing: $0).contains("The build folder is gone.") } == true
+        }
+    }
+
+    @Test func aPairingWithUnreadableKeysAsksToPairAgain() async throws {
+        let services = ComputerServices.live(
+            server: server, account: SessionAccount(id: "1", email: "person@example.com", name: "Person"),
+            item: item, maker: .software)
+        let connection = services.connect(SavedComputer(id: "c1", name: "Studio", keys: Data([1])))
+        for await state in await connection.states() {
+            #expect(state == .stopped(.keyChanged))
+            break
+        }
+    }
+}

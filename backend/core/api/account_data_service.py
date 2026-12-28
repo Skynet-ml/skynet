@@ -61,6 +61,7 @@ from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
 from ..billing.service import LOCAL_CUSTOMER_PREFIX, deletion_tombstone, local_customer_id
+from ..local.remote import dialog_proof
 from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
@@ -80,6 +81,7 @@ from ..storage.models import (
     AgentMessageModel,
     AgentScratchFileModel,
     AgentStagedDatasetModel,
+    AiConsentModel,
     ApiTokenModel,
     AppThemePreferenceModel,
     ArtifactConnectorGrantModel,
@@ -99,6 +101,7 @@ from ..storage.models import (
     ChatPullRequestModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
+    ContentReportModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ConversationEmbeddingModel,
@@ -117,12 +120,23 @@ from ..storage.models import (
     McpCallApprovalModel,
     McpGrantModel,
     McpTokenModel,
+    MobileDeviceModel,
     ModelPrivacyPreferenceModel,
     NotificationModel,
     NotificationPreferenceModel,
     OptimizationShareGrantModel,
     OptimizationShareLinkModel,
     PushSubscriptionModel,
+    RemoteAuditModel,
+    RemoteComputerModel,
+    RemoteControlChatModel,
+    RemoteControlCommandModel,
+    RemoteControlFolderModel,
+    RemoteControlGitProgramsModel,
+    RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
+    RemoteControlQueueModel,
+    RemotePhoneModel,
     ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
@@ -180,6 +194,70 @@ def _iso(value: datetime | None) -> str | None:
         The ISO-8601 rendering, or ``None`` when the input was ``None``.
     """
     return value.isoformat() if value is not None else None
+
+
+def _export_remote_control(session: Session, username: str) -> dict[str, Any]:
+    """Collect the computers, paired phones and audit rows of phone control (SKY-1736).
+
+    Args:
+        session: An open session on the store's engine.
+        username: The caller's lowercased-email identity.
+
+    Returns:
+        The rows, JSON-safe. A key of a device is public, so it is data and no secret.
+    """
+    computers = session.scalars(
+        select(RemoteComputerModel)
+        .where(RemoteComputerModel.username == username)
+        .order_by(RemoteComputerModel.created_at)
+    )
+    phones = session.scalars(
+        select(RemotePhoneModel).where(RemotePhoneModel.username == username).order_by(RemotePhoneModel.created_at)
+    )
+    audit = session.scalars(
+        select(RemoteAuditModel).where(RemoteAuditModel.username == username).order_by(RemoteAuditModel.created_at)
+    )
+    return {
+        "computers": [
+            {
+                "id": row.id,
+                "link_id": row.link_id,
+                "public_key": row.public_key,
+                "name": row.name,
+                "platform": row.platform,
+                "enabled": row.enabled,
+                "created_at": _iso(row.created_at),
+                "last_seen_at": _iso(row.last_seen_at),
+                "removed_at": _iso(row.removed_at),
+            }
+            for row in computers
+        ],
+        "phones": [
+            {
+                "id": row.id,
+                "computer_id": row.computer_id,
+                "phone_id": row.phone_id,
+                "link_id": row.link_id,
+                "name": row.name,
+                "device_public_key": row.device_public_key,
+                "command_public_key": row.command_public_key,
+                "created_at": _iso(row.created_at),
+                "removed_at": _iso(row.removed_at),
+                "removal_confirmed_at": _iso(row.removal_confirmed_at),
+            }
+            for row in phones
+        ],
+        "audit": [
+            {
+                "actor": row.actor,
+                "computer_id": row.computer_id,
+                "command_type": row.command_type,
+                "result": row.result,
+                "created_at": _iso(row.created_at),
+            }
+            for row in audit
+        ],
+    }
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -240,6 +318,12 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         select(AccountSkillDeletionModel)
         .where(AccountSkillDeletionModel.username == username)
         .order_by(AccountSkillDeletionModel.deleted_at)
+    )
+    consent_row = session.get(AiConsentModel, username)
+    content_report_rows = session.scalars(
+        select(ContentReportModel)
+        .where(ContentReportModel.username == username)
+        .order_by(ContentReportModel.created_at, ContentReportModel.id)
     )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
@@ -513,6 +597,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         {
             "id": link.id,
             "device_name": link.device_name,
+            "client_kind": link.client_kind,
             "scopes": link.scopes.split(),
             "created_at": _iso(link.created_at),
             "last_used_at": _iso(link.last_used_at),
@@ -521,6 +606,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         }
         for link in desktop_link_rows
     ]
+    remote_control = _export_remote_control(session, username)
 
     provider_keys = session.scalars(
         select(BillingProviderKeyModel).where(BillingProviderKeyModel.username == username)
@@ -598,6 +684,23 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         for sub in push_rows
     ]
 
+    # The token addresses the phone at Apple, so the export leaves it out.
+    mobile_devices = [
+        {
+            "environment": device.environment,
+            "locale": device.locale,
+            "app_version": device.app_version,
+            "link_id": device.link_id,
+            "created_at": _iso(device.created_at),
+            "last_used_at": _iso(device.last_used_at),
+        }
+        for device in session.scalars(
+            select(MobileDeviceModel)
+            .where(MobileDeviceModel.username == username)
+            .order_by(MobileDeviceModel.created_at)
+        )
+    ]
+
     slack_row = session.get(SlackConnectionModel, username)
     slack = (
         {
@@ -665,6 +768,68 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         for media in media_rows
     ]
 
+    remote_limits = session.get(RemoteControlLimitsModel, username)
+    remote_folders = session.scalars(
+        select(RemoteControlFolderModel)
+        .where(RemoteControlFolderModel.username == username)
+        .order_by(RemoteControlFolderModel.path)
+    )
+    remote_chats = session.scalars(
+        select(RemoteControlChatModel)
+        .where(RemoteControlChatModel.username == username)
+        .order_by(RemoteControlChatModel.conversation_id)
+    )
+    remote_phones = session.scalars(
+        select(RemoteControlPhoneModel)
+        .where(RemoteControlPhoneModel.username == username)
+        .order_by(RemoteControlPhoneModel.paired_at)
+    )
+    remote_commands = session.scalars(
+        select(RemoteControlCommandModel)
+        .where(RemoteControlCommandModel.username == username)
+        .order_by(RemoteControlCommandModel.received_at)
+    )
+    remote_queues = session.scalars(
+        select(RemoteControlQueueModel)
+        .where(RemoteControlQueueModel.username == username)
+        .order_by(RemoteControlQueueModel.conversation_id)
+    )
+    # The keys of a phone stay out, as every other key does.
+    phone_control = {
+        "limits": {
+            "enabled": remote_limits.enabled,
+            "all_chats": remote_limits.all_chats,
+            "max_mode": remote_limits.max_mode,
+            "full_access": remote_limits.full_access,
+            "terminal": remote_limits.terminal,
+            "files": remote_limits.files,
+            "git": remote_limits.git,
+            "route": remote_limits.route,
+            "session_approval": remote_limits.session_approval,
+        }
+        if remote_limits is not None
+        else None,
+        "folders": [{"path": folder.path, "kind": folder.kind} for folder in remote_folders],
+        "chats": [{"conversation_id": chat.conversation_id, "allowed": chat.allowed} for chat in remote_chats],
+        "phones": [
+            {"phone_id": phone.phone_id, "name": phone.name, "paired_at": _iso(phone.paired_at)}
+            for phone in remote_phones
+        ],
+        "commands": [
+            {
+                "phone_id": row.phone_id,
+                "phone_name": row.phone_name,
+                "command": row.command,
+                "conversation_id": row.conversation_id,
+                "received_at": _iso(row.received_at),
+                "result": row.result,
+                "detail": row.detail,
+            }
+            for row in remote_commands
+        ],
+        "queues": [{"conversation_id": row.conversation_id, "messages": row.messages} for row in remote_queues],
+    }
+
     return {
         "export_format": EXPORT_FORMAT,
         "exported_at": _iso(datetime.now(UTC)),
@@ -681,12 +846,15 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "billing": billing,
         "api_token": api_token,
         "desktop_links": desktop_links,
+        "remote_control": remote_control,
         "provider_keys": provider_keys_out,
         "passkeys": passkeys_out,
         "sign_in_methods": sign_in_methods,
         "connectors": connectors,
+        "phone_control": phone_control,
         "notifications": notifications_out,
         "push_subscriptions": push_subscriptions,
+        "mobile_devices": mobile_devices,
         "slack": slack,
         "notification_preferences": notification_preferences,
         "model_privacy": {"data_policy": privacy_row.data_policy if privacy_row is not None else "deny"},
@@ -734,6 +902,19 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         ],
         "skill_deletions": [
             {"skill_id": row.skill_id, "deleted_at": _iso(row.deleted_at)} for row in skill_deletion_rows
+        ],
+        "ai_consent": {"text_version": consent_row.text_version, "accepted_at": _iso(consent_row.accepted_at)}
+        if consent_row is not None
+        else None,
+        "content_reports": [
+            {
+                "conversation_id": row.conversation_id,
+                "message_id": row.message_id,
+                "reason": row.reason,
+                "note": row.note,
+                "created_at": _iso(row.created_at),
+            }
+            for row in content_report_rows
         ],
     }
 
@@ -964,6 +1145,17 @@ def delete_account(
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 
+    # Phone control goes before the chats, because a confirmed change locks its limits first and then a chat.
+    # The local user keeps its name, so a phone that stays here would still control this computer (SKY-1739).
+    _run_delete(delete(RemoteControlLimitsModel).where(RemoteControlLimitsModel.username == username))
+    dialog_proof.drop_all(username)
+    _run_delete(delete(RemoteControlPhoneModel).where(RemoteControlPhoneModel.username == username))
+    _run_delete(delete(RemoteControlFolderModel).where(RemoteControlFolderModel.username == username))
+    _run_delete(delete(RemoteControlGitProgramsModel).where(RemoteControlGitProgramsModel.username == username))
+    _run_delete(delete(RemoteControlChatModel).where(RemoteControlChatModel.username == username))
+    _run_delete(delete(RemoteControlQueueModel).where(RemoteControlQueueModel.username == username))
+    _run_delete(delete(RemoteControlCommandModel).where(RemoteControlCommandModel.username == username))
+
     # Only the account's own chats: these locks last until the commit, so also while the registry deletes
     # the images, and the new owner of a chat that this account gave away must not wait for that.
     conversation_ids = list(lock_chats(session, AgentConversationModel.username == username))
@@ -979,6 +1171,7 @@ def delete_account(
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
         )
+        _run_delete(delete(ContentReportModel).where(ContentReportModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentCodeCallModel).where(AgentCodeCallModel.conversation_id.in_(conversation_ids)))
@@ -988,6 +1181,8 @@ def delete_account(
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
+    # A person can also report an answer in a chat that another account shared.
+    _run_delete(delete(ContentReportModel).where(ContentReportModel.username == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
     deleted_chats = list(
         session.scalars(
@@ -1041,6 +1236,11 @@ def delete_account(
     deleted += len(desktop_link_ids)
     if desktop_link_ids:
         _run_delete(delete(DesktopTokenModel).where(DesktopTokenModel.link_id.in_(desktop_link_ids)))
+    # Computers before phones: a removal that the computer confirms locks the computer, then the phone.
+    # The audit goes last, because a change that already holds one of these rows still writes one.
+    _run_delete(delete(RemoteComputerModel).where(RemoteComputerModel.username == username))
+    _run_delete(delete(RemotePhoneModel).where(RemotePhoneModel.username == username))
+    _run_delete(delete(RemoteAuditModel).where(RemoteAuditModel.username == username))
     # Same order as the desktop rows: an MCP refresh locks the grant, then the token.
     _run_delete(delete(McpAuthCodeModel).where(McpAuthCodeModel.username == username))
     mcp_grant_ids = list(
@@ -1064,6 +1264,8 @@ def delete_account(
     _run_delete(delete(NotificationPreferenceModel).where(NotificationPreferenceModel.username == username))
     _run_delete(delete(NotificationModel).where(NotificationModel.username == username))
     _run_delete(delete(PushSubscriptionModel).where(PushSubscriptionModel.username == username))
+    # After the links: a registration holds the link lock, so no device comes after this delete.
+    _run_delete(delete(MobileDeviceModel).where(MobileDeviceModel.username == username))
     _run_delete(delete(SlackConnectionModel).where(SlackConnectionModel.username == username))
     _run_delete(delete(UserConnectorModel).where(UserConnectorModel.username == username))
     _run_delete(delete(ModelPrivacyPreferenceModel).where(ModelPrivacyPreferenceModel.username == username))
@@ -1071,6 +1273,7 @@ def delete_account(
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
+    _run_delete(delete(AiConsentModel).where(AiConsentModel.username == username))
     _run_delete(delete(AccountSkillModel).where(AccountSkillModel.username == username))
     _run_delete(delete(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == username))
     # The saved sandbox files go after the commit, with the snapshots of the chats.

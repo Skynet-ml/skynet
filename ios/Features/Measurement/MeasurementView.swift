@@ -1,4 +1,5 @@
 #if DEVELOPMENT
+import SkynetUI
 import SwiftUI
 
 /// Opens the measurement screen. Only development builds have it.
@@ -46,9 +47,9 @@ private struct StreamRow: View {
     let onGrow: () -> Void
 
     var body: some View {
-        MarkdownView(text: model.streamedText)
+        MarkdownView(model.streamed)
             .onAppear { model.lastRowAppeared() }
-            .onChange(of: model.streamedText) { onGrow() }
+            .onChange(of: model.streamedParts) { onGrow() }
     }
 }
 
@@ -67,44 +68,8 @@ private struct MessageRow: View {
                 .font(.footnote.monospaced())
                 .foregroundStyle(.secondary)
         case .assistant:
-            MarkdownView(text: message.text)
+            MarkdownView(MarkdownDocument(message.text))
         }
-    }
-}
-
-private struct MarkdownView: View {
-    let text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(MarkdownBlock.split(text).enumerated()), id: \.offset) { BlockView(block: $0.element) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// SwiftUI skips this view when its block did not change, so only the last block parses again.
-private struct BlockView: View {
-    let block: MarkdownBlock
-
-    var body: some View {
-        switch block {
-        case .heading(let text):
-            Text(text).font(.headline)
-        case .paragraph(let text):
-            Text(inline(text))
-        case .code(let text):
-            ScrollView(.horizontal) {
-                Text(text).font(.footnote.monospaced()).padding(12)
-            }
-            .background(.quaternary, in: .rect(cornerRadius: 8))
-            .environment(\.layoutDirection, .leftToRight)
-        }
-    }
-
-    private func inline(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 }
 

@@ -861,6 +861,8 @@ class SkynetCi:
             .container()
             .from_(SWIFT_IMAGE)
             .with_directory("/src/ios", self.source.directory("ios"))
+            # The SkynetCore tests read the shared vectors by their place in the repository.
+            .with_directory("/src/contracts", self.source.directory("contracts"))
             .with_directory("/src/ios/Packages/SkynetUI/Sources/SkynetUI/Generated", tokens)
         )
         await _sync_all(

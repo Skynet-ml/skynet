@@ -7,7 +7,8 @@ enum RouteTarget: Hashable, Sendable {
 /// network: the caller reports events and does the actions.
 ///
 /// The server opens at the same time as the first direct try. Direct addresses are tried one
-/// after the other. A direct route that opens always replaces the server.
+/// after the other. A direct route that opens always replaces the server. While it is active, the
+/// server opens only for a command that needs it, and then waits as a second route.
 struct RouteChooser {
     /// One connection. A new try of the same address is another link, so a late answer of the
     /// old one changes nothing.
@@ -23,6 +24,8 @@ struct RouteChooser {
         case attempt
         /// The next direct tries.
         case search
+        /// A direct route that ends before this comes and goes.
+        case settled
         /// A direct route that lives this long is good.
         case stable
     }
@@ -33,18 +36,24 @@ struct RouteChooser {
         case networkChanged(String?)
         case background
         case stop
+        /// A command must go over the server.
+        case needServer
         /// The addresses that the phone may use now.
         case addresses([ComputerAddress])
         case opened(Int)
         /// A direct link is gone. The server link tries again by itself.
         case failed(Int)
+        /// The computer takes no command on a direct link until it reached our server.
+        case serverNeeded(Int)
         case timer(Timer)
     }
 
     enum Action: Equatable {
         case open(Link)
-        /// The server link waits for its next try. It must try now.
-        case retry(Int)
+        /// The server link must try now. After a change of the network its connection is dead.
+        case retry(Int, isNewNetwork: Bool)
+        /// Checks if a direct link still answers. If not, it fails.
+        case probe(Int)
         /// New commands and events go over this link.
         case use(Int)
         /// The link gets the answers that it waits for, then it closes.
@@ -56,6 +65,9 @@ struct RouteChooser {
 
     static let attemptTime = Duration.seconds(2)
     static let searchTime = Duration.seconds(60)
+    static let settledTime = Duration.seconds(30)
+    /// The wait after a direct route that did not settle.
+    static let flapTime = Duration.seconds(300)
     static let stableTime = Duration.seconds(300)
 
     private(set) var active: Link?
@@ -74,6 +86,14 @@ struct RouteChooser {
     /// True while the search waits after the loss of a direct route. The wait grows when the
     /// route comes and goes, so an open server route must not make it shorter.
     private var waitsAfterLoss = false
+    private var isSettled = false
+    /// True while the phone stays on the server because the direct route came and went. Only a
+    /// change of the network or of the addresses ends this wait.
+    private var isFlapping = false
+    /// True after a change of the network. The loss of the direct route then says nothing about it.
+    private var isNetworkNew = false
+    private var isNetworkKnown = false
+    private var wasPaused = false
     private var backoff: RelayBackoff
     private var nextID = 0
     private var actions: [Action] = []
@@ -91,21 +111,34 @@ struct RouteChooser {
         case .start:
             isRunning = true
             backoff.reset()
-            if !isDirect {
-                openServer()
-                search()
+            if isDirect, let active {
+                actions.append(.probe(active.id))
+            } else {
+                openServer(isNewNetwork: wasPaused)
+                if !isFlapping { search() }
             }
+            wasPaused = false
         case .networkChanged(let new):
-            guard new != network else { break }
+            guard new != network || !isNetworkKnown else { break }
+            let isFirst = !isNetworkKnown
+            isNetworkKnown = true
             network = new
+            isFlapping = false
             guard isRunning else { break }
             backoff.reset()
-            // A direct route can still work. It stays until another one is open.
-            openServer()
+            // A direct route can still work. It stays while it answers.
+            if isDirect, let active {
+                isNetworkNew = true
+                actions.append(.probe(active.id))
+            }
+            openServer(isNewNetwork: !isFirst)
             search()
+        case .needServer:
+            if isRunning { openServer() }
         case .background:
             pause()
         case .stop:
+            isFlapping = false
             pause()
             if let server { actions.append(.close(server.id)) }
             server = nil
@@ -117,13 +150,22 @@ struct RouteChooser {
             opened(id)
         case .failed(let id):
             failed(id)
+        case .serverNeeded(let id):
+            guard isDirect, id == active?.id else { break }
+            // The next direct route would get the same answer.
+            isSettled = false
+            isNetworkNew = false
+            failed(id)
         case .timer(.attempt):
             guard let attempt else { break }
             actions.append(.close(attempt.id))
             tryNext()
         case .timer(.search):
             waitsAfterLoss = false
+            isFlapping = false
             if isRunning { beginTries() }
+        case .timer(.settled):
+            isSettled = true
         case .timer(.stable):
             backoff.reset()
         }
@@ -132,8 +174,9 @@ struct RouteChooser {
 
     private mutating func pause() {
         isRunning = false
+        wasPaused = true
         isSearching = false
-        waitsAfterLoss = false
+        waitsAfterLoss = isFlapping
         queue = []
         if let attempt { actions.append(.close(attempt.id)) }
         attempt = nil
@@ -141,19 +184,19 @@ struct RouteChooser {
             actions.append(.close(active.id))
             self.active = nil
         }
-        actions += Timer.allCases.map(Action.cancel)
+        actions += Timer.allCases.filter { $0 != .search || !isFlapping }.map(Action.cancel)
     }
 
     private mutating func change(to new: [ComputerAddress]) {
         guard new != addresses else { return }
         let hadAddresses = !addresses.isEmpty
         addresses = new
+        isFlapping = false
         guard isRunning else { return }
         if new.isEmpty, hadAddresses, isDirect, let active {
             // The person turned the direct route off. This does not wait for the server.
-            actions += [.close(active.id), .cancel(.stable)]
-            self.active = nil
-            openServer()
+            actions.append(.close(active.id))
+            leaveDirect()
         }
         if !isDirect { search() }
     }
@@ -161,10 +204,10 @@ struct RouteChooser {
     private mutating func opened(_ id: Int) {
         if id == server?.id {
             isServerOpen = true
+            // An active direct route stays. The server then takes only the commands that need it.
+            guard !isDirect else { return }
             if active != server {
-                // A direct route is here only after a network change, and nobody knows if it works.
-                if let active { actions += [.use(id), .drain(active.id), .cancel(.stable)] }
-                else { actions.append(.use(id)) }
+                actions.append(.use(id))
                 active = server
             }
             if attempt == nil, !waitsAfterLoss, !addresses.isEmpty {
@@ -181,7 +224,9 @@ struct RouteChooser {
             server = nil
             isServerOpen = false
             active = link
-            actions.append(.schedule(.stable, Self.stableTime))
+            isSettled = false
+            isNetworkNew = false
+            actions += [.schedule(.settled, Self.settledTime), .schedule(.stable, Self.stableTime)]
         }
     }
 
@@ -192,21 +237,27 @@ struct RouteChooser {
             let wasOpen = isServerOpen
             isServerOpen = false
             if active == server { active = nil }
-            if wasOpen, isRunning, attempt == nil, !waitsAfterLoss { search() }
+            if wasOpen, isRunning, !isDirect, attempt == nil, !waitsAfterLoss { search() }
         } else if id == active?.id {
-            active = nil
-            actions.append(.cancel(.stable))
-            openServer()
-            if attempt == nil {
-                waitsAfterLoss = true
-                actions.append(.schedule(.search, backoff.next()))
-            }
+            leaveDirect()
+            guard attempt == nil else { return }
+            if isNetworkNew { return search() }
+            waitsAfterLoss = true
+            isFlapping = !isSettled
+            actions.append(.schedule(.search, isFlapping ? Self.flapTime : backoff.next()))
         }
     }
 
-    private mutating func openServer() {
+    /// The server takes over at once when it is open.
+    private mutating func leaveDirect() {
+        actions += [.cancel(.settled), .cancel(.stable)]
+        active = isServerOpen ? server : nil
+        if let active { actions.append(.use(active.id)) } else { openServer() }
+    }
+
+    private mutating func openServer(isNewNetwork: Bool = false) {
         if let server {
-            if !isServerOpen { actions.append(.retry(server.id)) }
+            if !isServerOpen || isNewNetwork { actions.append(.retry(server.id, isNewNetwork: isNewNetwork)) }
         } else {
             let link = makeLink(.server)
             server = link
@@ -228,6 +279,10 @@ struct RouteChooser {
         queue = addresses.filter { $0 == last }
             + addresses.filter { $0 != last && $0.kind == .direct }
             + addresses.filter { $0 != last && $0.kind != .direct }
+        if case .computer(let current) = active?.target {
+            // Only the local network is better than a direct route that still works.
+            queue = current.kind == .direct ? [] : queue.filter { $0.kind == .direct }
+        }
         tryNext()
     }
 
@@ -236,7 +291,7 @@ struct RouteChooser {
         if queue.isEmpty {
             isSearching = false
             actions.append(.cancel(.attempt))
-            guard !addresses.isEmpty else { return }
+            guard !isDirect, !addresses.isEmpty else { return }
             actions.append(.schedule(.search, isServerOpen ? Self.searchTime : backoff.next()))
         } else {
             let link = makeLink(.computer(queue.removeFirst()))

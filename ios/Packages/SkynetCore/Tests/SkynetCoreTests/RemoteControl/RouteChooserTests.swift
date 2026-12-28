@@ -31,7 +31,7 @@ struct RouteChooserTests {
                 case .drain(let id), .close(let id): open[id] = nil
                 case .schedule(let timer, let delay): timers[timer] = delay
                 case .cancel(let timer): timers[timer] = nil
-                case .use, .retry: break
+                case .use, .retry, .probe: break
                 }
             }
         }
@@ -81,6 +81,7 @@ struct RouteChooserTests {
         run.works(.computer(Self.office))
         #expect(run.chooser.lastGood == ["a": Self.office])
         run.send(.networkChanged("b"))
+        run.fails(.computer(Self.office))
         #expect(run.opened.last == .computer(Self.home))
         run.send(.networkChanged("a"))
         #expect(run.opened.last == .computer(Self.office))
@@ -97,7 +98,7 @@ struct RouteChooserTests {
         #expect(run.active == .computer(Self.home))
         // The new route carries the messages before the old one closes.
         #expect(run.last.firstIndex(of: .use(direct))! < run.last.firstIndex(of: .drain(server))!)
-        #expect(run.timers == [.stable: .seconds(300)])
+        #expect(run.timers == [.settled: .seconds(30), .stable: .seconds(300)])
     }
 
     @Test func bothRoutesOpenInEachOrder() {
@@ -189,7 +190,7 @@ struct RouteChooserTests {
             run.fails(.computer(Self.home))
             let count = run.opened.count
             run.send(event)
-            #expect(run.last.contains(.retry(run.id(.server))))
+            #expect(run.last.contains(.retry(run.id(.server), isNewNetwork: false)))
             #expect(run.opened.count == count + 1)
             run.fails(.computer(Self.home))
             #expect(run.timers == [.search: .seconds(1)])
@@ -204,42 +205,79 @@ struct RouteChooserTests {
         #expect(run.last.isEmpty)
     }
 
-    @Test func aNetworkChangeKeepsTheDirectRouteUntilAnotherOneIsOpen() {
-        var run = Run([Self.home, Self.tailscale])
-        run.send(.networkChanged("wifi"))
-        run.send(.start)
-        run.works(.computer(Self.home))
-        let old = run.id(.computer(Self.home))
-        run.send(.networkChanged("lte"))
-        #expect(run.active == .computer(Self.home))
-        #expect(run.open[old] != nil)
-        run.works(.server)
-        #expect(run.active == .server)
-        #expect(run.last.contains(.drain(old)))
-        run.send(.timer(.attempt))
-        run.works(.computer(Self.tailscale))
-        #expect(run.active == .computer(Self.tailscale))
-        #expect(Array(run.open.values) == [.computer(Self.tailscale)])
+    @Test func aNetworkChangeProbesTheDirectRouteAndKeepsItWhileItAnswers() {
+        for event in [RouteChooser.Event.start, .networkChanged("lte")] {
+            var run = Run([Self.home, Self.tailscale])
+            run.send(.networkChanged("wifi"))
+            run.send(.start)
+            run.works(.computer(Self.home))
+            let old = run.id(.computer(Self.home))
+            run.send(event)
+            #expect(run.last.contains(.probe(old)))
+            #expect(run.active == .computer(Self.home))
+            if case .start = event { continue }
+            // The server opens at the same time, but it only stands by.
+            run.works(.server)
+            #expect(run.active == .computer(Self.home))
+            // The probe got no answer.
+            run.send(.failed(old))
+            #expect(run.active == .server)
+        }
     }
 
-    @Test func aDirectRouteThatComesAndGoesWaitsLonger() {
+    @Test func aDirectRouteThatDropsSoonWaitsFiveMinutes() {
         var run = Run([Self.home])
         run.send(.start)
-        var delays: [Duration] = []
-        for _ in 0..<5 {
-            run.works(.computer(Self.home))
-            run.fails(.computer(Self.home))
-            delays.append(run.timers[.search]!)
-            // An open server route must not start the direct route earlier or later.
-            run.works(.server)
-            #expect(run.timers[.search] == delays.last)
-            run.send(.timer(.search))
-        }
-        #expect(delays == [1, 2, 4, 8, 16].map { .seconds($0) })
+        run.works(.server)
         run.works(.computer(Self.home))
-        run.send(.timer(.stable))
         run.fails(.computer(Self.home))
-        #expect(run.timers[.search] == .seconds(1))
+        #expect(run.timers == [.search: .seconds(300)])
+        #expect(run.open.values.contains(.server))
+        // An opened app does not end the wait.
+        let count = run.opened.count
+        run.works(.server)
+        run.send(.start)
+        run.send(.background)
+        run.send(.start)
+        #expect(run.timers == [.search: .seconds(300)])
+        #expect(!run.opened.dropFirst(count).contains(.computer(Self.home)))
+        // Another network does.
+        run.send(.networkChanged("other"))
+        #expect(run.opened.last == .computer(Self.home))
+    }
+
+    @Test func aDirectRouteThatWasSettledIsTriedSoonAgain() {
+        var run = Run([Self.home])
+        run.send(.start)
+        run.works(.computer(Self.home))
+        run.send(.timer(.settled))
+        run.fails(.computer(Self.home))
+        #expect(run.timers == [.search: .seconds(1)])
+        run.send(.timer(.search))
+        #expect(run.opened.last == .computer(Self.home))
+    }
+
+    @Test func aCommandCanOpenTheServerNextToTheDirectRoute() {
+        var run = Run([Self.home])
+        run.send(.start)
+        run.works(.computer(Self.home))
+        run.send(.needServer)
+        #expect(run.opened.last == .server)
+        run.works(.server)
+        #expect(run.active == .computer(Self.home))
+        run.fails(.server)
+        #expect(run.active == .computer(Self.home))
+    }
+
+    @Test func aStaleListLeavesTheDirectRoute() {
+        var run = Run([Self.home])
+        run.send(.start)
+        run.works(.computer(Self.home))
+        run.send(.serverNeeded(run.id(.computer(Self.home))))
+        #expect(run.active == nil)
+        #expect(run.timers == [.search: .seconds(300)])
+        run.works(.server)
+        #expect(run.active == .server)
     }
 
     @Test func aNetworkThatChangesFastLeavesOneTryOpen() {

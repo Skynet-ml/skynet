@@ -27,33 +27,36 @@ public protocol DirectSocket: Sendable {
     func close()
 }
 
-/// The first two messages on a direct connection. Only `RoutedRelay` and the listener of the
-/// computer know them.
-public enum DirectChallenge {
-    static let purpose = "skynet-remote-direct-v1"
-
-    private struct Question: Decodable { let challenge: Data }
-    private struct Answer: Encodable { let phone: String, signature: Data }
-
-    /// The bytes that the device key signs. Each field has its length before it, so two
-    /// different lists of fields cannot give the same bytes.
-    static func signedBytes(challenge: Data, computerID: String, keyHash: Data) -> Data {
-        var bytes = Data()
-        for field in [Data(purpose.utf8), challenge, Data(computerID.utf8), keyHash] {
-            withUnsafeBytes(of: UInt32(field.count).bigEndian) { bytes.append(contentsOf: $0) }
-            bytes.append(field)
-        }
-        return bytes
+/// The first two messages on a direct connection. `contracts/remote-control/README.md` has the
+/// bytes.
+enum DirectChallenge {
+    /// The bytes that the device key signs.
+    static func signedBytes(challenge: Data, computerID: String, phoneID: String, keyHash: Data) -> Data {
+        var bytes = CanonicalBytes("skynet-remote/direct/answer")
+        bytes.add(challenge)
+        bytes.add(computerID)
+        bytes.add(phoneID)
+        bytes.add(keyHash)
+        return bytes.data
     }
 
     static func read(_ message: Data) throws -> Data {
-        let challenge = try JSONDecoder().decode(Question.self, from: message).challenge
-        guard (16...64).contains(challenge.count) else { throw RelayFailure.badEvent }
-        return challenge
+        guard let text = String(data: message, encoding: .utf8) else { throw RelayFailure.badEvent }
+        do {
+            var fields = try WireFields(text, kind: "direct.challenge")
+            let challenge = try fields.bytes("challenge", count: 32)
+            try fields.end()
+            return challenge
+        } catch {
+            throw RelayFailure.badEvent
+        }
     }
 
-    static func answer(phoneID: String, signature: Data) throws -> Data {
-        try JSONEncoder().encode(Answer(phone: phoneID, signature: signature))
+    static func answer(phoneID: String, signature: Data) -> Data {
+        Data(
+            encodeWire(
+                "direct.answer", [("phone_id", .string(phoneID)), ("signature", .string(signature.base64URL))]
+            ).utf8)
     }
 }
 
@@ -61,13 +64,13 @@ public enum DirectChallenge {
 public struct DirectIdentity: Sendable {
     let computerID: String
     let phoneID: String
-    let sign: @Sendable (Data) throws -> Data
+    let deviceKey: any RemoteKeySigner
 
-    /// `sign` uses the device key. It never asks the person.
-    public init(computerID: String, phoneID: String, sign: @escaping @Sendable (Data) throws -> Data) {
+    /// The device key never asks the person.
+    public init(computerID: String, phoneID: String, deviceKey: any RemoteKeySigner) {
         self.computerID = computerID
         self.phoneID = phoneID
-        self.sign = sign
+        self.deviceKey = deviceKey
     }
 }
 
@@ -76,8 +79,11 @@ public struct DirectIdentity: Sendable {
 public actor DirectRoute: RemoteRoute {
     /// The limit of the listener.
     static let maxMessageBytes = 256 * 1024
-    static let pingTime = Duration.seconds(15)
-    static let pongTime = Duration.seconds(10)
+    static let pingTime = Duration.seconds(10)
+    /// The phone closes a connection that gave no message and no pong for this time.
+    static let silenceTime = Duration.seconds(30)
+    /// A live computer on the same network answers a check in this time.
+    static let probeTime = Duration.seconds(2)
 
     private let socket: any DirectSocket
     private let keyHash: Data
@@ -123,6 +129,17 @@ public actor DirectRoute: RemoteRoute {
         for message in batch { try await socket.send(message) }
     }
 
+    /// Checks at once if the computer still answers. If not, the connection ends.
+    func probe() async {
+        guard isOpen else { return }
+        let timeout = Task { [socket, clock] in
+            guard (try? await clock.sleep(for: Self.probeTime)) != nil else { return }
+            socket.close()
+        }
+        defer { timeout.cancel() }
+        do { try await socket.ping() } catch { socket.close() }
+    }
+
     /// Checks the key of the computer, then proves which phone this is.
     private func identify() async throws {
         let key = KeyCheck(expected: keyHash)
@@ -135,28 +152,39 @@ public actor DirectRoute: RemoteRoute {
         // A socket that never asked, for example after a resumed TLS session, is not good.
         guard key.result == true else { throw RouteProblem.wrongKey }
         let challenge = try DirectChallenge.read(try await socket.receive())
-        let signature = try identity.sign(
-            DirectChallenge.signedBytes(challenge: challenge, computerID: identity.computerID, keyHash: keyHash))
+        let signature = try await identity.deviceKey.signature(
+            for: DirectChallenge.signedBytes(
+                challenge: challenge, computerID: identity.computerID, phoneID: identity.phoneID, keyHash: keyHash))
         try await socket.send(DirectChallenge.answer(phoneID: identity.phoneID, signature: signature))
     }
 
     private func messages() -> AsyncThrowingStream<RelayFrame, any Error> {
         let (stream, continuation) = AsyncThrowingStream<RelayFrame, any Error>.makeStream()
+        let life = LifeSign(clock.stopwatch())
+        // This connection has one computer at the other end, and it answered.
+        continuation.yield(.computerOnline(true))
         let reader = Task { [socket] in
             do {
-                while true { continuation.yield(RelayFrame(id: nil, body: try await socket.receive())) }
+                while true {
+                    let body = try await socket.receive()
+                    life.touch()
+                    continuation.yield(.message(id: nil, body: body))
+                }
             } catch {
                 continuation.finish(throwing: error)
             }
         }
         let heart = Task { [socket, clock] in
             while (try? await clock.sleep(for: Self.pingTime)) != nil {
-                let timeout = Task {
-                    guard (try? await clock.sleep(for: Self.pongTime)) != nil else { return }
-                    socket.close()
+                guard life.silence < Self.silenceTime else { return socket.close() }
+                Task {
+                    do {
+                        try await socket.ping()
+                        life.touch()
+                    } catch {
+                        socket.close()
+                    }
                 }
-                defer { timeout.cancel() }
-                do { try await socket.ping() } catch { return socket.close() }
             }
         }
         continuation.onTermination = { [socket] _ in
@@ -166,6 +194,19 @@ public actor DirectRoute: RemoteRoute {
         }
         return stream
     }
+}
+
+/// The time since the last message or pong.
+private final class LifeSign: @unchecked Sendable {
+    private let elapsed: @Sendable () -> Duration
+    private let lock = NSLock()
+    private var last = Duration.zero
+
+    init(_ elapsed: @escaping @Sendable () -> Duration) { self.elapsed = elapsed }
+
+    var silence: Duration { lock.withLock { elapsed() - last } }
+
+    func touch() { lock.withLock { last = elapsed() } }
 }
 
 /// Compares the key of the computer. The socket calls it on its own queue.

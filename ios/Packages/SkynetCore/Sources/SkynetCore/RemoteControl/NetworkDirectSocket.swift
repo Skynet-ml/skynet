@@ -15,7 +15,8 @@ public final class NetworkDirectSocket: DirectSocket, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.skynetml.ios.direct-socket")
     private let lock = NSLock()
     private var connection: NWConnection?
-    private var pong: Once?
+    /// The pings that wait. The next one can start before the answer of the last one.
+    private var pongs: [UUID: Once] = [:]
     private var isClosed = false
 
     public init(address: ComputerAddress) {
@@ -23,7 +24,7 @@ public final class NetworkDirectSocket: DirectSocket, @unchecked Sendable {
     }
 
     public func open(accepts: @escaping @Sendable (Data) -> Bool) async throws {
-        guard let url = URL(string: "wss://\(address.host):\(address.port)/") else { throw RouteProblem.noAnswer }
+        guard let url = URL(string: "wss://\(address.host):\(address.port)/direct") else { throw RouteProblem.noAnswer }
         let connection = NWConnection(to: .url(url), using: parameters(accepts))
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             let once = Once(continuation)
@@ -80,7 +81,7 @@ public final class NetworkDirectSocket: DirectSocket, @unchecked Sendable {
     }
 
     public func send(_ message: Data) async throws {
-        try await send(message, NWProtocolWebSocket.Metadata(opcode: .binary))
+        try await send(message, NWProtocolWebSocket.Metadata(opcode: .text))
     }
 
     private func send(_ message: Data?, _ metadata: NWProtocolWebSocket.Metadata) async throws {
@@ -114,9 +115,13 @@ public final class NetworkDirectSocket: DirectSocket, @unchecked Sendable {
         let metadata = NWProtocolWebSocket.Metadata(opcode: .ping)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             let once = Once(continuation)
-            metadata.setPongHandler(queue) { once.finish($0) }
+            let id = UUID()
+            metadata.setPongHandler(queue) { [weak self] error in
+                self?.lock.withLock { _ = self?.pongs.removeValue(forKey: id) }
+                once.finish(error)
+            }
             let isOpen = lock.withLock {
-                if !isClosed { pong = once }
+                if !isClosed { pongs[id] = once }
                 return !isClosed
             }
             guard isOpen else { return once.finish(CancellationError()) }
@@ -127,13 +132,13 @@ public final class NetworkDirectSocket: DirectSocket, @unchecked Sendable {
     }
 
     public func close() {
-        let (connection, pong) = lock.withLock {
+        let (connection, pongs) = lock.withLock {
             isClosed = true
-            defer { (self.connection, self.pong) = (nil, nil) }
-            return (self.connection, self.pong)
+            defer { (self.connection, self.pongs) = (nil, [:]) }
+            return (self.connection, self.pongs)
         }
         connection?.cancel()
-        pong?.finish(CancellationError())
+        for pong in pongs.values { pong.finish(CancellationError()) }
     }
 
     private func current() throws -> NWConnection {

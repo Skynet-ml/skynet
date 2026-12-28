@@ -10,24 +10,31 @@ struct RoutedRelayTests {
 
     let home = FakeHome()
     let clock = RelayManualClock()
-    let saved = Saved()
+    let saved = SavedRoutes()
 
     private func makeRelay(
-        _ addresses: [ComputerAddress] = [wifi], isDirectOn: Bool = true, mayUseLocalNetwork: Bool = true,
-        readAccess: (@Sendable (any ComputerRelay) async throws -> DirectAccess)? = nil
+        _ addresses: [ComputerAddress] = [wifi], isDirectOn: Bool = true, mayUseLocalNetwork: Bool = true
     ) -> RoutedRelay {
         let access = DirectAccess(addresses: addresses, keyHash: FakeHome.keyHash)
+        home.access = .success(access)
         var record = RouteRecord()
         record.access = access
+        return makeRelay(record, isDirectOn: isDirectOn, mayUseLocalNetwork: mayUseLocalNetwork)
+    }
+
+    private func makeRelay(
+        _ record: RouteRecord, isDirectOn: Bool = true, mayUseLocalNetwork: Bool = true
+    ) -> RoutedRelay {
         let setup = RouteSetup(
             server: FakeServerRoute(home: home),
             makeDirect: { [home, clock] address, keyHash in
                 DirectRoute(
                     socket: FakeSocket(home: home, address: address), keyHash: keyHash,
-                    identity: DirectIdentity(computerID: "c1", phoneID: "p1") { $0 }, clock: clock)
+                    identity: DirectIdentity(
+                        computerID: "c1", phoneID: "p1", deviceKey: try! RemoteVectors.shared.signer("device")),
+                    clock: clock)
             },
             makeSession: { [home] in home.makeSession() },
-            readAccess: readAccess ?? { _ in access },
             save: { [saved] in saved.add($0) })
         return RoutedRelay(
             setup: setup, record: record, isDirectOn: isDirectOn, mayUseLocalNetwork: mayUseLocalNetwork,
@@ -35,8 +42,10 @@ struct RoutedRelayTests {
     }
 
     private func follow(_ relay: RoutedRelay, _ topic: String = "chat") async -> TopicReader {
-        TopicReader(await relay.follow(topic) {
-            RelayCommand(type: "follow", body: Data("\(topic)@\($0 ?? "")".utf8))
+        TopicReader(await relay.follow(topic) { last in
+            var body = ["topic": topic]
+            body["after"] = last
+            return try RemoteCommand(.chatsFollowList, body: body)
         })
     }
 
@@ -68,7 +77,20 @@ struct RoutedRelayTests {
         await eventually("next test") { clock.delays.contains(.seconds(60)) }
     }
 
-    private func command(_ id: String) -> RelayCommand { RelayCommand(id: id, type: "approve", body: Data()) }
+    private func command(_ name: String, _ type: RemoteCommandType = .gitStatus) -> RemoteCommand {
+        FakeHome.command(name, type)
+    }
+
+    /// Opens the direct route and waits until the server route is closed.
+    private func startOnDirect(_ relay: RoutedRelay) async {
+        await relay.start()
+        await reaches(.direct, relay)
+        await eventually("one route") { home.openRoutes == [Self.wifi.host] }
+    }
+
+    private static let stale = RelayFailure.refused(code: RoutedRelay.serverNeededCode)
+    private static let consent = RelayFailure.refused(
+        code: RoutedRelay.serverNeededCode, reason: RoutedRelay.consentReason)
 
     // MARK: Choice
 
@@ -240,25 +262,23 @@ struct RoutedRelayTests {
     }
 
     @Test func aLateListOfAnOldRouteIsNotKept() async {
-        let gate = AsyncStream<Void>.makeStream()
-        let calls = Saved()
-        let relay = makeRelay(readAccess: { _ in
-            // Only the first call, over the server route, waits.
-            guard calls.last != nil else {
-                calls.add(RouteRecord())
-                for await _ in gate.stream { break }
-                calls.add(RouteRecord())
-                return DirectAccess(addresses: [Self.tailscale], keyHash: Data())
-            }
-            return DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash)
-        })
+        let relay = makeRelay()
+        home.holdsAccess = true
+        home.access = .success(DirectAccess(addresses: [Self.tailscale], keyHash: Data(count: 32)))
         await startOnServer(relay)
-        await eventually("asked") { calls.last != nil }
+        await eventually("asked") { home.heldAccessCount == 1 }
+        home.holdsAccess = false
+        home.access = .success(DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash))
+        // A command without an answer keeps the old route open for some time.
+        home.losesAnswers = ["server"]
+        let answer = Task { try await relay.send(command("a")) }
+        await eventually("on the way") { home.runs == ["a"] }
         home.set(Self.wifi.host, .works)
         await relay.start()
         await reaches(.direct, relay)
-        gate.continuation.yield()
-        await eventually("late answer") { calls.count == 2 }
+        home.releaseAccess()
+        await pass(.seconds(5))
+        await #expect(throws: RelayFailure.answerLost) { try await answer.value }
         await eventually("one route") { home.openRoutes == [Self.wifi.host] }
         #expect(saved.last == nil)
         #expect(await status(relay).kind == .direct)
@@ -340,6 +360,7 @@ struct RoutedRelayTests {
             await reaches(.direct, relay)
             write(20)
             // The local network goes away. The server route opens again.
+            await pass(.seconds(30))
             home.set(Self.wifi.host, .silent)
             home.drop(Self.wifi.host)
             write(20)
@@ -365,10 +386,10 @@ struct RoutedRelayTests {
         await relay.start()
         await eventually("continues") { home.notes.contains("follow \(Self.wifi.host) 0") }
         #expect(home.openRoutes == ["server", Self.wifi.host])
-        // The old route never answers, so the command goes out again with the same id.
+        // The old route never answers. The command can have run, so it does not go out again.
         await pass(.seconds(5))
-        #expect(try await answer.value == Data("result 1".utf8))
-        #expect(home.arrivals == ["server a", "\(Self.wifi.host) a"])
+        await #expect(throws: RelayFailure.answerLost) { try await answer.value }
+        #expect(home.arrivals == ["server a"])
         #expect(home.runs == ["a"])
         await eventually("one route") { home.openRoutes == [Self.wifi.host] }
         await relay.stop()
@@ -376,17 +397,127 @@ struct RoutedRelayTests {
 
     @Test func aCommandDuringALossRunsOneTime() async throws {
         let relay = makeRelay()
-        await relay.start()
-        await reaches(.direct, relay)
+        await startOnDirect(relay)
         home.losesAnswers = [Self.wifi.host]
         let answer = Task { try await relay.send(command("a")) }
         await eventually("on the way") { home.runs == ["a"] }
         home.set(Self.wifi.host, .silent)
         home.drop(Self.wifi.host)
-        #expect(try await answer.value == Data("result 1".utf8))
-        #expect(home.arrivals == ["\(Self.wifi.host) a", "server a"])
-        #expect(home.runs == ["a"])
+        // Only the caller can decide, after it asked the computer.
+        await #expect(throws: RelayFailure.answerLost) { try await answer.value }
+        await reaches(.server, relay)
+        #expect(home.arrivals == ["\(Self.wifi.host) a"])
         #expect(home.faults.isEmpty)
+        await relay.stop()
+    }
+
+    @Test func aRouteThatComesAndGoesIsLeftAloneForFiveMinutes() async {
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        home.drop(Self.wifi.host)
+        await reaches(.server, relay)
+        await relay.start()
+        await eventually("wait") { clock.delays.contains(.seconds(300)) }
+        #expect(home.count("try \(Self.wifi.host)") == 1)
+        // A change of the network ends the wait.
+        await relay.networkChanged(to: "other")
+        await reaches(.direct, relay)
+        #expect(home.count("try \(Self.wifi.host)") == 2)
+        await relay.stop()
+    }
+
+    // MARK: Commands that need the server
+
+    @Test func aCommandWithTextUsesTheServerFromTheStart() async throws {
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        #expect(try await relay.send(command("text", .newChatStart)) == Data("result 1".utf8))
+        #expect(try await relay.send(command("other")) == Data("result 2".utf8))
+        #expect(home.arrivals == ["server text", "\(Self.wifi.host) other"])
+        #expect(await status(relay).kind == .direct)
+        #expect(home.openRoutes.contains(Self.wifi.host))
+        await relay.stop()
+    }
+
+    @Test func aConsentRefusalSendsOnlyThisCommandOverTheServer() async throws {
+        // The phone does not know that this type needs the consent.
+        home.refusal = { route, command in
+            route != "server" && command.idBytes == Data("new".utf8) ? Self.consent : nil
+        }
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        #expect(try await relay.send(command("new")) == Data("result 1".utf8))
+        #expect(try await relay.send(command("other")) == Data("result 2".utf8))
+        // The same id arrived over the server, and the direct connection stays.
+        #expect(home.arrivals == ["server new", "\(Self.wifi.host) other"])
+        #expect(await status(relay).kind == .direct)
+        #expect(await status(relay).problem == nil)
+        #expect(home.count("close \(Self.wifi.host)") == 0)
+        await relay.stop()
+    }
+
+    @Test func aStaleListMovesEachCommandToTheServer() async throws {
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        home.refusal = { route, _ in route == "server" ? nil : Self.stale }
+        #expect(try await relay.send(command("a")) == Data("result 1".utf8))
+        await reaches(.server, relay)
+        #expect(await status(relay).problem == .serverNeeded)
+        #expect(try await relay.send(command("b")) == Data("result 2".utf8))
+        #expect(home.arrivals == ["server a", "server b"])
+        await eventually("closed") { home.openRoutes == ["server"] }
+        await relay.stop()
+    }
+
+    @Test func aStaleListWinsOverAConsentRefusal() async throws {
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        home.refusal = { route, command in
+            if route == "server" { return nil }
+            return command.idBytes == Data("new".utf8) ? Self.consent : Self.stale
+        }
+        #expect(try await relay.send(command("new")) == Data("result 1".utf8))
+        #expect(await status(relay).kind == .direct)
+        #expect(try await relay.send(command("a")) == Data("result 2".utf8))
+        await reaches(.server, relay)
+        #expect(await status(relay).problem == .serverNeeded)
+        await relay.stop()
+    }
+
+    @Test func withTheServerDownOnlyCommandsWithTextFail() async throws {
+        home.serverFailure = .unreachable
+        let relay = makeRelay()
+        await relay.start()
+        await reaches(.direct, relay)
+        await #expect(throws: Self.consent) { try await relay.send(command("text", .newChatStart)) }
+        #expect(try await relay.send(command("other")) == Data("result 1".utf8))
+        #expect(home.arrivals == ["\(Self.wifi.host) other"])
+        #expect(await status(relay).kind == .direct)
+        await relay.stop()
+    }
+
+    @Test func aMissingConsentEndsNoDirectRoute() async throws {
+        home.serverFailure = .noConsent
+        let relay = makeRelay()
+        await relay.start()
+        await reaches(.direct, relay)
+        await #expect(throws: RelayFailure.noConsent) { try await relay.send(command("text", .newChatStart)) }
+        #expect(await status(relay).kind == .direct)
+        #expect(try await relay.send(command("other")) == Data("result 1".utf8))
+        await relay.stop()
+    }
+
+    @Test func theLimitsFollowThePresentRoute() async throws {
+        let relay = makeRelay()
+        await startOnDirect(relay)
+        let reader = Task { () -> RemoteLimits? in
+            for await limits in await relay.limitUpdates() { return limits }
+            return nil
+        }
+        let limits = RemoteLimits(
+            allChats: true, folders: [], highestMode: "ask", groups: [], sessionApproval: false)
+        home.send(limits, over: Self.wifi.host)
+        #expect(await reader.value == limits)
         await relay.stop()
     }
 
@@ -413,10 +544,7 @@ struct RoutedRelayTests {
         home.losesAnswers = ["server"]
         let answer = Task { try await relay.send(command("a")) }
         await eventually("on the way") { home.runs == ["a"] }
-        home.serverFailure = .offline
-        home.drop("server")
-        // The client keeps the session until the next try says that the computer is offline.
-        await pass(.seconds(1))
+        home.computerGoesOffline()
         await #expect(throws: RelayFailure.answerLost) { try await answer.value }
         await relay.stop()
     }
@@ -434,7 +562,7 @@ struct RoutedRelayTests {
     }
 
     @Test func aRefusalOfTheComputerIsNotRepeated() async {
-        home.refusal = { _, command in command.type == "approve" ? .refused(code: "not_allowed") : nil }
+        home.refusal = { _, command in command.type == .gitStatus ? .refused(code: "not_allowed") : nil }
         let relay = makeRelay()
         await relay.start()
         await reaches(.direct, relay)
@@ -444,7 +572,7 @@ struct RoutedRelayTests {
     }
 
     @Test func aComputerWithNoListMovesToTheServer() async {
-        home.refusal = { route, _ in route == "server" ? nil : .refused(code: RoutedRelay.serverNeededCode) }
+        home.refusal = { route, _ in route == "server" ? nil : Self.stale }
         let relay = makeRelay()
         let reader = await follow(relay)
         await relay.start()
@@ -456,7 +584,7 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
-    @Test func aNetworkThatComesAndGoesEndsOnOneRoute() async {
+    @Test func aNetworkThatComesAndGoesLosesNothing() async {
         let relay = makeRelay([Self.wifi, Self.tailscale])
         let reader = await follow(relay)
         await relay.start()
@@ -475,7 +603,6 @@ struct RoutedRelayTests {
         // A snapshot can replace the start, but nothing is missing and nothing comes two times.
         #expect(numbers == (0..<60).map(String.init) + ["end"])
         #expect(home.faults.isEmpty)
-        await eventually("one route") { home.openRoutes.count == 1 }
         await relay.stop()
         await eventually("closed") { home.openRoutes.isEmpty }
     }
@@ -535,9 +662,8 @@ struct RoutedRelayTests {
     }
 
     @Test func theFirstConnectionLearnsTheAddresses() async {
-        let relay = makeRelay([], readAccess: { _ in
-            DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash)
-        })
+        let relay = makeRelay(RouteRecord())
+        home.access = .success(DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash))
         await relay.networkChanged(to: "wifi")
         await relay.start()
         await reaches(.direct, relay)
@@ -548,7 +674,8 @@ struct RoutedRelayTests {
 
     @Test func aComputerThatDoesNotAllowItLosesItsAddresses() async {
         home.set(Self.wifi.host, .silent)
-        let relay = makeRelay(readAccess: { _ in throw RelayFailure.refused(code: "not_allowed") })
+        let relay = makeRelay()
+        home.access = .failure(.refused(code: "failed", reason: "no_address"))
         await relay.start()
         await reaches(.server, relay)
         await eventually("forgotten") { saved.last.map { $0.access == nil } ?? false }
@@ -567,7 +694,7 @@ struct RoutedRelayTests {
     }
 }
 
-final class Saved: @unchecked Sendable {
+final class SavedRoutes: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [RouteRecord] = []
 

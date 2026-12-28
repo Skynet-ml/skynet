@@ -1,0 +1,20 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-cut", "title": "Fix the test", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: reasoning_patch
+data: {"chunk": "I read it."}
+
+id: 3
+event: tool_start
+data: {"id": "h1", "tool": "read_file", "reason": "", "arguments": {"path": "add.py"}}
+
+id: 4
+event: tool_end
+data: {"id": "h1", "tool": "read_file", "status": "ok", "result": "2"}
+
+id: 5
+event: message_patch
+data: {"chunk": "The answer is cut in the mid"}
+

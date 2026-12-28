@@ -96,7 +96,8 @@ function ItemRow({
   const reduceMotion = useReducedMotion();
   const rowRef = React.useRef<HTMLLIElement>(null);
   useRowMotion(rowRef);
-  const EventIcon = EVENT_ICONS[item.event_type];
+  // A server that is newer than this app can send a type that it does not know.
+  const EventIcon = EVENT_ICONS[item.event_type] ?? Bell;
   const line = itemLine(item, FORMATTERS);
   const unread = item.read_at === null;
   const isNews = item.event_type === "product_news";

@@ -10,6 +10,23 @@ public struct DirectAccess: Codable, Equatable, Sendable {
         self.addresses = addresses
         self.keyHash = keyHash
     }
+
+    private static let maxAddresses = 32
+
+    private struct Answer: Decodable {
+        let addresses: [ComputerAddress]
+        let certificate_pin: String
+    }
+
+    /// Asks the computer. It refuses when no direct route is open.
+    static func read(from relay: any ComputerRelay) async throws -> DirectAccess {
+        let body = try await relay.send(RemoteCommand(.routeAddresses), timeout: .seconds(60))
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: body),
+            let hash = try? Data(strictBase64URL: answer.certificate_pin), hash.count == 32,
+            answer.addresses.count <= maxAddresses
+        else { throw RelayFailure.badEvent }
+        return DirectAccess(addresses: answer.addresses, keyHash: hash)
+    }
 }
 
 /// What the phone keeps of the routes to one computer. With it, the direct route also works
@@ -39,23 +56,18 @@ public struct RouteStatus: Equatable, Sendable {
 public struct RouteSetup: Sendable {
     let server: any RemoteRoute
     let makeDirect: @Sendable (ComputerAddress, _ keyHash: Data) -> DirectRoute
-    let makeSession: @Sendable () throws -> any RemoteSession
-    let readAccess: @Sendable (any ComputerRelay) async throws -> DirectAccess
+    let makeSession: @Sendable () throws -> any RelaySession
     let save: @Sendable (RouteRecord) -> Void
 
-    /// `readAccess` sends the command of the `route` group. It throws `.refused` when the
-    /// computer does not allow the direct route.
     public init(
         server: any RemoteRoute,
         makeDirect: @escaping @Sendable (ComputerAddress, _ keyHash: Data) -> DirectRoute,
-        makeSession: @escaping @Sendable () throws -> any RemoteSession,
-        readAccess: @escaping @Sendable (any ComputerRelay) async throws -> DirectAccess,
+        makeSession: @escaping @Sendable () throws -> any RelaySession,
         save: @escaping @Sendable (RouteRecord) -> Void
     ) {
         self.server = server
         self.makeDirect = makeDirect
         self.makeSession = makeSession
-        self.readAccess = readAccess
         self.save = save
     }
 }
@@ -65,23 +77,34 @@ public struct RouteSetup: Sendable {
 /// Each route has its own client with its own session, because the computer makes a new session
 /// for each connection and a counter belongs to one session. Event ids and command ids are the
 /// same on all routes, so only they pass from one route to the next: a topic continues after its
-/// last event id, and a command that lost its answer goes out again with the same id.
+/// last event id, and a command that did not run goes out again with the same id.
+///
+/// The commands of `RemoteCommandType.needsServer` always use the server, also while a direct
+/// route carries everything else.
 public actor RoutedRelay: ComputerRelay {
     private final class Link {
         let client: RelayClient
         let target: RouteTarget
+        let direct: DirectRoute?
         var watcher: Task<Void, Never>?
+        var limitWatcher: Task<Void, Never>?
+        var limits: RemoteLimits?
         var isOpen = false
+        /// The number of its last opening, so that a command tries each opening one time.
+        var opening = 0
         var failure: RelayFailure?
+        /// The client gave up. Only a start makes it try again.
+        var isStopped = false
         /// The commands that wait for an answer on this link.
         var sends = 0
         /// Runs while an old link waits for its last answers.
         var drain: Task<Void, Never>?
         var isDraining: Bool { drain != nil }
 
-        init(client: RelayClient, target: RouteTarget) {
+        init(client: RelayClient, target: RouteTarget, direct: DirectRoute?) {
             self.client = client
             self.target = target
+            self.direct = direct
         }
     }
 
@@ -95,8 +118,11 @@ public actor RoutedRelay: ComputerRelay {
         var reader: Task<Void, Never>?
     }
 
-    /// The code of the computer when the direct route needs a new list of removed phones.
+    /// The code of the computer for a command that it does not run on a direct route. With no
+    /// reason, its list of removed phones is too old, so it runs no command there.
     public static let serverNeededCode = "server_needed"
+    /// The reason when only this command needs the server.
+    public static let consentReason = "consent"
     /// An old route gets this time for the answers that it owes. A dead one never sends them.
     static let drainTime = Duration.seconds(5)
     /// A command without an answer waits this long for the next route.
@@ -129,7 +155,10 @@ public actor RoutedRelay: ComputerRelay {
     private var followers: [UUID: AsyncStream<RouteStatus>.Continuation] = [:]
     /// Counts the times that a route became ready.
     private var openings = 0
-    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    /// They wait for any change of the routes.
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var limitFollowers: [UUID: AsyncStream<RemoteLimits>.Continuation] = [:]
+    private var publishedLimits: RemoteLimits?
 
     public init(
         setup: RouteSetup, record: RouteRecord = RouteRecord(), isDirectOn: Bool, mayUseLocalNetwork: Bool,
@@ -169,6 +198,12 @@ public actor RoutedRelay: ComputerRelay {
         if isRunning { start() }
     }
 
+    /// The app is in front again after a time in the background, where its connections can die.
+    public func enterForeground() {
+        feed(.background)
+        start()
+    }
+
     /// Closes the direct route. Topics continue after the next `start` or when the app is active.
     public func enterBackground() { feed(.background) }
 
@@ -187,6 +222,9 @@ public actor RoutedRelay: ComputerRelay {
         end(.success(()))
         for follower in followers.values { follower.finish() }
         followers = [:]
+        for follower in limitFollowers.values { follower.finish() }
+        limitFollowers = [:]
+        publishedLimits = nil
         status.state = .connecting
     }
 
@@ -204,6 +242,48 @@ public actor RoutedRelay: ComputerRelay {
 
     private func removeFollower(_ id: UUID) { followers[id] = nil }
 
+    /// The state without the route.
+    public func states() -> AsyncStream<RelayState> {
+        let statuses = statuses()
+        return AsyncStream { continuation in
+            let task = Task {
+                var last: RelayState?
+                for await status in statuses where status.state != last {
+                    last = status.state
+                    continuation.yield(status.state)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// What the computer allows: the newest value of the present route, then each change.
+    public func limitUpdates() -> AsyncStream<RemoteLimits> {
+        let (stream, continuation) = AsyncStream.makeStream(of: RemoteLimits.self)
+        let id = UUID()
+        limitFollowers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeLimitFollower(id) }
+        }
+        if let publishedLimits { continuation.yield(publishedLimits) }
+        return stream
+    }
+
+    private func removeLimitFollower(_ id: UUID) { limitFollowers[id] = nil }
+
+    private func changed(_ id: Int, to limits: RemoteLimits) {
+        links[id]?.limits = limits
+        publishLimits()
+    }
+
+    private func publishLimits() {
+        guard let active = chooser.active, let limits = links[active.id]?.limits, limits != publishedLimits
+        else { return }
+        publishedLimits = limits
+        for follower in limitFollowers.values { follower.yield(limits) }
+    }
+
     private func end(_ result: Result<Void, RelayFailure>) {
         isRunning = false
         _ = chooser.handle(.stop)
@@ -220,8 +300,8 @@ public actor RoutedRelay: ComputerRelay {
                 topic.updates.finish()
             }
         }
-        releaseWaiters(false)
         publish()
+        releaseWaiters()
     }
 
     // MARK: Routes
@@ -245,7 +325,12 @@ public actor RoutedRelay: ComputerRelay {
         for action in chooser.handle(event) {
             switch action {
             case .open(let link): open(link)
-            case .retry(let id): if let client = links[id]?.client { Task { await client.start() } }
+            case .retry(let id, let isNewNetwork):
+                guard let link = links[id] else { continue }
+                (link.failure, link.isStopped) = (nil, false)
+                Task { [client = link.client] in await client.start(isNewNetwork: isNewNetwork) }
+            case .probe(let id):
+                if let direct = links[id]?.direct { Task { await direct.probe() } }
             case .use(let id): use(id)
             case .drain(let id): drain(id)
             case .close(let id): close(id)
@@ -257,7 +342,16 @@ public actor RoutedRelay: ComputerRelay {
             record.lastGood = chooser.lastGood
             setup.save(record)
         }
+        if isRunning, chooser.active == nil, !chooser.isSearching, let server = serverLink?.value, server.isStopped,
+            let failure = server.failure
+        {
+            // No route is left, and the server needs an action of the person.
+            status.state = .stopped(failure)
+            return end(.failure(failure))
+        }
         publish()
+        publishLimits()
+        releaseWaiters()
     }
 
     private func schedule(_ timer: RouteChooser.Timer, after delay: Duration) {
@@ -291,8 +385,11 @@ public actor RoutedRelay: ComputerRelay {
             direct = made
         }
         let client = RelayClient(route: route, clock: clock, random: random, makeSession: setup.makeSession)
-        let link = Link(client: client, target: new.target)
+        let link = Link(client: client, target: new.target, direct: direct)
         links[new.id] = link
+        link.limitWatcher = Task { [weak self] in
+            for await limits in await client.limitUpdates() { await self?.changed(new.id, to: limits) }
+        }
         link.watcher = Task { [weak self, direct] in
             let states = await client.states()
             if !Task.isCancelled { await client.start() }
@@ -310,21 +407,26 @@ public actor RoutedRelay: ComputerRelay {
             guard !link.isOpen else { return }
             link.isOpen = true
             link.failure = nil
+            link.isStopped = false
+            openings += 1
+            link.opening = openings
             if link.target != .server { status.problem = nil }
             if case .computer(let address) = link.target, address.kind == .direct { isQuestionAnswered = true }
             feed(.opened(id))
-            if chooser.active?.id == id {
-                openings += 1
-                releaseWaiters(true)
-                readAccess(over: link, id)
-            }
+            if chooser.active?.id == id { readAccess(over: link, id) }
         case .connecting:
             link.failure = nil
             // The session ended. A direct connection cannot get a new one.
-            if link.isOpen { lost(id, problem) } else { publish() }
+            if link.isOpen {
+                lost(id, problem)
+            } else {
+                publish()
+                releaseWaiters()
+            }
         case .waiting(let failure), .stopped(let failure):
             link.failure = failure
-            if link.target == .server, case .stopped = state {
+            if case .stopped = state { link.isStopped = true }
+            if link.target == .server, link.isStopped, failure.isFinal {
                 status.state = .stopped(failure)
                 end(.failure(failure))
             } else {
@@ -383,6 +485,7 @@ public actor RoutedRelay: ComputerRelay {
         guard let link = links.removeValue(forKey: id) else { return }
         link.drain?.cancel()
         link.watcher?.cancel()
+        link.limitWatcher?.cancel()
         // The start can still run, and a start after the stop would connect again.
         Task { [client = link.client, watcher = link.watcher] in
             await watcher?.value
@@ -391,14 +494,16 @@ public actor RoutedRelay: ComputerRelay {
     }
 
     private func readAccess(over link: Link, _ id: Int) {
-        Task { [client = link.client, read = setup.readAccess] in
+        Task { [client = link.client] in
             let result: DirectAccess?
             do {
-                result = try await read(client)
-            } catch RelayFailure.refused(let code) where code != Self.serverNeededCode {
+                result = try await DirectAccess.read(from: client)
+            } catch RelayFailure.refused(Self.serverNeededCode, _) {
+                return serverNeeded(id)
+            } catch RelayFailure.refused {
+                // The computer has no direct route.
                 result = nil
             } catch {
-                if error as? RelayFailure == .refused(code: Self.serverNeededCode) { serverNeeded(id) }
                 return
             }
             // A late answer of an old route must not replace the answer of the present one.
@@ -409,8 +514,13 @@ public actor RoutedRelay: ComputerRelay {
         }
     }
 
+    /// The computer runs no command on this direct link until it reached our server.
     private func serverNeeded(_ id: Int) {
-        if let link = links[id], link.target != .server { lost(id, .serverNeeded) }
+        guard let link = links[id], link.target != .server else { return }
+        link.isOpen = false
+        report(.serverNeeded, of: link.target)
+        close(id)
+        feed(.serverNeeded(id))
     }
 
     private func publish() {
@@ -429,7 +539,6 @@ public actor RoutedRelay: ComputerRelay {
         } else {
             new.state = .connecting
         }
-        if case .waiting = new.state { releaseWaiters(false) }
         status = new
         guard new != published else { return }
         published = new
@@ -438,21 +547,22 @@ public actor RoutedRelay: ComputerRelay {
 
     // MARK: Commands
 
-    /// Sends a command over the present route and returns the answer. While the first route or
-    /// the next route opens, it waits for a short time.
+    /// Sends a command over the present route, or over the server when it needs the server, and
+    /// returns the answer. While that route opens, it waits for a short time.
     ///
-    /// When the route closes before the answer, the same command goes out over the next route.
-    /// The computer runs one command id only one time over all routes, and gives the first result
-    /// again. After `.answerLost` the computer may have done the work.
-    public func send(_ command: RelayCommand, timeout: Duration = .seconds(60)) async throws -> Data {
+    /// A command goes out again, with the same id, only when it did not run: it never left the
+    /// phone, or the computer wants it over the server. After `.answerLost` the computer may have
+    /// done the work, so the caller asks with `RemoteCommand.status(of:)`.
+    public func send(_ command: RemoteCommand, timeout: Duration = .seconds(60)) async throws -> Data {
         let elapsed = clock.stopwatch()
-        var opening = chooser.active == nil ? openings : openings - 1
-        var isPosted = false
+        var needsServer = command.type.needsServer
+        var refusal: RelayFailure?
+        var tried: Set<Int> = []
         for _ in 1...Self.maxTries {
-            guard await nextRoute(after: opening, within: timeout - elapsed()),
-                let id = chooser.active?.id, let link = links[id]
+            guard let id = await nextLink(needsServer, notIn: tried, within: timeout - elapsed()),
+                let link = links[id]
             else { break }
-            opening = openings
+            tried.insert(link.opening)
             link.sends += 1
             defer {
                 link.sends -= 1
@@ -462,45 +572,81 @@ public actor RoutedRelay: ComputerRelay {
                 return try await link.client.send(command, timeout: timeout - elapsed())
             } catch {
                 let failure = RelayFailure(error)
-                if failure == .refused(code: Self.serverNeededCode) { serverNeeded(id) }
-                // The answer of the computer is always the truth.
-                if case .refused = failure { throw failure }
-                isPosted = isPosted || failure == .answerLost
-                guard failure == .answerLost || failure == .unreachable else {
-                    throw isPosted ? .answerLost : failure
+                if case .refused(Self.serverNeededCode, let reason) = failure, link.target != .server {
+                    if reason != Self.consentReason { serverNeeded(id) }
+                    refusal = failure
+                    needsServer = true
+                } else if failure != .unreachable {
+                    throw failure
                 }
             }
         }
-        if isPosted { throw RelayFailure.answerLost }
-        switch status.state {
-        case .waiting(let failure), .stopped(let failure): throw failure
-        case .connecting, .connected: throw RelayFailure.unreachable
-        }
+        throw noLink(needsServer, refusal)
     }
 
-    /// Returns true when a route is ready that opened after the given opening.
-    private func nextRoute(after opening: Int, within time: Duration) async -> Bool {
-        guard isRunning, time > .zero else { return false }
-        if openings > opening, chooser.active != nil { return true }
-        switch status.state {
-        case .waiting, .stopped: return false
-        case .connecting, .connected: break
+    /// Why a command found no route.
+    private func noLink(_ needsServer: Bool, _ refusal: RelayFailure?) -> RelayFailure {
+        let failure: RelayFailure
+        if needsServer, isRunning, chooser.active != nil {
+            failure = serverLink?.value.failure ?? .unreachable
+        } else {
+            switch status.state {
+            case .waiting(let reason), .stopped(let reason): failure = reason
+            case .connecting, .connected: failure = .unreachable
+            }
         }
+        // The computer works on the local network, so the text must say that the server is missing.
+        guard needsServer, failure == .unreachable || failure == .offline else { return failure }
+        if let refusal { return refusal }
+        return status.kind == nil || status.kind == .server
+            ? failure : .refused(code: Self.serverNeededCode, reason: Self.consentReason)
+    }
+
+    private var serverLink: (key: Int, value: Link)? {
+        links.first { $0.value.target == .server && !$0.value.isDraining }
+    }
+
+    /// Waits for an open link that the command did not try.
+    private func nextLink(_ needsServer: Bool, notIn tried: Set<Int>, within time: Duration) async -> Int? {
+        let elapsed = clock.stopwatch()
+        let limit = min(time, Self.nextRouteTime)
+        var askedForServer = false
+        while isRunning, elapsed() < limit {
+            let id = needsServer ? serverLink?.key : chooser.active?.id
+            if let id, let link = links[id], link.isOpen, !tried.contains(link.opening) { return id }
+            if needsServer, status.kind != nil, status.kind != .server {
+                if !askedForServer {
+                    askedForServer = true
+                    feed(.needServer)
+                } else if serverLink?.value.failure != nil {
+                    return nil
+                }
+            } else {
+                switch status.state {
+                case .waiting, .stopped: return nil
+                case .connecting, .connected: break
+                }
+            }
+            await nextChange(within: limit - elapsed())
+        }
+        return nil
+    }
+
+    /// Returns after the next change of the routes, or when the time is over.
+    private func nextChange(within time: Duration) async {
         let id = UUID()
         let timer = Task { [clock] in
-            guard (try? await clock.sleep(for: min(time, Self.nextRouteTime))) != nil else { return }
-            release(id, false)
+            guard (try? await clock.sleep(for: time)) != nil else { return }
+            release(id)
         }
         defer { timer.cancel() }
-        return await withCheckedContinuation { waiters[id] = $0 }
+        await withCheckedContinuation { waiters[id] = $0 }
     }
 
-    private func release(_ id: UUID, _ isReady: Bool) {
-        waiters.removeValue(forKey: id)?.resume(returning: isReady)
-    }
+    private func release(_ id: UUID) { waiters.removeValue(forKey: id)?.resume() }
 
-    private func releaseWaiters(_ isReady: Bool) {
-        for id in waiters.keys { release(id, isReady) }
+    private func releaseWaiters() {
+        for id in waiters.keys { release(id) }
     }
 
     // MARK: Topics
@@ -554,14 +700,16 @@ public actor RoutedRelay: ComputerRelay {
         guard let topic = topics[name], topic.token == token, topic.linkID == id else { return }
         switch update {
         case .snapshot(_, let last): topics[name]?.lastEventID = last
-        case .event(let last, _): topics[name]?.lastEventID = last
+        case .event(let last, _): topics[name]?.lastEventID = last ?? topic.lastEventID
         }
         topic.updates.yield(update)
     }
 
     private func refused(_ failure: RelayFailure, _ name: String, _ token: UUID, _ id: Int) {
         guard let topic = topics[name], topic.token == token, topic.linkID == id, failure.isRefusal else { return }
-        if failure == .refused(code: Self.serverNeededCode), links[id]?.target != .server {
+        if case .refused(Self.serverNeededCode, let reason) = failure, reason != Self.consentReason,
+            links[id]?.target != .server
+        {
             // The topic continues on the server route.
             topics[name]?.linkID = nil
             return serverNeeded(id)
@@ -573,7 +721,7 @@ public actor RoutedRelay: ComputerRelay {
 
 extension Clock where Duration == Swift.Duration {
     /// Returns a function that gives the time since this call.
-    fileprivate func stopwatch() -> @Sendable () -> Duration {
+    func stopwatch() -> @Sendable () -> Duration {
         let start = now
         return { start.duration(to: now) }
     }

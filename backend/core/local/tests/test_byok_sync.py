@@ -136,6 +136,7 @@ def engine() -> Engine:
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.metadata.tables[UserConnectorModel.__tablename__].create(eng)
     BillingProviderKeyModel.metadata.tables[BillingProviderKeyModel.__tablename__].create(eng)
+    UserConnectorModel.metadata.tables["remote_control_limits"].create(eng)
     return eng
 
 

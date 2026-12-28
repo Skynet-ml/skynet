@@ -65,6 +65,7 @@ CLAUDE.md
 ios/*.xcodeproj
 ios/**/Generated/
 ios/**/.build/
+ios/Packages/*/Package.resolved
 ios/**/.swiftpm/
 ios/**/DerivedData/
 *.xcarchive
