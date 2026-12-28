@@ -618,6 +618,9 @@
     "agent.conversation.extra_twice": "各リポジトリは一度だけ追加できます。{repository} はすでにこのチャットにあります。",
     "agent.follow_up.busy": "このチャットの別のターンが実行中です。",
     "agent.follow_up.message": "{repository} のプルリクエスト #{number} で動きがありました。確認して、必要ならコードを修正してください。",
-    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。"
+    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。",
+    "ai_consent.required": "この操作の前に、外部AIサービスの利用を許可してください。",
+    "ai_consent.text_outdated": "同意文が変更されました。新しい文を読んで、もう一度選択してください。",
+    "content_reports.message_not_found": "このAIの回答は見つかりませんでした。"
   }
 }

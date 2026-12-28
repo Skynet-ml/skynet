@@ -618,6 +618,9 @@
     "agent.conversation.extra_twice": "Du kannst jedes Repository nur einmal hinzufügen. {repository} ist bereits in diesem Chat.",
     "agent.follow_up.busy": "In diesem Chat läuft gerade ein anderer Durchgang.",
     "agent.follow_up.message": "Beim Pull Request #{number} von {repository} ist etwas passiert. Sieh es dir an und korrigiere den Code, falls nötig.",
-    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus."
+    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus.",
+    "ai_consent.required": "Erlauben Sie zuerst die Nutzung externer KI-Dienste.",
+    "ai_consent.text_outdated": "Der Einwilligungstext hat sich geändert. Lesen Sie den neuen Text und wählen Sie erneut.",
+    "content_reports.message_not_found": "Diese KI-Antwort wurde nicht gefunden."
   }
 }

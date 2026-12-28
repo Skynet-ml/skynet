@@ -967,6 +967,8 @@ def test_the_secret_comes_only_from_the_secrets_file(
 ) -> None:
     """A key in the environment or in a real ``.env`` file is no proof key and no setting."""
     secrets_file.write_text("{}", encoding="utf-8")
+    # A library can load the ``.env`` of the checkout into the environment, and that wins over the file.
+    monkeypatch.delenv("ADMIN_USERNAMES", raising=False)
     env_file = tmp_path / ".env"
     if place == "environment":
         monkeypatch.setenv(dialog_proof.SECRET_KEY, TEST_SECRET)
