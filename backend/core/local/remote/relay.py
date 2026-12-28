@@ -487,6 +487,10 @@ class RelayConnection:
             except RelayError as error:
                 logger.info("The relay did not take a batch (%s)", error.code)
                 last = error
+            except Exception as error:
+                # One task sends for all phones, so an error that nobody expected must not end it.
+                logger.warning("A batch for the relay failed (%s)", type(error).__name__)
+                last = RelayError("unreachable")
             if last.final or last.code == QUEUE_FULL:
                 return last
             await asyncio.sleep(self._delay(failures))

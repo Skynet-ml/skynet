@@ -1899,6 +1899,13 @@ async def test_a_broken_store_does_not_start_a_message_again_and_again(
     await until(lambda: starts)
     await asyncio.sleep(0.2)
     assert len(starts) == 1
+    # The hold is in the memory, so the end of a later turn does not start it either.
+    assert queue_of(world).held
+    world.script = finish_turn
+    await world.desk().task
+    await until(lambda: not live_turns.running(CHAT) and not handler.is_starting(CHAT))
+    await asyncio.sleep(0.2)
+    assert len(starts) == 1
 
 
 @pytest.mark.parametrize("end", ["stopped", "failed"])
@@ -2949,6 +2956,51 @@ async def test_a_queue_that_cannot_be_stored_does_not_stop_a_removal(world: Worl
     assert (OUTSIDE in handler.queues.all()) == (problem == "the store is broken")
     await world.change(enabled=False)
     await until(lambda: world.bridge._on == [])
+
+
+@pytest.mark.parametrize("moment", ["before the queue changes", "while the queue is stored"])
+async def test_a_removal_at_the_end_of_a_turn_leaves_no_text(world: World, moment: str) -> None:
+    """The phone goes away while the unread texts of its turn go back to the queue. No other phone sees them."""
+    phone = await world.phone()
+    release = asyncio.Event()
+    world.script = holding(release)
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    await phone.ask("chats.steer", {"text": "secret"}, chat=CHAT, turn=sent["body"]["turn_id"])
+    turn = await world.turn()
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    unread, store = handler._unread, handler.queues._store
+    reached, go_on = threading.Event(), threading.Event()
+
+    async def slow_unread(ended: LiveTurn) -> Any:
+        """Find the texts, and hold the turn there."""
+        found = await unread(ended)
+        reached.set()
+        await asyncio.to_thread(go_on.wait, 10)
+        return found
+
+    def slow_store(*args: Any) -> None:
+        """Hold the first change of the queue."""
+        reached.set()
+        go_on.wait(10)
+        store(*args)
+
+    if moment == "before the queue changes":
+        replace_part(handler, "_unread", slow_unread)
+    else:
+        replace_part(handler.queues, "_store", slow_store)
+    # The queue would hold after a stop. So the text cannot start, and it would stay there.
+    turn.stop()
+    await until(reached.is_set)
+    removal = asyncio.create_task(desk_answers(world.app, f"/local/remote-control/phones/{phone.id}", method="DELETE"))
+    await until(lambda: not handler.services.turns.is_known_phone(phone.id))
+    await asyncio.sleep(0.1)
+    go_on.set()
+    assert (await removal)[0] == 200
+    await until(lambda: not live_turns.running(CHAT) and not handler.is_starting(CHAT))
+    await until(lambda: queue_of(world).messages == ())
+    assert world.rows(RemoteControlQueueModel) == []
+    assert turn.steer_ids == {}
 
 
 async def test_a_stop_before_the_first_step_ends_the_turn(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4101,3 +4153,41 @@ async def test_when_a_direct_connection_may_exist(world: World, monkeypatch: pyt
     assert world.bridge.load_tls_key() is None
     world.bridge.store_tls_key(b"test key")
     assert world.bridge.load_tls_key() == b"test key"
+
+
+async def test_an_unknown_error_of_the_relay_does_not_end_the_sender(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One task sends for all phones. After an error that nobody expected it tries again."""
+    phone = await world.phone()
+    post, errors = world.relay.post, [RuntimeError("broken")]
+
+    async def broken(*args: Any) -> None:
+        """Fail one time."""
+        if errors:
+            raise errors.pop()
+        await post(*args)
+
+    monkeypatch.setattr(world.relay, "post", broken)
+    assert (await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT))["code"] == "ok"
+    assert errors == []
+
+
+async def test_the_app_starts_when_phone_control_cannot_go_on(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database error stops only phone control. The person turns it off and on again."""
+    await world.phone()
+    await world.bridge.stop()
+    end_lost_turns, errors = bridge_module.end_lost_turns, [RuntimeError("broken")]
+
+    def broken(engine: Engine, username: str) -> set[str]:
+        """Fail one time."""
+        if errors:
+            raise errors.pop()
+        return end_lost_turns(engine, username)
+
+    monkeypatch.setattr(bridge_module, "end_lost_turns", broken)
+    await world.restart()
+    assert (errors, world.bridge._on) == ([], [])
+    await world.change(enabled=False)
+    await world.change(enabled=True)
+    await until(lambda: world.bridge.connection == "online")

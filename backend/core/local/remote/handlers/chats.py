@@ -561,7 +561,11 @@ class Handler(GroupHandler):
             except Exception as error:
                 problem = _problem(error)
                 logger.info("A queued message of a phone did not start (%s)", problem)
-                await self.queues.change(chat_id, partial(_with_problem, message_id=message.id, problem=problem))
+                try:
+                    await self.queues.change(chat_id, partial(_with_problem, message_id=message.id, problem=problem))
+                except Exception as store_error:
+                    logger.warning("The queue of a chat did not keep a problem (%s)", type(store_error).__name__)
+                    await self.queues.hold(chat_id)
                 raise
         except BaseException:
             self._starting.discard(message.id)
@@ -640,12 +644,15 @@ class Handler(GroupHandler):
                     # An earlier end of this turn can have texts at the front, and they came first.
                     first = max((at for at, message in enumerate(waiting, 1) if message.id in turn.requeued), default=0)
                     messages = (*waiting[:first], *unread.values(), *waiting[first:])
-                    return Queue(queue.held or is_held or is_unsure, messages)
+                    # A person can remove the phone while the turn ends.
+                    return self._of_known_phones(Queue(queue.held or is_held or is_unsure, messages))
 
                 await self.queues.change(chat_id, merge)
                 self._taken -= back | read
                 turn.requeued |= back
                 await self._forget_unread(turn, unread)
+                # A phone can also go while the store works. The removal does not see a new queue before that.
+                await self.queues.change(chat_id, self._of_known_phones)
         except Exception as error:
             logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
             if is_held or is_unsure:
@@ -906,9 +913,8 @@ class Handler(GroupHandler):
 
         for chat_id, queue in self.queues.all().items():
             if any(map(has_removed, queue.messages)):
-                without_phones = partial(_without_phones, is_known=self.services.turns.is_known_phone)
                 try:
-                    await self.queues.change(chat_id, without_phones)
+                    await self.queues.change(chat_id, self._of_known_phones)
                 except Exception as error:
                     logger.warning("A queue kept the texts of a removed phone (%s)", type(error).__name__)
         for turn in self.services.turns.all_running():
@@ -923,11 +929,24 @@ class Handler(GroupHandler):
                 unread = await self._withdraw(turn, unused)
                 kept = [message for message in unread.values() if not is_removed(message)]
                 if kept:
-                    await self.queues.change(turn.chat_id, partial(_put_first, messages=kept))
+                    await self.queues.change(
+                        turn.chat_id, lambda queue, kept=kept: self._of_known_phones(_put_first(queue, kept))
+                    )
                     self._taken.difference_update(message.id for message in kept)
                 await self._forget_unread(turn, unread)
             except Exception as error:
                 logger.warning("A turn kept the texts of a phone (%s)", type(error).__name__)
+
+    def _of_known_phones(self, queue: Queue) -> Queue:
+        """Leave out the messages and the files of removed phones.
+
+        Args:
+            queue: The queue.
+
+        Returns:
+            The new queue.
+        """
+        return _without_phones(queue, self.services.turns.is_known_phone)
 
     async def _withdraw(self, turn: LiveTurn, message_ids: list[str]) -> dict[str, QueuedMessage]:
         """Take texts out of a turn, and forget the ones that the agent has. One that the turn reads now stays.
