@@ -527,7 +527,8 @@ def test_only_the_first_input_waits(phones: _Phones, tmp_path: Path, monkeypatch
     assert shell.waiting_input() > 0
     assert _wait_until(lambda: shell.waiting_input() == 0)
     time.sleep(0.5)
-    phones.type("phone-1", info.id, "y" * 5000 + "\r")
+    # On a Mac, the kernel gives a program that reads lines nothing more after a line of 1,024 bytes.
+    phones.type("phone-1", info.id, "y" * (1000 if sys.platform == "darwin" else 5000) + "\r")
     phones.type("phone-1", info.id, "sho''rt\r")
     assert _wait_until(lambda: "sho''rt" in shell.output)
     assert shell.waiting_input() == 0
@@ -548,6 +549,8 @@ def test_a_control_key_does_not_wait_with_the_first_input(
         shown: What the shell then prints.
     """
     monkeypatch.setattr(app_terminal, "_HOLD_SECONDS", 2.0)
+    # The shell can read single keys as soon as it prints its prompt, and then no input waits.
+    monkeypatch.setattr(app_terminal.PhoneTerminal, "reads_lines", lambda _: True)
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
     assert _wait_until(lambda: bool(shell.output))
@@ -818,7 +821,10 @@ def test_a_flood_is_skipped_with_a_count_and_the_last_output_arrives(phones: _Ph
 
 def test_input_for_an_older_shell_is_refused(phones: _Phones, tmp_path: Path) -> None:
     """The state and the output name the shell process, and the input must name the same one."""
-    info = phones.open("phone-1", tmp_path, 80, 24)
+    # The prompt can show the folder, and the folder of the test has "old" in its name.
+    folder = tmp_path / "work"
+    folder.mkdir()
+    info = phones.open("phone-1", folder, 80, 24)
     assert phones.read("phone-1", info.id).terminal.shell_id == info.shell_id
     other = phones.open("phone-1", tmp_path, 80, 24)
     assert len({info.id, info.shell_id, other.id, other.shell_id}) == 4
