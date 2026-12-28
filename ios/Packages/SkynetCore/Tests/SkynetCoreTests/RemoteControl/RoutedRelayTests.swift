@@ -251,12 +251,10 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
-    @Test func anActiveAppStartsNoRelayThatIsStopped() async {
+    @Test func anAppThatIsActiveAgainConnectsAStoppedRelay() async {
         let relay = makeRelay()
         await relay.leaveForeground()
         await relay.enterForeground()
-        #expect(home.notes.isEmpty)
-        await relay.start()
         await reaches(.direct, relay)
         await relay.stop()
     }
