@@ -91,7 +91,7 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   ],
   "settings/components/ConnectedAccounts.tsx": [[]],
   "settings/components/CustomThemeNote.tsx": [["settings.account.custom_theme.title"]],
-  "settings/components/InstalledPlugins.tsx": [[], ["settings.plugins.sync.label"]],
+  "settings/components/InstalledPlugins.tsx": [[]],
   "settings/components/InstalledSkills.tsx": [[]],
   "settings/components/LinkedMacsSection.tsx": [[]],
   "settings/components/NotificationsTab.tsx": [EVENTS.map((name) => `notifications.event.${name}`)],
@@ -116,7 +116,7 @@ function titlesOf(source: string): Array<string | null> {
       ? /^[^>]*>\s*(?:<\w+[^>]*\/>\s*)?\{([^}]*)/.exec(rest)
       : found.startsWith("modelRow")
         ? /(msg\([^)]*)/.exec(rest)
-        : /\b(?:label|title)=\{(?:<\w+[^>]*>\{)?([^}]*)/.exec(rest);
+        : /\b(?:label|title)=\{(?:<(?:span|TextBone)[^>]*>\{)?([^}]*)/.exec(rest);
     titles.push(/^\s*msg\("([^"]+)"/.exec(title?.[1] ?? "")?.[1] ?? null);
   }
   return titles;
