@@ -178,6 +178,11 @@ ci:
     [ "$code" -eq 0 ] || echo "Failed. Full log: $log"
     exit "$code"
 
+# The steps of desktop.yml that build and check the macOS app, so they cannot run in Docker. Needs Node 22, Docker and jq.
+# Build and check the Mac app, one line per step
+ci-desktop:
+    bash desktop/scripts/mac-gate.sh
+
 format:
     cd backend && {{_run}}ruff format .
 

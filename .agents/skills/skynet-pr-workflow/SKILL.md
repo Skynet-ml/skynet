@@ -337,37 +337,21 @@ A manual hold on a change or on a promotion still stops it.
   and on the `staging` → `main` promotion head. Run `just ci`.
   It runs every `skynet-ci/*` check in one Dagger session and exits non-zero
   if one fails.
-- Two `ci.yml` gates have no Dagger check yet. SKY-1359 (move them into
-  `skynet-ci`) adds them. Until it lands, run them by hand on the
-  batch head, with the steps of their `ci.yml` job:
-  - `backend-sandbox-providers`: for each matrix variant, `uv sync --frozen
-    --extra dev <extras>`, then `uv run --no-sync pytest core/sandbox/tests/
-    -q -rs` in `backend/`. No test may skip for an extra that the variant
-    installs.
-  - `docker-pip-path`: `docker build --build-arg PKG_MANAGER=pip` of the
-    backend image, then its `pip check`, import smoke test and node version
-    check.
+  It includes the provider tests and the pip-path image.
   `backend-run-once`, which is part of `just ci`, covers the shard-coverage
   step.
 - `just ci` runs the desktop typecheck and unit tests (`desktop-unit`). The
   other steps of the `desktop` gate (`desktop.yml`) are not a Dagger check,
-  because they build the macOS app. Run the gate by hand on a Mac when the
+  because they build the macOS app. Run the gate on a Mac when the
   batch head changes `desktop/**`, `frontend/src/shared/ui/wordmark-alphabet.ts` or
   `desktop.yml`. Also run it when the promotion head changes `desktop/**`,
   `backend/**`, `frontend/**` or `desktop.yml`: the app bundles the backend
   and the frontend build, as the old push-to-`main` run checked.
-  1. Use Node 22 and a buildx builder that can export OCI
-     (`docker buildx create --use --driver docker-container`). Build the
-     sandbox image: `node desktop/scripts/build-sandbox-image.mjs <dir>`.
-  2. In `desktop/`, run `npm ci --no-audit --no-fund`, `npm run typecheck`
-     and `npm test`. On a Mac this also runs the tests of macOS commands,
-     which skip in `just ci`.
-  3. Run `npm run build:mac` with `CSC_IDENTITY_AUTO_DISCOVERY=false` and
-     `SKYNET_SANDBOX_IMAGE_DIR=<dir>`.
-  4. Run the bundled Pi and signature steps of the `desktop.yml` job, with
-     two local changes: set `HOME` to a new temporary directory for the Pi
-     check, and compare the bundled digest with `jq -r .digest
-     <dir>/image.json`.
+  Use Node 22, then run `just ci-desktop`. It needs macOS on Apple silicon,
+  Docker and `jq`. It runs the steps of the `desktop.yml` job, prints one line
+  for each step and exits non-zero if one fails. On a Mac its unit tests also
+  run the tests of macOS commands, which skip in `just ci`. It keeps its buildx
+  builder `skynet-ci-desktop`, so that the next run reuses the image layers.
   Put each result in the batch PR body. A step you cannot run is "not run",
   with the reason.
 - The orchestrator runs the policy checks locally on the batch head: `gitleaks

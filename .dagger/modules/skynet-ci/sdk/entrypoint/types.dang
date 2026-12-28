@@ -45,6 +45,16 @@ type ModuleTypes {
             .withCheck
         )
         .withFunction(
+          function("backend_providers_main", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Run the sandbox tests with every provider extra except prime.\n\nThe core shards install only the dev extra, so tests that import a\nprovider SDK skip there.")
+            .withCheck
+        )
+        .withFunction(
+          function("backend_providers_prime", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Run the prime provider tests with the prime extra.\n\nNo other test file imports the prime SDK. backend_providers_main and\nthe core shards run the other sandbox tests.")
+            .withCheck
+        )
+        .withFunction(
           function("backend_run_once", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
             .withDescription("Verify that each collected core test ran in exactly one shard.\n\nGitHub Actions compares the exported files of its shard jobs. Here the\nshards of the same session serve their files from cache. Alone, this\ncheck runs all six shards.\n\nRaises:\n    RuntimeError: A test ran in no shard, in two shards, or was not collected.")
             .withCheck
@@ -69,8 +79,13 @@ type ModuleTypes {
             .withArg("shard", typeDef.withKind(TypeDefKind.INTEGER_KIND))
         )
         .withFunction(
+          function("docker_pip_path", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Build the backend image with PKG_MANAGER=pip and check its packages.\n\nEvery other check installs through uv. The pip path installs the\ncompiled requirements.txt with --no-deps, so pip never notices a package\nthat the file forgot. `stripe` was absent once, and the billing import\nwould have failed in the image.\n\nRaises:\n    RuntimeError: One or more of the image checks failed.")
+            .withCheck
+        )
+        .withFunction(
           function("frontend_build", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run the Next.js production build.")
+            .withDescription("Run the Next.js production build and check the script order of its pages.")
             .withCheck
         )
         .withFunction(
