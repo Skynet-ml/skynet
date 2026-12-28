@@ -37,7 +37,7 @@ import {
   providerState,
   type HostCliProvider,
 } from "../lib/add-provider";
-import { CliAccountsSection } from "./CliAccounts";
+import { CliAccountsSection, CliAccountsSkeleton } from "./CliAccounts";
 import { CliPicker, type CliPickerOption } from "./CliPicker";
 import {
   FieldRow,
@@ -116,6 +116,7 @@ function CliPageSkeleton({ id }: { id: string }) {
         </div>
       </div>
       {antigravity && <SignInFieldsSkeleton id={id} />}
+      <CliAccountsSkeleton id={id} />
       <CliSettingsRowsSkeleton id={id} />
     </SkeletonStatus>
   );

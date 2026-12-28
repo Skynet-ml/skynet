@@ -90,6 +90,8 @@ const backend = {
   folders: { claude: "signed_in", codex: "signed_out", antigravity: "signed_out" } as Record<string, string>,
   /** Holds back the folder reads. */
   gate: undefined as Promise<void> | undefined,
+  /** Holds back the read of the CLI list. */
+  listGate: undefined as Promise<void> | undefined,
 };
 
 globalThis.fetch = async (input, init) => {
@@ -106,7 +108,10 @@ globalThis.fetch = async (input, init) => {
   }
   if (path.endsWith("/settings")) return json({ program: null, found_program: null, env: [], fields: [] });
   if (path.includes("/registry")) return json({ agents: [] });
-  if (path === "/local/host-cli/providers" || init?.method === "PUT") return json({ providers: backend.providers });
+  if (path === "/local/host-cli/providers" || init?.method === "PUT") {
+    await backend.listGate;
+    return json({ providers: backend.providers });
+  }
   if (path === "/local/host-cli/accounts") {
     const first = [{ id: "first", name: "", default: true, paused: false }];
     return json({ accounts: { "claude-code": first, "codex-cli": first }, chat: {} });
@@ -177,12 +182,19 @@ async function mount() {
   };
 }
 
-// Runs first: the module keeps what it read of a CLI for the tests that follow.
+// This test runs first: the module keeps what it read of a CLI for the tests that follow.
 void test("a CLI whose sign-in is not known shows no sign-in", async () => {
   const read = Promise.withResolvers<void>();
   backend.gate = read.promise;
   backend.folders.claude = "error";
+  const list = Promise.withResolvers<void>();
+  backend.listGate = list.promise;
   const tab = await mount();
+  assert.ok(!tab.picker(), "the list still loads");
+  assert.match(tab.host.textContent ?? "", /Multiple accounts/, "the page that loads holds the place of the accounts");
+  backend.listGate = undefined;
+  await act(async () => list.resolve());
+  await flush();
   assert.ok(!tab.host.querySelector("[data-cli]"), "a check that still runs shows no sign-in terminal");
   backend.gate = undefined;
   await act(async () => read.resolve());
