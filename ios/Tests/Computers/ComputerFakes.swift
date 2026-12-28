@@ -141,7 +141,11 @@ final class World {
 
     private(set) lazy var unlock = ComputerUnlock(
         key: key, now: { [unowned self] in time },
-        sleep: { [timer] _ in for await _ in timer.stream { return } })
+        sleep: { [timer] _ in
+            for await _ in timer.stream { return }
+            // The end of one timer ends the stream. The next timer must not run out because of that.
+            try await Task.sleep(for: .seconds(3600))
+        })
 
     private(set) lazy var services = ComputerServices(
         directory: directory, store: store, camera: camera, unlock: unlock,
