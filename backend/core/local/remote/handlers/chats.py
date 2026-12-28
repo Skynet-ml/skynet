@@ -68,6 +68,8 @@ class Handler(GroupHandler):
         self._busy: Counter[str] = Counter()
         # The queued messages that go to a turn now, so that nobody edits one, takes it back or sends it two times.
         self._starting: set[str] = set()
+        # The queued messages that a running turn took, while they are still in the queue. They cannot start again.
+        self._taken: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
 
     def commands(self) -> Mapping[str, Run]:
@@ -364,7 +366,11 @@ class Handler(GroupHandler):
                 refused = await self._put_into(turn, context, message)
                 if refused is not None:
                     return refused
-                await self.queues.change(chat_id, lambda queue: queue.without(message_id))
+                # A text that the turn gave back in the meantime is in the queue again, and it stays there.
+                await self.queues.change(
+                    chat_id, lambda queue: queue.without(message_id) if message_id in self._taken else queue
+                )
+                self._taken.discard(message_id)
             finally:
                 self._starting.discard(message_id)
                 # The turn can have ended in the meantime.
@@ -419,7 +425,7 @@ class Handler(GroupHandler):
             _StartedError: It started, or a phone took it back.
         """
         message = queue.find(message_id)
-        if message is None or message_id in self._starting:
+        if message is None or message_id in self._starting | self._taken:
             raise _StartedError
         return message
 
@@ -553,7 +559,7 @@ class Handler(GroupHandler):
         queue = self.queues.get(chat_id)
         if not queue.messages or queue.held or self._works(chat_id):
             return
-        if any(message.id in self._starting for message in queue.messages):
+        if any(message.id in self._starting | self._taken for message in queue.messages):
             return
         message = queue.messages[0]
         self._busy[chat_id] += 1
@@ -595,17 +601,22 @@ class Handler(GroupHandler):
         try:
             async with turn.unread_lock:
                 unread, is_unsure = await self._unread(turn)
+                back = {message.id for message in unread.values()}
+                # The agent has these. Their rows stayed, because the queue could not be stored.
+                rows = {message.id for message in self.queues.get(chat_id).messages}
+                read = (rows & self._taken) - {message.id for message in turn.steer_ids.values()}
 
                 def merge(queue: Queue) -> Queue:
                     """Write the new queue."""
-                    waiting = queue.messages
+                    waiting = tuple(message for message in queue.messages if message.id not in back | read)
                     # An earlier end of this turn can have texts at the front, and they came first.
                     first = max((at for at, message in enumerate(waiting, 1) if message.id in turn.requeued), default=0)
                     messages = (*waiting[:first], *unread.values(), *waiting[first:])
                     return Queue(queue.held or is_held or is_unsure, messages)
 
                 await self.queues.change(chat_id, merge)
-                turn.requeued.update(message.id for message in unread.values())
+                self._taken -= back | read
+                turn.requeued |= back
                 await self._forget_unread(turn, unread)
         except Exception as error:
             logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
@@ -717,6 +728,8 @@ class Handler(GroupHandler):
         except SteerInputError:
             return failed("too_long", FixedText("The message is too long for a running turn."))
         turn.steer_ids[message_id] = message
+        if message.id in self._starting:
+            self._taken.add(message.id)
         await self.services.turns.save_open(turn)
         if not self.services.is_allowed(message.phone_id, self.group):
             # The phone was removed before the id was here, so :meth:`drop_unpaired` did not find the text.
@@ -875,6 +888,7 @@ class Handler(GroupHandler):
             kept = [message for message in unread.values() if not is_removed(message)]
             if kept:
                 await self.queues.change(turn.chat_id, partial(_put_first, messages=kept))
+                self._taken.difference_update(message.id for message in kept)
             await self._forget_unread(turn, unread)
 
     async def _withdraw(self, turn: LiveTurn, message_ids: list[str]) -> dict[str, QueuedMessage]:
@@ -959,7 +973,7 @@ def _without_phones(queue: Queue, is_known: Callable[[str], bool]) -> Queue:
 
 
 def _put_first(queue: Queue, messages: list[QueuedMessage]) -> Queue:
-    """Put messages before a queue, and hold it.
+    """Put messages before a queue, and hold it. A message that is still in the queue moves to the front.
 
     Args:
         queue: The queue.
@@ -968,7 +982,8 @@ def _put_first(queue: Queue, messages: list[QueuedMessage]) -> Queue:
     Returns:
         The new queue.
     """
-    return Queue(True, (*messages, *queue.messages))
+    ids = {message.id for message in messages}
+    return Queue(True, (*messages, *(message for message in queue.messages if message.id not in ids)))
 
 
 def _problem(error: Exception) -> str:

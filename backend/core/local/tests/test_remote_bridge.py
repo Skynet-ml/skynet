@@ -1736,6 +1736,75 @@ async def test_two_phones_send_one_queued_message_one_time(world: World, monkeyp
     assert (len(turn.steer_ids), queue_of(world).messages) == (1, ())
 
 
+@pytest.mark.parametrize("cause", ["control off", "turn ends"])
+async def test_a_queued_message_that_comes_back_while_it_goes_into_the_turn_stays_one_time(
+    world: World, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """The turn gives the text back before the command removes it from the queue. The queue keeps one copy."""
+    phone = await world.phone()
+    end = asyncio.Event()
+    world.script = holding(end)
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    turn = await world.turn()
+    message_id = await put(phone, "two")
+    release, posts = asyncio.Event(), []
+    save = live_turns.save_open
+
+    async def slow(saved: Any) -> None:
+        """Hold the command after the turn has the text."""
+        posts.append(saved.id)
+        if len(posts) == 1:
+            await release.wait()
+        await save(saved)
+
+    monkeypatch.setattr(live_turns, "save_open", slow)
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    phone.command("chats.send_queued", {"queued_message_id": message_id}, chat=CHAT, turn=turn.id)
+    await until(lambda: posts)
+    if cause == "control off":
+        await world.change(enabled=False)
+    else:
+        await phone.ask("chats.stop", chat=CHAT, turn=turn.id)
+        await until(lambda: queue_of(world).held)
+    release.set()
+    await until(lambda: message_id not in handler._starting)
+    assert (queue_of(world).held, [(row.id, row.text) for row in queue_of(world).messages]) == (
+        True,
+        [(message_id, "two")],
+    )
+
+
+@pytest.mark.parametrize("is_read", [True, False])
+async def test_a_message_in_the_turn_does_not_run_again_after_a_store_error(world: World, is_read: bool) -> None:
+    """The row stays after the turn took the text. The end of the turn removes it, or puts the unread text there."""
+    phone = await world.phone()
+    end = asyncio.Event()
+    world.script = holding(end)
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    turn = await world.turn()
+    message_id = await put(phone, "two")
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    store = handler.queues._store
+    replace_part(handler.queues, "_store", Mock(side_effect=RuntimeError("broken")))
+    sent = await phone.ask("chats.send_queued", {"queued_message_id": message_id}, chat=CHAT, turn=turn.id)
+    assert sent["code"] != "ok"
+    replace_part(handler.queues, "_store", store)
+    # A turn of another chat took this one. The end of the turn in this chat does not release it.
+    handler._taken.add("other")
+    if is_read:
+        assert turn.steer_key is not None
+        taken = chats.get_steer_store().take(turn.username, turn.steer_key)
+        chats.get_steer_store().mark_delivered(turn.username, turn.steer_key, taken)
+        assert [text for _id, text in taken] == ["two"]
+    await phone.ask("chats.stop", chat=CHAT, turn=turn.id)
+    await until(lambda: not live_turns.running(CHAT) and not handler.is_starting(CHAT))
+    assert [row.id for row in queue_of(world).messages] == ([] if is_read else [message_id])
+    assert [row.content for row in world.messages() if row.role == "user"].count("two") <= 1
+    assert handler._taken == {"other"}
+
+
 async def test_a_broken_store_does_not_start_a_message_again_and_again(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
