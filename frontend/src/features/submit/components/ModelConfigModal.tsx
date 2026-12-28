@@ -164,16 +164,23 @@ export function ModelConfigModal({
       cancelled = true;
     };
   }, [open, nameOnly, remote, byokProviderKey]);
-  // The parent retries the web catalog in silence; ask here too, so a failure ends the spinner.
+  // The parent can retry the web catalog in silence or give up on it. Ask here too, so an
+  // answer or a failure of this ask ends the spinner.
+  const [hostedModels, setHostedModels] = React.useState<CatalogModel[]>();
   const [hostedFailed, setHostedFailed] = React.useState(false);
-  const hostedMissing = !!remote && catalogModels === undefined;
+  const creditCatalog = catalogModels ?? (remote ? hostedModels : undefined);
+  const hostedMissing = remote && creditCatalog === undefined;
   React.useEffect(() => {
     if (!open || !hostedMissing) return;
     let cancelled = false;
     setHostedFailed(false);
-    getHostedModelCatalog().catch(() => {
-      if (!cancelled) setHostedFailed(true);
-    });
+    getHostedModelCatalog()
+      .then((c) => {
+        if (!cancelled) setHostedModels(c.models);
+      })
+      .catch(() => {
+        if (!cancelled) setHostedFailed(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -185,7 +192,7 @@ export function ModelConfigModal({
       : byokMissing || hostedMissing || (!remote && !nameOnly && keysLoading)
         ? "loading"
         : "ready";
-  const detectionModels = mode === "byok" ? (byokModels ?? undefined) : catalogModels;
+  const detectionModels = mode === "byok" ? (byokModels ?? undefined) : creditCatalog;
   // The Mac lists no Skynet credits, so with no usable key its picker is empty
   // and only the Manage keys button leads on. The key list is empty until its
   // request settles, so a loading list says nothing yet.
@@ -377,7 +384,7 @@ export function ModelConfigModal({
               selectedSource={nameOnly ? undefined : mode}
               // Remote runs on the web account, so it lists the hosted catalogs
               // (SKY-340). The local backend runs no managed models.
-              creditModels={remote ? (catalogModels ?? []) : localMode ? [] : undefined}
+              creditModels={remote ? (creditCatalog ?? []) : localMode ? [] : undefined}
               byokCatalog={nameOnly ? undefined : byokCatalog}
               // The hosted catalog already scopes to the web account's keys,
               // which this computer's key list does not hold.

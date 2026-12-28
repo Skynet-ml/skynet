@@ -688,3 +688,26 @@ void test("in the Mac app, the dialog shows no Manage keys button while the save
     invalidateByokModelCatalog();
   }
 });
+
+void test("a Remote dialog with no list from its parent shows the models that it loads itself", async () => {
+  setLocal(true);
+  localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+  serverCatalog = { providers: ["openai"], models: HOSTED };
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {
+    remote: true,
+    catalogModels: undefined,
+  });
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    assert.ok(
+      [...document.querySelectorAll('[role="option"]')].some((o) =>
+        o.textContent?.includes("Model B"),
+      ),
+      "the picker lists Model B",
+    );
+  } finally {
+    await m.unmount();
+    serverCatalog = null;
+    cleanRemoteByok();
+  }
+});
