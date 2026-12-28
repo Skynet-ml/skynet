@@ -63,6 +63,8 @@ final class FakeChatLink: ComputerChatLink {
     /// The state of each command that the phone asks about. Nobody knows the next ones.
     var ends: [Result<Bool, RelayFailure>] = []
     private(set) var asked: [String] = []
+    /// Holds the next answers about a state, as a command that still runs does.
+    var endGates: [Gate] = []
 
     func command(for action: ComputerChatAction) throws -> RemoteCommand {
         let command = try ComputerChatEncoder(chatID: "chat").command(for: action)
@@ -76,6 +78,7 @@ final class FakeChatLink: ComputerChatLink {
     }
     func isDone(_ command: RemoteCommand) async throws -> Bool {
         asked.append(command.id)
+        if !endGates.isEmpty { _ = try await endGates.removeFirst().wait() }
         return ends.isEmpty ? false : try ends.removeFirst().get()
     }
     func waitForLostTakeBack(_ action: ComputerChatAction) async throws {

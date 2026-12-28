@@ -67,7 +67,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     private(set) var isClosed = false
     /// Runs with each new content, so that the transcript on the screen does not compare all of it.
     @ObservationIgnored var onContent: ((Transcript, ComputerChatStatus) -> Void)?
-    /// What went back into the draft since the last send began.
+    /// What went back into the draft and was not sent after that.
     @ObservationIgnored private var returnedTexts: [String] = []
     /// What the person picked or typed for a question that waits.
     private var questionAnswers: [String: ComputerQuestionAnswers] = [:]
@@ -149,10 +149,12 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// The texts of this chat with a lost answer. The computer may have done them.
     var unanswered: [UnansweredCommand] { texts.waiting(for: computer, chatID: chatID) }
 
-    /// The draft is a text that the computer may have.
-    private var unansweredDraft: UnansweredCommand? { unanswered.first(where: isDraft) }
+    /// The draft is a text that the computer may have. A text that came back is not: it goes with a new id.
+    private var unansweredDraft: UnansweredCommand? { unanswered.last(where: isDraft) }
 
-    private func isDraft(_ entry: UnansweredCommand) -> Bool { entry.text == text && hasSameFiles(entry) }
+    private func isDraft(_ entry: UnansweredCommand) -> Bool {
+        entry.text == text && hasSameFiles(entry) && draftRest(without: entry) != nil
+    }
 
     private func hasSameFiles(_ entry: UnansweredCommand) -> Bool {
         entry.mediaIDs == panels.context.draftFiles?.mediaIDs ?? []
@@ -281,7 +283,9 @@ final class ComputerChatModel<Transcript: Sendable> {
         if entry.id == lostTextID { isResultUnknown = false }
         if let failure {
             notice = .failed(failure)
-            let isThere = entry.text.isEmpty || isInDraft(entry.text) || draftRest(without: entry) != nil
+            // Whole lines, not a part of a word.
+            let isThere = entry.text.isEmpty || "\n\(text)\n".contains("\n\(entry.text)\n")
+                || draftRest(without: entry) != nil
             if !isThere { returnToDraft(entry.text) }
         } else if hasSameFiles(entry), let rest = draftRest(without: entry) {
             draft = rest
@@ -291,17 +295,19 @@ final class ComputerChatModel<Transcript: Sendable> {
     }
 
     /// The draft when the text of `entry` goes out of it: nothing, or the texts that came back after
-    /// it. It is nil when the person wrote something else.
+    /// it. It is nil when the draft does not have the text, or has it only because it came back.
     private func draftRest(without entry: UnansweredCommand) -> String? {
-        if text == entry.text { return "" }
-        let rest = returnedTexts.filter { !$0.isEmpty && isInDraft($0) }.joined(separator: "\n")
-        let written = draft.dropLast(rest.count)
-        guard draft.hasSuffix(rest), written.isEmpty || written.hasSuffix("\n") else { return nil }
-        return written.trimmingCharacters(in: .whitespacesAndNewlines) == entry.text ? rest : nil
+        var written = text
+        var rest: [String] = []
+        for returned in returnedTexts.reversed() {
+            let end = returned.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !end.isEmpty, "\n\(written)".hasSuffix("\n\(end)") else { continue }
+            written = written.dropLast(end.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            rest.insert(returned, at: 0)
+        }
+        if written == entry.text { return rest.joined(separator: "\n") }
+        return text == entry.text && !written.isEmpty ? "" : nil
     }
-
-    /// The draft has the text as whole lines, not as a part of a word.
-    private func isInDraft(_ text: String) -> Bool { "\n\(draft)\n".contains("\n\(text)\n") }
 
     /// The person gives up the text.
     func dismiss(_ entry: UnansweredCommand) {
@@ -460,15 +466,17 @@ final class ComputerChatModel<Transcript: Sendable> {
             guard let turnID = status?.turnID else { return }
             action = .steer(text, turnID: turnID)
         }
-        returnedTexts = []
+        let returned = returnedTexts.count
         // The person can take a file out while Face ID asks. It must not go then.
         let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
+        // Now the computer can have these texts.
+        if failure == nil || failure == .answerLost { returnedTexts.removeFirst(returned) }
         if failure == nil { removeSentDraft(written, mediaIDs: sent) }
     }
 
-    private func removeSentDraft(_ written: String?, mediaIDs: [String]) {
+    private func removeSentDraft(_ written: String, mediaIDs: [String]) {
         // A text that came back into the draft during the send stays there.
-        if let written, draft == ([written] + returnedTexts).filter({ !$0.isEmpty }).joined(separator: "\n") {
+        if draft == ([written] + returnedTexts).filter({ !$0.isEmpty }).joined(separator: "\n") {
             draft = returnedTexts.joined(separator: "\n")
         }
         panels.context.draftFiles?.remove(mediaIDs: mediaIDs)

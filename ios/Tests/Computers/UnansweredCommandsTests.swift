@@ -412,6 +412,115 @@ final class UnansweredCommandsTests {
         #expect(model.draft == drafts.1)
     }
 
+    private static let same = ComputerChatQueuedMessage(id: "m1", text: "a")
+
+    /// The computer has the old command as done, but the person took its message back.
+    @Test func aTakenBackTextStaysWhenItsOldCommandIsDone() async throws {
+        let old = try keep()
+        status.queue = [Self.same]
+        let link = FakeChatLink()
+        let gate = Gate()
+        link.endGates = [gate]
+        link.ends = [.success(true)]
+        let model = await open(store(), link: link)
+        await gate.isReached()
+        await model.takeBack(Self.same)
+        gate.open()
+        await eventually("done") { model.unanswered.isEmpty }
+        #expect(model.draft == "a")
+        #expect(link.commands.isEmpty)
+        await model.sendDraft(.send)
+        #expect(link.commands.count == 1)
+        #expect(link.commands.first?.id != old.id)
+        #expect(model.draft.isEmpty)
+    }
+
+    /// The first tap sends the text, also when the old command cannot go again.
+    @Test(arguments: [false, true])
+    func aTakenBackTextGoesWithANewId(_ isLost: Bool) async throws {
+        let old = try keep()
+        let saved = store()
+        saved.open(World.studio)
+        for _ in 0..<UnansweredCommands.maxResends {
+            saved.begin(old, ComputerChatText("a"), for: World.studio, chatID: "chat")
+            saved.end(old.id)
+        }
+        status.queue = [Self.same]
+        let link = FakeChatLink()
+        let model = await open(saved, link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        await model.takeBack(Self.same)
+        if isLost { link.errors = [RelayFailure.answerLost] }
+        await model.sendDraft(.send)
+        let new = try #require(link.commands.first)
+        #expect(new.id != old.id)
+        #expect(model.unanswered.map(\.id) == (isLost ? [old.id, new.id] : [old.id]))
+        #expect(model.draft == (isLost ? "a" : ""))
+        guard isLost else { return }
+        // The draft is the new text now, so it keeps the new id.
+        await snapshot(model, link)
+        await model.sendDraft(.send)
+        #expect(link.commands.map(\.id) == [new.id, new.id])
+        #expect(model.unanswered.map(\.id) == [old.id])
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test func aTakenBackTextStaysAfterASendThatFailed() async throws {
+        try keep()
+        status.queue = [Self.same]
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        await model.takeBack(Self.same)
+        link.errors = [RelayFailure.unreachable]
+        await model.sendDraft(.send)
+        #expect(model.unanswered.count == 1)
+        link.ends = [.success(true)]
+        link.state.continuation.yield(.connected)
+        await eventually("done") { model.unanswered.isEmpty }
+        #expect(model.draft == "a")
+    }
+
+    enum Outcome: CaseIterable { case done, refused, sentAgain }
+
+    /// The draft has the sent text, equal texts that came back, or both.
+    @Test(
+        arguments: [
+            // Is the sent text in the draft, the number of take-backs, the draft after an edit, and its end.
+            (true, 1, "a\na", "a"), (true, 1, "a", "a"), (true, 1, "a\nb", "a\nb"), (true, 2, "a\na\na", "a\na"),
+            (false, 1, "a", "a"), (false, 1, "a ", "a "), (false, 2, "a\na", "a\na"), (false, 2, "a", "a"),
+        ], Outcome.allCases)
+    func equalTextsThatCameBackStay(_ row: (Bool, Int, String, String), _ outcome: Outcome) async throws {
+        let (isWritten, count, edited, end) = row
+        status.queue = [Self.same]
+        if !isWritten { try keep() }
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        if isWritten {
+            link.errors = [RelayFailure.answerLost]
+            model.draft = "a"
+            await model.sendDraft(.send)
+            await snapshot(model, link)
+        } else {
+            await eventually("asked") { link.asked.count == 1 }
+        }
+        for _ in 0..<count { await model.takeBack(Self.same) }
+        model.draft = edited
+        let entry = try #require(model.unanswered.first)
+        switch outcome {
+        case .done, .refused:
+            let refusal = RelayFailure.refused(code: "failed", reason: "turn_running")
+            link.ends = [outcome == .done ? .success(true) : .failure(refusal)]
+            link.state.continuation.yield(.connected)
+            await eventually("ended") { model.unanswered.isEmpty }
+        case .sentAgain:
+            await model.sendAgain(entry)
+            #expect(link.commands.last?.id == entry.id)
+        }
+        #expect(model.unanswered.isEmpty)
+        #expect(model.draft == (outcome == .refused ? edited : end))
+    }
+
     @Test(arguments: [false, true])
     func aMessageWithOnlyFilesEndsAfterATakeBack(_ isRefused: Bool) async throws {
         try keep("", mediaIDs: ["f1"])
