@@ -601,6 +601,10 @@ _LAB_TIERS: dict[str, int] = {
 # pick a model per request) never qualify: no price means nothing to meter.
 _hidden_model_values: frozenset[str] = frozenset()
 
+# Whether each OpenRouter model takes images, by catalog id, from the last listing that a saved key read.
+# Only the phone's model menu reads it: LiteLLM can lag that listing. The catalog keeps LiteLLM's flag.
+_openrouter_images: dict[str, bool] = {}
+
 # Benchmark score of each featured model, from the last catalog build. The
 # interview-model pick ranks on it without the catalog exposing the score.
 _featured_scores: dict[str, float] = {}
@@ -2123,6 +2127,18 @@ def get_byok_catalog_cached() -> ModelCatalogResponse:
     return _byok_enriched[1].model_copy(update={"models": _listed_byok_models(_byok_enriched[1].models)})
 
 
+def listed_sees_images(model: str) -> bool | None:
+    """Tell whether OpenRouter lists a model as one that takes images, from memory only.
+
+    Args:
+        model: The catalog id, without the name of a key in front.
+
+    Returns:
+        The listed answer, or ``None`` when no saved key read a listing that declares it.
+    """
+    return _openrouter_images.get(model)
+
+
 def probe_byok_provider_models(provider_slug: str, api_key: str) -> dict[str, dict] | None:
     """List the models a user's own key can reach at a provider's native endpoint.
 
@@ -2144,6 +2160,12 @@ def probe_byok_provider_models(provider_slug: str, api_key: str) -> dict[str, di
     deployed = _fetch_models_index(provider_slug, url, api_key)
     if provider_slug != "openrouter" or not deployed:
         return deployed
+    global _openrouter_images
+    _openrouter_images = {
+        _probe_prefixed_id(provider_slug, model_id): "image" in arch["input_modalities"]
+        for model_id, item in deployed.items()
+        if isinstance(arch := item.get("architecture"), dict) and isinstance(arch.get("input_modalities"), list)
+    }
     if settings.local_mode and settings.hosted_api_url:
         _read_hosted_hidden()
     return _without_hidden(deployed, hidden_models())

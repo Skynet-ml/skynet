@@ -17,7 +17,7 @@ from functools import partial
 from typing import Any
 
 from ....api.errors import DomainError
-from ....api.local_model_menu import menu_sees_images
+from ....api.local_model_menu import menu_sees_images, row_sees_images
 from ....api.model_catalog import catalog_snapshot
 from ....api.routers.chat_media import load_owned_media
 from ....billing import ProviderKeyVault
@@ -320,7 +320,7 @@ class Handler(GroupHandler):
         name = pick.removeprefix(_KEYED)
         sees = menu_sees_images(name)
         if sees is None and (catalog := catalog_snapshot()):
-            sees = next((row.supports_vision for row in catalog.models if row.value == name), None)
+            sees = next((row_sees_images(row) for row in catalog.models if row.value == name), None)
         if sees is not False or await asyncio.to_thread(self._own_endpoint_runs, pick):
             return False
         services, ids = self.services, [media_id for media_id, _ in message.media]

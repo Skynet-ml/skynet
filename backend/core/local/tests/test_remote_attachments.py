@@ -20,12 +20,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import fakeredis
+import litellm
 import pytest
 from sqlalchemy import Engine, create_engine, delete, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...api import local_model_menu
+from ...api import local_model_menu, model_catalog
 from ...api.auth import AuthenticatedUser
 from ...api.model_catalog import CatalogModel, ModelCatalogResponse
 from ...api.routers import chat_media
@@ -676,6 +677,32 @@ async def test_an_image_for_a_menu_model_that_sees_none_does_not_go(
         refused = await phone.ask(command, body, chat=CHAT)
         assert (refused["code"], refused["reason"]) == ("failed", "no_images")
     assert not world.calls
+
+
+@pytest.mark.parametrize("command", ["chats.send", "chats.queue"])
+@pytest.mark.parametrize("from_menu", [True, False])
+async def test_an_image_goes_when_the_menu_does_not_know_if_the_model_sees_it(
+    world: World, files: Handler, monkeypatch: pytest.MonkeyPatch, command: str, from_menu: bool
+) -> None:
+    """LiteLLM has no flag for this model, so the row's "no" is no answer, in the menu and in the catalog."""
+    phone = await world.phone()
+    image = await _upload(phone, _JPEG[:2000])
+    key = SyncedKey("k", "openrouter", None, None, {}, "fake-key", "verified", False)
+    ProviderKeyVault(engine=world.engine).store_synced_key(
+        USER, key, key_id=None, hosted_key_id="k", digest="d", hosted_account="a"
+    )
+    # The listing of the key fails, and the test opens no connection.
+    monkeypatch.setattr(model_catalog, "_fetch_json", lambda *_: None)
+    name = "openrouter/openai/gpt-5-codex"
+    monkeypatch.setitem(litellm.model_cost, name, {"litellm_provider": "openrouter", "mode": "chat"})
+    row = _row(name, False, "openrouter")
+    _read_menu(monkeypatch, world.engine, own=(row,) if from_menu else (), managed=())
+    if not from_menu:
+        monkeypatch.setattr(chats, "catalog_snapshot", lambda: SimpleNamespace(models=[row]))
+    replace_part(world.bridge.handlers["controls"], "settings", lambda _chat: TurnSettings(model=f"openrouter::{name}"))
+    reply = await phone.ask(command, {"client_turn_id": "1", "text": "look", "media_ids": [image]}, chat=CHAT)
+    assert reply["code"] == "ok", reply
+    await until(lambda: len(world.calls) == 1)
 
 
 async def test_an_own_endpoint_is_not_refused_for_a_model_with_the_same_name(
