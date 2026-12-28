@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "等緊呢個回合完結",
   "mobile.computer_chat.report": "回報問題",
   "mobile.computer_chat.report.no_mail": "呢部手機冇郵件 App。請寫去 {address}。",
-  "mobile.computer_chat.report.subject": "答案有問題"
+  "mobile.computer_chat.report.subject": "答案有問題",
+  "mobile.computer_chat.not_confirmed": "未確認",
+  "mobile.computer_chat.not_confirmed.detail": "你部電腦可能已經收到呢個訊息。",
+  "mobile.computer_chat.not_confirmed.dismiss": "捨棄"
 }

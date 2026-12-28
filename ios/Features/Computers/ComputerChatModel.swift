@@ -59,6 +59,9 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     @ObservationIgnored private let link: any ComputerChatLink<Transcript>
     @ObservationIgnored private let unlock: ComputerUnlock
+    private let texts: UnansweredCommands
+    /// The last text with a lost answer. It has its own notice.
+    private var lostTextID: String?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     /// The model has no use any more, for example after a sign-out.
     private(set) var isClosed = false
@@ -82,13 +85,14 @@ final class ComputerChatModel<Transcript: Sendable> {
 
     init(
         computer: SavedComputer, chatID: String, title: String, link: any ComputerChatLink<Transcript>,
-        unlock: ComputerUnlock, hasConsent: Bool,
+        unlock: ComputerUnlock, hasConsent: Bool, unanswered: UnansweredCommands = UnansweredCommands(),
         makePanel: @escaping ComputerPanels.Make = ComputerPanels.entry
     ) {
         self.computer = computer
         self.chatID = chatID
         self.link = link
         self.unlock = unlock
+        texts = unanswered
         let context = ComputerPanelContext(
             computer: computer, chatID: chatID, title: title, relay: link.relay, unlock: unlock,
             hasConsent: hasConsent)
@@ -139,7 +143,31 @@ final class ComputerChatModel<Transcript: Sendable> {
     var canSendDraft: Bool {
         // The computer refuses files with no text.
         obstacle == nil && !isWorking && !waitsForFiles && !text.isEmpty
+            && unansweredDraft.map(canSendAgain) != false
     }
+
+    /// The texts of this chat with a lost answer. The computer may have done them.
+    var unanswered: [UnansweredCommand] { texts.waiting(for: computer, chatID: chatID) }
+
+    /// The draft is a text that the computer may have.
+    private var unansweredDraft: UnansweredCommand? { unanswered.first(where: isDraft) }
+
+    private func isDraft(_ entry: UnansweredCommand) -> Bool {
+        entry.text == text && entry.mediaIDs == panels.context.draftFiles?.mediaIDs ?? []
+    }
+
+    func canSendAgain(_ entry: UnansweredCommand) -> Bool {
+        obstacle == nil && !isWorking && hasFiles(entry)
+            && unanswered.contains { $0.id == entry.id && $0.resends < UnansweredCommands.maxResends }
+    }
+
+    /// The computer deletes a file that it does not need, so a text goes again only with its files in the draft.
+    private func hasFiles(_ entry: UnansweredCommand) -> Bool {
+        Set(entry.mediaIDs).isSubset(of: panels.context.draftFiles?.mediaIDs ?? [])
+    }
+
+    /// The notice of a text says it already.
+    var showsResultUnknown: Bool { isResultUnknown && !unanswered.contains { $0.id == lostTextID } }
 
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -159,6 +187,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     func open() {
         guard tasks.isEmpty, !isClosed else { return }
         contentFailure = nil
+        texts.open(computer)
         tasks = [
             Task { [weak self, link] in
                 for await state in await link.states() {
@@ -229,8 +258,56 @@ final class ComputerChatModel<Transcript: Sendable> {
         panels.update(connection: state)
         // This phone must not show the content any more.
         if state == .stopped(.removed) {
+            texts.delete(computer.id)
             endTakeBacks()
             forget()
+        }
+        guard state == .connected else { return }
+        for entry in unanswered { tasks.append(Task { [weak self] in await self?.settle(entry) }) }
+    }
+
+    /// Asks the computer what became of a text. Nothing goes again here.
+    private func settle(_ entry: UnansweredCommand) async {
+        var failure: RelayFailure?
+        do {
+            guard try await link.isDone(entry.command) else { return }
+        } catch {
+            guard let refusal = error as? RelayFailure else { return }
+            failure = refusal
+        }
+        guard !Task.isCancelled, !isClosed, unanswered.contains(where: { $0.id == entry.id }) else { return }
+        if entry.id == lostTextID { isResultUnknown = false }
+        if let failure {
+            notice = .failed(failure)
+            if !draft.contains(entry.text) { returnToDraft(entry.text) }
+        } else if isDraft(entry) {
+            removeSentDraft(draft, mediaIDs: entry.mediaIDs)
+        }
+        texts.remove(entry.id)
+    }
+
+    /// The person gives up the text.
+    func dismiss(_ entry: UnansweredCommand) {
+        if entry.id == lostTextID { isResultUnknown = false }
+        texts.remove(entry.id)
+    }
+
+    /// Sends the same command with the same id, after the computer says that it does not know it.
+    func sendAgain(_ entry: UnansweredCommand) async {
+        guard canSendAgain(entry) else { return }
+        returnedTexts = []
+        let written = isDraft(entry) ? draft : nil
+        isWorking = true
+        await settle(entry)
+        isWorking = false
+        func isWaiting() -> Bool { unanswered.contains { $0.id == entry.id } }
+        guard isWaiting() else { return }
+        let failure = await work(entry.action, again: entry, isValid: { isWaiting() && hasFiles(entry) })
+        switch failure {
+        case nil: removeSentDraft(written, mediaIDs: entry.mediaIDs)
+        // Only the state of the command says if the refusal is about the first try.
+        case .refused: await settle(entry)
+        default: break
         }
     }
 
@@ -350,6 +427,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Sends the draft. It stays until the computer has it.
     func sendDraft(_ delivery: Delivery) async {
         guard canSendDraft else { return }
+        // With a new id, the same text could run two times.
+        if let entry = unansweredDraft { return await sendAgain(entry) }
         let written = draft
         let files = panels.context.draftFiles
         let sent = files?.mediaIDs ?? []
@@ -366,12 +445,15 @@ final class ComputerChatModel<Transcript: Sendable> {
         returnedTexts = []
         // The person can take a file out while Face ID asks. It must not go then.
         let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
-        guard failure == nil else { return }
+        if failure == nil { removeSentDraft(written, mediaIDs: sent) }
+    }
+
+    private func removeSentDraft(_ written: String?, mediaIDs: [String]) {
         // A text that came back into the draft during the send stays there.
-        if draft == ([written] + returnedTexts).filter({ !$0.isEmpty }).joined(separator: "\n") {
+        if let written, draft == ([written] + returnedTexts).filter({ !$0.isEmpty }).joined(separator: "\n") {
             draft = returnedTexts.joined(separator: "\n")
         }
-        files?.remove(mediaIDs: sent)
+        panels.context.draftFiles?.remove(mediaIDs: mediaIDs)
     }
 
     func compact() async {
@@ -516,7 +598,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Asks the person if the action needs it, then sends one time. When nothing was sent, it
     /// returns `.unreachable`.
     private func work(
-        _ action: ComputerChatAction, isValid: () -> Bool = { true }, beforeSend: () -> Void = {},
+        _ action: ComputerChatAction, again: UnansweredCommand? = nil, isValid: () -> Bool = { true },
+        beforeSend: () -> Void = {},
         ifDone: (Data?) -> Void = { _ in }, ifLost: () -> Void = {}
     ) async -> RelayFailure? {
         guard !isWorking, obstacle(startsWork: action.startsWork) == nil, let mode = status?.mode else {
@@ -550,14 +633,38 @@ final class ComputerChatModel<Transcript: Sendable> {
             return .unreachable
         }
         beforeSend()
-        return await send(action, ifDone: ifDone, ifLost: ifLost)
+        return await send(action, again: again, ifDone: ifDone, ifLost: ifLost)
+    }
+
+    /// Sends a text, and keeps it until the answer.
+    private func send(
+        _ message: ComputerChatText, _ action: ComputerChatAction, again: UnansweredCommand?
+    ) async throws -> Data? {
+        let command = try again?.command ?? link.command(for: action)
+        texts.begin(command, message, for: computer, chatID: chatID)
+        do {
+            let answer = try await link.send(command)
+            texts.remove(command.id)
+            return answer
+        } catch {
+            let isLost = error as? RelayFailure == .answerLost
+            if isLost { lostTextID = command.id }
+            // A failure of the second try says nothing about the first one.
+            if isLost || again != nil { texts.end(command.id) } else { texts.remove(command.id) }
+            throw error
+        }
     }
 
     private func send(
-        _ action: ComputerChatAction, ifDone: (Data?) -> Void = { _ in }, ifLost: () -> Void = {}
+        _ action: ComputerChatAction, again: UnansweredCommand? = nil, ifDone: (Data?) -> Void = { _ in },
+        ifLost: () -> Void = {}
     ) async -> RelayFailure? {
         do {
-            ifDone(try await link.send(action))
+            if let message = action.message {
+                ifDone(try await send(message, action, again: again))
+            } else {
+                ifDone(try await link.send(action))
+            }
             return nil
         } catch RemoteControlError.tooLarge {
             if !isClosed { notice = .tooLong }
@@ -585,5 +692,15 @@ final class ComputerChatModel<Transcript: Sendable> {
         let number = await link.reload()
         reloads -= 1
         awaitedLoad = max(awaitedLoad, number)
+    }
+}
+
+extension ComputerChatAction {
+    /// The text of the person that the phone keeps until the answer.
+    fileprivate var message: ComputerChatText? {
+        switch self {
+        case .send(let text), .queue(let text), .steer(let text, _): text
+        default: nil
+        }
     }
 }

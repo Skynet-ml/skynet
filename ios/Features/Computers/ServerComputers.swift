@@ -275,6 +275,9 @@ private final class RelayChatLink: ComputerChatLink {
 
     func reload() async -> Int { await session.reload() }
     func send(_ action: ComputerChatAction) async throws -> Data? { try await session.send(action) }
+    func command(for action: ComputerChatAction) throws -> RemoteCommand { try session.command(for: action) }
+    func send(_ command: RemoteCommand) async throws -> Data? { try await session.send(command) }
+    func isDone(_ command: RemoteCommand) async throws -> Bool { try await session.isDone(command) }
     func waitForLostTakeBack(_ action: ComputerChatAction) async throws {
         try await session.waitForLostTakeBack(action)
     }
@@ -315,7 +318,9 @@ extension ComputerServices {
         server: RemoteControlServer, account: SessionAccount, item: any TokenStore, maker: ComputerKeyMaker
     ) -> ComputerServices {
         // The computer signs the email of its own sign-in as the account.
-        let saved = SavedComputers(item: item, account: account.email, maker: maker)
+        let unanswered = UnansweredCommands(
+            account: account.email, folder: .applicationSupportDirectory.appending(path: "UnansweredCommands"))
+        let saved = SavedComputers(item: item, account: account.email, maker: maker, unanswered: unanswered)
         var last: ServerComputerPairing?
         return ComputerServices(
             directory: ServerComputerDirectory(server: server), store: saved, camera: SystemCameraPermission(),
@@ -329,6 +334,6 @@ extension ComputerServices {
             connect: { computer in
                 guard let keys = try? saved.keys(of: computer) else { return UnreadableConnection() }
                 return RelayComputerConnection(server: server, keys: keys)
-            })
+            }, unanswered: unanswered)
     }
 }

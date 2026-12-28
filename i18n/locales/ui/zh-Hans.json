@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "等待本轮结束",
   "mobile.computer_chat.report": "报告问题",
   "mobile.computer_chat.report.no_mail": "这部手机没有邮件应用。请写信至 {address}。",
-  "mobile.computer_chat.report.subject": "回答有问题"
+  "mobile.computer_chat.report.subject": "回答有问题",
+  "mobile.computer_chat.not_confirmed": "未确认",
+  "mobile.computer_chat.not_confirmed.detail": "你的电脑可能已经收到这条消息。",
+  "mobile.computer_chat.not_confirmed.dismiss": "放弃"
 }

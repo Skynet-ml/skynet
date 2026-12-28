@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "このターンの終了を待っています",
   "mobile.computer_chat.report": "問題を報告",
   "mobile.computer_chat.report.no_mail": "このスマートフォンにはメールアプリがありません。{address} までご連絡ください。",
-  "mobile.computer_chat.report.subject": "回答の問題"
+  "mobile.computer_chat.report.subject": "回答の問題",
+  "mobile.computer_chat.not_confirmed": "未確認",
+  "mobile.computer_chat.not_confirmed.detail": "このメッセージは、すでにコンピュータに届いている可能性があります。",
+  "mobile.computer_chat.not_confirmed.dismiss": "破棄"
 }

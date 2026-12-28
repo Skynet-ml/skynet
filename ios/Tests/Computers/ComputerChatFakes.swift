@@ -55,6 +55,29 @@ final class FakeChatLink: ComputerChatLink {
         if !errors.isEmpty { throw errors.removeFirst() }
         return answer
     }
+    /// The commands of texts, in the order of their sends.
+    private(set) var commands: [RemoteCommand] = []
+    private var actions: [String: ComputerChatAction] = [:]
+    /// Runs before each text goes.
+    var onCommand: () -> Void = {}
+    /// The state of each command that the phone asks about. Nobody knows the next ones.
+    var ends: [Result<Bool, RelayFailure>] = []
+    private(set) var asked: [String] = []
+
+    func command(for action: ComputerChatAction) throws -> RemoteCommand {
+        let command = try ComputerChatEncoder(chatID: "chat").command(for: action)
+        actions[command.id] = action
+        return command
+    }
+    func send(_ command: RemoteCommand) async throws -> Data? {
+        onCommand()
+        commands.append(command)
+        return try await send(actions[command.id] ?? .compact)
+    }
+    func isDone(_ command: RemoteCommand) async throws -> Bool {
+        asked.append(command.id)
+        return ends.isEmpty ? false : try ends.removeFirst().get()
+    }
     func waitForLostTakeBack(_ action: ComputerChatAction) async throws {
         takeBackWaits += 1
         for await failure in takeBackEnd.stream {

@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.mode.auto.effect": "Supported providers approve routine actions; others still ask.",
   "mobile.computer_chat.mode.full_access": "Full access",
   "mobile.computer_chat.mode.full_access.effect": "Allow commands and edits without prompts.",
-  "mobile.computer_chat.approval.subagent": "Request from a subagent"
+  "mobile.computer_chat.approval.subagent": "Request from a subagent",
+  "mobile.computer_chat.not_confirmed": "Not confirmed",
+  "mobile.computer_chat.not_confirmed.detail": "Your computer may have this message already.",
+  "mobile.computer_chat.not_confirmed.dismiss": "Dismiss"
 }

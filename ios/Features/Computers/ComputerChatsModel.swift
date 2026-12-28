@@ -70,7 +70,7 @@ final class ComputerChatsModel {
         guard access == .open, let link = link?.chat(chat.id) else { return nil }
         return ComputerChatModel(
             computer: computer, chatID: chat.id, title: chat.title, link: link, unlock: services.unlock,
-            hasConsent: hasConsent)
+            hasConsent: hasConsent, unanswered: services.unanswered)
     }
 
     /// Opening a computer from the list asks again when the last answer is too old.

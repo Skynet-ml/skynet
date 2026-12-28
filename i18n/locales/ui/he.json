@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.mode.auto.effect": "ספקים נתמכים מאשרים פעולות שגרתיות; האחרים עדיין שואלים.",
   "mobile.computer_chat.mode.full_access": "גישה מלאה",
   "mobile.computer_chat.mode.full_access.effect": "מריץ פקודות ועריכות בלי לשאול.",
-  "mobile.computer_chat.approval.subagent": "בקשה מסוכן משנה"
+  "mobile.computer_chat.approval.subagent": "בקשה מסוכן משנה",
+  "mobile.computer_chat.not_confirmed": "לא אושר",
+  "mobile.computer_chat.not_confirmed.detail": "ייתכן שההודעה הזו כבר הגיעה למחשב שלך.",
+  "mobile.computer_chat.not_confirmed.dismiss": "ביטול ההודעה"
 }

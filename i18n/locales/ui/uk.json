@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "Чекає на кінець цього ходу",
   "mobile.computer_chat.report": "Повідомити про проблему",
   "mobile.computer_chat.report.no_mail": "На цьому телефоні немає поштового застосунку. Напишіть на {address}.",
-  "mobile.computer_chat.report.subject": "Проблема з відповіддю"
+  "mobile.computer_chat.report.subject": "Проблема з відповіддю",
+  "mobile.computer_chat.not_confirmed": "Не підтверджено",
+  "mobile.computer_chat.not_confirmed.detail": "Можливо, це повідомлення вже є на вашому комп’ютері.",
+  "mobile.computer_chat.not_confirmed.dismiss": "Прибрати"
 }

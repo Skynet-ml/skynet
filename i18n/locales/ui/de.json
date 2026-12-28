@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "Wartet auf das Ende dieser Runde",
   "mobile.computer_chat.report": "Problem melden",
   "mobile.computer_chat.report.no_mail": "Dieses Telefon hat keine Mail-App. Schreibe an {address}.",
-  "mobile.computer_chat.report.subject": "Problem mit einer Antwort"
+  "mobile.computer_chat.report.subject": "Problem mit einer Antwort",
+  "mobile.computer_chat.not_confirmed": "Nicht bestätigt",
+  "mobile.computer_chat.not_confirmed.detail": "Dein Computer hat diese Nachricht vielleicht schon.",
+  "mobile.computer_chat.not_confirmed.dismiss": "Verwerfen"
 }

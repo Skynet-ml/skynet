@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "در انتظار پایان این نوبت",
   "mobile.computer_chat.report": "گزارش مشکل",
   "mobile.computer_chat.report.no_mail": "این تلفن برنامهٔ ایمیل ندارد. به {address} بنویسید.",
-  "mobile.computer_chat.report.subject": "مشکل در یک پاسخ"
+  "mobile.computer_chat.report.subject": "مشکل در یک پاسخ",
+  "mobile.computer_chat.not_confirmed": "تأیید نشده",
+  "mobile.computer_chat.not_confirmed.detail": "شاید رایانهٔ شما این پیام را از قبل دریافت کرده باشد.",
+  "mobile.computer_chat.not_confirmed.dismiss": "رد کردن"
 }

@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "Bu turun bitmesini bekliyor",
   "mobile.computer_chat.report": "Sorun bildir",
   "mobile.computer_chat.report.no_mail": "Bu telefonda e-posta uygulaması yok. {address} adresine yazın.",
-  "mobile.computer_chat.report.subject": "Bir yanıtla ilgili sorun"
+  "mobile.computer_chat.report.subject": "Bir yanıtla ilgili sorun",
+  "mobile.computer_chat.not_confirmed": "Onaylanmadı",
+  "mobile.computer_chat.not_confirmed.detail": "Bilgisayarınız bu mesajı zaten almış olabilir.",
+  "mobile.computer_chat.not_confirmed.dismiss": "Kapat"
 }

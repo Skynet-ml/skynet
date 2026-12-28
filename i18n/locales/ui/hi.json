@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "इस टर्न के खत्म होने का इंतज़ार है",
   "mobile.computer_chat.report": "समस्या की रिपोर्ट करें",
   "mobile.computer_chat.report.no_mail": "इस फ़ोन में कोई मेल ऐप नहीं है। {address} पर लिखें।",
-  "mobile.computer_chat.report.subject": "जवाब में समस्या"
+  "mobile.computer_chat.report.subject": "जवाब में समस्या",
+  "mobile.computer_chat.not_confirmed": "पुष्टि नहीं हुई",
+  "mobile.computer_chat.not_confirmed.detail": "हो सकता है कि यह संदेश आपके कंप्यूटर के पास पहले से हो।",
+  "mobile.computer_chat.not_confirmed.dismiss": "हटाएँ"
 }

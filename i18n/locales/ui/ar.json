@@ -6755,5 +6755,8 @@
   "mobile.computer_chat.queue.waiting": "تنتظر انتهاء هذه الجولة",
   "mobile.computer_chat.report": "الإبلاغ عن مشكلة",
   "mobile.computer_chat.report.no_mail": "لا يوجد تطبيق بريد على هذا الهاتف. اكتب إلى {address}.",
-  "mobile.computer_chat.report.subject": "مشكلة في إجابة"
+  "mobile.computer_chat.report.subject": "مشكلة في إجابة",
+  "mobile.computer_chat.not_confirmed": "غير مؤكد",
+  "mobile.computer_chat.not_confirmed.detail": "ربما وصلت هذه الرسالة إلى الكمبيوتر بالفعل.",
+  "mobile.computer_chat.not_confirmed.dismiss": "تجاهل"
 }

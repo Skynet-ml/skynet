@@ -74,4 +74,6 @@ struct ComputerServices {
     let unlock: ComputerUnlock
     let makePairing: () -> any ComputerPairing
     let connect: (SavedComputer) -> any ComputerConnection
+    /// `store` deletes from it. The default keeps nothing on the disk.
+    var unanswered = UnansweredCommands()
 }

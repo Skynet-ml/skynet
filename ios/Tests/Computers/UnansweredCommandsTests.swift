@@ -1,0 +1,326 @@
+import Foundation
+import SkynetCore
+import Testing
+
+@testable import Skynet
+
+/// A keychain that can stop to write.
+private final class WeakItem: TokenStore, @unchecked Sendable {
+    var data: Data?
+    var isBroken = false
+    func load() throws -> Data? { data }
+    func save(_ data: Data) throws {
+        if isBroken { throw CocoaError(.fileWriteUnknown) }
+        self.data = data
+    }
+    func clear() throws {
+        if isBroken { throw CocoaError(.fileWriteUnknown) }
+        data = nil
+    }
+}
+
+@MainActor
+final class UnansweredCommandsTests {
+    private let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    private let world = World()
+    private var time = Date.now
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// A new start of the app.
+    private func store(_ account: String = "a@example.com") -> UnansweredCommands {
+        UnansweredCommands(account: account, folder: folder, now: { [unowned self] in time })
+    }
+
+    private var files: [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    }
+
+    /// Keeps a text with a lost answer.
+    @discardableResult
+    private func keep(
+        _ text: String = "a", mediaIDs: [String] = [], computer: SavedComputer = World.studio
+    ) throws -> RemoteCommand {
+        let message = ComputerChatText(text, mediaIDs: mediaIDs)
+        let command = try ComputerChatEncoder(chatID: "chat").command(for: .send(message))
+        let store = store()
+        store.open(computer)
+        store.begin(command, message, for: computer, chatID: "chat")
+        store.end(command.id)
+        return command
+    }
+
+    private func texts(_ store: UnansweredCommands, _ computer: SavedComputer = World.studio) -> [String] {
+        store.open(computer)
+        return store.waiting(for: computer, chatID: "chat").map(\.text)
+    }
+
+    /// The id, the body and all other parts of a command.
+    private func content(_ command: RemoteCommand) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(command)
+    }
+
+    /// Opens the chat after a new start of the app.
+    private func open(_ store: UnansweredCommands, link: FakeChatLink) async -> ComputerChatModel<[String]> {
+        let model = ComputerChatModel(
+            computer: World.studio, chatID: "chat", title: "Fix", link: link, unlock: world.unlock, hasConsent: true,
+            unanswered: store)
+        model.open()
+        await eventually("open") { link.opens == 1 }
+        await connect(model, link)
+        return model
+    }
+
+    private func connect(_ model: ComputerChatModel<[String]>, _ link: FakeChatLink) async {
+        link.state.continuation.yield(.connected)
+        link.policy.continuation.yield(
+            ComputerPolicy(highestMode: .supervised, supportedGroups: [.chats], allowedGroups: [.chats]))
+        await snapshot(model, link)
+    }
+
+    /// The new content after a lost answer.
+    private func snapshot(_ model: ComputerChatModel<[String]>, _ link: FakeChatLink) async {
+        link.write(["hello"], ComputerChatStatus(mode: .supervised, turnID: "t1"))
+        await eventually("content") { model.obstacle == nil }
+    }
+
+    // MARK: Store
+
+    @Test func aTextIsThereAfterARestartWithTheSameCommand() throws {
+        let command = try keep()
+        let store = store()
+        store.open(World.studio)
+        let entry = try #require(store.waiting(for: World.studio, chatID: "chat").first)
+        #expect(entry.id == command.id)
+        #expect(try content(entry.command) == content(command))
+        #expect(entry.text == "a")
+        #expect(store.waiting(for: World.studio, chatID: "other").isEmpty)
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func aTextIsOnlyForItsAccountComputerAndPairing() throws {
+        try keep()
+        let laptop = SavedComputer(id: "c2", name: "Laptop", keys: World.studio.keys)
+        #expect(texts(store(), laptop).isEmpty)
+        #expect(texts(store()) == ["a"])
+        let again = SavedComputer(id: World.studio.id, name: "Studio", keys: Data([2]))
+        #expect(texts(store(), again).isEmpty)
+        #expect(files.isEmpty)
+        try keep()
+        _ = store("b@example.com")
+        #expect(files.isEmpty)
+    }
+
+    @Test func aDamagedFileGoesAway() throws {
+        try keep("good")
+        try Data("{".utf8).write(to: folder.appending(path: "bad.json"))
+        #expect(texts(store()) == ["good"])
+        #expect(files.count == 1)
+    }
+
+    @Test func oldTextsAndTooManyTextsGoAway() throws {
+        try keep("old")
+        time += UnansweredCommands.maxAge + 1
+        #expect(texts(store()).isEmpty)
+        #expect(files.isEmpty)
+        for number in 0...UnansweredCommands.maxCount {
+            time += 1
+            try keep("\(number)")
+        }
+        #expect(files.count == UnansweredCommands.maxCount)
+        #expect(texts(store()).first == "1")
+    }
+
+    @Test func aFolderThatCannotBeWrittenKeepsTheTextInMemory() async throws {
+        try Data().write(to: folder)
+        let store = store()
+        let link = FakeChatLink()
+        let model = await open(store, link: link)
+        link.errors = [RelayFailure.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(link.commands.count == 1)
+        #expect(model.unanswered.map(\.text) == ["a"])
+    }
+
+    enum End: CaseIterable { case removed, replaced, signedOut }
+
+    /// Sign-out and the deletion of the account both call `deleteAll`.
+    @Test(arguments: End.allCases, [false, true])
+    func theTextsEndWithThePairing(_ end: End, _ isBroken: Bool) throws {
+        let item = WeakItem()
+        let unanswered = store()
+        let saved = SavedComputers(item: item, account: "a@example.com", maker: .software, unanswered: unanswered)
+        try saved.save(World.studio)
+        try keep()
+        unanswered.open(World.studio)
+        // A pairing that was not replaced keeps its texts.
+        guard end != .replaced || !isBroken else { return }
+        item.isBroken = isBroken
+        switch end {
+        case .removed: try? saved.delete(World.studio.id)
+        case .replaced: try saved.save(SavedComputer(id: World.studio.id, name: "Studio", keys: Data([2])))
+        case .signedOut: try? saved.deleteAll()
+        }
+        #expect(files.isEmpty)
+        #expect(unanswered.waiting(for: World.studio, chatID: "chat").isEmpty)
+        // A send that still runs keeps nothing.
+        let message = ComputerChatText("late")
+        let late = try ComputerChatEncoder(chatID: "chat").command(for: .send(message))
+        unanswered.begin(late, message, for: World.studio, chatID: "chat")
+        #expect(files.isEmpty)
+    }
+
+    // MARK: Chat
+
+    @Test func theFileIsThereBeforeTheTextGoesAndEndsWithTheAnswer() async {
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        var count: Int?
+        link.onCommand = { [unowned self] in count = files.count }
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(count == 1)
+        #expect(files.isEmpty)
+        #expect(model.unanswered.isEmpty)
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test func aTextThatDidNotGoIsNotKept() async {
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        link.errors = [RelayFailure.unreachable]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(files.isEmpty)
+        #expect(model.draft == "a")
+    }
+
+    @Test func theSameDraftGoesAgainWithTheSameIdAndNotMoreThanTwoTimes() async throws {
+        let first = FakeChatLink()
+        var model = await open(store(), link: first)
+        first.errors = [RelayFailure.answerLost, RelayFailure.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(!model.showsResultUnknown)
+        await snapshot(model, first)
+        await model.sendDraft(.send)
+        #expect(first.asked.count == 1)
+
+        // The count is the same after a restart, and nothing goes without the person.
+        let second = FakeChatLink()
+        model = await open(store(), link: second)
+        await eventually("asked") { second.asked.count == 1 }
+        #expect(second.commands.isEmpty)
+        second.errors = [RelayFailure.answerLost]
+        await model.sendAgain(try #require(model.unanswered.first))
+        let commands = first.commands + second.commands
+        #expect(commands.count == 3)
+        #expect(Set(commands.map(\.id)).count == 1)
+        #expect(try Set(commands.map(content)).count == 1)
+
+        let third = FakeChatLink()
+        model = await open(store(), link: third)
+        let entry = try #require(model.unanswered.first)
+        #expect(!model.canSendAgain(entry))
+        await model.sendAgain(entry)
+        model.draft = "a"
+        #expect(!model.canSendDraft)
+        await model.sendDraft(.send)
+        #expect(third.commands.isEmpty)
+        model.dismiss(entry)
+        #expect(files.isEmpty)
+        #expect(model.canSendDraft)
+    }
+
+    @Test func aChangedTextIsANewCommandAndTheOldOneStaysOnTheScreen() async {
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        link.errors = [RelayFailure.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        await snapshot(model, link)
+        model.draft = "a b"
+        await model.sendDraft(.send)
+        #expect(link.commands.count == 2)
+        #expect(Set(link.commands.map(\.id)).count == 2)
+        #expect(model.unanswered.map(\.text) == ["a"])
+    }
+
+    @Test func aTextThatTheComputerDidIsNotSentAgain() async throws {
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        link.errors = [RelayFailure.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        await snapshot(model, link)
+        link.ends = [.success(true)]
+        await model.sendDraft(.send)
+        #expect(link.commands.count == 1)
+        #expect(model.draft.isEmpty)
+        #expect(!model.isResultUnknown)
+        #expect(files.isEmpty)
+    }
+
+    @Test func afterARestartTheComputerSaysWhatBecameOfTheText() async throws {
+        try keep()
+        var link = FakeChatLink()
+        link.ends = [.success(true)]
+        var model = await open(store(), link: link)
+        await eventually("done") { model.unanswered.isEmpty }
+        #expect(model.draft.isEmpty)
+        #expect(files.isEmpty)
+
+        try keep()
+        link = FakeChatLink()
+        let refusal = RelayFailure.refused(code: "failed", reason: "turn_running")
+        link.ends = [.failure(refusal)]
+        model = await open(store(), link: link)
+        await eventually("refused") { model.unanswered.isEmpty }
+        #expect(model.draft == "a")
+        #expect(model.notice == .failed(refusal))
+        #expect(link.commands.isEmpty)
+        #expect(files.isEmpty)
+    }
+
+    @Test func aFailureOfTheSecondTryKeepsTheText() async throws {
+        try keep()
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        link.errors = [RelayFailure.refused(code: "busy", reason: "")]
+        await model.sendAgain(try #require(model.unanswered.first))
+        #expect(link.commands.count == 1)
+        #expect(model.unanswered.map(\.resends) == [1])
+        #expect(files.count == 1)
+    }
+
+    @Test func aTextGoesAgainOnlyWithItsFiles() async throws {
+        try keep(mediaIDs: ["f1"])
+        let link = FakeChatLink()
+        let draftFiles = FakeFiles()
+        let model = await open(store(), link: link)
+        model.panels.context.draftFiles = draftFiles
+        let entry = try #require(model.unanswered.first)
+        #expect(!model.canSendAgain(entry))
+        await model.sendAgain(entry)
+        #expect(link.commands.isEmpty)
+        draftFiles.mediaIDs = ["f1"]
+        #expect(model.canSendAgain(entry))
+        await model.sendAgain(entry)
+        #expect(link.commands.count == 1)
+        #expect(files.isEmpty)
+    }
+
+    @Test func aRemovedPairingDeletesItsTexts() async throws {
+        try keep()
+        let link = FakeChatLink()
+        let model = await open(store(), link: link)
+        #expect(model.unanswered.count == 1)
+        link.state.continuation.yield(.stopped(.removed))
+        await eventually("deleted") { model.unanswered.isEmpty }
+        #expect(files.isEmpty)
+    }
+}

@@ -47,12 +47,18 @@ final class SavedComputers: ComputerPairingStore, ComputerKeyUnlocking {
     private let item: any TokenStore
     private let account: String
     private let maker: ComputerKeyMaker
+    /// The texts for these computers. They end with the pairing.
+    private let unanswered: UnansweredCommands
     /// A connection signs with the same key object that the person opened.
     private var loaded: [String: (data: Data, keys: Keys)] = [:]
     private var ending: Task<Void, Never>?
 
     /// - Parameter item: It must not be the item of the session.
-    init(item: any TokenStore, account: String, maker: ComputerKeyMaker) {
+    init(
+        item: any TokenStore, account: String, maker: ComputerKeyMaker,
+        unanswered: UnansweredCommands = UnansweredCommands()
+    ) {
+        self.unanswered = unanswered
         self.item = item
         self.account = account
         self.maker = maker
@@ -72,15 +78,18 @@ final class SavedComputers: ComputerPairingStore, ComputerKeyUnlocking {
 
     func save(_ computer: SavedComputer) throws {
         try write(try stored().filter { $0.id != computer.id } + [computer])
+        unanswered.delete(computer.id)
     }
 
     func delete(_ computerID: String) throws {
+        unanswered.delete(computerID)
         try write(try stored().filter { $0.id != computerID })
         loaded[computerID] = nil
     }
 
     func deleteAll() throws {
         loaded = [:]
+        unanswered.deleteAll()
         try item.clear()
     }
 

@@ -130,6 +130,35 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
         }
     }
 
+    /// The exact command of an action, so that the phone can keep it before it goes.
+    public nonisolated func command(for action: ComputerChatAction) throws -> RemoteCommand {
+        try encoder.command(for: action)
+    }
+
+    /// Sends this command like `send(_ action:)`. When the computer got the same command before, it does
+    /// not run it again, and the answer is the one of the first time.
+    @discardableResult
+    public func send(_ command: RemoteCommand) async throws -> Data? {
+        do {
+            return try await relay.send(command, timeout: .seconds(60))
+        } catch RelayFailure.answerLost, RelayFailure.refused(code: "in_progress", reason: _) {
+            try await confirm(command)
+            return nil
+        } catch RelayFailure.refused(code: "result_unknown", reason: _) {
+            throw RelayFailure.answerLost
+        }
+    }
+
+    /// Asks one time what became of a command, and waits while the command runs.
+    /// - Returns: False when nobody knows. It throws when the computer did not do the work.
+    public func isDone(_ command: RemoteCommand) async throws -> Bool {
+        guard let status = await end(of: command) else { return false }
+        do {
+            try check(status)
+            return true
+        } catch RelayFailure.answerLost { return false }
+    }
+
     /// Asks about a take-back after `.answerLost`, until its end is known. It returns when the computer
     /// did it, and never sends it again.
     /// - Throws: `.answerLost` when the computer itself does not know the end. `.unreachable` when the
@@ -155,16 +184,21 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
     private func confirm(_ command: RemoteCommand) async throws {
         for delay in statusDelays {
             try? await Task.sleep(for: delay)
-            var status = await self.status(of: command)
-            // The computer can still refuse a command that runs, for example after a wait for another one.
-            while status?.state == .running {
-                guard (try? await Task.sleep(for: statusDelays.last ?? .seconds(5))) != nil else { break }
-                status = await self.status(of: command)
-            }
             // A command that is not known can still arrive.
-            if let status, status.state == .done || status.state == .refused { return try check(status) }
+            if let status = await end(of: command) { return try check(status) }
         }
         throw RelayFailure.answerLost
+    }
+
+    /// Waits while the command runs. Nothing when its end is not known.
+    private func end(of command: RemoteCommand) async -> RemoteCommandStatus? {
+        var status = await self.status(of: command)
+        // The computer can still refuse a command that runs, for example after a wait for another one.
+        while status?.state == .running {
+            guard (try? await Task.sleep(for: statusDelays.last ?? .seconds(5))) != nil else { return nil }
+            status = await self.status(of: command)
+        }
+        return status?.state == .done || status?.state == .refused ? status : nil
     }
 
     private func status(of command: RemoteCommand) async -> RemoteCommandStatus? {
