@@ -1037,12 +1037,14 @@ export function ConnectionsSkeleton() {
         {Array.from({ length: rows }, (_, row) => (
           <li
             key={row}
-            className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2.5"
+            className="flex items-start justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
           >
-            <Skeleton width={20} height={20} borderRadius={4} />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
-              <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <Skeleton width={20} height={20} borderRadius={4} />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
+                <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <IconButtonBone />
@@ -1062,7 +1064,7 @@ export function ConnectionsSkeleton() {
           />
         </div>
       )}
-      <Bone className="h-9 w-full any-pointer-coarse:h-[44px]" />
+      <Bone className="h-8 w-full any-pointer-coarse:h-[44px]" />
     </div>
   );
 }

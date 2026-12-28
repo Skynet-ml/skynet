@@ -201,7 +201,7 @@ void test("a CLI whose sign-in is not known shows no sign-in", async () => {
   backend.listGate = closedList.promise;
   rememberLayout("cli-signed-out:claude-code", true);
   const closed = await mount();
-  const terminalBone = (host: ParentNode) => host.querySelector(".h-16");
+  const terminalBone = (host: ParentNode) => host.querySelector('[class*="h-[calc(2.75rem+2px)]"]');
   assert.ok(terminalBone(closed.host), "the page of a signed-out CLI holds a terminal");
   await unmount();
   rememberLayout("cli-signed-out:claude-code", false);

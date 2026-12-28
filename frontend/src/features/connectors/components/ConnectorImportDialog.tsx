@@ -2,7 +2,7 @@
 
 import { EmptyState } from "@/shared/ui/empty-state";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
-import { Bone, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
@@ -503,8 +503,9 @@ export function ConnectorImportDialog({
 
         {!connected ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
-            <div className="mb-3 flex h-8 items-center ps-2 text-xs" aria-hidden="true">
-              <Skeleton width={110} containerClassName="leading-none" />
+            <div className="mb-3 flex items-center gap-1.5 text-xs" aria-hidden="true">
+              <IconButtonBone />
+              <Skeleton width={110} containerClassName="ps-1.5 leading-none" />
             </div>
             <Bone className={cn(TOUCH_FIELD, "rounded-[10px]")} />
             <div className="relative mt-3 flex min-h-0 flex-col">

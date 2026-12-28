@@ -84,7 +84,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
     if (collapsed) {
       return (
         <div
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center px-2 py-2.5 lg:min-h-0 lg:min-w-0"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center px-2 py-2.5 lg:min-h-0 lg:min-w-0 any-pointer-coarse:min-h-[44px] any-pointer-coarse:min-w-[44px]"
           aria-hidden="true"
         >
           <IconBone />

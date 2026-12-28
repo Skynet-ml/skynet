@@ -440,7 +440,7 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
         {accounts.map((account, index) => (
           <div key={index} className="flex min-w-0 items-center gap-2.5 py-2">
             {accounts.length > 1 && (
-              <span className="flex h-7 w-4 shrink-0 items-center justify-center">
+              <span className="flex h-7 w-4 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
                 <IconBone className="size-3.5" />
               </span>
             )}
@@ -462,6 +462,13 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
           </div>
         ))}
       </div>
+      {id === "opencode" && accounts.length > 1 && (
+        <p className="ps-7 text-xs">
+          <TextBone>
+            {msg("cli_accounts.opencode_first", { name: msg("cli_accounts.number", { n: 1 }) })}
+          </TextBone>
+        </p>
+      )}
     </div>
   );
 }

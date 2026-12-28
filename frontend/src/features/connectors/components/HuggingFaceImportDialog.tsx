@@ -494,7 +494,7 @@ export function HuggingFaceImportDialog({
                     ).map((label) => (
                       <div key={label} className="flex flex-col gap-1.5">
                         <Label className="text-xs">{msg(label)}</Label>
-                        <div className="h-9 any-pointer-coarse:h-[44px]">
+                        <div className={cn(TOUCH_FIELD, "any-pointer-coarse:h-[44px]")}>
                           <Skeleton
                             height="100%"
                             borderRadius={10}

@@ -162,7 +162,7 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
                     </TableHead>
                   ))}
                   <TableHead className="h-auto w-40 py-1">
-                    <div className={`flex h-8 items-center ${COARSE_44}`}>
+                    <div className={`flex h-8 items-center px-2.5 ${COARSE_44}`}>
                       <Skeleton height={10} width={80} containerClassName="flex leading-none" />
                     </div>
                   </TableHead>
@@ -172,7 +172,13 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
                 {Array.from({ length: ROWS }).map((_, row) => (
                   <TableRow key={row}>
                     <TableCell className="px-2 py-1">
-                      <Skeleton width={12} height={10} containerClassName="flex leading-none" />
+                      <div className="flex items-center gap-1">
+                        <Skeleton width={12} height={10} containerClassName="flex leading-none" />
+                        {/* The delete button sits beside the number on a phone, over the edge from sm. */}
+                        <span className="flex size-7 items-center justify-center any-pointer-coarse:size-[44px] sm:hidden">
+                          <Skeleton width={14} height={14} containerClassName="flex leading-none" />
+                        </span>
+                      </div>
                     </TableCell>
                     {Array.from({ length: COLUMNS }).map((_, col) => (
                       <TableCell key={col} className="px-1 py-0.5 align-top">

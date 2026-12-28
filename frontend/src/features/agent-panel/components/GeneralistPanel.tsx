@@ -3489,7 +3489,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
 /** The place of a chip in the composer's bar, until the chat that it belongs to is there. */
 function BarBone() {
-  return <Bone className="h-7 w-28 rounded-lg [@media(hover:none)_and_(pointer:coarse)]:h-11" />;
+  return <Bone className="h-7 w-28 rounded-lg any-pointer-coarse:h-[44px]" />;
 }
 
 /**

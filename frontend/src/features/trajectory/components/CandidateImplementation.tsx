@@ -431,7 +431,7 @@ function StepBones({ rows }: { rows: number }) {
           <div className="flex h-5 w-10 shrink-0 items-center justify-end">
             <Skeleton width={28} height={10} containerClassName="leading-none" />
           </div>
-          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-[0.8125rem] leading-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-[0.8125rem] leading-5 any-pointer-coarse:min-h-[44px]">
             <Skeleton width={14} height={14} containerClassName="shrink-0 leading-none" />
             <Skeleton
               width={STEP_WIDTHS[row % STEP_WIDTHS.length]}
@@ -451,13 +451,16 @@ function ReplaySkeleton() {
     <SkeletonStatus label={msg("replay.loading")} className="min-h-0 flex-1 overflow-hidden">
       <div className="flex items-center gap-1 border-b border-border/50 px-3 py-1.5">
         {[0, 1, 2].map((button) => (
-          <div key={button} className="flex size-7 shrink-0 items-center justify-center">
+          <div
+            key={button}
+            className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]"
+          >
             <Skeleton width={16} height={16} containerClassName="flex leading-none" />
           </div>
         ))}
         <Skeleton height={4} containerClassName="mx-1.5 flex min-w-0 flex-1 leading-none" />
         <Skeleton width={52} height={10} containerClassName="shrink-0 leading-none" />
-        <div className="flex h-7 min-w-9 shrink-0 items-center justify-center">
+        <div className="flex h-7 min-w-9 shrink-0 items-center justify-center any-pointer-coarse:h-[44px] any-pointer-coarse:min-w-[44px]">
           <Skeleton width={16} height={10} containerClassName="flex leading-none" />
         </div>
       </div>

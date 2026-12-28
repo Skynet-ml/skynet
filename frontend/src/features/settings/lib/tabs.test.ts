@@ -116,7 +116,7 @@ function titlesOf(source: string): Array<string | null> {
       ? /^[^>]*>\s*(?:<\w+[^>]*\/>\s*)?\{([^}]*)/.exec(rest)
       : found.startsWith("modelRow")
         ? /(msg\([^)]*)/.exec(rest)
-        : /\b(?:label|title)=\{(?:<span[^>]*>\{)?([^}]*)/.exec(rest);
+        : /\b(?:label|title)=\{(?:<\w+[^>]*>\{)?([^}]*)/.exec(rest);
     titles.push(/^\s*msg\("([^"]+)"/.exec(title?.[1] ?? "")?.[1] ?? null);
   }
   return titles;

@@ -6,7 +6,7 @@ import { ArrowSquareOut, GithubLogo, PencilSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SearchField } from "@/shared/ui/search-field";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -149,22 +149,23 @@ function RepoLink({
 }
 
 /**
- * Loading rows at a listed repository's geometry: icon and name, in the list's
- * own gap, so the swap to real rows shifts nothing.
+ * Loading rows at a listed repository's geometry: icon, name and open link, in
+ * the list's own gap and height limit, so the swap to real rows shifts nothing.
  */
 function RepoRowsSkeleton({ layoutKey }: { layoutKey: string }) {
   // The list scrolls past six rows, so more bones are never seen.
   const rows = Math.min(useSkeletonRows(layoutKey, 48, 3), 6);
   return (
     <SkeletonStatus label={msg("submit.blackbox.repo.repos_loading")}>
-      <div className="flex flex-col gap-1.5">
+      <div className="flex max-h-80 flex-col gap-1.5 overflow-hidden rounded-xl">
         {Array.from({ length: rows }, (_, i) => (
           <div
             key={i}
-            className="flex min-h-14 items-center gap-3 rounded-xl border border-border/60 p-3 lg:min-h-12"
+            className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border p-3 pe-14 lg:min-h-12 lg:pe-12"
           >
             <Skeleton width={16} height={16} containerClassName="flex shrink-0 leading-none" />
             <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
+            <IconButtonBone className="absolute end-1.5 top-1/2 size-11 -translate-y-1/2 lg:size-8" />
           </div>
         ))}
       </div>

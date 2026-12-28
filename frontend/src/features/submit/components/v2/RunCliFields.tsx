@@ -51,7 +51,7 @@ export function RunCliFields({
       <Field label={msg("subscription.proposer.label")} htmlFor="v2-run-cli">
         {clis.status === "loading" ? (
           <>
-            <Bone className={cn("w-full", TOUCH_FIELD)} />
+            <Bone className={cn("w-full rounded-xl", TOUCH_FIELD, "any-pointer-coarse:h-[44px]")} />
             <WaitProgress wait={clis.wait} label={msg("cli_models.loading")} />
           </>
         ) : (

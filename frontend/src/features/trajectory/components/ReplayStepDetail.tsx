@@ -140,7 +140,7 @@ function FileRowsSkeleton() {
         <ul className="overflow-hidden rounded-lg border border-border/60">
           {Array.from({ length: rows }, (_, row) => (
             <li key={row} className="border-b border-border/50 last:border-b-0">
-              <div className="flex items-center gap-2 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2 px-3 py-2 text-xs any-pointer-coarse:min-h-[44px]">
                 <Skeleton width={12} height={12} containerClassName="shrink-0 leading-none" />
                 <Skeleton width={48} height={17} containerClassName="shrink-0 leading-none" />
                 <Skeleton width={row % 2 ? "45%" : "60%"} containerClassName="min-w-0 flex-1" />

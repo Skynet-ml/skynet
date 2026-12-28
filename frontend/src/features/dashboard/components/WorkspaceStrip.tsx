@@ -118,13 +118,19 @@ function RowSkeleton({ nameWidth, link = false }: { nameWidth: number; link?: bo
 }
 
 /** Section silhouette at the loaded geometry: icon tile, title, count, body. */
-function SectionSkeleton({ children }: { children: ReactNode }) {
+function SectionSkeleton({ count, children }: { count?: boolean; children: ReactNode }) {
   return (
     <div aria-hidden="true" className="min-w-0 p-4 sm:p-5 lg:flex-1">
       <div className={cn("flex items-center gap-2 text-xs", TAP_ROW_CLASS)}>
         <Skeleton width={14} height={14} borderRadius={4} />
         <Skeleton width={104} height={12} />
-        <Skeleton width={16} height={12} />
+        {count && <Skeleton width={16} height={12} />}
+        <Skeleton
+          width={14}
+          height={14}
+          borderRadius={4}
+          containerClassName="ms-auto flex leading-none"
+        />
       </div>
       <div className="mt-3 flex flex-col gap-1.5">{children}</div>
     </div>
@@ -171,7 +177,7 @@ function UsageRowSkeleton() {
 function DatasetsSectionSkeleton() {
   const datasets = useSkeletonRows(DATASETS_KEY, 18, 2);
   return (
-    <SectionSkeleton>
+    <SectionSkeleton count>
       {Array.from({ length: datasets }, (_, i) => (
         <RowSkeleton key={i} nameWidth={boneWidth(i)} link />
       ))}

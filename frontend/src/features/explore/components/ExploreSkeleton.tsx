@@ -25,7 +25,11 @@ export function ExploreSkeleton({
             <div className="flex items-center justify-center">
               <CorpusToggleSkeleton />
             </div>
-            <Skeleton height={44} borderRadius={16} containerClassName="block leading-none" />
+            <Skeleton
+              height="100%"
+              borderRadius={10}
+              containerClassName="block h-11 leading-none"
+            />
           </div>
           {filterSummary}
         </div>

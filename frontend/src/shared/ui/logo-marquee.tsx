@@ -57,7 +57,7 @@ function LogoMarqueeSkeleton() {
         <MarqueeRow key={row} row={row} items={MIN_ITEMS}>
           {() =>
             Array.from({ length: MIN_ITEMS }, (_item, index) => (
-              <div key={index} className={CHIP}>
+              <div key={index} className={cn(CHIP, "any-pointer-coarse:min-h-[44px]")}>
                 <Bone className="size-5" />
                 <Bone
                   className={cn(

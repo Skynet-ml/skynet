@@ -99,7 +99,7 @@ export function ActionBone({ label, size = "sm" }: { label: string; size?: "xs" 
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center font-medium whitespace-nowrap",
+        "inline-flex shrink-0 items-center font-medium whitespace-nowrap any-pointer-coarse:min-h-[44px]",
         size === "xs" ? "h-7 gap-1 px-2 text-xs" : "h-8 gap-1.5 px-2.5 text-sm",
       )}
     >
@@ -118,7 +118,7 @@ export function ScheduleStateBone({ label, runNow }: { label: string; runNow: bo
           <Bone className="size-1.5 rounded-full" />
           <TextBone>{label}</TextBone>
         </span>
-        <span className="flex size-6 items-center justify-center">
+        <span className="flex size-6 items-center justify-center any-pointer-coarse:size-[44px]">
           <IconBone />
         </span>
       </div>

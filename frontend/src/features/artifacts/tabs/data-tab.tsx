@@ -5,10 +5,15 @@ import * as React from "react";
 import { listDatasetEntries, type DatasetSummary } from "@/shared/lib/api";
 import { useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { Table } from "@/shared/ui/icons";
-import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import {
+  LIST_ROW_ACTION_DIVIDER_CLASS,
+  LIST_ROW_ACTIONS_CLASS,
+  PANE_ROW_CLASS,
+} from "@/shared/ui/list-row";
+import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import type { DatasetsViewState } from "@/features/datasets";
@@ -268,7 +273,7 @@ function DatasetsLoading() {
           {/* The list's drop zone has a clear 1 px border. */}
           <ul className="mt-3 flex flex-col gap-2 border border-transparent">
             {Array.from({ length: rows }, (_, row) => (
-              <li key={row} className={cn("flex items-center gap-2", PANE_ROW_CLASS)}>
+              <li key={row} className={cn("flex flex-wrap items-center gap-2 sm:flex-nowrap", PANE_ROW_CLASS)}>
                 <Skeleton width={16} height={16} containerClassName="shrink-0 leading-none" />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm">
@@ -277,6 +282,13 @@ function DatasetsLoading() {
                   <p className="mt-1 text-xs">
                     <Skeleton width="70%" />
                   </p>
+                </div>
+                {/* An owned dataset's actions: share (not in the Mac app), rename | delete. */}
+                <div className={LIST_ROW_ACTIONS_CLASS}>
+                  {!isLocalMode() && <IconButtonBone />}
+                  <IconButtonBone />
+                  <span className={LIST_ROW_ACTION_DIVIDER_CLASS} />
+                  <IconButtonBone />
                 </div>
               </li>
             ))}

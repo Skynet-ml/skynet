@@ -660,6 +660,7 @@ function FacetField({
                       width={`${45 + ((index * 17) % 35)}%`}
                       containerClassName="flex-1 leading-none"
                     />
+                    <Skeleton height={10} width={16} containerClassName="shrink-0 leading-none" />
                   </li>
                 ))
               ) : (

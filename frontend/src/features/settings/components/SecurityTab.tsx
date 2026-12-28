@@ -17,7 +17,8 @@ import { Spinner } from "@/shared/ui/spinner";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { CardRowsSkeleton } from "./CardRowsSkeleton";
 import { QRCodeSVG } from "qrcode.react";
@@ -264,7 +265,32 @@ export function SecurityTab() {
         <div className="space-y-1">
           <LoadingArea wait={wait}>
             <div className="space-y-1">
-              <SettingsRowsSkeleton rows={2} inline />
+              <SkeletonStatus>
+                <div className="space-y-1">
+                  <SettingsRow
+                    inline
+                    icon={IconBone}
+                    label={<TextBone>{msg("settings.security.totp.label")}</TextBone>}
+                    description={<TextBone>{msg("settings.security.totp.description")}</TextBone>}
+                  >
+                    <IconButtonBone />
+                  </SettingsRow>
+                  <SettingsRow
+                    inline
+                    icon={IconBone}
+                    label={<TextBone>{msg("settings.security.passkeys.label")}</TextBone>}
+                    description={
+                      <TextBone>
+                        {passkeysSupported
+                          ? msg("settings.security.passkeys.description")
+                          : msg("settings.security.passkeys.unsupported")}
+                      </TextBone>
+                    }
+                  >
+                    <IconButtonBone />
+                  </SettingsRow>
+                </div>
+              </SkeletonStatus>
               {passkeyRows > 0 && <CardRowsSkeleton rows={passkeyRows} buttons={2} stacked />}
             </div>
           </LoadingArea>

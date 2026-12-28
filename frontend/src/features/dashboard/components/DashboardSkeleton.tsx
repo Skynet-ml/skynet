@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useSyncExternalStore, type ReactNode } from "react";
-import { Bone, Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import {
   Table,
   TableCell,
@@ -148,6 +148,12 @@ function GroupRow({ colSpan }: { colSpan: number }) {
         <div className="flex h-8 items-center gap-2 px-2.5 text-xs any-pointer-coarse:h-[44px]">
           <Skeleton width={8} height={8} circle containerClassName="flex leading-none" />
           <TextBone className="" width={72} />
+          <Skeleton
+            width={12}
+            height={12}
+            borderRadius={3}
+            containerClassName="ms-auto flex leading-none"
+          />
         </div>
       </th>
     </tr>
@@ -174,7 +180,7 @@ function BodyRow({ columns, shared }: { columns: readonly JobsColumn[]; shared: 
         {/* The name, then the folded columns' values, as in JobsTab's name cell. */}
         <div className="flex min-w-0 items-center justify-center gap-2 @max-[60rem]/table:justify-start @max-[32rem]/table:flex-wrap @max-[32rem]/table:gap-y-0.5">
           <span className="truncate @max-[32rem]/table:basis-full">
-            <TextBone className="" width="80%" />
+            <TextBone className="" width={72} />
           </span>
           {shared && <TableInline at="md">{CELL_BONES.username}</TableInline>}
           {has("elapsed_seconds") && (
@@ -198,14 +204,14 @@ function BodyRow({ columns, shared }: { columns: readonly JobsColumn[]; shared: 
 }
 
 /** Mirrors PhoneJobList: one card per run with title + status, meta and timing lines. */
-function PhoneRow() {
+function PhoneRow({ shared }: { shared: boolean }) {
   return (
     <li>
       <div className={cn(LIST_ROW_CLASS, "w-full flex-nowrap")}>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <span className={cn(LIST_ROW_TITLE_CLASS, "min-w-0 flex-1")}>
-              <TextBone className="" width="60%" />
+              <TextBone className="block" width="60%" />
             </span>
             <Ghost>
               <StatusBadge status="success" compact className="shrink-0" />
@@ -218,11 +224,11 @@ function PhoneRow() {
                 {SAMPLE_RUN_ID}
               </span>
             </Ghost>
-            <TextBone className="" width={36} />
-            <TextBone className="" width={32} />
+            {shared && <TextBone className="" width={36} />}
           </div>
           <div className="flex items-center gap-2 text-xs">
             <TextBone className="" width={72} />
+            <TextBone className="" width={32} />
             <TextBone className="ms-auto" width={40} />
           </div>
         </div>
@@ -261,15 +267,13 @@ export function JobsTabSkeleton() {
       <CardContent className="px-3 pt-4 sm:px-6 sm:pt-5">
         <div className="mb-3 flex min-h-[44px] items-center gap-2 text-[0.6875rem] lg:min-h-0">
           <Skeleton width={64} height={11} />
-          <span className="ms-auto flex size-8 any-pointer-coarse:size-[44px]">
-            <Skeleton containerClassName="flex flex-1" className="h-full" borderRadius={6} />
-          </span>
+          <IconButtonBone className="ms-auto" />
         </div>
 
         {isPhone ? (
           <ul className="flex flex-col gap-2">
             {Array.from({ length: rowCount }).map((_, i) => (
-              <PhoneRow key={i} />
+              <PhoneRow key={i} shared={layout.shared} />
             ))}
           </ul>
         ) : (
@@ -291,9 +295,9 @@ export function JobsTabSkeleton() {
         )}
         {layout.pager && (
           <div className="mt-4 flex items-center justify-center gap-2 border-t border-border/50 pt-5">
-            <Bone className="size-8 rounded-lg any-pointer-coarse:size-[44px]" />
+            <Bone className="size-8 any-pointer-coarse:size-[44px]" />
             <TextBone className="text-xs" width={32} />
-            <Bone className="size-8 rounded-lg any-pointer-coarse:size-[44px]" />
+            <Bone className="size-8 any-pointer-coarse:size-[44px]" />
           </div>
         )}
       </CardContent>
@@ -317,7 +321,12 @@ export function DashboardSkeleton() {
       {/* Tabs root is flex-col gap-2; the underline row is one trigger plus its 1px baseline. */}
       <div className="flex flex-col gap-2">
         {showTabs && (
-          <div className={cn(UNDERLINE_TABS_LIST_CLASS, "h-[45px] lg:h-[41px]")}>
+          <div
+            className={cn(
+              UNDERLINE_TABS_LIST_CLASS,
+              "h-[45px] lg:h-[41px] any-pointer-coarse:h-[45px]",
+            )}
+          >
             <span className="flex flex-1 items-center justify-center">
               <Skeleton width={96} height={14} />
             </span>

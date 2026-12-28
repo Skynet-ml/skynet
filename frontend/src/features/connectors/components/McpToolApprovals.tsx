@@ -198,7 +198,7 @@ function ToolsSkeleton({ layoutKey, wait }: { layoutKey: string; wait: Wait | nu
       </span>
       <WaitProgress floating wait={wait} label={msg("share.loading")} />
       <div aria-hidden="true" className="flex flex-col gap-1.5">
-        <Skeleton height={32} borderRadius={8} />
+        <Skeleton borderRadius={8} className="h-8" containerClassName="flex" />
         <ul className="flex flex-col divide-y divide-border/50 px-3">
           {Array.from({ length: rows }, (_, row) => (
             <li key={row} className="flex items-start gap-4 py-2.5 last:pb-0.5">

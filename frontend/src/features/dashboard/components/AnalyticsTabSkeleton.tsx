@@ -88,7 +88,7 @@ function ShareBarsBone({ rows }: { rows: number }) {
       {Array.from({ length: rows }).map((_, i) => (
         <BarRowBone
           key={i}
-          rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0"
+          rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0 any-pointer-coarse:min-h-[44px]"
           lineClass="flex items-center justify-between gap-3 text-[0.8125rem]"
         />
       ))}
@@ -233,13 +233,13 @@ export function AnalyticsTabSkeleton({
 
           {shape.models > 0 && (
             <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <div className="space-y-3">
+              <div className="space-y-3" dir="ltr">
                 {Array.from({ length: shape.models }).map((_, i) => (
                   <BarRowBone
                     key={i}
-                    rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0"
+                    rowClass="min-h-[44px] space-y-1.5 py-1 lg:min-h-0 any-pointer-coarse:min-h-[44px]"
                     barClass="ms-6 w-auto"
-                    lineClass="flex items-center justify-between gap-2 text-sm"
+                    lineClass="flex items-center justify-between gap-2 ps-6 text-sm"
                   />
                 ))}
               </div>

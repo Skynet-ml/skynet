@@ -135,7 +135,7 @@ export function ImportFromMenu({
                       )}
                       <div
                         aria-hidden="true"
-                        className="flex items-center gap-2.5 px-2.5 py-2 text-sm"
+                        className="flex min-h-[44px] items-center gap-2.5 p-2 text-sm lg:min-h-0 any-pointer-coarse:min-h-[44px]"
                       >
                         <Skeleton
                           width={20}

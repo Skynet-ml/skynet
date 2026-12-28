@@ -160,7 +160,7 @@ function AddFundsControls() {
       >
         <Skeleton
           borderRadius={8}
-          className="block h-12 lg:h-7 any-pointer-coarse:h-12"
+          className="block h-[48px] lg:h-7 any-pointer-coarse:h-[48px]"
           containerClassName="block w-full leading-none sm:w-72"
         />
       </SettingsRow>

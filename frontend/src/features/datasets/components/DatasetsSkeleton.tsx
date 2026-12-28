@@ -10,12 +10,15 @@ import {
 import { AppSkeletonTheme, Ghost, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 
 /** Remembers how many datasets the library last listed, for the next skeleton. */
 export const DATASETS_LAYOUT_KEY = "datasets-count";
 
 // An owned dataset's actions: share, rename | delete.
 const ACTION_SLOTS: readonly ListRowActionSlot[] = ["icon", "icon", "divider", "icon"];
+// The Mac app has no share dialog.
+const LOCAL_ACTION_SLOTS: readonly ListRowActionSlot[] = ["icon", "divider", "icon"];
 
 /**
  * Loading silhouette for the dataset library below the Data hub tabs: the
@@ -60,7 +63,7 @@ export function DatasetsSkeleton() {
   return (
     <ListPageSkeleton
       count={count}
-      actions={ACTION_SLOTS}
+      actions={isLocalMode() ? LOCAL_ACTION_SLOTS : ACTION_SLOTS}
       toolbar={
         <>
           <Ghost>

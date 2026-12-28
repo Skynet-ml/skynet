@@ -203,7 +203,15 @@ export function TabLoading({
                 <li
                   key={row}
                   className={
-                    plain ? "px-2 py-1.5" : cn(variant === "tasks" && "space-y-1.5", PANE_ROW_CLASS)
+                    plain
+                      ? "px-2 py-1.5"
+                      : cn(
+                          variant === "tasks" && "space-y-1.5",
+                          // A title row is one button, with room at its end for the hidden actions.
+                          variant === "titles" &&
+                            "flex flex-col justify-center pe-36 any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-[calc(4*44px+1.25rem)]",
+                          PANE_ROW_CLASS,
+                        )
                   }
                 >
                   <RowBones variant={variant} short={row % 2 === 1} />

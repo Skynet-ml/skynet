@@ -485,7 +485,7 @@ export function TokenUsageSkeleton({ label, models = 3 }: { label: string; model
       <div role="status">
         <span className="sr-only">{label}</span>
         <div aria-hidden="true" className="flex flex-col items-center gap-3 py-16">
-          <Skeleton width={48} height={48} borderRadius={16} />
+          <Skeleton width={48} height={48} borderRadius={16} containerClassName="flex" />
           <div className="flex flex-col items-center gap-1">
             <div className="flex h-6 items-center">
               <Skeleton width={160} height={16} />
@@ -510,15 +510,19 @@ export function TokenUsageSkeleton({ label, models = 3 }: { label: string; model
               <div className="h-5">
                 <Skeleton width={96} height={14} />
               </div>
-              <Skeleton width={56} height={14} />
+              <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
             </div>
           ))}
         </div>
         <div className="flex flex-col gap-3">
           {/* The height of the Cost and Tokens switch: a touch target below lg and on touch screens. */}
-          <div className="flex h-12 items-center justify-between gap-4 lg:h-7 any-pointer-coarse:h-12">
+          <div className="flex h-[48px] items-center justify-between gap-4 lg:h-7 any-pointer-coarse:h-[48px]">
             <Skeleton width={112} height={14} />
-            <Skeleton width={144} height={28} />
+            <Skeleton
+              width={144}
+              className="h-[48px] lg:h-7 any-pointer-coarse:h-[48px]"
+              containerClassName="flex"
+            />
           </div>
           {/* The plot (h-52), its gap and the line of dates under it (h-4). */}
           <div className="h-[14.375rem]">
@@ -530,7 +534,7 @@ export function TokenUsageSkeleton({ label, models = 3 }: { label: string; model
             <Skeleton width={112} height={14} />
           </div>
           <div className="h-2">
-            <Skeleton height={8} borderRadius={999} />
+            <Skeleton height={8} borderRadius={999} containerClassName="flex" />
           </div>
           <div className="flex h-4 justify-center">
             <Skeleton width={240} height={12} />
@@ -540,11 +544,14 @@ export function TokenUsageSkeleton({ label, models = 3 }: { label: string; model
           <div className="mb-2 h-5">
             <Skeleton width={64} height={14} />
           </div>
-          <div className="h-[29px] border-b border-border/60 py-1.5">
+          <div className="h-[calc(1.75rem+1px)] border-b border-border/60 py-1.5">
             <Skeleton height={12} />
           </div>
           {Array.from({ length: models }, (_, row) => (
-            <div key={row} className="h-[37px] border-b border-border/40 py-2 last:border-0">
+            <div
+              key={row}
+              className="h-[calc(2.25rem+1px)] border-b border-border/40 py-2 last:border-0"
+            >
               <Skeleton height={16} />
             </div>
           ))}

@@ -48,7 +48,7 @@ export function MetricModelField() {
       <div className="space-y-2 px-4 pb-5 sm:px-6">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={label} htmlFor="v2-metric-cli">
-            <Bone className={cn("w-full", TOUCH_FIELD)} />
+            <Bone className={cn("w-full rounded-xl", TOUCH_FIELD, "any-pointer-coarse:h-[44px]")} />
             <WaitProgress wait={clis.wait} label={msg("cli_models.loading")} />
           </Field>
         </div>

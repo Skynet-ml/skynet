@@ -51,7 +51,7 @@ export function DatasetUsageButton({
               rows={boneRows}
               label={msg("datasets.detail.loading")}
               className="max-h-80 overflow-hidden"
-              rowClassName="min-h-[40px] gap-2.5 px-2.5 py-2"
+              rowClassName="min-h-[40px] gap-2.5 px-2.5 py-2 any-pointer-coarse:min-h-[44px]"
               end={72}
             />
             <WaitProgress floating wait={wait} label={msg("datasets.detail.loading")} />

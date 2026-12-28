@@ -53,7 +53,7 @@ export function ConversationDrawerSkeleton({ shape = COLD_SHAPE }: { shape?: Cha
           {Array.from({ length: rows }, (_, r) => (
             <div
               key={r}
-              className="flex min-h-[44px] items-center py-1.5 ps-2.5 pe-3.5 lg:mb-0.5 lg:min-h-8"
+              className="flex min-h-[44px] items-center py-1.5 ps-2.5 pe-3.5 lg:mb-0.5 lg:min-h-8 any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12"
             >
               <Skeleton
                 width={TITLE_WIDTHS[r % TITLE_WIDTHS.length]}

@@ -457,6 +457,9 @@ export function AddProviderWizard({
   );
 }
 
+/** Remembers whether the provider last had more than one sign-in method. */
+export const signInMethodsKey = (id: string) => `cli-sign-in-methods:${id}`;
+
 type LoginMethods = { methods: LoginMethod[]; default: string | null };
 
 /**
@@ -487,7 +490,7 @@ function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onRead
   const [offer, setOffer] = React.useState<LoginMethods | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [picked, setPicked] = React.useState<string | null>(null);
-  const layoutKey = `cli-sign-in-methods:${provider.id}`;
+  const layoutKey = signInMethodsKey(provider.id);
   const hadMethods = useLayoutHint<boolean>(layoutKey) === true;
   React.useEffect(() => {
     let active = true;

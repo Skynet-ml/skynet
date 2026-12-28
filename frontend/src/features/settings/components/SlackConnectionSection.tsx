@@ -66,7 +66,7 @@ export function SlackConnectionSkeleton({ connected }: { connected: boolean }) {
       >
         {connected ? (
           <>
-            <Bone className={`${TOUCH_FIELD_SM} w-56`} />
+            <Bone className={`${TOUCH_FIELD_SM} w-56 rounded-xl`} />
             <IconButtonBone />
           </>
         ) : (

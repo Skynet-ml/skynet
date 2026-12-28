@@ -3,6 +3,7 @@
 import type { LinkState } from "@/shared/hooks/use-linked-account";
 import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import type { ShareDialogKind } from "@/shared/lib/share-dialog-plan";
 import { hostedSignInUrl } from "@/shared/lib/share-link";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -68,7 +69,7 @@ export function LocalShareNotice({ kind, link }: { kind: ShareDialogKind; link: 
 /** The placeholder of a closed select in an access row. */
 export function SelectBone({ width }: { width: number }) {
   return (
-    <div className={TOUCH_FIELD_SM} style={{ width }}>
+    <div className={cn(TOUCH_FIELD_SM, "any-pointer-coarse:h-[44px]")} style={{ width }}>
       <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
     </div>
   );

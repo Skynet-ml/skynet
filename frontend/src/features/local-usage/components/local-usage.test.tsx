@@ -1025,7 +1025,8 @@ void describe("the progress of a token read", () => {
     resetLayoutHintsForTests();
     try {
       await inDom(async ({ show, container }) => {
-        const rows = () => container.querySelectorAll('[role="status"] .h-\\[37px\\]').length;
+        const rows = () =>
+          container.querySelectorAll('[role="status"] [class^="h-[calc(2.25rem+1px)]"]').length;
         const first = tokens({ report: null, loading: true });
         await show({ tokens: first });
         assert.equal(rows(), 3);

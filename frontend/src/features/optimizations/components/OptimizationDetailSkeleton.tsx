@@ -189,9 +189,10 @@ export function OptimizationDetailSkeleton() {
           <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
             <div className="min-w-0 space-y-2 sm:flex-1">
               <div className="flex flex-col items-start gap-1.5">
-                {/* StatusBadge's box: its text line, py-1 and a 1px border. */}
-                <span className="inline-flex w-[72px] rounded-md border border-transparent bg-[#ebe4d8] dark:bg-[#484135] py-1 text-[0.8125rem] select-none">
-                  &zwnj;
+                {/* StatusBadge's line: its dot and its label. */}
+                <span className="inline-flex items-center gap-1.5 text-sm">
+                  <Bone className="size-2 rounded-full" />
+                  <Skeleton width={56} />
                 </span>
                 {shape && "name" in shape ? (
                   shape.name && (
@@ -223,7 +224,7 @@ export function OptimizationDetailSkeleton() {
                 </span>
               )}
               {params?.id ? (
-                <span className="inline-flex max-w-full items-center gap-1.5">
+                <span className="inline-flex max-w-full items-center gap-1.5 any-pointer-coarse:min-h-[44px]">
                   <IconBone className="size-3.5" />
                   <code
                     className="wrap-anywhere text-left font-mono text-xs rtl:text-right"
@@ -244,8 +245,8 @@ export function OptimizationDetailSkeleton() {
                   </code>
                 </span>
               ) : (
-                <span className="block w-[40%] max-w-[220px] text-xs">
-                  <Skeleton />
+                <span className="flex w-[40%] max-w-[220px] items-center text-xs any-pointer-coarse:min-h-[44px]">
+                  <Skeleton containerClassName="flex-1" />
                 </span>
               )}
               <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -262,12 +263,14 @@ export function OptimizationDetailSkeleton() {
                 {/* The storage link and cost chip are 44px targets on touch; the
                   chip on phones too, and the link is not shown there. */}
                 {(shape?.storageLink ?? false) && (
-                  <span className="hidden items-center md:flex any-pointer-coarse:min-h-[44px]">
+                  <span className="hidden items-center gap-1.5 md:flex any-pointer-coarse:min-h-[44px]">
+                    <IconBone className="size-3.5" />
                     <Skeleton width={56} />
                   </span>
                 )}
                 {(shape?.costChip ?? true) && (
-                  <span className="flex min-h-[44px] items-center sm:min-h-0 any-pointer-coarse:min-h-[44px]">
+                  <span className="flex min-h-[44px] items-center gap-1.5 sm:min-h-0 any-pointer-coarse:min-h-[44px]">
+                    <IconBone className="size-3.5" />
                     <Skeleton width={56} />
                   </span>
                 )}
@@ -286,7 +289,7 @@ export function OptimizationDetailSkeleton() {
         {notices && <MeasuredBlocksBone blocks={notices} stages={[]} />}
 
         <div className="flex flex-col gap-2">
-          <div className="flex h-11 items-stretch overflow-hidden border-b border-border/50">
+          <div className="flex items-stretch overflow-hidden border-b border-border">
             {tabBones.map(({ key, active, phone }) => (
               <span
                 key={key}
@@ -346,21 +349,26 @@ export function OptimizationDetailSkeleton() {
                   {/* No trajectory card when the run was remembered to have no candidates yet. */}
                   {trajectory !== "none" && (
                     <Card className="relative overflow-hidden">
-                      <CardHeader className="flex flex-row items-center justify-between gap-3">
+                      <CardHeader className="flex flex-row items-start justify-between gap-3">
                         <span className="flex h-6 items-center gap-2">
                           <Skeleton width={16} height={16} />
                           <Skeleton width={120} height={16} />
                         </span>
-                        <Skeleton width={72} height={12} />
+                        {/* A finished climb shows no count here. */}
+                        {!climb && (
+                          <span className="flex h-[15px] items-center">
+                            <Skeleton width={72} height={10} containerClassName="leading-none" />
+                          </span>
+                        )}
                       </CardHeader>
-                      <CardContent className="space-y-3">
+                      <CardContent className={climb ? "space-y-4" : "space-y-3"}>
                         {/* The generation scrubber, which a single-generation tree omits. */}
                         {trajectory !== "plain" && (
-                          <div className="rounded-xl border border-border/40 bg-background/70 px-4 pt-3 pb-4">
+                          <div className="rounded-xl border border-border/40 bg-background/70 ps-4 pe-24 pt-3 pb-4">
                             <div className="mb-3 flex h-[15px] items-center">
                               <Skeleton width={88} height={10} containerClassName="leading-none" />
                             </div>
-                            <div className="flex h-9 items-center">
+                            <div className="flex h-9 items-center any-pointer-coarse:h-[44px]">
                               <Skeleton
                                 height={4}
                                 borderRadius={2}
@@ -372,6 +380,8 @@ export function OptimizationDetailSkeleton() {
                         {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
                   when this run is remembered to draw one. */}
                         {climb ? <ClimbChartBone /> : <Skeleton height={560} borderRadius={12} />}
+                        {/* The panel ends with a live region, so its canvas keeps the gap below it. */}
+                        <span className="sr-only" />
                       </CardContent>
                     </Card>
                   )}

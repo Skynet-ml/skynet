@@ -33,7 +33,7 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -164,10 +164,21 @@ function ShareSkeleton({
         className="shrink-0 space-y-2 border-b border-border/40 px-4 py-4 sm:px-6"
       >
         <Label>{msg("share.invite_label")}</Label>
-        <div className="rounded-xl border border-input/90 bg-background/75 px-3">
-          <div className={cn("flex items-center", TOUCH_FIELD_SM)}>
+        <div className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1">
+          <div
+            className={cn(
+              "flex min-w-0 flex-1 items-center",
+              TOUCH_FIELD_SM,
+              "any-pointer-coarse:h-[44px]",
+            )}
+          >
             <Skeleton width={140} height={12} containerClassName="leading-none" />
           </div>
+          <div className="h-5 w-px shrink-0 bg-border/70" />
+          <span className="px-2">
+            <Skeleton width={64} height={12} containerClassName="flex leading-none" />
+          </span>
+          <IconButtonBone className="size-7" />
         </div>
       </div>
       <div aria-hidden="true" className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
@@ -191,7 +202,10 @@ function ShareSkeleton({
                   <Skeleton width={44} />
                 </span>
               ) : (
-                <SelectBone width={120} />
+                <>
+                  <SelectBone width={120} />
+                  <IconButtonBone />
+                </>
               )}
             </SettingsRow>
           ))}
@@ -220,10 +234,15 @@ function ShareSkeleton({
           </div>
         </SettingsRow>
         {hasLink && (
-          <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3 any-pointer-coarse:min-h-[46px]">
-            <span className="py-2 font-mono text-[0.6875rem]">
+          <div
+            dir="ltr"
+            className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1"
+          >
+            <span className="min-w-0 flex-1 py-2 font-mono text-[0.6875rem]">
               <Skeleton width={180} />
             </span>
+            <div className="h-5 w-px shrink-0 bg-border/70" />
+            <IconButtonBone className="size-7" />
           </div>
         )}
       </div>

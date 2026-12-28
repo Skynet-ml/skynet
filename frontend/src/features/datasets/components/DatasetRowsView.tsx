@@ -198,8 +198,8 @@ export function DatasetRowsView({
                   <TableHeader>
                     <TableRow>
                       {Array.from({ length: boneColumns }, (_, col) => (
-                        <TableHead key={col}>
-                          <div className="flex items-center">
+                        <TableHead key={col} className="h-auto py-3">
+                          <div className="flex min-h-[20px] items-center any-pointer-coarse:min-h-[44px]">
                             <Skeleton width="55%" height={10} containerClassName="flex-1" />
                           </div>
                         </TableHead>

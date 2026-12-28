@@ -353,7 +353,7 @@ function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
                 {columns.map((channel) =>
                   cellExists(event, channel) ? (
                     <Ghost key={channel}>
-                      <span className="size-11 rounded-lg" />
+                      <span className="size-11 rounded-lg any-pointer-coarse:size-[44px]" />
                     </Ghost>
                   ) : (
                     <span key={channel} className="size-11" />

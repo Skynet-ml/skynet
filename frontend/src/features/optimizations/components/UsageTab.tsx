@@ -352,6 +352,7 @@ export function UsageTabSkeleton({
                     className={cn(
                       ((total && s.rows > 0) || (i === s.notModelAt && i > 0)) &&
                         "border-t border-border",
+                      total && "bg-muted/30",
                     )}
                   >
                     <TableCell className="max-w-[18rem] ps-4">

@@ -51,6 +51,7 @@ import {
   SharedRows,
   SignInFields,
   SignInFieldsSkeleton,
+  SignInMethodSkeleton,
 } from "./CliSettingsFields";
 import {
   AddProviderDialog,
@@ -58,6 +59,7 @@ import {
   DocsLink,
   Mark,
   ProviderSignIn,
+  signInMethodsKey,
   TERMINAL_CLIS,
 } from "./ProviderSetup";
 
@@ -93,7 +95,7 @@ function CliSettingsRowsSkeleton({ id }: { id: string }) {
           ))}
         </div>
       )}
-      <div className="flex min-h-[44px] items-center gap-2 text-sm font-medium lg:min-h-[24px]">
+      <div className="flex min-h-[44px] items-center gap-2 text-sm font-medium lg:min-h-[24px] any-pointer-coarse:min-h-[44px]">
         <Bone className="size-4 rounded-sm" />
         <TextBone>{msg("cli_settings.advanced")}</TextBone>
       </div>
@@ -103,10 +105,21 @@ function CliSettingsRowsSkeleton({ id }: { id: string }) {
 
 const signedOutKey = (id: string) => `cli-signed-out:${id}`;
 
-/** The bones of the sign-in place: the terminal when signed out, else the fields of Antigravity. */
+/** The bones of the sign-in place: the method and the terminal when signed out, else the fields of Antigravity. */
 function SignInSkeleton({ id, signedOut }: { id: string; signedOut: boolean }) {
-  if (signedOut) return <Bone className="h-16 w-full rounded-xl" />;
-  return id === "antigravity" ? <SignInFieldsSkeleton id={id} /> : null;
+  const hadMethods = useLayoutHint<boolean>(signInMethodsKey(id)) === true;
+  // One terminal line in its padding and border; on touch the line is a 44px button.
+  const terminal = signedOut && (
+    <Bone className="h-[calc(2.75rem+2px)] w-full rounded-xl any-pointer-coarse:h-[calc(1.5rem+46px)]" />
+  );
+  if (id === "antigravity") return <SignInFieldsSkeleton id={id}>{terminal}</SignInFieldsSkeleton>;
+  if (!signedOut) return null;
+  return (
+    <div className="flex flex-col gap-3">
+      {hadMethods && <SignInMethodSkeleton />}
+      {terminal}
+    </div>
+  );
 }
 
 /** The bones of the whole page of one CLI: the picker, its actions and its settings. */
@@ -116,7 +129,7 @@ function CliPageSkeleton({ id }: { id: string }) {
     <SkeletonStatus>
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
-          <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
+          <Bone className={cn(TOUCH_FIELD_SM, "w-full rounded-xl")} />
           <div className="flex min-h-8 items-center gap-1">
             <span className="text-xs">
               <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>

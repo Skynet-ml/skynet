@@ -524,7 +524,7 @@ void test("a key card keeps the place of its routing until the routing loads or 
     new Promise((resolve) => (fail = () => resolve(json({ detail: "down" }, 500))));
   const view = await renderKeys([savedKey({})]);
   try {
-    const bone = () => view.card("key-1").querySelector(".h-7.w-20");
+    const bone = () => view.card("key-1").querySelector(".h-8.w-20");
     const line = () => view.container.querySelector("[role=progressbar]");
     assert.ok(bone(), "a bone while the routing loads");
     assert.ok(!line());

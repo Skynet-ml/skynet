@@ -76,7 +76,10 @@ export function EnvironmentMenu({
           <SkeletonStatus>
             {/* The environments, then the row that edits the picked one. */}
             {Array.from({ length: rows + 1 }, (_, row) => (
-              <div key={row} className="flex items-center gap-2 px-2.5 py-2 text-sm">
+              <div
+                key={row}
+                className="flex items-center gap-2 px-2.5 py-2 text-sm any-pointer-coarse:min-h-[44px]"
+              >
                 <IconBone />
                 <Skeleton width={row === rows ? 136 : 96} />
               </div>

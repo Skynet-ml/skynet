@@ -641,7 +641,7 @@ function SavedKeyCard({
           {keyRouting ? (
             <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
           ) : (
-            <Bone className="h-7 w-20 any-pointer-coarse:h-[44px]" />
+            <Bone className="h-8 w-20 any-pointer-coarse:h-[44px]" />
           )}
         </KeyDetail>
       )}
@@ -663,8 +663,10 @@ function SavedKeyCard({
 const ROW_ICON_BUTTON =
   "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
-/** The usual card of a saved key: a 32 px key row and four 28 px rows, with gaps, padding and border. */
-const KEY_CARD_HEIGHT = 178;
+/** The usual card of a saved key: 32 px key and routing rows and three 28 px rows, with gaps, padding and border. */
+const KEY_CARD_HEIGHT = 182;
+/** The same height in rem, as the text scales; on touch the key, label and routing rows are 44px. */
+const KEY_CARD_CLASS = "h-[calc(11.25rem+2px)] any-pointer-coarse:h-[calc(5.5rem+134px)]";
 
 function ProviderKeyRow({
   provider,
@@ -784,7 +786,12 @@ function ProviderKeyRow({
       {loading && !hasKeys && bones > 0 && (
         <div aria-hidden="true" className="mt-2.5 flex flex-col gap-2 ps-7">
           {Array.from({ length: bones }, (_, bone) => (
-            <Skeleton key={bone} height={KEY_CARD_HEIGHT} borderRadius={6} className="block" />
+            <Skeleton
+              key={bone}
+              borderRadius={6}
+              className={KEY_CARD_CLASS}
+              containerClassName="flex"
+            />
           ))}
         </div>
       )}

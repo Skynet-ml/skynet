@@ -747,7 +747,7 @@ export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
   const hint = shape.missing ? "cli_settings.chrome.missing" : text.hint;
   const label = <TextBone>{msg(text.title)}</TextBone>;
   const description = hint && <TextBone>{msg(hint)}</TextBone>;
-  const input = <Bone className={cn(TOUCH_FIELD_SM, "min-w-0 flex-1 shrink")} />;
+  const input = <Bone className={cn(TOUCH_FIELD_SM, "min-w-0 flex-1 shrink rounded-xl")} />;
   if (shape.kind === "flags") {
     return (
       <WideSetting icon={IconBone} label={label} description={description}>
@@ -794,7 +794,7 @@ export function SignInMethodSkeleton() {
       <span className="text-sm font-medium">
         <TextBone>{msg("cli_settings.signInMethod.title")}</TextBone>
       </span>
-      <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
+      <Bone className={cn(TOUCH_FIELD_SM, "w-full rounded-xl")} />
     </div>
   );
 }
@@ -802,7 +802,14 @@ export function SignInMethodSkeleton() {
 const signInFieldsKey = (id: string) => `cli-sign-in-fields:${id}`;
 
 /** The bones of `SignInFields`, with the fields that its method last had. */
-export function SignInFieldsSkeleton({ id }: { id: string }) {
+export function SignInFieldsSkeleton({
+  id,
+  children,
+}: {
+  id: string;
+  /** The bone of the browser sign-in; a method with a key shows none. */
+  children?: React.ReactNode;
+}) {
   const shapes = useLayoutHint<FieldShape[]>(signInFieldsKey(id)) ?? [];
   return (
     <div className="flex flex-col gap-3">
@@ -814,6 +821,7 @@ export function SignInFieldsSkeleton({ id }: { id: string }) {
           ))}
         </div>
       )}
+      {!shapes.some((shape) => shape.key === "apiKey") && children}
     </div>
   );
 }

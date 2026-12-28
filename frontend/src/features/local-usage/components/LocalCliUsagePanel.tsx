@@ -153,7 +153,7 @@ function QuotaSkeleton({ cli }: { cli: string }) {
               <Skeleton width={72} height={12} />
             </div>
           </div>
-          <Skeleton height={6} borderRadius={999} />
+          <Skeleton height={6} borderRadius={999} containerClassName="flex h-1.5" />
           <Skeleton width={56} height={14} />
         </div>
       ))}
