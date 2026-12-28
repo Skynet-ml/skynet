@@ -180,11 +180,6 @@ jobs:
           print(f"six dispatched shards cover all {len(collected)} collected tests with no overlap")
           PY
 
-  # The core shards install only the dev extra, so provider tests that import
-  # an optional SDK skip there. This job installs the provider extras and runs
-  # the sandbox tests with them. The tests use fake clients only: no secrets,
-  # no provider network calls. uv declares prime and e2b as conflicting extras,
-  # so prime gets its own variant.
   backend-sandbox-providers:
     name: backend · sandbox provider extras (${{ matrix.variant }})
     runs-on: ubuntu-latest
@@ -194,108 +189,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: main
-            extras: --extra langsmith --extra e2b --extra daytona --extra modal --extra runloop --extra kernel --extra mosaic --extra sail --extra sbx --extra smol
-            installed: langsmith|e2b|daytona|modal|runloop|kernel|mosaic|sail|sbx|smol
-          - variant: prime
-            extras: --extra prime
-            installed: prime
+        variant: [main, prime]
     steps:
       - uses: actions/checkout@v4
-      # Same uv and Python as the Dagger backend image (uv 0.13.11, Python 3.12).
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
-          version: "0.13.11"
-          python-version: "3.12"
-          enable-cache: true
-      - name: Install the backend with the provider extras
-        working-directory: backend
-        run: uv sync --frozen --extra dev ${{ matrix.extras }}
+          version: ${{ env.DAGGER_VERSION }}
       - name: Sandbox and provider tests
-        working-directory: backend
-        env:
-          INSTALLED: ${{ matrix.installed }}
-        run: |
-          set -o pipefail
-          uv run --no-sync pytest core/sandbox/tests/ -q -rs -n auto | tee pytest.log
-          # A skip for a missing SDK of an extra this variant installed means
-          # the extra no longer covers the test's import.
-          if grep -E '^SKIPPED' pytest.log | grep -E 'extra is not installed|could not import' | grep -E "$INSTALLED"; then
-            echo "::error::provider tests skipped for an extra that this job installed"
-            exit 1
-          fi
+        run: dagger check skynet-ci/backend-providers-${{ matrix.variant }}
 
-  # Everything above installs through uv. The Dockerfile's other path
-  # (PKG_MANAGER=pip) installs the compiled requirements.txt with --no-deps,
-  # which means pip never re-resolves and never notices a package the file
-  # forgot to list — `stripe` was absent from requirements.txt while
-  # core/billing/service.py imported it unguarded, so a pip-path image would
-  # have died on the billing import with nothing in CI to catch it. Build the
-  # image that way and import the modules that actually pull the runtime deps.
   docker-pip-path:
     name: docker · pip path
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Build image (PKG_MANAGER=pip)
-        uses: docker/build-push-action@v6
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
-          context: backend
-          build-args: |
-            PKG_MANAGER=pip
-          load: true
-          tags: skynet-backend:pip
-          cache-from: type=gha,scope=pip
-          # Preview builds use ECR caches; keep the shared Actions cache below 10 GB.
-          cache-to: type=gha,mode=min,scope=pip
-      # `pip check` is the sharp end: --no-deps means pip installed the file
-      # verbatim without ever validating it, so this is the first thing in the
-      # pipeline that reads the wheels' own metadata. It catches both failure
-      # modes we actually hit — a package the file forgot ("skynet requires
-      # stripe, which is not installed") and two pins that cannot coexist
-      # ("prometheus-fastapi-instrumentator 7.1.0 has requirement
-      # starlette<1.0.0, but you have starlette 1.3.1").
-      # The file pins a gepa git commit (reporting 0.1.4) over dspy's hard
-      # gepa[dspy]==0.1.4 requirement for upstream OA engines and PxN sampling;
-      # the commit's own version satisfies the pin, so everything pip check
-      # emits is a real defect.
-      - name: Dependency set is complete and self-consistent
-        run: |
-          out=$(docker run --rm skynet-backend:pip pip check 2>&1 || true)
-          echo "$out"
-          if echo "$out" | grep -qE 'requires|has requirement'; then
-            echo "::error::pip check found real dependency problems in the pip-path image"
-            exit 1
-          fi
-      # Importing the modules that pull the third-party surface also catches a
-      # missing package, and covers anything pip metadata does not describe.
-      # main/worker_main are deliberately excluded: they build the app at import
-      # time and open a real Postgres connection, which this job has no business
-      # standing up.
-      - name: Import smoke test
-        run: |
-          docker run --rm skynet-backend:pip python -c "
-          import core.api.app
-          import core.billing.service
-          import core.worker.subprocess_runner
-          import core.service_gateway.optimization
-          from gepa.oa import list_engines
-          from gepa.optimize_anything import optimize_best_of
-          assert {'gepa', 'autoresearch', 'best_of_n'} <= set(list_engines())
-          from core.service_gateway.optimization.blackbox.registry import ENGINES
-          assert set(ENGINES) == {'gepa', 'best_of_n', 'autoresearch', 'shinka_evolve'}
-          print('pip-path image imports OK')
-          "
-      - name: Pinned native optimizer runtime is installed
-        run: |
-          docker run --rm --network none skynet-backend:pip python -c "
-          import shutil, subprocess
-          assert subprocess.check_output(['node', '--version'], text=True).strip() == 'v22.22.0'
-          assert shutil.which('claude') is None
-          "
+          version: ${{ env.DAGGER_VERSION }}
+      - name: Build the image (PKG_MANAGER=pip) and check its packages
+        run: dagger check skynet-ci/docker-pip-path
 
   frontend-typecheck:
     name: frontend · typecheck

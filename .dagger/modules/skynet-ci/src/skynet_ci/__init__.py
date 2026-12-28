@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from dagger import check, function, object_type
 from dagger_clients.core import (
+    BuildArg,
     Container,
     Directory,
     File,
@@ -28,6 +29,8 @@ NODE_IMAGE = "node:22-bookworm-slim"
 SWIFT_IMAGE = "swift:6.4.4-noble"
 # PostgreSQL 16 with the vector extension, as in backend/docker-compose.yml.
 POSTGRES_IMAGE = "pgvector/pgvector:pg16"
+# The Docker engine of the image build test, and its command-line client.
+DOCKER_IMAGE = "docker:29.10.2-dind"
 # One database for each test variable. Each PostgreSQL server has all of them.
 POSTGRES_DATABASES = {
     "APP_BUDGET_TEST_DB_URL": "budget",
@@ -53,6 +56,22 @@ CORE_SHARD_WORKERS = 1
 # PostgreSQL tests and one more check. More checks fill the memory of the
 # engine VM.
 RUN_ALL_PARALLEL = 8
+# xdist workers per provider check. In run_all each of these checks takes one
+# place beside the core shards, so one worker per VM CPU would fill the memory.
+PROVIDER_WORKERS = 2
+# uv declares prime and e2b as conflicting extras, so prime has its own check.
+PROVIDER_EXTRAS = [
+    "langsmith",
+    "e2b",
+    "daytona",
+    "modal",
+    "runloop",
+    "kernel",
+    "mosaic",
+    "sail",
+    "sbx",
+    "smol",
+]
 
 SOURCE_EXCLUDE = [
     "**/.git",
@@ -81,7 +100,9 @@ SOURCE_EXCLUDE = [
 # Pytest rewrites and compiles each test file at its first import, which takes
 # longer than the collection itself. Collect the files here once, in parallel, so
 # that no shard does it again. The result of a collection does not count here:
-# the checks report a broken test file. Six processes of about 1 GB fit in the VM.
+# the checks report a broken test file. Six processes of about 1 GB fit in the VM,
+# because the core shards wait for this step. The provider checks skip it: they
+# run few files, and they can start while the core shards fill the memory.
 WARM_BYTECODE = """
 set -euo pipefail
 python3 -m compileall -q -j 0 . >/dev/null 2>&1 || true
@@ -93,6 +114,31 @@ for list in "$lists"/*; do
 done
 wait
 rm -r "$lists"
+"""
+
+# These modules pull the third-party packages. main and worker_main are not
+# here: they build the app at import time and open a PostgreSQL connection.
+PIP_IMAGE_IMPORTS = """
+import core.api.app
+import core.billing.service
+import core.worker.subprocess_runner
+import core.service_gateway.optimization
+from gepa.oa import list_engines
+from gepa.optimize_anything import optimize_best_of
+assert {'gepa', 'autoresearch', 'best_of_n'} <= set(list_engines())
+from core.service_gateway.optimization.blackbox.registry import ENGINES
+assert set(ENGINES) == {'gepa', 'best_of_n', 'autoresearch', 'shinka_evolve'}
+print('pip-path image imports OK')
+"""
+# The image must hold node itself and not download it at first use. Dagger has
+# no `--network none`, so the script moves to an empty network namespace. Then
+# it continues as the user of the image, who must be able to run node.
+PIP_IMAGE_NODE = """
+import os, shutil, subprocess
+os.unshare(os.CLONE_NEWNET)
+os.setuid(1001)
+assert subprocess.check_output(['node', '--version'], text=True).strip() == 'v22.22.0'
+assert shutil.which('claude') is None
 """
 
 # Where frontend_unit puts react-profiling-off.cjs, which explains itself.
@@ -166,14 +212,21 @@ class SkynetCi:
         """
         return cls(source=ws.directory("/", exclude=SOURCE_EXCLUDE))
 
-    def _backend(self) -> Container:
+    def _backend(self, extras: Sequence[str] = ()) -> Container:
         """Return a Python 3.12 container with the backend synced by uv.
 
         The lock files go in first, so a source-only change reuses the
         dependency layer.
+
+        Args:
+            extras: The extras to install beside dev.
+
+        Returns:
+            The container, with the source in /src.
         """
+        flags = [flag for extra in ("dev", *extras) for flag in ("--extra", extra)]
         backend = self.source.directory("backend")
-        return (
+        synced = (
             core()
             .container()
             .from_(PYTHON_IMAGE)
@@ -227,8 +280,7 @@ class SkynetCi:
                 [
                     "uv",
                     "sync",
-                    "--extra",
-                    "dev",
+                    *flags,
                     "--frozen",
                     "--no-install-project",
                     "--compile-bytecode",
@@ -237,9 +289,9 @@ class SkynetCi:
             # Python loads this file at each start.
             .with_new_file(f"{SITE_PACKAGES}/skynet-ci-gc.pth", GC_THRESHOLDS)
             .with_directory("/src", self.source)
-            .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
-            .with_exec(["bash", "-c", WARM_BYTECODE])
+            .with_exec(["uv", "sync", *flags, "--frozen"])
         )
+        return synced if extras else synced.with_exec(["bash", "-c", WARM_BYTECODE])
 
     def _pi(self) -> Directory:
         """Install the pinned Pi of the Mac app, as desktop/scripts/bundle-resources.mjs does."""
@@ -308,6 +360,24 @@ class SkynetCi:
             )
         return installed.with_directory("/src", self.source)
 
+    def _backend_with_ci_user(self, extras: Sequence[str] = ()) -> Container:
+        """Return the backend container with a user that is not root and owns the source.
+
+        The GitHub runner is not root. Some isolation tests skip as root,
+        because directory modes do not bind root.
+
+        Args:
+            extras: The extras to install beside dev.
+
+        Returns:
+            The container, still with root as its user.
+        """
+        return (
+            self._backend(extras)
+            .with_exec(["useradd", "--create-home", "--uid", "1001", "ci"])
+            .with_exec(["chown", "-R", "ci:ci", "/src"])
+        )
+
     def _core_shard(self, shard: int) -> Container:
         """Run one shard of the credential-free core suite.
 
@@ -318,11 +388,7 @@ class SkynetCi:
             The container after pytest ran, with the dispatched nodeid list.
         """
         return (
-            self._backend()
-            # The GitHub runner is not root. Some isolation tests skip as root,
-            # because directory modes do not bind root.
-            .with_exec(["useradd", "--create-home", "--uid", "1001", "ci"])
-            .with_exec(["chown", "-R", "ci:ci", "/src"])
+            self._backend_with_ci_user()
             .with_user("ci")
             .with_env_variable("HOME", "/home/ci")
             .with_env_variable("UV_NO_SYNC", "1")
@@ -640,6 +706,129 @@ class SkynetCi:
             ),
         )
 
+    def _with_docker(self, container: Container) -> Container:
+        """Add the Docker client and an empty Docker engine of its own.
+
+        Args:
+            container: The container that runs the Docker client.
+
+        Returns:
+            The container, with DOCKER_HOST set to the engine.
+        """
+        docker = core().container().from_(DOCKER_IMAGE)
+        plugin = "/usr/local/libexec/docker/cli-plugins/docker-buildx"
+        engine = (
+            # The engine cannot stack its overlay layers on the overlay of this container.
+            docker.with_mounted_temp("/var/lib/docker")
+            .with_exposed_port(2375)
+            .as_service(
+                args=["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"],
+                use_entrypoint=True,
+                insecure_root_capabilities=True,
+            )
+        )
+        return (
+            container.with_file("/usr/local/bin/docker", docker.file("/usr/local/bin/docker"))
+            .with_file(plugin, docker.file(plugin))
+            .with_service_binding("docker", engine)
+            .with_env_variable("DOCKER_HOST", "tcp://docker:2375")
+        )
+
+    def _provider_tests(
+        self, extras: list[str], tests: str, docker: bool = False
+    ) -> Container:
+        """Run sandbox tests with provider extras installed.
+
+        The provider clients are fake: no secrets, no provider network calls.
+
+        Args:
+            extras: The extras to install beside dev.
+            tests: The pytest path in backend/.
+            docker: Whether the tests get a Docker engine.
+
+        Returns:
+            The container that runs the tests.
+        """
+        backend = self._backend_with_ci_user(extras)
+        if docker:
+            backend = self._with_docker(backend)
+        return (
+            backend.with_user("ci")
+            .with_env_variable("HOME", "/home/ci")
+            .with_env_variable("APP_TEST_STRICT_SKIPS", "core")
+            # required_tests.py allows a skip for a missing SDK or Docker
+            # engine, because the core shards have none. Here, a skip for a
+            # missing SDK of an installed extra means that the extra no longer
+            # covers the import of the test. A skip for a missing engine means
+            # that the engine of this check did not answer.
+            .with_exec(
+                [
+                    "bash",
+                    "-c",
+                    "set -o pipefail\n"
+                    f"uv run --no-sync pytest {tests} -q -rfEs -n {PROVIDER_WORKERS} | tee /tmp/pytest.log\n"
+                    "code=$?\n"
+                    "if grep -E '^SKIPPED' /tmp/pytest.log | grep -E 'running Docker engine|extra is not installed|could not import'"
+                    f" | grep -E '{'|'.join(['running Docker engine', *extras])}'; then\n"
+                    "  echo 'Provider tests skipped for an extra or a Docker engine that this check has.' >&2\n"
+                    "  exit 1\n"
+                    "fi\n"
+                    'exit "$code"',
+                ]
+            )
+        )
+
+    @function
+    @check
+    async def backend_providers_main(self) -> None:
+        """Run the sandbox tests with the provider extras of PROVIDER_EXTRAS.
+
+        The core shards install only the dev extra and have no Docker engine, so
+        tests that import a provider SDK or build a real image skip there.
+        """
+        await self._provider_tests(
+            PROVIDER_EXTRAS, "core/sandbox/tests/", docker=True
+        ).sync()
+
+    @function
+    @check
+    async def backend_providers_prime(self) -> None:
+        """Run the prime provider tests with the prime extra.
+
+        No other test file imports the prime SDK. backend_providers_main and
+        the core shards run the other sandbox tests.
+        """
+        await self._provider_tests(
+            ["prime"], "core/sandbox/tests/test_provider_prime.py"
+        ).sync()
+
+    @function
+    @check
+    async def docker_pip_path(self) -> None:
+        """Build the backend image with PKG_MANAGER=pip and check its packages.
+
+        The other backend checks install through uv. The pip path installs the
+        compiled requirements.txt with --no-deps, so pip never notices a package
+        that the file forgot. `stripe` was absent once, and the billing import
+        would have failed in the image.
+
+        Raises:
+            RuntimeError: One or more of the image checks failed.
+        """
+        image = self.source.directory("backend").docker_build(
+            build_args=[BuildArg(name="PKG_MANAGER", value="pip")]
+        )
+        await _sync_all(
+            # The first step that reads the metadata of the wheels. It finds a
+            # package that the file forgot and two pins that cannot coexist.
+            image.with_exec(["pip", "check"]),
+            image.with_exec(["python", "-c", PIP_IMAGE_IMPORTS]),
+            # A new network namespace needs a capability that Dagger gives only with this flag.
+            image.with_user("root").with_exec(
+                ["python", "-c", PIP_IMAGE_NODE], insecure_root_capabilities=True
+            ),
+        )
+
     def _collected(self) -> Container:
         """Collect the full core suite without a shard filter."""
         return (
@@ -725,12 +914,15 @@ class SkynetCi:
             self.backend_core_4,
             self.backend_core_5,
             self.backend_postgres,
+            self.docker_pip_path,
+            self.backend_providers_main,
             self.frontend_build,
             self.backend_gates,
             self.desktop_unit,
             self.frontend_typecheck,
             self.usercontent_browser,
             self.backend_shard_coverage,
+            self.backend_providers_prime,
             self.ios_core,
             self.locale_drift,
             self.backend_run_once,
