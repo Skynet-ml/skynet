@@ -704,12 +704,23 @@ class SkynetCi:
         return (
             self._backend_with_ci_user()
             .with_exec(
-                ["uv", "sync", "--frozen", "--compile-bytecode", "--extra", "dev", *flags]
+                [
+                    "uv",
+                    "sync",
+                    "--frozen",
+                    "--compile-bytecode",
+                    "--extra",
+                    "dev",
+                    *flags,
+                ]
             )
             .with_user("ci")
             .with_env_variable("HOME", "/home/ci")
-            # A skip for a missing SDK of an installed extra means that the
-            # extra no longer covers the import of the test.
+            .with_env_variable("APP_TEST_STRICT_SKIPS", "core")
+            # required_tests.py allows a skip for a missing SDK, because the
+            # core shards have none. Here, a skip for a missing SDK of an
+            # installed extra means that the extra no longer covers the import
+            # of the test.
             .with_exec(
                 [
                     "bash",

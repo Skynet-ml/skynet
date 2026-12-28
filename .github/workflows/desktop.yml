@@ -199,7 +199,7 @@ jobs:
         working-directory: desktop
         run: npm test
       # The backend steps also run when a desktop step fails, so one run shows both results.
-      # Same uv and Python as ci.yml.
+      # Same uv and Python as PYTHON_IMAGE in .dagger/modules/skynet-ci.
       - name: Install uv
         if: ${{ !cancelled() }}
         uses: astral-sh/setup-uv@v7

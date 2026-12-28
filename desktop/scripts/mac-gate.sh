@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This gate needs macOS on Apple silicon." >&2; exit 2; }
-for tool in docker jq node npm uv; do
+for tool in docker jq node npm; do
     command -v "$tool" >/dev/null || { echo "This gate needs $tool." >&2; exit 2; }
 done
 case "$(node --version)" in
@@ -38,8 +38,13 @@ sandbox_image() {
 }
 
 install() {
+    # A link is an environment of another worktree, and npm ci would change it.
+    if [ -L frontend/node_modules ] || [ -L desktop/node_modules ]; then
+        echo "Remove the node_modules link in frontend/ or desktop/, not its target."
+        exit 1
+    fi
     # Two unit tests load jsdom from the web app.
-    [ -d frontend/node_modules ] || (cd frontend && npm ci --no-audit --no-fund)
+    (cd frontend && npm ci --no-audit --no-fund)
     cd desktop
     npm ci --no-audit --no-fund
 }
@@ -59,8 +64,9 @@ unit_tests() {
 build() {
     cd desktop
     # Ad-hoc signing needs no certificate, so the build must not look for one.
+    # Without the rebuild flag, the app would get the last frontend build of this checkout.
     env -u CSC_LINK -u CSC_NAME CSC_IDENTITY_AUTO_DISCOVERY=false CSC_FOR_PULL_REQUEST=true \
-        SKYNET_SANDBOX_IMAGE_DIR="$work/image" npm run build:mac
+        SKYNET_DESKTOP_REBUILD_FRONTEND=1 SKYNET_SANDBOX_IMAGE_DIR="$work/image" npm run build:mac
 }
 
 bundled_pi() {
