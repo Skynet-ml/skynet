@@ -13,10 +13,12 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -26,13 +28,14 @@ import pytest
 import uvicorn
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from ...config import app_env
-from ...remote_control.relay import RedisStore
-from ...storage.models import Base, RemoteComputerModel, RemotePhoneModel
+from ...remote_control.relay import Phone, RedisStore, WireMessage, _save_audit
+from ...storage.models import Base, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
+from ..account_data_service import delete_account
 from ..app import _graceful_shutdown_handler
 from ..routers.desktop_link import create_desktop_link_router
 from .test_desktop_link import _Store
@@ -371,3 +374,39 @@ async def test_a_stop_signal_ends_a_copy_with_open_streams(home: Home, copies: l
     assert (await computer.next("ready"))["resumed"] is True
     assert await home.command(home.stop_command("after")) == (200, 1)
     assert await home.got(computer, 1) == ["after"]
+
+
+def test_a_command_during_the_deletion_of_the_account_leaves_no_audit_row(engine: Engine) -> None:
+    """The audit row of a late command waits for the open deletion, finds no phone and is not written."""
+    owner = "deleted@example.com"
+    phone = Phone(link_id="link-deleted", pairing_id="pairing-deleted", phone_id="phone-deleted")
+    with Session(engine) as session, session.begin():
+        session.add(
+            RemotePhoneModel(
+                id=phone.pairing_id,
+                username=owner,
+                computer_id="computer-deleted",
+                phone_id=phone.phone_id,
+                link_id=phone.link_id,
+                name="iPhone",
+                device_public_key="device",
+                command_public_key="command",
+                created_at=datetime.now(UTC),
+            )
+        )
+    command = WireMessage(text="", kind="session.message", command="chats.stop", dedup_id="late")
+
+    def write() -> None:
+        """Store the audit row of the command."""
+        with Session(engine) as session:
+            _save_audit(session, owner, phone, "computer-deleted", [command], "ok")
+
+    late = threading.Thread(target=write)
+    with Session(engine) as session, session.begin():
+        delete_account(session, owner, registry_for=lambda: None)
+        late.start()
+        late.join(1)
+    late.join(10)
+    assert not late.is_alive()
+    with Session(engine) as session:
+        assert session.scalars(select(RemoteAuditModel.command_type).where(RemoteAuditModel.username == owner)).all() == []

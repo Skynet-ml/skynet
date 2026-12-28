@@ -2127,6 +2127,38 @@ async def test_a_cancelled_request_still_closes_its_mailbox(engine: Engine) -> N
     assert await store.presence([box]) == ["closed"]
 
 
+class _DeafStore(MemoryStore):
+    """A store that loses one cancel, as the Redis client does when its answer comes at the same moment."""
+
+    def __init__(self) -> None:
+        """Start with no lost cancel."""
+        super().__init__()
+        self.has_lost = False
+
+    async def presence(self, boxes: Any) -> Any:
+        """Wait, and lose the first cancel."""
+        if not self.has_lost:
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                self.has_lost = True
+        return await super().presence(boxes)
+
+
+async def test_a_lost_cancel_does_not_keep_a_stream_open(engine: Engine) -> None:
+    """One part of the stream goes on after its cancel. The stream still ends and closes its mailbox."""
+    home, store = Home(engine, httpx.AsyncClient(), "", ""), _DeafStore()
+    box = relay.computer_box(ALICE, home.key.id)
+    call = _Call(await relay.Relay(_Store(engine), store).computer_stream(ALICE, home.mac.id, home.key.id, None))
+    await asyncio.sleep(0.1)
+    call.task.cancel()
+    await asyncio.sleep(2)
+    assert store.has_lost
+    assert call.task.done()
+    assert not relay._LEAVING
+    assert await store.presence([box]) == ["closed"]
+
+
 async def test_the_first_frame_does_not_wait_long_for_the_store(engine: Engine) -> None:
     """No check can end a stream before its first frame, so a slow look at the computer has its own limit."""
     home = Home(engine, httpx.AsyncClient(), "", "")
