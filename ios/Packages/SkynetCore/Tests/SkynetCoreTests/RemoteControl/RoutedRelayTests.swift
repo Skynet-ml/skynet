@@ -806,6 +806,8 @@ struct RoutedRelayTests {
         let relay = makeRelay()
         home.access = .failure(.refused(code: code, reason: reason))
         home.holdsAccess = true
+        // An open server route would ask its own question.
+        home.set("server", .silent)
         await startOnDirect(relay)
         await eventually("question") { home.heldAccessCount == 1 }
         home.releaseAccess()
