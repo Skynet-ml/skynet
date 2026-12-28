@@ -16,6 +16,7 @@ import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -202,6 +203,19 @@ def _offline_interview_model(monkeypatch: pytest.MonkeyPatch) -> None:
     interview_model = fast_test_setup.guarded_module("core.api.interview_model")
     if interview_model is not None:
         monkeypatch.setattr(interview_model, "_kick_refresh", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _temporary_account_files(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Keep skill archives and exports out of the home folder.
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+        tmp_path_factory: Pytest's factory of temporary folders.
+    """
+    account_files = fast_test_setup.guarded_module("core.storage.account_files")
+    if account_files is not None:
+        monkeypatch.setattr(account_files, "DEV_ROOT", tmp_path_factory.getbasetemp() / f"objects-{uuid4()}")
 
 
 @pytest.fixture(autouse=True)

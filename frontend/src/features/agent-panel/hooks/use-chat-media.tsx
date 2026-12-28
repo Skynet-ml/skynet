@@ -35,6 +35,8 @@ interface DraftMedia {
   serverId: string | null;
   /** The upload failed; the tile stays, marked, until the user removes it. */
   failed: boolean;
+  /** The size of the file that uploads. */
+  bytes?: number;
   /** A sent message holds the file, so the draft never deletes it or frees its URL. */
   kept?: true;
 }
@@ -55,7 +57,16 @@ interface DraftOriginal {
   /** The name the server stored, which the file's workspace path uses. */
   storedName: string | null;
   /** As in ``DraftMedia``. */
+  bytes?: number;
+  /** As in ``DraftMedia``. */
   kept?: true;
+}
+
+/** A file that goes with the draft and where its upload stands. */
+export interface DraftUpload {
+  id: string;
+  bytes: number;
+  stored: boolean;
 }
 
 /** The draft's file cards; each card's ``id`` links its original. */
@@ -78,6 +89,10 @@ export interface ChatMediaDraft {
   filePaths: (files: DraftFiles) => Array<string | null>;
   /** Why Send must wait for ``files``: an upload runs or failed. Null when the files can go. */
   blocked: (files: DraftFiles) => string | null;
+  /** The files that go with ``files``, but not the failed ones. */
+  uploads: (files: DraftFiles) => DraftUpload[];
+  /** Restored files still load, before they upload again. */
+  restoring: boolean;
   /**
    * Empty the draft after ``files`` went. The sent files stay stored; their
    * URLs go on a chat switch. An original that did not go is deleted.
@@ -253,6 +268,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
           url: localMediaUrl(file),
           serverId: null,
           failed: false,
+          bytes: file.size,
         };
         added.push(item);
         upload(item, file);
@@ -284,6 +300,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
           shown: { id: localId, name: file.name, kind: "document", url: localMediaUrl(blob), card },
           serverId: null,
           storedName: null,
+          bytes: file.size,
         };
       });
       syncOriginals([...originalsRef.current, ...added]);
@@ -523,6 +540,7 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
             url: localMediaUrl(file),
             serverId: null,
             failed: false,
+            bytes: file.size,
           };
           return [{ item, file }];
         });
@@ -596,7 +614,11 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
         name: m.name,
         kind: m.kind,
         url: m.url,
-        ...(m.failed ? { status: "failed" as const } : {}),
+        ...(m.failed
+          ? { status: "failed" as const }
+          : m.serverId
+            ? {}
+            : { status: "uploading" as const }),
       })),
     [items],
   );
@@ -622,6 +644,14 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     },
     [items, restoring, draftOriginals],
   );
+  const uploads = React.useCallback(
+    (files: DraftFiles) =>
+      [
+        ...items.filter((m) => !m.failed),
+        ...sendable(files, draftOriginals, MAX_MEDIA_PER_MESSAGE - items.length),
+      ].map((f) => ({ id: f.localId, bytes: f.bytes ?? 0, stored: f.serverId !== null })),
+    [items, draftOriginals],
+  );
 
   return {
     tiles,
@@ -632,6 +662,8 @@ export function useChatMedia(draftId = ""): ChatMediaDraft {
     ready,
     filePaths,
     blocked,
+    uploads,
+    restoring,
     clear,
     restore,
     holds,

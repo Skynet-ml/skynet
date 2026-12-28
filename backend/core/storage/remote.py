@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     ColumnElement,
+    Connection,
     Engine,
     Text,
     TextClause,
@@ -2830,7 +2831,7 @@ class RemoteDBJobStore(ImageBuildStore):
             return quota
         return settings.get_user_quota(username)
 
-    def get_effective_user_storage_quota(self, username: str) -> int:
+    def get_effective_user_storage_quota(self, username: str, connection: Connection | None = None) -> int:
         """Return the unified storage budget in bytes the user is held to.
 
         In local mode (the Mac app) there is no budget: it returns
@@ -2843,13 +2844,14 @@ class RemoteDBJobStore(ImageBuildStore):
 
         Args:
             username: Owner whose effective byte budget is resolved.
+            connection: An open connection to read on, instead of a new one.
 
         Returns:
             The byte budget the user's total storage is checked against.
         """
         if settings.local_mode:
             return LOCAL_MODE_STORAGE_BUDGET
-        override = self.get_user_storage_quota_override(username)
+        override = self.get_user_storage_quota_override(username, connection)
         if override is not None:
             return override
         return settings.user_storage_quota_bytes
@@ -2863,16 +2865,17 @@ class RemoteDBJobStore(ImageBuildStore):
             shards = self._step_log_shards = ShardMap.from_settings(self._engine)
         return shards
 
-    def compute_user_storage(self, username: str) -> StorageUsage:
+    def compute_user_storage(self, username: str, connection: Connection | None = None) -> StorageUsage:
         """Return the user's unified storage usage across every owned table.
 
         Args:
             username: Owner whose footprint is summed.
+            connection: An open connection to read on, instead of a new one.
 
         Returns:
             The :class:`StorageUsage` total and per-category breakdown.
         """
-        return compute_user_storage(self._engine, username, self.step_log_shards)
+        return compute_user_storage(self._engine if connection is None else connection, username, self.step_log_shards)
 
     def compute_user_storage_items(self, username: str, limit: int = 20) -> list[StorageItem]:
         """Return the user's largest individual items for the cleanup list.
@@ -2900,11 +2903,12 @@ class RemoteDBJobStore(ImageBuildStore):
         """
         return compute_user_storage_category_items(self._engine, username, category, limit)
 
-    def get_user_storage_quota_override(self, username: str) -> int | None:
+    def get_user_storage_quota_override(self, username: str, connection: Connection | None = None) -> int | None:
         """Return the per-user storage-budget override in bytes, if present.
 
         Args:
             username: User identifier to resolve case-insensitively.
+            connection: An open connection to read on, instead of a new one.
 
         Returns:
             The override byte budget, or ``None`` when no override row exists.
@@ -2912,7 +2916,7 @@ class RemoteDBJobStore(ImageBuildStore):
         normalized_username = username.strip().lower()
         if not normalized_username:
             return None
-        session = self._get_session()
+        session = self._get_session() if connection is None else Session(connection)
         try:
             row = session.get(UserStorageQuotaOverrideModel, normalized_username)
             return row.quota_bytes if row is not None else None

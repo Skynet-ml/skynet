@@ -54,11 +54,17 @@ export function useLoadingChat(
   drafts: React.RefObject<Pick<ComposerDrafts, "catchDraft"> | null>,
 ) {
   const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
+  // The chat of the last load. It stays after the load, so the time of the wait is this chat's.
+  const [loadSubject, setLoadSubject] = React.useState<string | null>(null);
+  // The last load gave its chat; a load that failed or was dropped did not.
+  const [loadOpened, setLoadOpened] = React.useState(false);
   const current = React.useRef<ChatLoad | null>(null);
   const picking = React.useRef(false);
   const show = React.useCallback((load: ChatLoad | null) => {
     current.current = load;
     setLoadingChat(load?.id ?? null);
+    if (load) setLoadSubject(load.id);
+    setLoadOpened(false);
   }, []);
   const dropLoad = React.useCallback(() => show(null), [show]);
 
@@ -81,12 +87,19 @@ export function useLoadingChat(
       const first = current.current?.id === id ? current.current : null;
       const own = readWithLimit(read, id);
       const answer = first ? firstWithChat(own, first.answer) : own;
-      const load = { id, answer, giveDraft: first ? first.giveDraft : drafts.current?.catchDraft() };
+      const load = {
+        id,
+        answer,
+        giveDraft: first ? first.giveDraft : drafts.current?.catchDraft(),
+      };
       show(load);
       const chat = await answer;
       if (current.current !== load) return NO_ANSWER;
       dropLoad();
-      if (chat.detail) load.giveDraft?.(id);
+      if (chat.detail) {
+        setLoadOpened(true);
+        load.giveDraft?.(id);
+      }
       return chat;
     },
     [read, drafts, show, dropLoad],
@@ -99,5 +112,13 @@ export function useLoadingChat(
   React.useEffect(() => {
     if (inSetup) dropLoad();
   }, [inSetup, dropLoad]);
-  return { loadingChat, asPick, loadConversation, getConversation, dropLoad };
+  return {
+    loadingChat,
+    loadSubject,
+    loadOpened,
+    asPick,
+    loadConversation,
+    getConversation,
+    dropLoad,
+  };
 }

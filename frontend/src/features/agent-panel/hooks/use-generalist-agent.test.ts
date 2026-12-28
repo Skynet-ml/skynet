@@ -750,6 +750,44 @@ test("a web chat's first turn names its environment, a later one does not, and t
   }
 });
 
+test("a start step keeps the time at which it began, and a replayed one has none (SKY-1760)", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    const { onConversationMeta, onReplay, onStartSteps } = calls[0]!.handlers;
+    const shown = () => agent().messages.at(-1)!.startSteps!;
+    await act(() => {
+      onConversationMeta!({ conversation_id: "c1", title: "one" });
+      onReplay!(true);
+      onStartSteps!([
+        { id: "setup", state: "active" },
+        { id: "sandbox", state: "waiting" },
+      ]);
+    });
+    assert.equal(shown()[0]!.startedAt, undefined);
+    const from = Date.now();
+    await act(() => {
+      onReplay!(false);
+      onStartSteps!([
+        { id: "setup", state: "done" },
+        { id: "sandbox", state: "active" },
+      ]);
+    });
+    const began = shown()[1]!.startedAt!;
+    assert.equal(shown()[0]!.startedAt, undefined);
+    assert.ok(began >= from);
+    await act(() =>
+      onStartSteps!([
+        { id: "setup", state: "done" },
+        { id: "sandbox", state: "done" },
+      ]),
+    );
+    assert.equal(shown()[1]!.startedAt, began);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a late title event renames the row and leaves the next turn's edit, status and id alone", async () => {
   const { agent, calls, titles, act, unmount } = await mount();
   try {

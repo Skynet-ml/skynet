@@ -1,8 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
-import { Copy } from "@/shared/ui/icons";
+import { motion, useReducedMotion } from "motion/react";
 
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
@@ -39,10 +38,19 @@ export function useCopyToClipboard(resetMs = 1500) {
   return { copied, copy };
 }
 
+// The Copy icon as strokes. The left and bottom sides of the front sheet bend into the check. The
+// other sides follow the tip of the check and pull back into it.
+const BACK_SHEET = "M88 88L88 40L216 40L216 168L168 168";
+const FRONT_CORNER = "M40 144L40 216L168 216";
+const FRONT_REST = "M168 216L168 88L40 88L40 144";
+const CHECK = "M40 144L96 200L224 72";
+const CHECK_TIP = "M224 72L224 72L224 72L224 72";
+const MORPH = { duration: 0.3, ease: [0.3, 0, 0.1, 1], opacity: { duration: 0.15 } } as const;
+
 /**
- * The app-standard copy glyph: a Copy icon that morphs into a check mark
- * with the shared icon swap while `copied` is on. Use inside custom-styled
- * buttons; plain icon-only controls should use {@link CopyButton} instead.
+ * The app-standard copy glyph: a Copy icon whose front sheet unfolds into a
+ * check mark while `copied` is on. Use inside custom-styled buttons; plain
+ * icon-only controls should use {@link CopyButton} instead.
  */
 export function CopyGlyph({
   copied,
@@ -53,14 +61,43 @@ export function CopyGlyph({
   className?: string;
   checkClassName?: string;
 }) {
+  const transition = useReducedMotion() ? { duration: 0 } : MORPH;
   return (
-    <IconSwap id={copied ? "check" : "copy"}>
-      {copied ? (
-        <DrawnCheck className={cn(className, checkClassName)} />
-      ) : (
-        <Copy className={className} aria-hidden="true" />
-      )}
-    </IconSwap>
+    <span className="inline-flex shrink-0">
+      <svg
+        viewBox="0 0 256 256"
+        width="1em"
+        height="1em"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={24}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={cn(className, copied && checkClassName)}
+        aria-hidden="true"
+      >
+        <motion.path
+          d={BACK_SHEET}
+          initial={false}
+          animate={{ pathLength: copied ? 0 : 1, opacity: copied ? 0 : 1 }}
+          transition={transition}
+        />
+        <motion.path
+          initial={false}
+          animate={{
+            d: copied ? CHECK_TIP : FRONT_REST,
+            pathLength: copied ? 0 : 1,
+            opacity: copied ? 0 : 1,
+          }}
+          transition={transition}
+        />
+        <motion.path
+          initial={false}
+          animate={{ d: copied ? CHECK : FRONT_CORNER }}
+          transition={transition}
+        />
+      </svg>
+    </span>
   );
 }
 

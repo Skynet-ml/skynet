@@ -6,10 +6,10 @@ export const ANALYTICS_LAYOUT_KEY = "dashboard-analytics";
 /**
  * The shape of the Analytics tab as it last rendered, so its next loading
  * skeleton draws the same blocks with the same row counts. `empty` is set
- * when the tab showed an empty state instead of the charts.
+ * when the tab showed its empty state instead of the charts.
  */
 export interface AnalyticsShape {
-  empty?: "no-data" | "no-results";
+  empty?: "no-data";
   truncated: boolean;
   kpis: boolean;
   optimizers: number;
@@ -22,14 +22,10 @@ export interface AnalyticsShape {
 /** The shape AnalyticsTab renders for this data (mirrors its section conditions). */
 export function analyticsShape(
   chartData: ChartData,
-  {
-    filteredTotal,
-    hasFilters,
-    sharing,
-  }: { filteredTotal: number; hasFilters: boolean; sharing: boolean },
+  { filteredTotal, sharing }: { filteredTotal: number; sharing: boolean },
 ): AnalyticsShape {
   return {
-    empty: filteredTotal === 0 ? (hasFilters ? "no-results" : "no-data") : undefined,
+    empty: filteredTotal === 0 ? "no-data" : undefined,
     truncated: chartData.truncated,
     kpis: chartData.kpis != null,
     optimizers: chartData.optimizerStats.length,

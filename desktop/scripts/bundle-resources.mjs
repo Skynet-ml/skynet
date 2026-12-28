@@ -195,6 +195,35 @@ function electronBinary() {
 }
 
 /**
+ * Gives the closed dev app a light and a dark icon, as the packaged app has.
+ * Without Xcode 26 the light icon.icns stays.
+ */
+function addLightDarkIcon(app, plist) {
+  const resources = path.join(app, "Contents/Resources");
+  if (!fs.existsSync(path.join(resources, "Assets.car"))) {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-icon-"));
+    try {
+      execFileSync("xcrun", [
+        "actool", path.join(desktopDir, "build/Icon.icon"),
+        "--compile", out,
+        "--output-partial-info-plist", path.join(out, "icon.plist"),
+        "--app-icon", "Icon",
+        "--platform", "macosx",
+        "--target-device", "mac",
+        "--minimum-deployment-target", "26.0",
+      ], { stdio: "ignore" });
+      fs.copyFileSync(path.join(out, "Assets.car"), path.join(resources, "Assets.car"));
+    } catch {
+      console.log("The dev app keeps the light icon only: Xcode 26 or later makes the dark one.");
+      return;
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  }
+  execFileSync("plutil", ["-replace", "CFBundleIconName", "-string", "Icon", plist]);
+}
+
+/**
  * The Dock takes its hover name from the bundle folder and its menu bar name
  * from Info.plist, so dev runs a copy of Electron.app named Skynet.app.
  * Copied again only when the Electron version changes.
@@ -217,6 +246,7 @@ function devAppBinary() {
   // The Dock shows the bundle's icon, and Electron's own bundle carries the Electron logo.
   fs.copyFileSync(path.join(desktopDir, "build/icon.icns"), path.join(app, "Contents/Resources/icon.icns"));
   execFileSync("plutil", ["-replace", "CFBundleIconFile", "-string", "icon.icns", plist]);
+  addLightDarkIcon(app, plist);
   // The Dock finds a minimized window's badge by bundle id. An id shared by the copies of
   // several worktrees shows the icon of any one of them, so each copy gets its own id.
   const copyId = createHash("sha256").update(desktopDir).digest("hex").slice(0, 8);

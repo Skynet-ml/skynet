@@ -53,12 +53,14 @@ test("analytics refreshes keep charts mounted and source changes reject stale re
     React.useEffect(() => { mounts += 1; }, []);
     return React.createElement("div", { "data-charts": true }, total);
   }
+  let onFrame: () => void = () => {};
   function Probe({ source, range = "all" }: { source: "local" | "hosted"; range?: "all" | "30d" }) {
     current = useDashboardAnalytics({
       source, range, sessionUser: "desktop", isAdmin: false, activeTab: "analytics",
       optimizer: "all", model: "all", status: "all", date: null, dateTo: null,
       owner: null, access: null, improvement: null, runtime: null,
     });
+    onFrame();
     return current.analyticsData
       ? React.createElement(Charts, { total: current.analyticsData.filtered_total })
       : React.createElement("div", { "data-loading": true });
@@ -68,7 +70,11 @@ test("analytics refreshes keep charts mounted and source changes reject stale re
     await React.act(async () => pending[request]!.resolve({ filtered_total: total } as DashboardAnalytics));
   };
   try {
+    let firstLoading: boolean | undefined;
+    onFrame = () => (firstLoading ??= current!.analyticsLoading);
     await React.act(async () => root.render(React.createElement(Probe, { source: "hosted" })));
+    // The first frame has no answer yet: the tab must not take it for an empty account.
+    assert.equal(firstLoading, true);
     await finish(0, 5);
     const charts = document.querySelector("[data-charts]");
     assert.ok(charts);
@@ -103,10 +109,25 @@ test("analytics refreshes keep charts mounted and source changes reject stale re
     await React.act(async () => new Promise((resolve) => setTimeout(resolve, SWAP_MIN_MS + 50)));
     assert.equal(current!.analyticsData?.filtered_total, 2);
 
-    await React.act(async () => root.render(React.createElement(Probe, { source: "local", range: "30d" })));
-    assert.equal(current!.analyticsData, null);
+    await React.act(async () =>
+      root.render(React.createElement(Probe, { source: "local", range: "30d" })),
+    );
+    // A new filter keeps the old counts, marked as stale so that the tab dims them.
+    assert.equal(current!.analyticsData?.filtered_total, 2);
+    assert.equal(current!.analyticsStale, true);
+    assert.equal(current!.analyticsLoading, true);
     await finish(6, 1);
     assert.equal(current!.analyticsData?.filtered_total, 1);
+    assert.equal(current!.analyticsStale, false);
+    assert.equal(current!.analyticsLoading, false);
+
+    // A failed new filter must not leave the counts of the filter before.
+    await React.act(async () =>
+      root.render(React.createElement(Probe, { source: "local", range: "all" })),
+    );
+    await React.act(async () => pending[7]!.reject(new Error("offline")));
+    assert.equal(current!.analyticsError, true);
+    assert.equal(current!.analyticsData, null);
   } finally {
     await React.act(async () => root.unmount());
     dom.window.close();

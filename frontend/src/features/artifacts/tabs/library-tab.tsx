@@ -8,7 +8,7 @@ import { Books } from "@/shared/ui/icons";
 
 import { LibraryList } from "../components/LibraryList";
 import { ShareNotice } from "../components/ShareNotice";
-import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
+import { EmptyState, TabLoadError, TabLoading, useTabWait } from "./empty-state";
 import type { TabProps, TabRequest, TabView } from "./registry";
 
 const LIBRARY_PARAM = "library";
@@ -58,21 +58,20 @@ export const libraryTab: TabView = {
     const none = entries.length === 0 && artifacts.length === 0 && shares.length === 0;
     const rows = useSkeletonRows(LIBRARY_LAYOUT_KEY, 46, 3);
     useRememberedCount(LIBRARY_LAYOUT_KEY, loaded ? entries.length + artifacts.length : null);
+    const wait = useTabWait("artifacts-library", none && !loaded && !error, error);
+    const empty = formatMsg("artifacts.tab_empty", { tab: msg("artifacts.library.tab") });
     // Empty lists before every read succeeds are unknown, not empty.
     if (none && !loaded) {
       return error ? (
         <TabLoadError text={msg("artifacts.library.load_failed")} onRetry={reload} />
       ) : (
-        <TabLoading rows={rows} variant="titles" />
+        <TabLoading rows={rows} variant="titles" empty={empty} wait={wait} />
       );
     }
     if (none) {
       return (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <EmptyState
-            icon={Books}
-            text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.library.tab") })}
-          />
+          <EmptyState icon={Books} text={empty} />
         </div>
       );
     }

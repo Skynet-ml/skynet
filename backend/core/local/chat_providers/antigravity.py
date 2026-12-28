@@ -575,6 +575,13 @@ class AntigravityChatProvider(AcpChatProvider):
     mcp_over_http = True
     # T3 AntigravityAdapter: agy takes HTTP MCP entries without advertising mcpCapabilities.http.
     accepts_unadvertised_http_mcp = True
+    # agy's texts for a used-up plan. ``RATE_LIMIT_EXCEEDED`` and ``MODEL_CAPACITY_EXHAUSTED`` pass after a short time.
+    limit_texts = (
+        "QUOTA_EXHAUSTED",
+        "individual quota reached",
+        "Individual quota reached",
+        "You have exhausted your quota on this model.",
+    )
     opening_seconds = _SIGN_IN_SECONDS
     reopens = True
 

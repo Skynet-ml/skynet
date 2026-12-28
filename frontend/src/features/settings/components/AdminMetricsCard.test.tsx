@@ -99,10 +99,14 @@ void describe("AdminMetricsView", () => {
     assert.match(html, /settings\.admin\.activity\.empty|No signups yet|אין נרשמים עדיין/);
   });
 
-  void it("shows a loader while loading", () => {
-    assert.match(
-      renderToStaticMarkup(<AdminMetricsView state={{ kind: "loading" }} />),
-      /role="status"/,
+  void it("draws both tables as bones while loading, with no real numbers", () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <AdminMetricsView state={{ kind: "loading" }} />
+      </TooltipProvider>,
     );
+    assert.match(html, /role="status"/);
+    assert.deepEqual(bodyRows(html), [8, 8]);
+    assert.equal(html.split('class="skeleton-ghost"').length - 1, 2);
   });
 });

@@ -9,7 +9,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -323,11 +323,11 @@ def _mac_menu(
         cli: The signed-in host CLIs' model rows; ``None`` for none.
     """
 
-    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """List the faked host CLI models.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Returns:
             The rows.
@@ -500,18 +500,18 @@ def test_the_subagent_catalogue_asks_for_the_chats_codex_account(
     """
     asked: list[str | None] = []
 
-    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+    async def menu(*_args: Any, accounts: Mapping[str, str], **_kwargs: Any) -> list[CatalogModel]:
         """Record the account.
 
         Args:
             *_args: Unused.
-            codex_account: The account asked for.
+            accounts: The accounts asked for.
             **_kwargs: Unused.
 
         Returns:
             No models.
         """
-        asked.append(codex_account)
+        asked.append(accounts.get("codex-cli"))
         return []
 
     monkeypatch.setattr(settings, "local_mode", True)
@@ -960,6 +960,33 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     assert "a is 1" in str(parent_lm.requests[1]["messages"])
     start, inner, end = turn.events
     assert inner["data"]["parent_id"] == start["data"]["id"] == end["data"]["id"]
+
+
+async def test_a_report_never_holds_the_subagents_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parent can run on another provider, so the report hides the key before the parent reads it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    turn = _Turn()
+    child_lm = _ScriptedLM([("submit", {"report": "the key is fake-child-key."})])
+
+    async def route(model: str, _effort: str | None) -> ModelConfig:
+        """Route every pick to a saved key."""
+        return ModelConfig(name=model, token_source=TOKEN_SOURCE_BYOK, extra={"api_key": "fake-child-key"})
+
+    tool = waiting_subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=route),
+        tools=[],
+        build_lm=lambda _config: child_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+    )
+    answer = await asyncio.to_thread(tool, task="find a", model="openrouter/d/odd")
+    assert "the key is [REDACTED]." in str(answer)
+    assert "fake-child-key" not in f"{answer} {turn.events}"
 
 
 async def _build_streaming(
@@ -2160,9 +2187,7 @@ async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None
 
 
 async def test_subagent_config_refuses_another_billing_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On the server, a model that bills under another source than the parent is refused.
-
-    A server turn meters all its calls under one source.
+    """On the server, a turn on credit refuses a model of a saved key, and a turn on a key takes a hosted model.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -2172,6 +2197,10 @@ async def test_subagent_config_refuses_another_billing_source(monkeypatch: pytes
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
     with pytest.raises(SubagentPickError, match="bills another way"):
         await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+    keyed = ModelConfig(name=_PARENT.name, token_source=TOKEN_SOURCE_BYOK)
+    hosted = _TurnConfig(ModelConfig(name="openrouter/b/wide"))
+    config = await router_module._subagent_config(hosted, keyed, keyed, catalog, "openrouter/b/wide", "high")
+    assert config.token_source is None
 
 
 @pytest.mark.parametrize(("parent_source", "pick_source"), [(None, TOKEN_SOURCE_BYOK), (TOKEN_SOURCE_BYOK, None)])
@@ -2780,11 +2809,11 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     listings: list[int] = []
     listing = local_model_menu.registry.host_cli_models
 
-    async def counted_listing(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def counted_listing(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """Count a host CLI listing, then list the faked rows.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Returns:
             The rows.

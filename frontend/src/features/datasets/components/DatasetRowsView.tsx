@@ -2,8 +2,8 @@
 import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { IconBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
+import { screenRows, useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { toast } from "react-toastify";
@@ -42,6 +42,8 @@ export function DatasetRowsView({
   toolbarLeading,
   toolbarActions,
   emptyTitle,
+  bones,
+  remember = false,
 }: {
   rows: Pick<ParsedDataset, "columns" | "rows"> | null;
   filename?: string;
@@ -50,6 +52,10 @@ export function DatasetRowsView({
   toolbarActions?: React.ReactNode;
   /** Replaces the generic "no rows" message when the dataset itself is empty. */
   emptyTitle?: string;
+  /** This dataset's own counts for the loading table, when known; else the last shown table's. */
+  bones?: { columns: number; rows: number } | null;
+  /** Keep the size of this table for the next one that loads without `bones`. */
+  remember?: boolean;
   readerIndex: number | null;
   setReaderIndex: React.Dispatch<React.SetStateAction<number | null>>;
 }) {
@@ -135,10 +141,12 @@ export function DatasetRowsView({
   );
   React.useEffect(() => cancelPendingCopy, [cancelPendingCopy]);
 
-  const boneColumns = Math.min(useSkeletonRows("dataset-rows:columns", 1, 4), 8);
-  const boneRows = useSkeletonRows("dataset-rows:rows", 37, 8);
-  useRememberedCount("dataset-rows:columns", columns.length > 0 ? columns.length : null);
-  useRememberedCount("dataset-rows:rows", allRows.length > 0 ? allRows.length : null);
+  const lastColumns = useSkeletonRows("dataset-rows:columns", 1, 4);
+  const lastRows = useSkeletonRows("dataset-rows:rows", 37, 8);
+  const boneColumns = Math.min(bones?.columns ?? lastColumns, 8);
+  const boneRows = bones ? Math.min(bones.rows, screenRows(37)) : lastRows;
+  useRememberedCount("dataset-rows:columns", remember && columns.length > 0 ? columns.length : null);
+  useRememberedCount("dataset-rows:rows", remember && allRows.length > 0 ? allRows.length : null);
 
   const readerRow = readerIndex === null ? null : (filtered[readerIndex] ?? null);
 
@@ -166,21 +174,45 @@ export function DatasetRowsView({
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-6">
-          {rows === null ? (
+          {rows === null && (boneColumns === 0 || boneRows === 0) ? (
+            <SkeletonStatus label={msg("datasets.detail.loading")} className="py-8">
+              <EmptyState
+                variant="list"
+                icon={IconBone}
+                title={<TextBone>{emptyTitle ?? msg("datasets.detail.rows_empty")}</TextBone>}
+              />
+            </SkeletonStatus>
+          ) : rows === null ? (
             <SkeletonStatus
               label={msg("datasets.detail.loading")}
               className="min-h-0 flex-1 overflow-hidden"
             >
-              <div className="mb-2 flex min-h-[44px] items-center justify-end lg:min-h-8">
-                <Skeleton width={24} height={16} containerClassName="leading-none" />
+              {/* The real leading text and actions are known already; only the export waits for rows. */}
+              <div className="mb-2 flex min-h-[44px] items-center justify-end gap-3 max-lg:[&_button]:size-[44px] lg:min-h-0">
+                {toolbarLeading && (
+                  <div className="me-auto min-w-0 truncate text-sm text-muted-foreground">
+                    {toolbarLeading}
+                  </div>
+                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex size-8 items-center justify-center max-lg:size-[44px] any-pointer-coarse:size-[44px]">
+                    <Skeleton width={17} height={17} containerClassName="flex leading-none" />
+                  </div>
+                  {toolbarActions}
+                </div>
               </div>
               <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
-                <Table className="table-fixed">
+                <Table
+                  className="table-fixed [--column-floor:6rem] max-lg:[--column-floor:9rem] any-pointer-coarse:[--column-floor:9rem] max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px]"
+                  style={{ minWidth: `calc(${boneColumns} * var(--column-floor))` }}
+                >
                   <TableHeader>
                     <TableRow>
                       {Array.from({ length: boneColumns }, (_, col) => (
-                        <TableHead key={col}>
-                          <Skeleton width="55%" height={10} />
+                        <TableHead key={col} className="h-auto py-3">
+                          <div className="flex min-h-[20px] items-center any-pointer-coarse:min-h-[44px]">
+                            <Skeleton width="55%" height={10} containerClassName="flex-1" />
+                          </div>
                         </TableHead>
                       ))}
                     </TableRow>
@@ -189,7 +221,7 @@ export function DatasetRowsView({
                     {Array.from({ length: boneRows }, (_, row) => (
                       <TableRow key={row}>
                         {Array.from({ length: boneColumns }, (_, col) => (
-                          <TableCell key={col}>
+                          <TableCell key={col} className="text-xs">
                             <Skeleton width={`${45 + (((row + 1) * (col + 3) * 7) % 40)}%`} />
                           </TableCell>
                         ))}
@@ -208,7 +240,7 @@ export function DatasetRowsView({
               />
             </div>
           ) : (
-            <FadeIn className="flex min-h-0 flex-1 flex-col">
+            <FadeIn direction="none" className="flex min-h-0 flex-1 flex-col">
               <div className="mb-2 flex min-h-[44px] items-center justify-end gap-3 max-lg:[&_button]:size-[44px] lg:min-h-0">
                 {toolbarLeading && (
                   <div className="me-auto min-w-0 truncate text-sm text-muted-foreground">

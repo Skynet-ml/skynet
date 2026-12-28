@@ -5,13 +5,15 @@ import * as React from "react";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { FILE_BYTES_MAX, FileReadError } from "@/shared/lib/file-source";
 import { cn } from "@/shared/lib/utils";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { drawnType, fetchFile, fileActions, type FileTarget } from "@/shared/ui/agent/file-actions";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { DropdownMenuItem, DropdownMenuTrigger } from "@/shared/ui/primitives/dropdown-menu";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import type { RepoFile } from "./lib";
 import { MENU_ROW, MiniSwitch } from "./menu-look";
@@ -140,28 +142,49 @@ function Notice({ children }: { children: React.ReactNode }) {
 // 0 is a blank line.
 const CODE_LINE_WIDTHS = [38, 52, 0, 30, 64, 57, 44, 18, 0, 35, 60, 48];
 
-function LoadingNotice() {
+function LoadingNotice({ wait }: { wait: Wait | null }) {
+  const label = msg("submit.agentic_ide.loading_file");
   return (
-    <SkeletonStatus label={msg("submit.agentic_ide.loading_file")} className="p-6">
-      {/* Code reads left to right in every language. */}
-      <div dir="ltr" className="text-[12.5px] leading-[1.7]">
-        {CODE_LINE_WIDTHS.map((width, line) => (
-          <div key={line} className="flex h-[1.7em] items-center">
-            {width > 0 && (
-              <Skeleton width={`${width}%`} height={10} containerClassName="flex-1 leading-none" />
-            )}
-          </div>
-        ))}
-      </div>
-    </SkeletonStatus>
+    <div className="relative">
+      <SkeletonStatus label={label} className="py-2">
+        {/* The editor's lines and number gutter; code reads left to right in every language. */}
+        <div dir="ltr" className="text-[12.5px] leading-[1.6]">
+          {CODE_LINE_WIDTHS.map((width, line) => (
+            <div key={line} className="flex h-[1.6em] items-center pe-6">
+              <Bone className="ms-4 me-4.5 h-2.5 w-3.5 shrink-0" />
+              {width > 0 && (
+                <Skeleton
+                  width={`${width}%`}
+                  height={10}
+                  containerClassName="flex-1 leading-none"
+                />
+              )}
+            </div>
+          ))}
+        </div>
+      </SkeletonStatus>
+      <WaitProgress floating wait={wait} label={label} />
+    </div>
   );
 }
 
-/** A file the repository cannot give as text, or one still on its way. */
-export function FileNotice({ file }: { file: RepoFile }) {
-  if (file.loading) return <LoadingNotice />;
+/** A file the repository cannot give as text, or one still on its way, with its progress. */
+export function FileNotice({ file, wait = null }: { file: RepoFile; wait?: Wait | null }) {
+  // An image or a PDF has no code lines: it waits as its own view does.
+  if (file.loading)
+    return drawnType(file.path) ? <DrawnLoading wait={wait} /> : <LoadingNotice wait={wait} />;
   if (!file.issue) return null;
   return <Notice>{msg(`submit.agentic_ide.review.issue.${file.issue}`)}</Notice>;
+}
+
+function DrawnLoading({ wait }: { wait: Wait | null }) {
+  const label = msg("submit.agentic_ide.loading_file");
+  return (
+    <div className="flex min-h-full flex-col items-center justify-center px-4">
+      <LoadingState srLabel={label} />
+      <WaitProgress wait={wait} label={label} />
+    </div>
+  );
 }
 
 /** An image or a PDF, drawn from the file's bytes. */
@@ -169,6 +192,12 @@ function DrawnFile({ target, type }: { target: FileTarget; type: string }) {
   const [shown, setShown] = React.useState<{ url: string } | { issue: string } | null>(null);
   const source = target.source;
   const sourceKey = JSON.stringify(source);
+  const wait = useWait({
+    key: "repo-file-bytes",
+    active: !shown,
+    subject: target.path,
+    failed: shown !== null && "issue" in shown,
+  });
   React.useEffect(() => {
     if (!source) return;
     const stop = new AbortController();
@@ -197,7 +226,7 @@ function DrawnFile({ target, type }: { target: FileTarget; type: string }) {
     };
     // The key stands for the source: a new object for the same place reads nothing again.
   }, [sourceKey, target.path, type]);
-  if (!shown) return <LoadingState srLabel={msg("submit.agentic_ide.loading_file")} className="min-h-full" />;
+  if (!shown) return <DrawnLoading wait={wait} />;
   if ("issue" in shown) return <Notice>{shown.issue}</Notice>;
   if (type === "application/pdf")
     // Chrome's PDF viewer does not load in a sandboxed frame; the blob is typed as a PDF only.
@@ -237,6 +266,12 @@ export function FileBody({
   children: React.ReactNode;
 }) {
   const type = drawnType(file.path);
+  const wait = useWait({
+    key: "repo-file-text",
+    active: !!file.loading,
+    subject: file.path,
+    failed: file.issue === "unreadable",
+  });
   if (
     target?.source &&
     !file.loading &&
@@ -246,7 +281,7 @@ export function FileBody({
     (type !== "application/pdf" || navigator.pdfViewerEnabled !== false)
   )
     return <DrawnFile target={target} type={type} />;
-  if (file.loading || file.issue) return <FileNotice file={file} />;
+  if (file.loading || file.issue) return <FileNotice file={file} wait={wait} />;
   if (rich && isMarkdown(file.path) && file.after !== "") return <RichPreview file={file} />;
   return children;
 }

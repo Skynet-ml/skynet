@@ -5,11 +5,12 @@ import { Plus } from "@/shared/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useLayoutHint } from "@/shared/lib/layout-hint";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
-import { useBalance } from "../providers/balance-provider";
+import { LINK_NEEDED_KEY, useBalance } from "../providers/balance-provider";
 import { formatCentsUsd } from "../lib/wallet";
 
 /**
@@ -22,11 +23,13 @@ export function BalanceChip({ className }: { className?: string }) {
   const { locale } = useLocale();
   const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
+  const wasUnlinked = useLayoutHint<boolean>(LINK_NEEDED_KEY) === true;
 
   // An unlinked Mac app has no wallet, so the header shows no chip.
   if (!hostedAvailable || linkNeeded) return null;
 
   if (loading) {
+    if (wasUnlinked) return null;
     return (
       <Skeleton
         width={64}

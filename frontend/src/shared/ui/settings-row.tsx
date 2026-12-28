@@ -10,7 +10,7 @@ export const SETTINGS_TITLE_CLASS = "text-sm font-medium text-foreground";
 export const SETTINGS_DESCRIPTION_CLASS = "text-xs text-muted-foreground";
 
 /** The frame of a settings row. A list that follows a row is its content, so no line divides them. */
-export function settingsRowClass({ inline, described }: { inline: boolean; described: boolean }) {
+function settingsRowClass({ inline, described }: { inline: boolean; described: boolean }) {
   return cn(
     "flex border-b border-border/40 py-3 last:border-b-0 has-[+ul]:border-b-0 sm:flex-row sm:justify-between sm:gap-4",
     inline ? "justify-between gap-4" : "flex-col items-stretch gap-3",

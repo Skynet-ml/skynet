@@ -7,6 +7,8 @@ import { HardeningVerdictBar } from "@/features/artifacts";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { useWait } from "@/shared/hooks/use-wait";
+import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
@@ -26,7 +28,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -36,6 +38,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Segmented } from "@/shared/ui/segmented";
 import { hardeningDefaultModel, type HardeningState } from "../../hooks/use-hardening";
 import { hardeningErrorKey } from "../../lib/hardening-error";
@@ -74,6 +77,30 @@ const viewOptions = (t: T) =>
 // The job waits for the user only in these; the server stops no other status.
 const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "waiting_fix"]);
 const NOTE_MAX = 4000;
+// The statuses that end the worker's work with a result.
+const WORK_DONE: ReadonlySet<HardeningStatus> = new Set([
+  "waiting_review",
+  "waiting_fix",
+  "clean_stop",
+  "done",
+]);
+
+/**
+ * What a running job works on, or what it just ended. The worker stops for the
+ * user after each part, and each part takes its own time.
+ */
+function hardeningWork(job: HardeningJob): "round" | "fix" | "finish" {
+  if (job.status === "waiting_fix") return "fix";
+  if (job.status === "done") return "finish";
+  if (job.status !== "running") return "round";
+  const last = job.rounds_detail.at(-1);
+  if (last?.status === "running") {
+    // A round that the worker still judges has no user verdict yet.
+    return last.exploits?.some((e) => e.user_verdict === "confirmed") ? "fix" : "round";
+  }
+  // After the last round only the noise check is left.
+  return job.round >= job.rounds ? "finish" : "round";
+}
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
   return (
@@ -392,7 +419,11 @@ function SettingsForm({
 }
 
 /** The bones of `SettingsForm`: its known labels are real, its values are not known yet. */
-function SettingsFormSkeleton({ t }: { t: T }) {
+function SettingsFormSkeleton({ onCli, t }: { onCli: boolean; t: T }) {
+  // On a CLI the form asks for no models, so its bones hold no model fields.
+  const fields = onCli
+    ? (["rounds", "cap"] as const)
+    : (["rounds", "cap", "attacker", "judge"] as const);
   return (
     <SkeletonStatus>
       <div className="space-y-4">
@@ -400,10 +431,10 @@ function SettingsFormSkeleton({ t }: { t: T }) {
           <Skeleton width="70%" />
         </p>
         <div className="grid gap-3 rounded-xl border border-border/60 p-4 sm:grid-cols-2">
-          {(["rounds", "cap", "attacker", "judge"] as const).map((field) => (
+          {fields.map((field) => (
             <div key={field} className="space-y-1 text-sm">
               <span className="text-muted-foreground">{t(`submit.v2.harden.${field}`)}</span>
-              <Skeleton height={36} borderRadius={12} containerClassName="block leading-none" />
+              <Bone className="h-9 rounded-xl any-pointer-coarse:h-[44px]" />
             </div>
           ))}
           <div className="space-y-1 text-sm sm:col-span-2">
@@ -568,11 +599,38 @@ export function HardenMetricScreen({
     openedNode.current = drawerNode;
   }, [drawerNode, active]);
 
+  // A screen that leaves view stops the read, so that wait has no result.
+  const loadWait = useWait({
+    key: "harden-load",
+    active: h.loading,
+    failed: h.loadFailed || !active,
+  });
+  const preflight = job?.status === "preflight";
+  const jobId = job?.id ?? null;
+  const preflightWait = useWait({
+    key: "harden-preflight",
+    active: preflight,
+    subject: jobId,
+    startedAt: preflight ? h.since : null,
+    failed: !h.timed || job?.status !== "running",
+  });
+  const running = job?.status === "running";
+  const workWait = useWait({
+    key: `harden-${job ? hardeningWork(job) : "round"}`,
+    active: running,
+    subject: jobId,
+    startedAt: running ? h.since : null,
+    failed: !h.timed || !job || !WORK_DONE.has(job.status),
+  });
+
   if (h.loading || !job) {
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
         {h.loading ? (
-          <SettingsFormSkeleton t={t} />
+          <div className="relative">
+            <SettingsFormSkeleton onCli={!!h.cli} t={t} />
+            <WaitProgress floating wait={loadWait} label={msg("share.loading")} />
+          </div>
         ) : (
           <SettingsForm
             reflectionModel={reflectionModel}
@@ -661,6 +719,14 @@ export function HardenMetricScreen({
           )}
         </p>
       )}
+      <WaitProgress
+        wait={preflight ? preflightWait : workWait}
+        label={
+          job.status === "preflight"
+            ? msg("submit.v2.harden.preflight_short")
+            : t("submit.v2.harden.round", { k: liveRoundIndex(job), n: job.rounds })
+        }
+      />
       {job.status === "preflight_failed" && (
         <section className="space-y-2">
           <h4 className="text-base font-semibold">{t("submit.v2.harden.preflight_failed")}</h4>

@@ -1956,7 +1956,7 @@ async def _stream_turn(
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
-    limit_offer: Callable[[float | None], dict | None] | None = None,
+    limit_offer: Callable[[UsageLimitReached], dict | None] | None = None,
     trace: _SessionTrace | None = None,
     lost_reason: str = LOST_CLI_CLOSED,
     shown: str = "",
@@ -1981,7 +1981,7 @@ async def _stream_turn(
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
         on_title: Saves the session title the CLI writes, or ``None``.
-        limit_offer: Makes the offer of another account at a usage limit, or ``None`` for no offer.
+        limit_offer: Saves a usage limit and makes the offer of another account, or ``None`` for no offer.
         trace: Gets what the events say about the CLI's session, also after a stop, or ``None``.
         lost_reason: Why work that is still open at the turn's end is lost.
         shown: Reply text of this turn that the chat already shows; the CLI's text goes on after it.
@@ -2010,6 +2010,7 @@ async def _stream_turn(
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
+    offered = False
     # The CLI can send many usage snapshots in a turn; the chat gets one every few seconds, and the last one.
     usage: UsageUpdated | None = None
     usage_sent = time.monotonic()
@@ -2202,10 +2203,11 @@ async def _stream_turn(
                 if on_commands is not None:
                     on_commands(event)
             elif isinstance(event, UsageLimitReached):
-                # Several plan windows can block at once; one offer answers them all.
-                if limit_offer is not None and (offer := limit_offer(event.resets_at)) is not None:
+                # Several plan windows can block at once: each is saved, and one offer answers them all.
+                offer = limit_offer(event) if limit_offer is not None else None
+                if offer is not None and not offered:
                     emit(offer)
-                    limit_offer = None
+                    offered = True
             else:
                 if isinstance(event, ProposedPlan):
                     plan = event.markdown
@@ -2415,32 +2417,41 @@ def _keep_account(
         cli_accounts.remember(provider_id, account.id, chat)
 
 
-def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None) -> dict | None:
-    """Offer the user's other accounts of a CLI when the turn's account is at its limit.
+def _limit_offer(
+    factory: ProviderFactory, account: cli_accounts.CliAccount, reached: UsageLimitReached, *, subagent: bool
+) -> dict | None:
+    """Mark the turn's account as limited, and name the accounts that can take over, in the user's order.
 
-    Skynet never changes the account by itself: the user reads the offer and clicks. The chat stores
-    the offer, so it names each account only by its id, and the UI adds the emails.
+    An open chat continues with the first of them by itself. The chat stores the offer, so it names
+    each account only by its id, and the UI adds the emails.
 
     Args:
         factory: The CLI's provider factory.
         account: The account at its limit.
-        resets_at: When the limit resets, in epoch seconds, or ``None``.
+        reached: The limit. One that stops a single model leaves the account's other chats where they are.
+        subagent: Whether a subagent runs the turn; the parent then decides what comes next.
 
     Returns:
-        The ``provider_notice`` event, or ``None`` when the user has no other account to use.
+        The ``provider_notice`` event, or ``None`` when no other account can take over.
     """
     try:
-        listed = cli_accounts.accounts(factory.provider_id)
-    except AccountError:
+        listed = cli_accounts.mark_limited(factory.provider_id, account.id, reached.resets_at, reached.window)
+    except (AccountError, OSError):
         return None
-    others = [{"id": other.id} for other in listed if other.id != account.id and not other.paused]
-    if not others:
+    others = [
+        {"id": other.id}
+        for other in listed
+        if other.id != account.id and not other.paused and not other.limited_for(reached.window)
+    ]
+    if subagent or not others:
         return None
     limit = {
+        # Two windows can show one limit, and a later limit can have the same account and reset time.
+        "id": uuid.uuid4().hex,
         "provider": factory.provider_id,
         "account": {"id": account.id},
         "others": others,
-        "resets_at": resets_at,
+        "resets_at": reached.resets_at,
     }
     data = {"level": "warning", "kind": "account_limit", "message": "", "retry_in_s": None, "limit": limit}
     return {"event": "provider_notice", "data": data}
@@ -2538,23 +2549,22 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
     try:
         # The same account as the turn: the spare's environment is part of its key.
         account = await asyncio.to_thread(cli_accounts.choose, factory.provider_id, turn.account)
-        with cli_accounts.using(factory.provider_id, account.id):
-            env, generation = await asyncio.to_thread(_account_env, factory, account.id)
-            # The code mode also reads this mode, as in the turn: else the spare never fits.
-            mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
-            config = SessionConfig(
-                model=local_model,
-                cwd=Path.home(),
-                mode=mode,
-                mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
-                system_prompt="",
-                env=env,
-                options=_options(capabilities, turn),
-                interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
-                code_mode=_chat_code_mode(factory, turn, mode),
-                login_generation=generation,
-            )
-            return await prewarm(config)
+        env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+        # The code mode also reads this mode, as in the turn: else the spare never fits.
+        mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
+        config = SessionConfig(
+            model=local_model,
+            cwd=Path.home(),
+            mode=mode,
+            mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
+            system_prompt="",
+            env=env,
+            options=_options(capabilities, turn),
+            interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+            code_mode=_chat_code_mode(factory, turn, mode),
+            login_generation=generation,
+        )
+        return await prewarm(config)
     except AccountError:
         return False
 
@@ -2746,8 +2756,6 @@ async def run_host_cli_turn(
                 turn.account_chat or (state_file.parent if state_file is not None else None),
                 subagent=turn.subagent,
             )
-            # From here on the account cannot be removed, so its folder stays until the turn ends.
-            held.enter_context(cli_accounts.using(factory.provider_id, account.id))
             env, generation = await asyncio.to_thread(_account_env, factory, account.id)
             mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
             # A subagent only uses the chat's account; it never sets one.
@@ -3237,7 +3245,7 @@ async def _run_host_cli_turn(
                 if state_file
                 else None,
                 on_title=turn.on_title,
-                limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
+                limit_offer=partial(_limit_offer, factory, account, subagent=bool(turn.subagent)),
                 trace=trace,
                 lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
                 shown=shown if config.resume_id is None else "",

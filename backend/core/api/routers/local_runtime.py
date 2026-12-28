@@ -570,6 +570,9 @@ def create_local_runtime_router() -> APIRouter:
         codex_account: str | None = None,
         claude_account: str | None = None,
         provider: str | None = None,
+        pi_account: str | None = None,
+        opencode_account: str | None = None,
+        fx_account: str | None = None,
     ) -> dict[str, Any]:
         """List the models of every host CLI chat provider installed on this computer.
 
@@ -579,6 +582,9 @@ def create_local_runtime_router() -> APIRouter:
             claude_account: The Claude Code account of the open chat, or ``None`` for the default.
             provider: The one provider that a user action needs, or ``None`` to list all. Only
                 ``antigravity`` here starts that CLI; the list of all has what it answered last.
+            pi_account: The Pi account of the open chat, or ``None`` for the default.
+            opencode_account: The OpenCode account of the open chat, or ``None`` for the default.
+            fx_account: The fx account of the open chat, or ``None`` for the default.
 
         Returns:
             ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}, ...]}``,
@@ -590,7 +596,11 @@ def create_local_runtime_router() -> APIRouter:
             what it answered before.
         """
         models, signed_out = await registry.host_cli_listing(
-            codex_account, claude_account, provider, user_asked=provider is not None
+            codex_account,
+            claude_account,
+            provider,
+            user_asked=provider is not None,
+            accounts={"pi": pi_account, "opencode": opencode_account, "fx": fx_account},
         )
         failed = provider == "antigravity" and antigravity_sign_in.SIGN_IN.failed
         return {"models": models, "signed_out": signed_out, "failed": failed}

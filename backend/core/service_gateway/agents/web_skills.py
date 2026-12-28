@@ -7,8 +7,9 @@ As on the Mac, the first source wins a name clash.
 
 The files of an account skill come from an upload. :func:`read_upload` checks
 every path and size, and packs the files itself, so the archive that a sandbox
-unpacks holds only regular files inside one folder. This module never writes a
-skill to the server's disk and never runs one.
+unpacks holds only regular files inside one folder. The object store keeps the
+archive (see :mod:`core.storage.account_files`). This module never unpacks a
+skill on the server's disk and never runs one.
 """
 
 from __future__ import annotations
@@ -23,31 +24,31 @@ import tarfile
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import CursorResult, delete, func, select, text, update
+from sqlalchemy import Connection, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
 from ...connectors import github
 from ...connectors.github_repo import load_token
+from ...storage.account_files import discard, put_skill_archive, read_skill_archive
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel
 from .chat_workspace import REPO_FOLDER, RepoChoice
 from .skills import MAX_DESCRIPTION_CHARS, MAX_SKILL_BYTES, SKILL_FILE, Skill, frontmatter_name, parse_skill
 
 logger = logging.getLogger(__name__)
 
-SKILLS_MAX = 50
 SKILL_FILES_MAX = 200
 SKILL_BYTES_MAX = 5 * 1024 * 1024
-ACCOUNT_BYTES_MAX = 20 * 1024 * 1024
 # A Mac that was away for longer keeps its own change of a deleted skill.
 DELETIONS_KEPT = timedelta(days=90)
 NAME_MAX_CHARS = 64
@@ -318,37 +319,32 @@ def _one_line(description: str) -> str:
     return " ".join(description.split())[:MAX_DESCRIPTION_CHARS]
 
 
-def _check_room(session: Session, username: str, skill: UploadedSkill, replaced_id: str | None = None) -> None:
-    """Check the limits of an account, and keep them until the transaction ends.
+def _lock_uploads(session: Session, username: str) -> None:
+    """Let one upload of an account run at a time, until the transaction ends.
 
     Args:
         session: The open transaction.
         username: The account.
-        skill: The skill to store.
-        replaced_id: The skill whose place it takes, or ``None`` for a new skill.
 
     Raises:
-        DomainError: When the account is full.
+        DomainError: When another upload of the account runs.
     """
-    if session.get_bind().dialect.name == "postgresql":
-        # Two uploads at the same time must not both take the last place.
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"account-skills:{username}"},
-        )
-    others = select(func.count(), func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
-        AccountSkillModel.username == username
-    )
-    if replaced_id is not None:
-        others = others.where(AccountSkillModel.id != replaced_id)
-    count, used = session.execute(others).one()
-    if count >= SKILLS_MAX:
-        raise DomainError("agent.skill.limit", status=409, limit=SKILLS_MAX)
-    if used + skill.byte_size > ACCOUNT_BYTES_MAX:
-        raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
+    # Two uploads at the same time must not both take the last free bytes. The second one gets an answer and does
+    # not wait here, because each waiting upload would keep a connection of the pool.
+    if session.get_bind().dialect.name == "postgresql" and not session.scalar(
+        text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"account-skills:{username}"}
+    ):
+        raise DomainError("agent.skill.busy", status=409)
 
 
-def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str) -> str:
+def store_skill(
+    engine: Any,
+    username: str,
+    skill: UploadedSkill,
+    *,
+    written_by: str,
+    check_room: Callable[[int, Connection], None] | None = None,
+) -> str:
     """Add a skill to an account.
 
     Args:
@@ -356,18 +352,23 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by:
         username: The account.
         skill: The checked skill.
         written_by: ``web`` for the web session, or the token that sent it.
+        check_room: Refuses the bytes to add when the account has no room for them. It reads on the given connection.
 
     Returns:
         The new skill's id.
 
     Raises:
-        DomainError: When the account is full or has a skill of this name.
+        DomainError: When the account has a skill of this name, or another upload of the account runs.
     """
     row_id = str(uuid4())
     now = datetime.now(UTC)
+    # The upload to the store comes first, so no connection and no lock waits for it.
+    key = put_skill_archive(skill.archive)
     try:
         with Session(engine) as session, session.begin():
-            _check_room(session, username, skill)
+            _lock_uploads(session, username)
+            if check_room is not None:
+                check_room(skill.byte_size, session.connection())
             session.add(
                 AccountSkillModel(
                     id=row_id,
@@ -377,7 +378,7 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by:
                     description=skill.description,
                     listed=skill.listed,
                     instructions=skill.instructions,
-                    archive=skill.archive,
+                    storage_key=key,
                     digest=skill.digest,
                     written_by=written_by,
                     byte_size=skill.byte_size,
@@ -387,7 +388,12 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by:
                 )
             )
     except IntegrityError as error:
+        discard([key])
         raise DomainError("agent.skill.name_taken", status=409, name=skill.name) from error
+    except DomainError:
+        # Only a refusal proves that no row names the object. After a lost connection the row can exist.
+        discard([key])
+        raise
     return row_id
 
 
@@ -415,7 +421,14 @@ def _check_version(session: Session, username: str, skill_id: str, digest: str) 
 
 
 def replace_skill(
-    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, *, written_by: str
+    engine: Any,
+    username: str,
+    skill_id: str,
+    digest: str,
+    skill: UploadedSkill,
+    *,
+    written_by: str,
+    check_room: Callable[[int, Connection], None] | None = None,
 ) -> None:
     """Give a skill new files. It keeps its id, its name and its on or off state.
 
@@ -426,28 +439,44 @@ def replace_skill(
         digest: The digest of the files that this version replaces.
         skill: The checked new version.
         written_by: ``web`` for the web session, or the token that sent it.
+        check_room: Refuses the bytes to add when the account has no room for them. It reads on the given connection.
+            A version that is not larger always fits.
 
     Raises:
-        DomainError: When the account is full, or the skill is gone or changed.
+        DomainError: When the skill is gone or changed.
     """
-    with Session(engine) as session, session.begin():
-        _check_room(session, username, skill, skill_id)
-        _check_version(session, username, skill_id, digest)
-        session.execute(
-            update(AccountSkillModel)
-            .where(AccountSkillModel.id == skill_id)
-            .values(
-                description=skill.description,
-                listed=skill.listed,
-                instructions=skill.instructions,
-                archive=skill.archive,
-                digest=skill.digest,
-                written_by=written_by,
-                byte_size=skill.byte_size,
-                file_count=skill.file_count,
-                updated_at=datetime.now(UTC),
+    key = put_skill_archive(skill.archive)
+    try:
+        with Session(engine) as session, session.begin():
+            _lock_uploads(session, username)
+            _check_version(session, username, skill_id, digest)
+            held, old_key = session.execute(
+                select(AccountSkillModel.byte_size, AccountSkillModel.storage_key).where(
+                    AccountSkillModel.id == skill_id
+                )
+            ).one()
+            if check_room is not None and skill.byte_size > held:
+                check_room(skill.byte_size - held, session.connection())
+            session.execute(
+                update(AccountSkillModel)
+                .where(AccountSkillModel.id == skill_id)
+                .values(
+                    description=skill.description,
+                    listed=skill.listed,
+                    instructions=skill.instructions,
+                    archive=None,
+                    storage_key=key,
+                    digest=skill.digest,
+                    written_by=written_by,
+                    byte_size=skill.byte_size,
+                    file_count=skill.file_count,
+                    updated_at=datetime.now(UTC),
+                )
             )
-        )
+    except DomainError:
+        discard([key])
+        raise
+    discard([old_key])
 
 
 def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None = None) -> None:
@@ -467,9 +496,12 @@ def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None =
         if digest is not None:
             _check_version(session, username, skill_id, digest)
         gone = session.execute(
-            delete(AccountSkillModel).where(AccountSkillModel.id == skill_id, AccountSkillModel.username == username)
-        )
-        if cast(CursorResult[Any], gone).rowcount == 0:
+            delete(AccountSkillModel)
+            .where(AccountSkillModel.id == skill_id, AccountSkillModel.username == username)
+            .returning(AccountSkillModel.storage_key),
+            execution_options={"synchronize_session": False},
+        ).one_or_none()
+        if gone is None:
             raise DomainError("agent.skill.not_found", status=404)
         session.add(AccountSkillDeletionModel(skill_id=skill_id, username=username, deleted_at=now))
         session.execute(
@@ -478,6 +510,7 @@ def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None =
                 AccountSkillDeletionModel.deleted_at < now - DELETIONS_KEPT,
             )
         )
+    discard([gone.storage_key])
 
 
 def _box_key(row_id: str, digest: str) -> str:
@@ -621,8 +654,8 @@ def load_account_skill(engine: Any, username: str, skill: Skill) -> Skill | None
 
 def skill_archives(
     engine: Any, username: str, wanted: Iterable[str], skip: set[str]
-) -> tuple[set[str], Iterator[tuple[str, bytes]]]:
-    """Find the skills that a sandbox may hold, and read the archives that it does not hold yet.
+) -> tuple[set[str], list[tuple[str, Callable[[], bytes]]]]:
+    """Find the skills that a sandbox may hold, and give a reader for each archive that it does not hold yet.
 
     Args:
         engine: The SQLAlchemy engine.
@@ -631,7 +664,8 @@ def skill_archives(
         skip: The folders whose archives are not needed.
 
     Returns:
-        The folders of the skills that are on in this account now, and each other archive with its folder.
+        The folders of the skills that are on in this account now, and each other folder with the reader of its
+        archive. The caller reads one at a time, so a failed read stops only its own skill.
     """
     ids = {_row_id(key) for key in wanted}
     with Session(engine) as session:
@@ -644,23 +678,26 @@ def skill_archives(
         ).all()
     live = {_box_key(row.id, row.digest) for row in rows} & set(wanted)
 
-    def read() -> Iterator[tuple[str, bytes]]:
-        """Read one archive at a time.
+    def read(key: str) -> bytes:
+        """Read one archive.
 
-        Yields:
-            Each folder with its archive.
+        Args:
+            key: The skill's folder.
+
+        Returns:
+            The archive.
+
+        Raises:
+            KeyError: When the user deleted the skill in the meantime, or its archive is missing.
         """
-        for key in sorted(live - skip):
-            with Session(engine) as session:
-                archive = session.scalar(
-                    select(AccountSkillModel.archive).where(
-                        AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
-                    )
-                )
-            if archive is not None:
-                yield key, archive
+        stored = read_skill_archive(
+            engine, AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
+        )
+        if stored is None:
+            raise KeyError(key)
+        return stored[1]
 
-    return live, read()
+    return live, [(key, partial(read, key)) for key in sorted(live - skip)]
 
 
 def _read_repo_skills(token: str | None, choice: RepoChoice) -> tuple[list[tuple[str, str]], bool]:

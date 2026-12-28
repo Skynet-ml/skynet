@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { artifactEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useAfterPaint } from "@/shared/lib/use-after-paint";
@@ -11,7 +12,7 @@ import { fillWritten, type Message } from "@/shared/ui/agent/model-parts";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
-import type { PaneTab } from "../hooks/use-artifacts";
+import { artifactWriteStart, type PaneTab } from "../hooks/use-artifacts";
 import {
   ArtifactApiError,
   deleteArtifact,
@@ -78,7 +79,11 @@ type Load =
  * Returns:
  *   The load state, a retry, and whether the state answers the newest read.
  */
-function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void, boolean] {
+function useArtifact(
+  id: string | null,
+  reload: number,
+  saved: number,
+): [Load, () => void, boolean] {
   const [attempt, setAttempt] = React.useState(0);
   const [load, setLoad] = React.useState<{
     id: string;
@@ -98,7 +103,8 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
     Promise.all([getArtifact(id), getArtifactSetup(id)]).then(
       ([artifact, setup]) => {
         const stage = setup?.state ? setup : null;
-        if (live) setLoad({ id, key, reload, edits, load: { status: "ready", artifact, setup: stage } });
+        if (live)
+          setLoad({ id, key, reload, edits, load: { status: "ready", artifact, setup: stage } });
       },
       (error: unknown) => {
         if (!live) return;
@@ -186,7 +192,15 @@ function Notice({ children, action }: { children: React.ReactNode; action?: Reac
  * One of the two stacked views. The change is a fade only, and `visibility`
  * hides the covered one: `display: none` would resize a running page to zero.
  */
-function Layer({ on, className, children }: { on: boolean; className?: string; children: React.ReactNode }) {
+function Layer({
+  on,
+  className,
+  children,
+}: {
+  on: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div
       inert={!on}
@@ -235,7 +249,8 @@ export function ArtifactPane({
   const setup = load.status === "ready" ? load.setup : null;
   const latest = artifact?.latest_version ?? 0;
   // Only a loaded artifact knows its latest version, so no old version shows while it loads or fails.
-  const asked = !tab.writing && artifact && tab.version !== null && tab.version < latest ? tab.version : null;
+  const asked =
+    !tab.writing && artifact && tab.version !== null && tab.version < latest ? tab.version : null;
   const version = useOldVersion(tab.id, asked, tab.reload, retry);
   // A missing version waits for the artifact's own read, which tells a deleted artifact.
   // An artifact that still exists shows its latest.
@@ -245,6 +260,25 @@ export function ArtifactPane({
   const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;
   const title = artifact?.title || tab.title;
+  const writing = useWait({
+    key: "artifact-write",
+    active: tab.writing,
+    startedAt: artifactWriteStart(tab.callId),
+    // A failed edit goes back to the saved version with a reload, but only a save sets `saved`.
+    failed: tab.failed || tab.saved !== tab.reload,
+  });
+  const reading = useWait({
+    key: "artifact-read",
+    active:
+      !tab.writing &&
+      !tab.failed &&
+      content === null &&
+      !version.failed &&
+      (load.status === "loading" || load.status === "ready"),
+    subject: `${tab.id}:${tab.version}`,
+    failed: tab.writing || content === null,
+    typicalMs: 2000,
+  });
   const onTitleRef = React.useRef(onTitle);
   React.useEffect(() => {
     onTitleRef.current = onTitle;
@@ -277,7 +311,7 @@ export function ArtifactPane({
     if (view === "code" && content !== null) {
       code = <ArtifactCode content={content} kind={kind ?? "code"} title={title} />;
     } else {
-      body = <FrameLoading label={msg("artifacts.writing")} />;
+      body = <FrameLoading label={msg("artifacts.writing")} wait={writing} />;
     }
   } else if (tab.failed) {
     body = (
@@ -298,7 +332,7 @@ export function ArtifactPane({
       </div>
     );
   } else if (content === null || drawn === null || covered || !kind) {
-    body = <FrameLoading />;
+    body = <FrameLoading wait={reading} />;
   } else {
     const both = kept === drawn;
     if (view === "code" || both) code = <ArtifactCode content={drawn} kind={kind} title={title} />;
@@ -307,7 +341,13 @@ export function ArtifactPane({
       if (view === "preview") preview = <SetupStage setup={setup} onConfirmed={retry} />;
     } else if (view === "preview" || both) {
       preview = (
-        <ArtifactPreview content={drawn} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
+        <ArtifactPreview
+          content={drawn}
+          kind={kind}
+          title={title}
+          onError={reportError}
+          artifactId={tab.id}
+        />
       );
     }
   }
@@ -357,7 +397,9 @@ export function ArtifactPane({
                 size="xs"
                 onClick={() => {
                   onSendError(
-                    fillWritten({ title, error: shownError }, (values) => formatMsg("artifacts.fix_prompt", values)),
+                    fillWritten({ title, error: shownError }, (values) =>
+                      formatMsg("artifacts.fix_prompt", values),
+                    ),
                   );
                   // The sent message shows in the chat, so the send brings the chat on screen as "Show in chat" does.
                   onShowChat?.();
@@ -469,7 +511,10 @@ export function HardeningViewFrame({
 }) {
   // Each poll brings new node objects; the same tree keeps its routes, so the frame's host stays.
   const tree = JSON.stringify(nodes ?? null);
-  const api = React.useMemo(() => hardeningBridgeApi(JSON.parse(tree) as EdgeCaseNode[] | null), [tree]);
+  const api = React.useMemo(
+    () => hardeningBridgeApi(JSON.parse(tree) as EdgeCaseNode[] | null),
+    [tree],
+  );
   const [failed, setFailed] = React.useState<string | null>(null);
   const onError = React.useCallback(() => setFailed(content), [content]);
   if (!content || failed === content) return <>{fallback}</>;

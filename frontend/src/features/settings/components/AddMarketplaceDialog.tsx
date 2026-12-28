@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { addPluginMarketplace, type PluginDirectoryEntry } from "@/shared/lib/api";
 import { runCliLabel } from "@/shared/lib/cli-providers";
 import { msg } from "@/shared/lib/messages";
@@ -14,6 +15,7 @@ import { Label } from "@/shared/ui/primitives/label";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 type Cli = "claude-code" | "codex";
 
@@ -41,6 +43,8 @@ export function AddMarketplaceDialog({
   const [cli, setCli] = React.useState<Cli>("claude-code");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  // The CLI can clone the whole repository of the marketplace.
+  const wait = useWait({ key: `marketplace-add:${cli}`, active: busy, failed: !!error });
 
   const submit = async () => {
     const value = source.trim();
@@ -119,6 +123,11 @@ export function AddMarketplaceDialog({
               }))}
             />
           </div>
+          <WaitProgress
+            wait={wait}
+            label={msg("settings.plugins.marketplace.adding")}
+            className="max-w-none"
+          />
           <KeyFormActions
             submitLabel={msg("connectors.local_mcp.add_button")}
             submitIcon={<Plus className="size-4" aria-hidden="true" />}

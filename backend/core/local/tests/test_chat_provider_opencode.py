@@ -41,6 +41,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -165,7 +166,8 @@ _FAKE = textwrap.dedent(
                  "multiple": True},
                 {"question": "", "header": "", "options": []}])
         elif scenario == "error":
-            emit("session.error", sessionID=S, error={"name": "APIError", "data": {"message": "quota gone"}})
+            emit("session.error", sessionID=S, error={"name": os.environ.get("FAKE_OC_ERROR", "APIError"),
+                 "data": {"message": "quota gone"}})
         elif scenario == "crash":
             os._exit(1)
 
@@ -1872,3 +1874,66 @@ def test_a_script_with_unknown_call_data_keeps_its_plain_row(calls: Any) -> None
     part["state"]["metadata"]["toolCalls"] = calls
     events = session._on_tool(part, None)
     assert [event.call_id for event in events if isinstance(event, (ToolStarted, ToolFinished))] == ["x", "x"]
+
+
+@pytest.mark.parametrize(
+    ("name", "limited"),
+    [
+        ("provider.go-limit", True),
+        ("provider.free-limit", True),
+        ("provider.chatgpt-limit", True),
+        ("provider.chatgpt-workspace-limit", True),
+        ("provider.rate-limit", False),
+        ("APIError", False),
+    ],
+)
+async def test_only_a_named_plan_limit_is_a_usage_limit(
+    fake_opencode: Path, tmp_path: Path, name: str, limited: bool
+) -> None:
+    """The error's name tells a used-up plan from another error, and the text does not.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        name: The name of the error.
+        limited: Whether the plan is used up.
+    """
+    config = _config(tmp_path, "error")
+    config.env["FAKE_OC_ERROR"] = name
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, config)
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [
+        UsageLimitReached(window="opencode")
+    ] * limited
+
+
+@pytest.mark.parametrize("added", [False, True])
+async def test_an_added_account_does_not_use_the_users_own_server(
+    fake_opencode: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """The user's server is signed in to the first account, so an added account starts its own server.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: The patcher.
+        added: Whether the chat uses an added account.
+    """
+    monkeypatch.setattr(opencode.cli_settings, "value_for", lambda *_args: "http://127.0.0.1:9")
+    monkeypatch.setattr(opencode.cli_settings, "secret_for", lambda *_args: None)
+    joined = AsyncMock()
+    config = _config(tmp_path, "text")
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    monkeypatch.setattr(session, "_connect", joined)
+    env = {**config.env, **({"XDG_DATA_HOME": str(tmp_path / "account")} if added else {})}
+    try:
+        await session._start(tmp_path, env)
+        assert session._external is not added
+        [call] = joined.await_args_list
+        assert (call.args[0] == "http://127.0.0.1:9") is not added
+    finally:
+        await session.close()

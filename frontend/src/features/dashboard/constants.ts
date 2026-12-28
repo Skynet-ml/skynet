@@ -28,3 +28,6 @@ export const ACCENT_TEXT: Record<StatAccent, string> = {
   danger: "text-[var(--status-failed)]",
   paused: "text-[var(--status-paused)]",
 };
+
+/** Remembers how many cells the stat strip last had: five, plus stopped and shared runs. */
+export const STAT_CELLS_KEY = "dashboard:stat-cells";

@@ -41,6 +41,8 @@ export interface StartStep {
   savedCopy?: boolean;
   /** Why the step failed; a setup script's output. */
   problem?: string;
+  /** When this device saw the step begin (`Date.now()`); a replayed or saved step has none. */
+  startedAt?: number;
 }
 
 export interface AgentMessage {
@@ -137,6 +139,8 @@ export interface TodoList {
 
 /** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
 export interface AccountLimit {
+  /** Names this limit in every window; empty in a notice of an older version. */
+  id: string;
   /** The CLI's provider id. */
   provider: string;
   account: { id: string; name: string };

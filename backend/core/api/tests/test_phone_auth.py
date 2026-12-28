@@ -14,6 +14,7 @@ import re
 import secrets
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
@@ -77,6 +78,7 @@ from ..routers.local_runtime import require_local_mode
 from ..routers.optimizations import create_optimizations_router
 from ..routers.optimizations import repository as repository_module
 from ..routers.turn_events import create_turn_events_router
+from .export_rig import download_export
 from .test_cloud_chat_own_key import _KEY, _PICK, _PLATFORM_KEY, _completion, _event, world  # noqa: F401
 from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
 from .test_optimization_repository import COMMIT, _FakeGithub
@@ -144,6 +146,9 @@ _NO_MODEL_WORK = frozenset(
         ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
         ("PATCH", "/account/notification-preferences"),
+        # Build a copy of the account and give a link to it.
+        ("POST", "/account/export/link"),
+        ("POST", "/account/export/start"),
         ("POST", "/account/delete"),
         # Store the setup and its edit lease. The update tool only checks fields and gives them back.
         ("PUT", "/wizard/setup-draft"),
@@ -442,6 +447,18 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     }
 
 
+def test_each_call_of_the_app_contract_is_open(full_app: FastAPI) -> None:
+    """A changed route fails here until ``PhoneContract.swift`` follows it. No other check compares the two."""
+    swift = Path(__file__).resolve().parents[4] / "ios/Packages/SkynetCore/Sources/SkynetCore/Session/PhoneContract.swift"
+    text = swift.read_text(encoding="utf-8")
+    calls = {("POST", path) for path in re.findall(r'post\("(/[^"?]+)', text)}
+    calls |= set(re.findall(r'method: "([A-Z]+)", path: "(/[^"?]+)', text))
+    assert len(calls) >= 10
+    assert calls <= {(method, path) for method, path, _ in _calls(full_app)}
+    signed_out = {call for call in calls if call[1].startswith("/desktop/link/")} | {("GET", "/mobile/config")}
+    assert calls - signed_out <= PHONE_ROUTES
+
+
 def test_phone_control_opens_only_the_list_the_relay_and_the_removals(full_app: FastAPI) -> None:
     """The routes of the computer and of the web stay closed to a phone, and its scopes hold no ``remote`` (SKY-1736)."""
     served = {(method, path) for method, path, _ in _calls(full_app) if path.startswith("/remote-control/")}
@@ -546,7 +563,7 @@ def _kind_reads(engine: Engine, call: Callable[[], Any]) -> tuple[Any, int]:
         ("desktop", "/datasets/samples", 200, 2),
         ("desktop", "/admin/quotas", 401, 1),
         ("phone", "/optimizations", 200, 1),
-        ("phone", "/account/export", 200, 2),
+        ("phone", "/account/export/status", 200, 2),
         ("phone", "/datasets/samples", 403, 1),
     ],
 )
@@ -583,7 +600,7 @@ def test_a_phone_needs_the_phone_scope(harness: Any) -> None:
     client, engine = harness
     headers = _bearer(_phone(client, engine, scope="identity")["access_token"])
     assert client.get("/desktop/v1/whoami", headers=headers).json()["scopes"] == ["identity"]
-    response = client.get("/account/export", headers=headers)
+    response = client.get("/account/export/status", headers=headers)
     assert (response.status_code, _code(response)) == (403, "desktop.scope_missing")
 
 
@@ -604,9 +621,9 @@ def test_a_dead_phone_link_stops_both_forms(harness: Any, form: str) -> None:
     client, engine = harness
     pair = _phone(client, engine)
     headers = _headers(form, pair)
-    assert client.get("/account/export", headers=headers).status_code == 200
+    assert client.get("/account/export/status", headers=headers).status_code == 200
     assert client.post("/desktop/link/revoke", json={"token": pair["access_token"]}).json() == {"ok": True}
-    response = client.get("/account/export", headers=headers)
+    response = client.get("/account/export/status", headers=headers)
     assert (response.status_code, _code(response)) == (401, "desktop.link_revoked")
 
 
@@ -631,7 +648,7 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
         ALICE, key, key_id=None, hosted_key_id="h", digest="d", hosted_account="a"
     )
     headers = _headers("link", pair)
-    export = client.get("/account/export", headers=headers)
+    export = download_export(client, headers=headers)
     assert export.json()["provider_keys"][0]["last4"] == _PROVIDER_SECRET[-4:]
     streams = {path for _, path in PHONE_ROUTES if path.endswith("/stream")}
     answered = 0

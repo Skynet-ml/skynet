@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
+// The bare package, as in LocalCliUsagePanel: the stylesheet import would break the node tests.
+import Skeleton from "react-loading-skeleton";
 
 import { SUBSCRIPTION_CLIS } from "@/shared/lib/cli-providers";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -21,7 +23,7 @@ const LOGO_SIZE = 14;
 
 /** An info icon whose tooltip gives the account, the plan and the installed version of the CLI of one Usage tab. */
 export function AccountInfo({ tab, account }: { tab: string; account: CliAccount | null }) {
-  const { updates } = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
+  const { updates, checked } = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
   const version = updates.find((item) => item.id === updateId(tab))?.current;
   // The card also shows where no Usage panel loads the versions, such as the connect terminal.
   useEffect(() => {
@@ -58,7 +60,13 @@ export function AccountInfo({ tab, account }: { tab: string; account: CliAccount
           rows={[
             { icon: Envelope, label: msg("localUsage.account"), ...row(account?.email, "ltr") },
             { icon: Crown, label: msg("localUsage.plan"), ...row(account?.plan, "auto") },
-            { icon: logo, label: msg("localUsage.cliVersion"), ...row(version, "ltr") },
+            {
+              icon: logo,
+              label: msg("localUsage.cliVersion"),
+              ...(version || checked || !isLocalMode()
+                ? row(version, "ltr")
+                : { value: <Skeleton width={48} height={12} /> }),
+            },
           ]}
         />
       </TooltipContent>

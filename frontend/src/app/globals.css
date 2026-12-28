@@ -3011,7 +3011,8 @@ table {
 }
 
 /* Content that follows the Local/Web pick comes out of its skeleton with a
-   short fade and a light blur, so the swap reads as one step. */
+   short fade and a light blur, in the place of its bones, so the swap reads
+   as one step. */
 .swap-in {
   animation: swap-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -3020,7 +3021,6 @@ table {
   from {
     opacity: 0;
     filter: blur(4px);
-    transform: translateY(4px);
   }
 }
 

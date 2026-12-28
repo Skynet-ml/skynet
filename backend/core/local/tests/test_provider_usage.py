@@ -12,7 +12,7 @@ import pytest
 import requests
 
 from ...config import settings
-from .. import provider_usage
+from .. import cli_accounts, cli_settings, provider_usage
 from ..chat_providers import muse, registry
 
 
@@ -97,8 +97,12 @@ def _entry(provider_id: str, **fields: Any) -> dict[str, Any]:
     } | fields
 
 
-def test_providers_lists_added_enabled_ones_without_the_quota_clis(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_providers_lists_added_enabled_ones_without_the_quota_clis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The quota CLIs, disabled or never-added providers and agents without an own plan stay out; labels win."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    work = cli_accounts.add("opencode").id
     entries = [
         _entry("claude-code"),
         _entry("opencode", label="My OpenCode"),
@@ -118,10 +122,13 @@ def test_providers_lists_added_enabled_ones_without_the_quota_clis(monkeypatch: 
 
     monkeypatch.setattr(registry, "provider_list", _list)
     rows = asyncio.run(provider_usage.providers())
-    assert rows == [
-        {"id": "opencode", "name": "My OpenCode", "usage_key": "opencode", "needs_access": True},
-        {"id": "acp:grok-build", "name": "Acp:Grok-Build", "usage_key": "grok", "needs_access": False},
-    ]
+    accounts = [{"id": cli_accounts.FIRST, "name": ""}, {"id": work, "name": ""}]
+    grok = {"id": "acp:grok-build", "name": "Acp:Grok-Build", "usage_key": "grok", "needs_access": False}
+    opencode = {"id": "opencode", "name": "My OpenCode", "usage_key": "opencode", "needs_access": True}
+    assert rows == [{**opencode, "accounts": accounts}, {**grok, "accounts": []}]
+    # A damaged list of accounts does not take the provider away.
+    (tmp_path / "cli-accounts" / "accounts.json").write_text("{damaged")
+    assert [row["accounts"] for row in asyncio.run(provider_usage.providers())] == [[], []]
 
 
 def test_a_provider_without_a_reader_has_no_usage_data() -> None:
@@ -207,6 +214,38 @@ def test_opencode_db_key_needs_the_console_server(tmp_path: Path, monkeypatch: p
             (json.dumps({"type": "key", "key": "fake-other", "metadata": {"server": "https://example.test"}}),),
         )
     assert provider_usage._opencode_keys() == ["fake-db"]
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"XDG_DATA_HOME": "{root}"},
+        {"OPENCODE_DB": "{root}/opencode/opencode.db"},
+        # OpenCode reads a relative path from its data folder.
+        {"XDG_DATA_HOME": "{root}", "OPENCODE_DB": "dev.db"},
+    ],
+    ids=["data-folder", "database", "relative-database"],
+)
+def test_the_opencode_key_is_in_the_folder_saved_in_its_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: dict[str, str]
+) -> None:
+    """Skynet starts OpenCode with the saved variables, so OpenCode's own key is where they point.
+
+    Args:
+        tmp_path: Holds the moved folder.
+        monkeypatch: Replaces the read of OpenCode's database.
+        saved: The saved variables; ``{root}`` is the moved folder.
+    """
+    root = tmp_path / "moved"
+    db = root / "opencode" / ("dev.db" if saved.get("OPENCODE_DB") == "dev.db" else "opencode.db")
+    db.parent.mkdir(parents=True)
+    db.touch()
+    (db.parent / "auth.json").write_text(json.dumps({"opencode": {"type": "api", "key": "fake-auth"}}))
+    monkeypatch.setattr(provider_usage, "_opencode_db_keys", lambda path: ["fake-db"] if path == db else [])
+    env = {name: value.replace("{root}", str(root)) for name, value in saved.items()}
+    cli_settings.save_settings("opencode", {"env": env})
+    # ``OPENCODE_DB`` moves the database only, not ``auth.json``.
+    assert provider_usage._opencode_keys() == (["fake-auth"] if "XDG_DATA_HOME" in saved else []) + ["fake-db"]
 
 
 def test_opencode_403_means_no_go_plan(monkeypatch: pytest.MonkeyPatch) -> None:

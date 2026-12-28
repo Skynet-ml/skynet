@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from core.local.chat_providers.base import (
     UsageLimitReached,
 )
 from core.local.cli_accounts import FIRST
+from core.local.tests.test_cli_accounts import pause
 from core.models import ModelConfig
 from core.service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, generalist
 from core.service_gateway.agents.cli_turn import CliTurnSettings
@@ -45,6 +47,8 @@ _HISTORY = [{"role": "user", "content": "earlier text"}]
 def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Use an empty state folder, a Skynet Claude token for the first account only, and signed-in accounts.
 
+    Claude in Chrome is off, so that a test does not depend on the browsers of the computer that runs it.
+
     Args:
         tmp_path: A temp folder.
         monkeypatch: The patcher.
@@ -52,6 +56,7 @@ def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: "skynet-token")
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: True)
+    monkeypatch.setattr(cli_turn, "chrome_on", lambda: False)
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, provider: str, script: Any = _OK) -> _FakeFactory:
@@ -138,6 +143,18 @@ async def test_only_the_first_account_gets_skynets_claude_token(
     assert added.env == cli_accounts.folder_env(provider, work)
 
 
+async def test_a_turn_on_an_added_fx_account_keeps_off_the_shared_keychain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The turn gets the account's folder and the variable that keeps its sign-in there; the first account gets none."""
+    factory = _install(monkeypatch, "fx")
+    work = cli_accounts.add("fx").id
+    await _send("fx", tmp_path / "a", tmp_path)
+    await _send("fx", tmp_path / "b", tmp_path, account=work)
+    folder = str(cli_accounts.folder("fx", work))
+    assert [config.env for config in _configs(factory)] == [{}, {"FX_HOME": folder, "FX_DISABLE_KEYCHAIN": "1"}]
+
+
 @_BOTH
 async def test_a_switch_starts_a_new_session_with_the_chats_text(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
@@ -219,7 +236,7 @@ async def test_a_new_default_does_not_move_a_chat(monkeypatch: pytest.MonkeyPatc
     factory = _install(monkeypatch, "codex-cli")
     work = cli_accounts.add("codex-cli").id
     await _send("codex-cli", tmp_path / "chat", tmp_path)
-    cli_accounts.update("codex-cli", work, default=True)
+    cli_accounts.reorder("codex-cli", [work, FIRST])
     await _send("codex-cli", tmp_path / "chat", tmp_path)
     await _send("codex-cli", tmp_path / "new", tmp_path)
     assert [config.env for config in _configs(factory)] == [{}, {}, cli_accounts.folder_env("codex-cli", work)]
@@ -249,33 +266,6 @@ async def test_two_chats_run_on_two_accounts_at_once(monkeypatch: pytest.MonkeyP
     assert used == {str(cli_accounts.folder("claude-code", row)) for row in ids}
 
 
-async def test_a_running_turn_blocks_the_removal_of_its_account(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The folder of a running CLI is not taken away."""
-    reasons: list[str] = []
-
-    async def script(config: SessionConfig, _provider: Any) -> Any:
-        """Try to remove the account while its turn runs.
-
-        Args:
-            config: The turn's config.
-            _provider: Unused.
-
-        Yields:
-            The turn's end.
-        """
-        with pytest.raises(cli_accounts.AccountError) as error:
-            await cli_accounts.remove("codex-cli", Path(config.env["CODEX_HOME"]).name)
-        reasons.append(error.value.reason)
-        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
-
-    _install(monkeypatch, "codex-cli", script)
-    work = cli_accounts.add("codex-cli").id
-    await _send("codex-cli", tmp_path / "chat", tmp_path, account=work)
-    assert reasons == ["in_use"]
-
-
 async def test_a_turn_on_a_missing_or_paused_account_starts_no_cli(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -287,7 +277,7 @@ async def test_a_turn_on_a_missing_or_paused_account_starts_no_cli(
     assert error.value.code == "agent.cli.account_removed"
     work = cli_accounts.add("codex-cli").id
     cli_accounts.keep_email("codex-cli", work, "work@example.com")
-    cli_accounts.update("codex-cli", work, paused=True)
+    pause("codex-cli", work)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "new", tmp_path, account=work)
     assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "work@example.com")
@@ -475,7 +465,7 @@ async def test_a_spare_starts_on_the_drafts_account(
         assert await cli_turn.prewarm_host_cli(f"{provider}/m1", ChatMode.SUPERVISED, CliTurnSettings(account=account))
         await _send(provider, tmp_path / str(account), tmp_path, account=account)
     assert [config.env for config in parked] == [config.env for config in _configs(factory)]
-    cli_accounts.update(provider, work, paused=True)
+    pause(provider, work)
     settings_paused = CliTurnSettings(account=work)
     assert not await cli_turn.prewarm_host_cli(f"{provider}/m1", ChatMode.SUPERVISED, settings_paused)
 
@@ -483,7 +473,7 @@ async def test_a_spare_starts_on_the_drafts_account(
 async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Two limit events give one offer, without the paused account; the chat stays on its account."""
+    """Two limit events give one offer, without the paused and limited accounts; the turn stays on its account."""
     limited = _events(
         UsageLimitReached(4102444800.0),
         UsageLimitReached(None),
@@ -492,11 +482,13 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     factory = _install(monkeypatch, "claude-code", limited)
     work = cli_accounts.add("claude-code").id
     cli_accounts.keep_email("claude-code", work, "work@example.com")
-    cli_accounts.update("claude-code", cli_accounts.add("claude-code").id, paused=True)
+    pause("claude-code", cli_accounts.add("claude-code").id)
+    cli_accounts.mark_limited("claude-code", cli_accounts.add("claude-code").id, None)
     events: list[dict[str, Any]] = []
     await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
     [offer] = [event["data"] for event in events if event["event"] == "provider_notice"]
     assert offer["kind"] == "account_limit"
+    assert offer["limit"].pop("id")
     assert offer["limit"] == {
         "provider": "claude-code",
         "account": {"id": FIRST},
@@ -505,19 +497,82 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     }
     assert len(factory.sessions) == 1
     assert cli_accounts.recorded("claude-code", tmp_path / "chat") == FIRST
+    # The next new chat goes to the account that can work.
+    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == work
+
+
+@pytest.mark.parametrize("provider", ["pi", "opencode"])
+async def test_a_limit_of_an_added_pi_or_opencode_account_offers_the_first_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
+) -> None:
+    """The turn runs on the account's own folder, and its limit offers the other account."""
+    factory = _install(
+        monkeypatch, provider, _events(UsageLimitReached(4102444800.0), TurnCompleted("s-1", "end_turn"))
+    )
+    work = cli_accounts.add(provider).id
+    events: list[dict[str, Any]] = []
+    await _send(provider, tmp_path / "chat", tmp_path, events=events, account=work)
+    assert _configs(factory)[0].env == cli_accounts.folder_env(provider, work)
+    [offer] = [event["data"]["limit"] for event in events if event["event"] == "provider_notice"]
+    assert (offer["account"], offer["others"]) == ({"id": work}, [{"id": FIRST}])
+    assert cli_accounts.find(provider, work).limited
+    assert not cli_accounts.find(provider, FIRST).limited
+
+
+@pytest.mark.parametrize("later_first", [False, True])
+@pytest.mark.parametrize("others", [0, 1])
+async def test_each_limit_of_a_turn_is_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, others: int, later_first: bool
+) -> None:
+    """The 5-hour and the 7-day limit can come in one turn; the later reset counts, with one offer at most.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        others: The number of other accounts.
+        later_first: Whether the event of the later reset comes first.
+    """
+    soon, late = time.time() + 18_000, time.time() + 600_000
+    resets = (late, soon) if later_first else (soon, late)
+    limits = [UsageLimitReached(at) for at in resets]
+    _install(monkeypatch, "claude-code", _events(*limits, TurnCompleted("s-1", "end_turn")))
+    for _ in range(others):
+        cli_accounts.add("claude-code")
+    events: list[dict[str, Any]] = []
+    await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
+    assert len([event for event in events if event["event"] == "provider_notice"]) == others
+    assert cli_accounts.find("claude-code", FIRST).limited_until == late
+
+
+async def test_a_limit_of_one_model_moves_only_its_chat_and_never_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat gets an offer, new chats stay, and the second account at the same limit offers no way back."""
+    reached = UsageLimitReached(time.time() + 600_000, "seven_day_opus")
+    _install(monkeypatch, "claude-code", _events(reached, TurnCompleted("s-1", "end_turn")))
+    work = cli_accounts.add("claude-code").id
+    offers = []
+    for account in (FIRST, work):
+        events: list[dict[str, Any]] = []
+        await _send("claude-code", tmp_path / "chat", tmp_path, events=events, account=account)
+        offers.append([event["data"]["limit"]["others"] for event in events if event["event"] == "provider_notice"])
+    assert offers == [[[{"id": work}]], []]
+    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == FIRST
+    assert [row.limited for row in cli_accounts.accounts("claude-code")] == [False, False]
 
 
 @pytest.mark.parametrize("subagent", [False, True], ids=["one_account", "subagent"])
 async def test_a_limit_with_nothing_to_choose_makes_no_offer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, subagent: bool
 ) -> None:
-    """One account has nothing to offer, and a subagent cannot ask the user."""
+    """One account has nothing to offer, and a subagent only marks its account as limited."""
     _install(monkeypatch, "codex-cli", _events(UsageLimitReached(), TurnCompleted("s-1", "end_turn")))
     if subagent:
         cli_accounts.add("codex-cli")
     events: list[dict[str, Any]] = []
     await _send("codex-cli", None if subagent else tmp_path / "chat", tmp_path, events=events, subagent=subagent)
     assert not [event for event in events if event["event"] == "provider_notice"]
+    assert cli_accounts.find("codex-cli", FIRST).limited
 
 
 async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -528,7 +583,7 @@ async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.Monke
     cli_accounts.remember("codex-cli", work, chat)
     await _send("codex-cli", None, tmp_path, account_chat=chat, subagent=True)
     assert _configs(factory)[0].env == cli_accounts.folder_env("codex-cli", work)
-    cli_accounts.update("codex-cli", work, paused=True)
+    pause("codex-cli", work)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", None, tmp_path, account_chat=chat, subagent=True)
     assert error.value.code == "agent.cli.account_paused_unknown"
@@ -782,39 +837,11 @@ async def test_a_limit_with_an_unreadable_list_makes_no_offer(monkeypatch: pytes
     assert not [event for event in events if event["event"] == "provider_notice"]
 
 
-async def test_a_spare_does_not_start_during_a_removal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The spare holds the account while it starts, and a removal that runs already wins."""
-    factory = _install(monkeypatch, "codex-cli")
-    work = cli_accounts.add("codex-cli").id
-    reasons: list[str] = []
-
-    async def prewarm(_config: SessionConfig) -> bool:
-        """Try to remove the account while its spare starts.
-
-        Args:
-            _config: Unused.
-
-        Returns:
-            True.
-        """
-        with pytest.raises(cli_accounts.AccountError) as error:
-            await cli_accounts.remove("codex-cli", work)
-        reasons.append(error.value.reason)
-        return True
-
-    monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
-    turn = CliTurnSettings(account=work)
-    assert await cli_turn.prewarm_host_cli("codex-cli/m1", ChatMode.SUPERVISED, turn)
-    monkeypatch.setattr(cli_accounts, "_removing", {("codex-cli", work)})
-    assert not await cli_turn.prewarm_host_cli("codex-cli/m1", ChatMode.SUPERVISED, turn)
-    assert reasons == ["in_use"]
-
-
 async def test_a_paused_account_with_no_email_has_its_own_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The text for a known email must not show an empty name, or "Unknown" in its place."""
     _install(monkeypatch, "codex-cli")
-    cli_accounts.update("codex-cli", cli_accounts.add("codex-cli").id, default=True)
-    cli_accounts.update("codex-cli", FIRST, paused=True)
+    cli_accounts.reorder("codex-cli", [cli_accounts.add("codex-cli").id, FIRST])
+    pause("codex-cli", FIRST)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "chat", tmp_path, account=FIRST)
     assert error.value.code == "agent.cli.account_paused_unknown"

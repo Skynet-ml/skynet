@@ -9,6 +9,7 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { msg } from "@/shared/lib/messages";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
 import { hostedSignInUrl, shareLinkUrl } from "@/shared/lib/share-link";
 
@@ -49,10 +50,12 @@ void describe("LocalShareNotice", () => {
     assert.doesNotMatch(html, /Web mode/);
   });
 
-  void it("shows nothing while the link loads, so a linked Mac never sees sign-in flash", () => {
+  void it("shows a spinner while the link loads, so a linked Mac never sees sign-in flash", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
     assert.equal(linkState(undefined, false), "loading");
-    assert.equal(renderToStaticMarkup(<LocalShareNotice kind="chat" link="loading" />), "");
+    const html = renderToStaticMarkup(<LocalShareNotice kind="chat" link="loading" />);
+    assert.match(html, /role="status"/);
+    assert.doesNotMatch(html, /Sign in|cannot be shared/);
   });
 
   void it("does not claim the user is signed out when the link load fails", () => {
@@ -98,6 +101,7 @@ void describe("LocalVisibilityStatus", () => {
     assert.match(html, /role="status"/);
     assert.match(html, /Loading…/);
     assert.match(html, /<div aria-hidden="true">.*react-loading-skeleton/);
+    assert.match(html, new RegExp(msg("share.visibility.label")), "the bones of the real row");
     assert.doesNotMatch(html, /<button/);
   });
 

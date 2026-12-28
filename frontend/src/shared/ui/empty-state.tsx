@@ -17,7 +17,8 @@ interface EmptyStateProps {
    * - "circle": small rounded circle tile, used by the dock-pill agent.
    */
   iconWrap?: "none" | "tile" | "circle";
-  title: string;
+  /** Text, or its bone in a skeleton. */
+  title: React.ReactNode;
   description?: string;
   /**
    * Density. "page" is the large empty for top-level routes; "compact" is the
