@@ -87,7 +87,7 @@ private struct CodeChunkView: View, Equatable {
 }
 
 extension CodeToken.Kind {
-    var color: ColorToken {
+    public var color: ColorToken {
         switch self {
         case .plain: ColorTokens.codeText
         case .keyword: ColorTokens.codeKeyword

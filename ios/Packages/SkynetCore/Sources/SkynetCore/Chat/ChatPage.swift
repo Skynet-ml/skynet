@@ -45,7 +45,7 @@ public struct ChatPage: Sendable, Equatable {
 
     /// The server keeps the start of the sandbox on the user's message, because no reply is stored while it
     /// runs or after it fails. The chat shows it on the reply, so a turn without one gets an empty reply.
-    private static func messages(_ rows: [ChatJSON]) -> [ChatMessage] {
+    static func messages(_ rows: [ChatJSON]) -> [ChatMessage] {
         var messages: [ChatMessage] = []
         var steps: [ChatStartStep] = []
         func addReplyForSteps() {

@@ -127,6 +127,8 @@ class Code(StrEnum):
 # message never have the output of Git or of another program.
 REASONS: dict[str, tuple[str, ...]] = {
     "chats": ("turn_running", "other_turn", "already_started"),
+    "changes": ("private",),
+    "tasks": ("cannot_stop", "not_confirmed"),
     "files": ("private", "not_found", "unreadable", "changed", "invalid"),
     "terminal": (
         "app_quits",
@@ -282,8 +284,11 @@ def _integer(most: int, least: int = 0) -> Schema:
 
 BOOL: Schema = {"type": "boolean"}
 COUNT = _integer(2**53 - 1)
-# An id of a chat, turn, call, event or task, as the computer made it.
+# An id of a chat, turn, call or event, as the computer made it.
 ID = _pattern(r"[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}")
+# An id of a task, as its CLI made it: some have a slash for work below other work, or the parts of a model's call id.
+# It only finds a row of the chat, and never a file.
+TASK_ID = _pattern(r"[A-Za-z0-9_:-][A-Za-z0-9_.:|/+=-]{0,199}")
 # An id of a folder, account, saved key or remote. It has no sign that a path or an email address needs.
 OPAQUE_ID = _pattern(r"[A-Za-z0-9_-]{1,64}")
 HASH = _pattern(r"[A-Za-z0-9_-]{43}")
@@ -301,6 +306,12 @@ _STEP = r"[^/\\:\x00-\x1f\x7f]*[^/\\:\x00-\x1f\x7f .]"
 PROJECT_PATH: Schema = {
     **_pattern(rf"(?!~)(?!(?:[^/]*/)*{_WINDOWS_DEVICE} *(?:[./]|$)){_STEP}(?:/{_STEP})*"),
     "maxLength": 1024,
+}
+# A file that a chat changed. It only finds the chat's own record of the edits and opens no file, so it can also have a
+# name that is not safe on each system, such as ``aux.c``. It has no start at the root and no step ``.`` or ``..``.
+CHANGED_PATH: Schema = {
+    **_pattern(r"(?!/)(?!(?:[^/]*/)*\.\.?(?:/|$))[^\x00]*[^\x00\n]"),
+    "maxLength": 4096,
 }
 # A name for a new file, which is safe on each system: no separator, colon, control, format or blank character, no
 # space or dot at the end, and no device name of Windows.
@@ -363,6 +374,9 @@ LIMITS = _object(
 )
 READY = _object({"time": COUNT, "app_version": NAME, "limits": LIMITS, "features": _list(WORD, 100)})
 
+# The way from the approved folder to the folder of the chat. It is empty when they are the same folder. An older
+# computer does not send it.
+_FOLDER_PATH: Schema = {**PROJECT_PATH, "pattern": rf"^(?!\n)$|{PROJECT_PATH['pattern']}"}
 CHAT = _object(
     {
         "chat_id": ID,
@@ -370,9 +384,9 @@ CHAT = _object(
         "state": _one_of("idle", "working", "needs_you", "done", "failed"),
         "updated_at": COUNT,
     },
-    {"folder_id": OPAQUE_ID, "folder_name": NAME, "model": MODEL, "model_label": NAME},
+    {"folder_id": OPAQUE_ID, "folder_name": NAME, "folder_path": _FOLDER_PATH, "model": MODEL, "model_label": NAME},
 )
-_SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": ID, "name": NAME})}
+_SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": TASK_ID, "name": NAME})}
 APPROVAL = _object(
     {
         "turn_id": ID,
@@ -390,7 +404,9 @@ APPROVAL = _object(
         "session_warning": SHOWN,
         "complete": BOOL,
     },
-    _SUBAGENT,
+    # What ``accept_for_session`` allows: only the same action again, or every action of its kind. The hash does not
+    # cover it, because the computer finds it again from the request.
+    {**_SUBAGENT, "session_reach": _one_of("action", "kind")},
 )
 QUESTIONS = _object(
     {
@@ -438,7 +454,9 @@ QUEUE = _object(
         ),
     }
 )
-PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)})
+MAX_PLAN_CHARACTERS = 100_000
+# A phone cannot approve a plan that is not ``complete``, because the person did not see all of it.
+PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(MAX_PLAN_CHARACTERS), "complete": BOOL})
 SNAPSHOT = _object(
     {
         "chat": CHAT,
@@ -501,6 +519,8 @@ GIT_STATUS = _object(
         "truncated": BOOL,
     },
     {
+        # The way from the approved folder to the repository, whose paths ``files`` has.
+        "folder_path": _FOLDER_PATH,
         "branch": SHOWN,
         "default_branch": SHOWN,
         "commit": COMMIT,
@@ -691,6 +711,18 @@ RESULT_IDS = (
     "shell_id",
 )
 
+# A row with ``hidden`` is a file that the phone may not see. Its path is empty, because the name can be private too.
+_CHANGED_FILE = _object(
+    {
+        "path": SHOWN,
+        "change": _one_of("added", "modified", "deleted", "renamed"),
+        "added_lines": COUNT,
+        "deleted_lines": COUNT,
+        "hidden": BOOL,
+    },
+    # ``note`` tells why there are no lines to show.
+    {"old_path": SHOWN, "note": _one_of("binary", "no_diff")},
+)
 COMMANDS: dict[str, CommandSpec] = {
     STATUS: _device(
         body=_object({"command_id": _pattern(r"[A-Za-z0-9_-]{22}")}),
@@ -770,7 +802,8 @@ COMMANDS: dict[str, CommandSpec] = {
     ),
     "controls.read": _device("chat", result=CONTROLS),
     "controls.model": _person("chat", _object({"model": MODEL}, {"effort": EFFORT, "account_id": OPAQUE_ID})),
-    "controls.effort": _person("chat", _object({"effort": EFFORT})),
+    # No effort is the default of the model.
+    "controls.effort": _person("chat", _object({}, {"effort": EFFORT})),
     "controls.fast": _person("chat", _object({"fast": BOOL})),
     "controls.permission_mode": _person("chat", _object({"permission_mode": MODE})),
     "controls.plan_mode": _person("chat", _object({"plan_mode": BOOL})),
@@ -785,30 +818,13 @@ COMMANDS: dict[str, CommandSpec] = {
         consent=True,
     ),
     "controls.approve_session": _person("chat turn call", _APPROVE, work=True),
-    "changes.list": _person(
-        "chat",
-        result=_object(
-            {
-                "files": _list(
-                    _object(
-                        {
-                            "path": SHOWN,
-                            "change": _one_of("added", "modified", "deleted", "renamed"),
-                            "added_lines": COUNT,
-                            "deleted_lines": COUNT,
-                            "hidden": BOOL,
-                        },
-                        {"old_path": SHOWN},
-                    ),
-                    2000,
-                ),
-                "truncated": BOOL,
-            }
-        ),
-        may="turn",
-    ),
+    # The answers are about the whole chat, so no turn is named.
+    "changes.list": _person("chat", result=_object({"files": _list(_CHANGED_FILE, 2000), "truncated": BOOL})),
     "changes.diff": _person(
-        "chat", _object({"path": PROJECT_PATH}), _object({"diff": _text(_MAX_LONG_TEXT), "truncated": BOOL}), may="turn"
+        "chat",
+        _object({"path": CHANGED_PATH}),
+        # ``file`` is the row of the list as it is now, because the chat can change the file after the list.
+        _object({"diff": _text(_MAX_LONG_TEXT), "truncated": BOOL}, {"file": _CHANGED_FILE}),
     ),
     "tasks.list": _person(
         "chat",
@@ -817,20 +833,21 @@ COMMANDS: dict[str, CommandSpec] = {
                 "tasks": _list(
                     _object(
                         {
-                            "task_id": ID,
+                            "task_id": TASK_ID,
                             "kind": _one_of("command", "subagent", "other"),
                             "title": SHOWN,
                             "state": _one_of("running", *_TASK_STATES),
-                            "started_at": COUNT,
                             "stoppable": BOOL,
-                        }
+                        },
+                        {"started_at": COUNT, "last_line": SHOWN},
                     ),
                     200,
                 )
-            }
+            },
+            {"truncated": BOOL},
         ),
     ),
-    "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of(*_TASK_STATES)})),
+    "tasks.stop": _device("chat", _object({"task_id": TASK_ID}), _object({"state": _one_of(*_TASK_STATES)})),
     "attachments.begin": _person(
         body=_object({"name": FILE_NAME, "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
         result=_object(_TRANSFER),
@@ -1796,3 +1813,27 @@ def push_signal(signal_type: str, chat_id: str, event_id: str, skip_phone_ids: S
         signal["skip_phone_ids"] = list(skip_phone_ids)
     _check(signal, SIGNAL)
     return signal
+
+
+def signal_message(signal: Mapping[str, Any], computer: str, link_id: str) -> bytes:
+    """Build the canonical bytes that a computer signs to ask this server for a push.
+
+    A repeat of a signal needs no challenge: the server sends one push for each event id.
+
+    Args:
+        signal: A value of ``SIGNAL``.
+        computer: The computer id.
+        link_id: The desktop link of the caller.
+
+    Returns:
+        The message.
+    """
+    return canonical(
+        "skynet-remote/server/signal",
+        computer,
+        link_id,
+        signal["type"],
+        signal["chat_id"],
+        signal["event_id"],
+        *signal.get("skip_phone_ids", ()),
+    )

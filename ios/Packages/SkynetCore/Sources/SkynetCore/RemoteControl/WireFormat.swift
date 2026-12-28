@@ -134,7 +134,8 @@ private func hexDigits(_ byte: UInt8) -> [UInt8] {
 }
 
 extension Data {
-    var base64URL: String {
+    /// Base64url with no padding, as the protocol has it.
+    public var base64URL: String {
         base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")

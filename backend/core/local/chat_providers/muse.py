@@ -1039,9 +1039,9 @@ class MuseChatSession:
         raw = params.get("rawArgs")
         title = str(subject.get("command") or subject.get("path") or params.get("toolName") or "")
         detail = raw if isinstance(raw, str) else json.dumps(raw) if raw is not None else ""
-        pending = _Pending(
-            approval_id, params.get("currentRequirementId"), approval_choices(params.get("availableChoices") or [])
-        )
+        choices = params.get("availableChoices") or []
+        pending = _Pending(approval_id, params.get("currentRequirementId"), approval_choices(choices))
+        for_session = pending.choices.get(ApprovalDecision.ACCEPT_FOR_SESSION)
         self._pending[approval_id] = pending
         server, tool = mcp_name(str(params.get("toolName") or ""))
         event = ApprovalRequested(
@@ -1052,6 +1052,11 @@ class MuseChatSession:
             _parse_args(raw),
             session_scope=ApprovalDecision.ACCEPT_FOR_SESSION in pending.choices,
             options=tuple(decision for decision in ApprovalDecision if decision in pending.choices),
+            # A policy amendment for the session can allow more than this kind of action.
+            session_narrow=any(
+                str(choice.get("choiceId")) == for_session and choice.get("decision") == "approvedForSession"
+                for choice in choices
+            ),
             mcp_server=server,
             mcp_tool=tool,
         )

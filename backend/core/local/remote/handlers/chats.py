@@ -44,6 +44,7 @@ CLAIM_SECONDS = 4.0
 _BUSY = failed("turn_running", FixedText("The agent works on another message now."))
 _OTHER_TURN = failed("other_turn", FixedText("Another turn runs now."))
 _ALREADY_STARTED = failed("already_started", FixedText("This message does not wait any more."))
+_OTHER_PHONE = failed("other_phone", FixedText("Another phone sent the files of this message. Take it back there."))
 _QUEUE_FULL = failed("queue_full", FixedText("Too many messages wait in this chat."))
 
 
@@ -194,7 +195,7 @@ class Handler(GroupHandler):
             The result with the turn.
         """
         chat_id = context.command.chat_id
-        if self._works(chat_id):
+        if self.works(chat_id):
             return _BUSY
         try:
             # From here on, because another phone can send while this one waits.
@@ -209,6 +210,34 @@ class Handler(GroupHandler):
             self._start_next(chat_id)
         return Result(Code.OK, {"turn_id": turn.id})
 
+    async def start_text(self, context: CommandContext, text: str, settings: TurnSettings) -> LiveTurn | None:
+        """Start a turn with a text that another group wrote, such as the answer to a plan.
+
+        Args:
+            context: The command.
+            text: The message.
+            settings: What the turn runs with.
+
+        Returns:
+            The turn, or ``None`` when the chat works already.
+        """
+        chat_id = context.command.chat_id
+        if self.works(chat_id):
+            return None
+        try:
+            with self._working(chat_id):
+                message = QueuedMessage(
+                    phone_id=context.phone_id,
+                    device=context.device,
+                    text=text,
+                    settings=await asyncio.to_thread(self._with_account, settings, chat_id),
+                )
+                # As in `_send`: the desk turn that this start waits for can need an answer of this phone.
+                context.leave_lane()
+                return await self._start(chat_id, message, partial(context.commit, message.settings.mode.value))
+        finally:
+            self._start_next(chat_id)
+
     async def _queue(self, context: CommandContext) -> Result:
         """Put a text at the end of the queue, or start it when nothing is before it.
 
@@ -219,7 +248,7 @@ class Handler(GroupHandler):
             The result with the queued message or the turn.
         """
         chat_id = context.command.chat_id
-        if not self._works(chat_id) and not self.queues.get(chat_id).messages:
+        if not self.works(chat_id) and not self.queues.get(chat_id).messages:
             return await self._send(context)
         message = await self._message(context)
 
@@ -328,22 +357,30 @@ class Handler(GroupHandler):
             context: The command.
 
         Returns:
-            The result with the text, and with the files when they are from this phone.
+            The result with the text and the files. A refusal when the files are from another phone, because this one
+            could not send them.
         """
         chat_id, message_id = context.command.chat_id, context.body["queued_message_id"]
         taken: list[QueuedMessage] = []
+        files: list[str] = []
 
         def take(queue: Queue) -> Queue:
             """Leave the message out."""
-            taken.append(self._waiting(queue, message_id))
+            message = self._waiting(queue, message_id)
+            if message.file_owner == context.phone_id:
+                files.extend(file for file, _name in message.media)
+            elif message.media and self.services.turns.is_known_phone(message.file_owner):
+                raise _OtherPhoneError
+            taken.append(message)
             return queue.without(message_id)
 
         try:
-            await self.queues.change(chat_id, take, context.commit)
+            await self.queues.change(chat_id, take, context.commit, files)
         except _StartedError:
             return _ALREADY_STARTED
+        except _OtherPhoneError:
+            return _OTHER_PHONE
         [message] = taken
-        files = [file for file, _name in message.media] if message.file_owner == context.phone_id else []
         return Result(Code.OK, {"text": message.text, **({"media_ids": files} if files else {})})
 
     async def _send_queued(self, context: CommandContext) -> Result:
@@ -360,7 +397,7 @@ class Handler(GroupHandler):
             message = await self._claim(chat_id, message_id)
         except _StartedError:
             return _ALREADY_STARTED
-        if self._works(chat_id):
+        if self.works(chat_id):
             turn = context.turn
             try:
                 if turn is None:
@@ -502,7 +539,7 @@ class Handler(GroupHandler):
         if not self._busy[chat_id]:
             del self._busy[chat_id]
 
-    def _works(self, chat_id: str) -> bool:
+    def works(self, chat_id: str) -> bool:
         """Tell whether a new text must wait.
 
         Args:
@@ -589,7 +626,7 @@ class Handler(GroupHandler):
             chat_id: The chat.
         """
         queue = self.queues.get(chat_id)
-        if not queue.messages or queue.held or self._works(chat_id):
+        if not queue.messages or queue.held or self.works(chat_id):
             return
         if any(message.id in self._starting | self._taken for message in queue.messages):
             return
@@ -725,7 +762,7 @@ class Handler(GroupHandler):
         """
         turn = context.turn
         if turn is None:
-            return _OTHER_TURN if self._works(context.command.chat_id) else NOT_WAITING
+            return _OTHER_TURN if self.works(context.command.chat_id) else NOT_WAITING
         return await self._put_into(turn, context, await self._message(context)) or Result(Code.OK)
 
     async def _put_into(self, turn: LiveTurn, context: CommandContext, message: QueuedMessage) -> Result | None:
@@ -791,7 +828,7 @@ class Handler(GroupHandler):
             The result after the compaction.
         """
         chat_id = context.command.chat_id
-        if self._works(chat_id):
+        if self.works(chat_id):
             return failed("busy", FixedText("The chat works now. Try again after its turn."))
         if is_host_cli_model(context.settings.model):
             return failed("not_for_cli", FixedText("This CLI compacts its own chat."))
@@ -999,6 +1036,10 @@ class _QueueFullError(Exception):
 
 class _StartedError(Exception):
     """The message does not wait any more."""
+
+
+class _OtherPhoneError(Exception):
+    """The files of the message are from another phone."""
 
 
 def _with_problem(queue: Queue, message_id: str, problem: str) -> Queue:

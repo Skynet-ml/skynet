@@ -22,7 +22,10 @@ struct RootView: View {
             .task { await model.followSession() }
             .task { await connectivity.follow(Connectivity.changes()) }
             .onChange(of: scenePhase, initial: true) {
+                if scenePhase == .background { model.signedIn?.computers.enteredBackground() }
+                if scenePhase == .inactive { model.signedIn?.computers.leftFront() }
                 guard scenePhase == .active else { return }
+                Task { await model.signedIn?.computers.returnedToFront() }
                 Task { await model.appBecameActive() }
                 Task { await model.push.refresh() }
             }

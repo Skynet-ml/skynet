@@ -45,6 +45,8 @@ export interface GeneralistAgentRequest {
   chat_history: ChatTurn[];
   wizard_state: WizardState;
   trust_mode: ChatMode;
+  /** The last change of a phone to the chat's settings that this message shows. */
+  seen_phone_change?: number;
   conversation_id?: string | null;
   regenerate?: boolean;
   /** Original text of the user turn this message edits; its stored copy and every later row are replaced. */

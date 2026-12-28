@@ -51,6 +51,14 @@ final class ChatStore {
     private(set) var detail: Detail?
     /// The answer that the person reports.
     var reportTarget: ContentReportTarget?
+    /// The id of the answer to report by mail. Only a chat on a computer uses it.
+    var mailReport: String?
+    /// The chat is on a computer, so the server knows neither its answers nor its turns.
+    let isMirror: Bool
+    /// Opens a file that an answer names, such as `src/main.py:12`. Nil when the chat has no files to open.
+    var onOpenFile: ((String) -> Void)?
+    /// Where the path of such a file starts, below the approved folder of the computer.
+    var answerFolder = ""
 
     @ObservationIgnored let model: ChatModel
     /// Sends the newest message again. Nil until the composer sets it; the row of a failed turn then has no button.
@@ -64,8 +72,9 @@ final class ChatStore {
 
     private static let placedRows = 10
 
-    init(_ model: ChatModel) {
+    init(_ model: ChatModel, isMirror: Bool = false) {
         self.model = model
+        self.isMirror = isMirror
         page = model.state
         show(model.state)
         model.onChange = { [weak self] in self?.show($0) }

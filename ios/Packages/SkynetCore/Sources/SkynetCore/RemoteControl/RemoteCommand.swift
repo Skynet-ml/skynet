@@ -86,6 +86,17 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
         }
     }
 
+    /// These send text of the person to a model, so our server must check the consent first. The
+    /// computer refuses them on the direct route. `consent` in the contract has the same list.
+    public var needsServer: Bool {
+        switch self {
+        case .chatsSend, .chatsQueue, .chatsEditQueued, .chatsSendQueued, .chatsResumeQueue, .chatsSteer, .chatsAnswer,
+            .chatsCompact, .newChatStart, .controlsAnswerPlan:
+            true
+        default: false
+        }
+    }
+
     enum ID: String, CaseIterable {
         case chat, turn, call
     }
@@ -103,7 +114,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     /// The ids that the computer also accepts.
     var optionalIDs: Set<ID> {
         switch self {
-        case .changesList, .changesDiff, .chatsSendQueued: [.turn]
+        case .chatsSendQueued: [.turn]
         case .terminalOpen: [.chat]
         default: ["attachments", "files", "git"].contains(group) ? [.chat] : []
         }

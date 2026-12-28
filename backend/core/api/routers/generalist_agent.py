@@ -696,6 +696,14 @@ class GeneralistAgentRequest(BaseModel):
             "Other models ignore it."
         ),
     )
+    seen_phone_change: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "The last change of a paired phone to this chat's model and modes that the desktop window showed. "
+            "When a phone changed them after it, that change stays and the stricter access counts."
+        ),
+    )
     timezone: str | None = Field(
         default=None,
         max_length=64,
@@ -6290,6 +6298,9 @@ def create_generalist_agent_router(
                         _with_wake_replies, job_store, req.conversation_id, req.chat_history
                     )
                     req = req.model_copy(update={"chat_history": history})
+            if remote is None:
+                # After the waits, so that a change that a phone made during them counts too.
+                req = await live_turns.for_turn(current_user.username, req)
             response = await _start_turn(req, current_user, authorization, held, new_chat=new_chat, remote=remote)
             if held and not is_host_cli_model(req.model):
                 # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.

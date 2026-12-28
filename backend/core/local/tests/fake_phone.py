@@ -38,6 +38,8 @@ class FakeRelay:
         self.added: list[PairedPhone] = []
         self.added_links: list[str] = []
         self.times_off = 0
+        # Why the server refuses a push signal now: ``None`` after a registration.
+        self.refusal: str | None = "remote.computer_not_found"
         self.refuses_phones = False
         self.is_down = False
         self.frames_in: asyncio.Queue[Frame | None] = asyncio.Queue()
@@ -51,6 +53,7 @@ class FakeRelay:
         self.connections += 1
         if self.is_down:
             raise RelayError("unreachable")
+        self.refusal = None
         yield RemovedPhones(self.removed)
         while (frame := await self.frames_in.get()) is not None:
             yield frame
@@ -86,13 +89,16 @@ class FakeRelay:
     async def turn_off(self) -> None:
         """Count a turn-off."""
         self.times_off += 1
+        self.refusal = "remote.phone_control_off"
 
     async def confirm_removed(self, phone_ids: Sequence[str]) -> None:
         """Note the confirmation."""
         self.confirmed.extend(phone_ids)
 
     async def signal(self, signal: Mapping[str, Any]) -> None:
-        """Keep a push signal."""
+        """Keep a push signal, or refuse it as the real route does."""
+        if self.refusal is not None:
+            raise RelayError(self.refusal, final=True)
         self.signals.append(dict(signal))
 
     async def keep_phones(self, phone_ids: Sequence[str]) -> None:

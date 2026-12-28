@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypeVar
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
-from pydantic import AfterValidator, BaseModel, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
@@ -166,6 +166,24 @@ class PairingOffer(BaseModel):
         description="A name of the computer for this offer. It comes back with each request of a phone.",
     )
     offer: str = Field(max_length=8192, description="The `pair.offer` message, as its JSON text.")
+
+
+# The id characters are the ones that Apple takes in ``apns-collapse-id`` and that the app reads in a path.
+class PushSignal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["needs_you", "answered", "done", "failed"] = Field(
+        description="What happened. `answered` shows nothing: it removes the notification of the earlier `needs_you`."
+    )
+    chat_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$", description="The chat on the computer. It has no title.")
+    event_id: str = Field(
+        pattern=r"^[A-Za-z0-9_:-]{1,64}$",
+        description="One push for each event. For `answered`, the event of the earlier `needs_you`.",
+    )
+    skip_phone_ids: list[Annotated[str, Field(max_length=200)]] = Field(
+        default=[], max_length=20, description="The phones that show the chat now and need no push."
+    )
+    signature: str = Field(max_length=128, description="Signature of the computer key over the signal, as base64url.")
 
 
 class ComputerChallenge(BaseModel):
@@ -694,6 +712,21 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
             computer: Desktop principal with the ``remote`` scope.
         """
         await relay.close_offer(computer.username, computer.link_id, computer_id, offer_id)
+
+    @router.post(
+        "/computers/{computer_id}/signals", status_code=204, summary="Tell the phones that a chat needs the person"
+    )
+    async def send_signal(computer_id: str, body: PushSignal, computer: ComputerDep) -> None:
+        """Send one push with a fixed text for an event of a chat on a computer. A repeat sends nothing.
+
+        Args:
+            computer_id: The computer.
+            body: The signal and its signature.
+            computer: Desktop principal with the ``remote`` scope.
+        """
+        await relay.send_signal(
+            computer.username, computer.link_id, computer_id, body.model_dump(exclude={"signature"}), body.signature
+        )
 
     @router.get(
         "/computers/{computer_id}/events",

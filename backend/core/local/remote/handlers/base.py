@@ -249,6 +249,26 @@ class GroupHandler:
             limits: The limits now. ``enabled`` is false when phone control went off.
         """
 
+    def phone_settings(self) -> Mapping[str, Mapping[str, Any]]:
+        """Return the settings that the desktop window shows in the chats that a phone changed.
+
+        Returns:
+            The settings by chat.
+        """
+        return {}
+
+    def desk_request(self, chat_id: str, request: Any) -> Any:
+        """Correct a message from the desktop window before its turn starts. It runs in a worker thread.
+
+        Args:
+            chat_id: The chat.
+            request: The ``GeneralistAgentRequest``.
+
+        Returns:
+            The message that the turn runs with.
+        """
+        return request
+
     def desk_message(self, chat_id: str, request: Any) -> None:
         """Learn the settings of a message from the desktop window. It runs in a worker thread.
 

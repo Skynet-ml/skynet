@@ -74,6 +74,7 @@ start with `skynet-remote/`. In the table, *roles* means the two text fields `co
 | `session/message` | role that sends, chosen version, versions of the sender, computer id, phone id, session id, counter, type, size | Authenticated data of the cipher |
 | `direct/answer` | challenge, computer id, phone id, TLS key hash | ECDSA |
 | `server/register` | server challenge, computer id, desktop link id | ECDSA of the computer key. The computer proves its key to the server, not to a phone: `backend/core/remote_control/registry.py`. |
+| `server/signal` | computer id, desktop link id, type, chat id, event id, each phone id to skip | ECDSA of the computer key over a push signal, for the server: `signal_message` in `backend/core/remote_control/protocol.py`. |
 
 ## Strict JSON
 
@@ -366,9 +367,12 @@ change a hash.
 **Refused fields.** No command has a field for a provider key, password, token, sign-in command, raw folder path or
 sandbox switch. A test walks all schemas and fails for such a name. A second test lists each free text of a command. All
 of them are for people, models, a search or the terminal. Each other text has a strict form. A folder, account and saved key is an opaque id. It
-cannot have `/`, `\`, `.`, `:` or `@`. A `path` is a place inside the project: no start at a root, drive or home folder,
+cannot have `/`, `\`, `.`, `:` or `@`. The id of a task can have `/`, because the programs make it; the handler finds it
+in the tasks of the chat and never uses it as a path. A `path` is a place inside the project: no start at a root, drive or home folder,
 no `.` or `..` step, no backslash and no colon. No step ends with a dot or a space, and no step is a device name of
-Windows, because Windows reads such a path as another file. The handler must still check links. The name of a file to send has no
+Windows, because Windows reads such a path as another file. The handler must still check links. Only the `path` of
+`changes.diff` has a wider form, with no start at the root and no `.` or `..` step, because a chat can change a file with
+such a name. The handler looks it up in the chat's own record of the edits and opens no file. The name of a file to send has no
 separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
 
 **The address of a Git remote** has no user part after `://`, not even `git@`, because that part can be a token. The
@@ -445,6 +449,10 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
   again from the last event id that came before the gap. So no event is lost, and none is applied two times. An event
   with no id has a complete state, so it can come again.
 * A chat and the chat list work in the same way: first the state with the id of its last event, then the events after it.
+* `folder_path` of a chat is the way from the approved folder `folder_id` to the folder of the chat, after links. It is
+  empty when they are the same folder. A path in an answer starts in the folder of the chat, but a file command reads
+  from the approved folder, so the phone joins the two. With no `folder_path`, as from an older computer, the phone
+  opens no path of an answer: it could be another file.
 
 | | State | Live events after an id | Events |
 | --- | --- | --- | --- |
@@ -471,7 +479,7 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
   matching events inside `data`.
 * The push signal goes to our server and is not encrypted. It has a type, the opaque chat id, the event id and the ids
   of the phones that follow the chat now and need no push. `answered` has the event id of the earlier `needs_you`, so
-  that its notification goes away on each phone.
+  that its notification goes away on each phone. The body also has `signature`, see `server/signal`.
 
 **Size of a snapshot**, measured with 50 messages of one length:
 
@@ -531,7 +539,9 @@ The encrypted text is about one third larger.
   gap, `modes` can have the control characters that set the terminal modes of now, such as the full screen. The view
   gets them before `data`. `shell_id` names the shell. `terminal.input` must have it. If another shell runs now, the
   reason is `other_shell`, and positions of the old shell mean nothing.
-* **Git.** Each command that writes has the folder, branch, commit and `remote_key` from the status. `git.commit` also
+* **Git.** `folder_path` of a status is the way from the approved folder to the repository. The paths of the status start
+  in the repository, so the phone joins the two to open a file. Without it, the phone opens no file.
+  Each command that writes has the folder, branch, commit and `remote_key` from the status. `git.commit` also
   has the hash of each file. `git.make_branch` makes the branch and switches to it. `git.commit` gives the id of the new
   commit. `git.open_pull_request` gives the pull request. `git.diff` gives the change of one file with the hash from
   the status. If something changed since the status, the

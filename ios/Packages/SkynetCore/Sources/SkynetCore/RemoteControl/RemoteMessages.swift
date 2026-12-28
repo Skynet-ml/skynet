@@ -21,6 +21,9 @@ public struct RemoteApproval: Decodable, Sendable, Equatable {
     public let folderID, folderName: String
     public let choices: [String]
     public let sessionWarning: String
+    /// What an approval for the session covers: `action` or `kind`. Nothing when the request offers none. The
+    /// hash does not cover it, because the choices say if the request offers the approval.
+    public let sessionReach: String?
     public let subagent: RemoteSubagent?
     let complete: Bool
 
@@ -31,6 +34,7 @@ public struct RemoteApproval: Decodable, Sendable, Equatable {
         case folderID = "folder_id"
         case folderName = "folder_name"
         case sessionWarning = "session_warning"
+        case sessionReach = "session_reach"
     }
 
     /// `false` when the phone can only say "Approve this on your computer".

@@ -1277,27 +1277,29 @@ def _decision(approved: bool, scope: str) -> ApprovalDecision:
 
     Args:
         approved: Whether the user approved.
-        scope: ``once``, ``conversation`` or ``cancel``.
+        scope: ``once``, ``conversation``, ``narrow`` or ``cancel``.
 
     Returns:
         ``accept``, ``accept_for_session``, ``decline`` or ``cancel``.
     """
     if not approved:
         return ApprovalDecision.CANCEL if scope == "cancel" else ApprovalDecision.DECLINE
-    return ApprovalDecision.ACCEPT_FOR_SESSION if scope == "conversation" else ApprovalDecision.ACCEPT
+    return ApprovalDecision.ACCEPT_FOR_SESSION if scope in ("conversation", "narrow") else ApprovalDecision.ACCEPT
 
 
-def _allow_key(provider: ChatProvider, event: ApprovalRequested) -> str:
+def _allow_key(provider: ChatProvider, event: ApprovalRequested, *, narrow: bool = False) -> str:
     """Name one exact action, so a session allowance covers only that action again.
 
     Args:
         provider: The turn's provider session.
         event: The CLI's request.
+        narrow: Whether the allowance holds only for requests with ``session_narrow``.
 
     Returns:
         The key.
     """
-    return json.dumps([provider.provider_id, event.kind, event.title, event.detail, event.mcp_server, event.mcp_tool])
+    action = [provider.provider_id, event.kind, event.title, event.detail, event.mcp_server, event.mcp_tool]
+    return json.dumps([*action, *(["narrow"] if narrow else [])])
 
 
 async def _answer(
@@ -1325,7 +1327,7 @@ async def _answer(
         # Skynet's own approval wrapper gates the call with the same mode, so the user is not asked twice.
         decision = ApprovalDecision.ACCEPT
     elif (
-        key in allowed
+        (key in allowed or (event.session_narrow and _allow_key(provider, event, narrow=True) in allowed))
         and event.session_scope
         and ApprovalDecision.ACCEPT_FOR_SESSION in (event.options or ApprovalDecision)
     ):
@@ -1344,6 +1346,8 @@ async def _answer(
             "session_scope": event.session_scope,
             "options": [str(decision) for decision in event.options or ApprovalDecision],
             "session_warning": event.session_warning,
+            # The CLI that asks, which can be the CLI of a helper. Without it a phone gets no answer for the session.
+            **({"x_session_cli": provider.provider_id} if event.session_narrow else {}),
         }
         waiting.add(card_id)
         cards[event.request_id] = card_id
@@ -1352,7 +1356,7 @@ async def _answer(
         cards.pop(event.request_id, None)
         decision = _decision(*answer)
         if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
-            allowed.add(key)
+            allowed.add(_allow_key(provider, event, narrow=answer[1] == "narrow"))
     try:
         await provider.respond(event.request_id, decision)
     except Exception:

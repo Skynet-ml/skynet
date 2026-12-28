@@ -31,6 +31,9 @@ const stubs: Record<string, string> = {
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: 'http://api.test' });",
+  "./use-phone-chats":
+    "const none = { chats: new Map(), phoneOf: () => undefined, changePhone: () => false };" +
+    "export const usePhoneChats = () => none;",
   "@/shared/lib/api":
     "export const webPicked = () => false;" +
     "export const apiUrl = (path) => path;" +

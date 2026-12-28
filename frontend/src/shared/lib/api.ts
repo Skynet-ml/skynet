@@ -42,6 +42,7 @@ import {
   sourceKey,
 } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { ChatMode } from "@/shared/lib/chat-mode";
 // A cycle (use-linked-account imports this module), safe because both sides
 // only call each other at request time, never while the modules load.
 import { wasLinked } from "@/shared/hooks/use-linked-account";
@@ -1304,6 +1305,17 @@ export type RemoteSwitch = "enabled" | "all_chats" | "full_access" | "session_ap
 /** The modes that the limit can have. `full_access` has its own switch. */
 export type RemoteMode = "supervised" | "auto_accept_edits" | "auto";
 
+/** The settings of a chat that a phone changed. The next message names `change`, the last change that it shows. */
+export interface PhoneChatSettings {
+  change: number;
+  model: string | null;
+  effort: string | null;
+  fast: boolean;
+  ultrafast: boolean;
+  mode: ChatMode;
+  plan: boolean;
+}
+
 /** The limits of phone control on this computer, and which phones use it now. */
 export interface RemoteControlState extends Record<RemoteSwitch, boolean> {
   max_mode: RemoteMode;
@@ -1317,6 +1329,8 @@ export interface RemoteControlState extends Record<RemoteSwitch, boolean> {
   /** The last approval came from another account, so the computer did not take it. */
   other_account?: boolean;
   connected?: Array<{ phone_id: string; name: string; conversation_id: string | null }>;
+  /** The chats whose settings a phone changed, by id. */
+  chat_settings?: Record<string, PhoneChatSettings>;
 }
 
 /** The answer to a change. `change` waits for the person in a dialog of the desktop app; null is done. */

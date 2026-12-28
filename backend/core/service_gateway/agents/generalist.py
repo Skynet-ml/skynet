@@ -1083,8 +1083,9 @@ async def _ask_native_approval(
 
     Returns:
         Whether the user approved, and the scope: ``conversation`` lets the CLI
-        allow the same action for the rest of its session; ``cancel`` declines
-        and stops the CLI's turn.
+        allow the same action for the rest of its session; ``narrow`` does so
+        only for requests as narrow as this one; ``cancel`` declines and stops
+        the CLI's turn.
     """
     call_id = pending["id"]
     key = approval_key(call_id, owner)
@@ -1107,7 +1108,7 @@ async def _ask_native_approval(
     if not approved and choice.note:
         resolved["note"] = choice.note
     emit({"event": "approval_resolved", "data": resolved})
-    return approved, scope
+    return approved, "narrow" if scope == "conversation" and choice.narrow else scope
 
 
 def _settle(fut: asyncio.Future[dict[str, list[str]]], answers: dict[str, list[str]]) -> None:

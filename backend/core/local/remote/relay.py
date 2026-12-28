@@ -48,6 +48,10 @@ _FULL_RETRY_SECONDS = 5.0
 _FULL_SECONDS = 60.0
 
 
+# The server does not know this computer on this link, or thinks that phone control is off. A new proof helps.
+UNPROVED_CODES = frozenset({"remote.computer_not_found", "remote.phone_control_off"})
+
+
 class RelayError(Exception):
     """The relay refused a call or did not answer. ``code`` is a short word."""
 

@@ -30,7 +30,7 @@ from ...remote_control.pairing import RemoteControlError
 from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .feed import Feed
-from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders
+from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders, path_in
 from .restart import lost_turn
 from .turns import DESK, SETTINGS_KEY, LiveTurn, LiveTurns, TurnSettings
 
@@ -69,6 +69,9 @@ class PushListener(Protocol):
 
     An event id is unique, also after a restart of the app.
     """
+
+    def started(self, chat_id: str) -> None:
+        """Learn that a turn started."""
 
     def waiting(self, chat_id: str, call_id: str, event_id: str) -> None:
         """Learn that an approval or a question waits for the person."""
@@ -212,6 +215,8 @@ class Topics:
             turn: The turn.
         """
         self.refresh_chat(turn.chat_id)
+        if self.push is not None:
+            self.push.started(turn.chat_id)
 
     def turn_event(self, turn: LiveTurn, event: Mapping[str, Any], text: str) -> None:
         """Give the followers one event of a turn.
@@ -450,6 +455,10 @@ class Topics:
             folder = approved_folder(limits, folders[0]) if limits is not None else None
             if folder is not None:
                 chat["folder_id"] = folder.id
+                # A path in an answer starts in the folder of the chat, and the phone reads from the approved folder.
+                path = path_in(folder.path, folders[0])
+                if path is not None and _is(path, CHAT["properties"]["folder_path"]):
+                    chat["folder_path"] = path
         _check(chat, CHAT)
         return chat
 
@@ -498,6 +507,17 @@ class Topics:
         with Session(self._engine) as session:
             row = session.get(AgentConversationModel, chat_id)
             return row is not None and chat_turns.may_run(row)
+
+    def messages(self, chat_id: str) -> Sequence[Any]:
+        """Read the messages of a chat. It blocks.
+
+        Args:
+            chat_id: The chat. The caller asked the limits.
+
+        Returns:
+            The ``ConversationMessage`` values, oldest first.
+        """
+        return self._read_chat(chat_id, self._user).messages
 
     async def snapshot(self, chat_id: str) -> tuple[dict[str, Any], int]:
         """Read a chat with its running turn and the requests that wait.

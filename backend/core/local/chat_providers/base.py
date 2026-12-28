@@ -374,6 +374,10 @@ class ApprovalRequested:
     options: tuple[ApprovalDecision, ...] = ()
     # A warning on the accept-for-session answer only (T3 ``antigravityApprovalOptions``).
     session_warning: str = ""
+    # Whether an answer for the session allows no more than its kind or its exact action. False when it would also
+    # change the mode or add a folder, or when the event does not show all of what a later match runs. A provider
+    # sets it only for a request that it checked, because a remote phone gets the session answer from it.
+    session_narrow: bool = False
     # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
     mcp_server: str = ""
     mcp_tool: str = ""

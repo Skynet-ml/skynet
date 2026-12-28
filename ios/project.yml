@@ -48,6 +48,10 @@ packages:
     path: Packages/SkynetUI
   SkynetAPI:
     path: Packages/SkynetAPI
+  # The terminal view (MIT). 1.21.0 is the last release of the 1.x API; the 1.99.x tags are for the new 2.0 API.
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.21.0
   Sentry:
     url: https://github.com/getsentry/sentry-cocoa
     exactVersion: 9.38.0
@@ -65,6 +69,7 @@ targets:
       - package: SkynetCore
       - package: SkynetUI
       - package: SkynetAPI
+      - package: SwiftTerm
       - package: Sentry
     info:
       path: App/Generated/Info.plist
@@ -77,6 +82,7 @@ targets:
             CFBundleURLSchemes: [$(APP_URL_SCHEME)]
         SkynetAPIHost: $(APP_API_HOST)
         SkynetURLScheme: $(APP_URL_SCHEME)
+        NSLocalNetworkUsageDescription: Skynet connects straight to your computer when both are on the same network.
         SkynetEnvironment: $(APP_ENVIRONMENT)
         SkynetSentryDSN: $(APP_SENTRY_DSN)
         # The app uses only HTTPS now. The owner must confirm this answer before the first upload,
@@ -84,6 +90,9 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # The command key of remote control asks for Face ID.
         NSFaceIDUsageDescription: Skynet uses Face ID to approve commands on your computer.
+        NSCameraUsageDescription: Skynet uses the camera to scan the pairing code on your computer.
+        # A silent push removes the notification of a request that has an answer.
+        UIBackgroundModes: [remote-notification]
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

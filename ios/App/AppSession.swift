@@ -20,6 +20,9 @@ final class AppSession {
     let push: PushCenter
     let inbox: InboxModel
     let pushSettings: PushSettingsModel
+    @ObservationIgnored private(set) lazy var computers = makeComputers()
+    @ObservationIgnored private(set) lazy var computerPush = ComputerPushRoute(computers: computers)
+    @ObservationIgnored private let environment: AppEnvironment
     /// A feature sets it to open another tab.
     var tab = Tab.runs
     /// Counts the screens that notifications opened. Each one closes the sheets that would cover it.
@@ -30,6 +33,7 @@ final class AppSession {
     var account: SessionAccount { client.account }
 
     init(account: SessionAccount, environment: AppEnvironment, push: PushCenter) {
+        self.environment = environment
         client = SignedInClient(account: account, session: environment.session, transport: environment.transport)
         balance = BalanceModel(client: client)
         consent = AIConsentModel(client: client)
@@ -38,5 +42,13 @@ final class AppSession {
         inbox = InboxModel(inbox: Inbox(account: account, transport: push.transport, system: push.system))
         pushSettings = PushSettingsModel(
             preferences: PushPreferences(account: account, transport: push.transport), permission: push.permission)
+    }
+
+    private func makeComputers() -> ComputersModel {
+        let connection = ChatRoot.connection(self, AppConfiguration.current.apiBaseURL)
+        return ComputersModel(
+            services: .live(
+                server: RemoteControlServer(requests: connection, streams: connection), account: account,
+                item: environment.computerStore, maker: environment.computerKeys))
     }
 }

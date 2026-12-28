@@ -18,7 +18,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from ....api.routers.chat_turns import chat_turns
-from ....remote_control.protocol import Code, Result
+from ....remote_control.protocol import GIT_STATUS, Code, Result
 from ....safe_paths import check_links
 from ....service_gateway.agents.cli_turn import running_cli_calls
 from ....storage.models import AgentConversationModel
@@ -26,7 +26,8 @@ from ... import git_actions
 from ...chat_providers import kept_clis
 from ...git_actions import Expected, GitActionError, to_answer
 from .. import git_approvals
-from ..policy import LimitError, Limits, _holds, chat_folders
+from ..policy import LimitError, Limits, _holds, chat_folders, path_in
+from ..topics import _is
 from .base import CommandContext, FixedText, GroupHandler, Run
 
 logger = logging.getLogger(__name__)
@@ -173,7 +174,7 @@ class Handler(GroupHandler):
                 _check_place(folder, approved)
                 refused: dict[str, Any] = {}
                 if error.reason == "changed":
-                    refused = self._new_status(folder, body["folder_id"])
+                    refused = self._new_status(folder, body["folder_id"], approved)
                 # Only a text without the path of a file may go into the log.
                 message = str(error) if error.detail else FixedText(error)
                 return Result(Code.FAILED, refused, reason=error.reason, message=message)
@@ -183,6 +184,8 @@ class Handler(GroupHandler):
                 # The message list has no field for it.
                 if answer.pop("upstream", False):
                     context.detail["upstream"] = "set"
+            elif "folder_name" in answer:
+                answer = _with_place(answer, folder, approved)
             elif "draft" in answer:
                 context.detail["pull_request"] = answer["url"]
             return Result(Code.OK, answer)
@@ -246,18 +249,19 @@ class Handler(GroupHandler):
             "agent_works": self._agent_works(folder),
         }
 
-    def _new_status(self, folder: Path, folder_id: str) -> dict[str, Any]:
+    def _new_status(self, folder: Path, folder_id: str, approved: str) -> dict[str, Any]:
         """Read the status for the answer to a command that was too late.
 
         Args:
             folder: The top folder of the repository.
             folder_id: The id that the phone sent.
+            approved: The real path of the approved folder.
 
         Returns:
             The body of the refusal. It is empty when Git cannot read the folder now.
         """
         try:
-            return {"status": self._status(folder, folder_id)}
+            return {"status": _with_place(self._status(folder, folder_id), folder, approved)}
         except GitActionError:
             return {}
 
@@ -308,6 +312,25 @@ def _top(approved: str, inside: str) -> Path:
                 return top or real
     # The folder of the chat moved, or a link on its path changed, after the check. So nobody knows what is above it.
     raise LimitError("folder")
+
+
+def _with_place(status: dict[str, Any], folder: Path, approved: str) -> dict[str, Any]:
+    """Add the way from the approved folder to the repository.
+
+    The paths of a status start in the repository, but a file command reads from the approved folder.
+
+    Args:
+        status: A value of ``GIT_STATUS``.
+        folder: The top folder of the repository.
+        approved: The real path of the approved folder.
+
+    Returns:
+        The status. It has no ``folder_path`` when the contract has no form for the way.
+    """
+    path = path_in(approved, str(folder))
+    if path is None or not _is(path, GIT_STATUS["properties"]["folder_path"]):
+        return status
+    return {**status, "folder_path": path}
 
 
 def _expected(body: Mapping[str, Any]) -> Expected:

@@ -41,10 +41,15 @@ from ...api.routers.agent_history import create_agent_history_router
 from ...api.routers.chat_turns import chat_turns
 from ...api.routers.local_remote_control import create_local_remote_control_router
 from ...api.tests import test_chat_stream_contract
+from ...api.tests import test_remote_control_registry as registry_tests
+from ...api.tests import test_remote_control_relay as relay_tests
 from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...constants import WAKE_MARK
-from ...remote_control.pairing import RemoteControlError, read_base64, to_base64
+from ...notifications import dispatch
+from ...notifications.preferences import configure_notification_preferences
+from ...remote_control import registry as server_registry
+from ...remote_control.pairing import RemoteControlError, computer_id_for, public_key_bytes, read_base64, to_base64
 from ...remote_control.protocol import (
     COMMAND_KEY,
     COMMANDS,
@@ -61,6 +66,7 @@ from ...remote_control.protocol import (
     _check,
     approval_hash,
 )
+from ...remote_control.relay import MemoryStore
 from ...service_gateway.agents import cli_turn, generalist
 from ...service_gateway.agents.chat_stop import TurnEnd, turn_runs
 from ...service_gateway.tests.test_cli_turn import _FakeFactory, _FakeProvider, _program
@@ -93,7 +99,7 @@ from ..chat_providers.base import (
     UserInputRequested,
 )
 from ..remote import bridge as bridge_module
-from ..remote import command_log, computer_key, dialog_proof, policy, requests, topics
+from ..remote import command_log, computer_key, dialog_proof, policy, relay_client, requests, topics
 from ..remote import feed as feed_module
 from ..remote import relay as relay_module
 from ..remote import restart as restart_module
@@ -101,8 +107,9 @@ from ..remote import turns as turns_module
 from ..remote.approve import approve
 from ..remote.bridge import Bridge
 from ..remote.feed import Feed
-from ..remote.handlers import chats, route
+from ..remote.handlers import chats, notify, route
 from ..remote.handlers.base import FixedText, GroupHandler
+from ..remote.handlers.notify import PushSignals
 from ..remote.relay import (
     MAX_ALL_UNSENT_BYTES,
     MAX_UNSENT_BYTES,
@@ -387,7 +394,9 @@ def holding(release: asyncio.Event) -> Any:
 
 async def asks(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[Any]:
     """Ask for one command, and end with the answer."""
-    yield ApprovalRequested("r1", "command", "Remove the build", "rm -rf build", {"command": "rm -rf build"}, "clean")
+    yield ApprovalRequested(
+        "r1", "command", "Remove the build", "rm -rf build", {"command": "rm -rf build"}, "clean", session_narrow=True
+    )
     await provider.answered.wait()
     yield TextDelta(f"answer: {provider.answers['r1'].value}")
     yield TurnCompleted(resume_id="s", stop_reason="end_turn")
@@ -631,6 +640,31 @@ async def test_a_hidden_chat_is_not_listed_and_gets_no_command(world: World) -> 
             answer = await phone.ask(command, body, chat=chat, **ids)
             assert (answer["code"], answer["body"], answer["reason"]) == ("not_allowed", {}, "")
     assert world.calls == []
+
+
+async def test_the_phone_learns_where_a_chat_works_in_its_approved_folder(world: World, tmp_path: Path) -> None:
+    """The path goes from the approved folder to the folder of the chat, after links. It never leaves the folder."""
+    project = tmp_path / "project"
+    (project / "apps" / "שלום").mkdir(parents=True)
+    (project / "a:b").mkdir()
+    (tmp_path / "link").symlink_to(project / "apps", target_is_directory=True)
+    phone = await world.phone()
+    for folder, path in (
+        (project, ""),
+        (project / "apps" / "שלום", "apps/שלום"),
+        (project / "apps" / ".." / "apps", "apps"),
+        (tmp_path / "link" / "שלום", "apps/שלום"),
+        # The contract has no form for this name, so the phone offers no paths of this chat.
+        (project / "a:b", None),
+    ):
+        with Session(world.engine) as session, session.begin():
+            session.get_one(AgentConversationModel, CHAT).repo_path = str(folder)
+        for chat in (
+            (await phone.ask("chats.list"))["body"]["chats"][0],
+            (await phone.ask("chats.open", chat=CHAT))["body"]["chat"],
+        ):
+            assert chat["folder_id"] == phone.ready["limits"]["folders"][0]["folder_id"]
+            assert chat.get("folder_path") == path, folder
 
 
 async def test_a_wider_turn_of_the_desk_refuses_work(world: World) -> None:
@@ -2190,9 +2224,11 @@ async def test_the_files_of_a_message_stay_with_their_phone(world: World) -> Non
     named = [{"queued_message_id": await put(phone, text, media_ids=["file-1"])} for text in ("a", "b", "c")]
     for each in named:
         assert (await second.ask("chats.edit_queued", {**each, "text": "better"}, chat=CHAT))["code"] == "ok"
-    assert (await second.ask("chats.take_back", named[0], chat=CHAT))["body"] == {"text": "better"}
-    taken = await phone.ask("chats.take_back", named[1], chat=CHAT)
-    assert taken["body"] == {"text": "better", "media_ids": ["file-1"]}
+    # The second phone cannot send the file, so its take-back would lose it.
+    assert (await second.ask("chats.take_back", named[0], chat=CHAT))["reason"] == "other_phone"
+    for each in named[:2]:
+        taken = await phone.ask("chats.take_back", each, chat=CHAT)
+        assert taken["body"] == {"text": "better", "media_ids": ["file-1"]}
     [stored] = queue_of(world).messages
     assert chats.QueuedMessage.read(json.loads(json.dumps(stored.stored()))) == stored
     # The person removes the first phone. The text is from the second one, and the file is not.
@@ -2200,6 +2236,7 @@ async def test_the_files_of_a_message_stay_with_their_phone(world: World) -> Non
     await on_thread(world.bridge.limits_changed)
     await until(lambda: queue_of(world).messages[0].media == ())
     assert queue_of(world).messages[0].text == "better"
+    assert (await second.ask("chats.take_back", named[2], chat=CHAT))["body"] == {"text": "better"}
 
 
 @pytest.mark.parametrize("way", ["end", "off"])
@@ -2382,7 +2419,9 @@ async def test_an_edit_makes_the_message_the_phones_own(world: World) -> None:
     assert (await second.event("chat.queue"))["queue"]["messages"][0]["media_names"] == ["file-2.png"]
     # The files go back only to the phone that sent them.
     named = {"queued_message_id": message_id}
-    assert (await phone.ask("chats.take_back", named, chat=CHAT))["body"] == {"text": "better"}
+    assert (await phone.ask("chats.take_back", named, chat=CHAT))["reason"] == "other_phone"
+    taken = await second.ask("chats.take_back", named, chat=CHAT)
+    assert taken["body"] == {"text": "better", "media_ids": ["file-2"]}
     message_id = await put(phone, "three", media_ids=["file-1"])
     taken = await phone.ask("chats.take_back", {"queued_message_id": message_id}, chat=CHAT)
     assert taken["body"] == {"text": "three", "media_ids": ["file-1"]}
@@ -2674,8 +2713,9 @@ async def test_the_phone_approves_what_it_shows(world: World) -> None:
     assert world.rows(AgentApprovalModel) == []
 
 
-async def test_a_later_handler_can_approve_for_the_session(world: World) -> None:
+async def test_a_later_handler_can_approve_for_the_session(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The handler of the controls gets the hooks of the turns, and approves with the same check for the session."""
+    monkeypatch.setitem(requests._SESSION_REACH, "fake", "kind")
     seen: list[Any] = []
     controls = world.bridge.handlers["controls"]
     replace_part(controls, "desk_message", lambda chat, request: seen.append((chat, request.trust_mode)))
@@ -4133,15 +4173,12 @@ async def test_a_phone_whose_stream_goes_on_gets_a_hello(world: World) -> None:
     assert world.bridge._phones[phone.id].sessions["relay"] is session
 
 
-async def test_push_signals_are_known_but_not_sent(world: World) -> None:
-    """One place knows each request, answer and end. With no listener nothing goes out, and a signal has no text."""
+async def test_the_push_listener_learns_each_change(world: World) -> None:
+    """One place knows each start, request, answer and end, and a signal has no text."""
     phone = await world.phone()
     seen: list[tuple[Any, ...]] = []
-    approval = await waiting_approval(world, phone)
-    assert (await phone.ask("chats.deny", **answer_ids(approval)))["code"] == "ok"
-    await until(lambda: not live_turns.running(CHAT))
-    assert world.relay.signals == []
     listener: Any = SimpleNamespace(
+        started=lambda *found: seen.append(("started", *found)),
         waiting=lambda *found: seen.append(("waiting", *found)),
         answered=lambda *found: seen.append(("answered", *found)),
         ended=lambda *found: seen.append(("ended", *found)),
@@ -4151,7 +4188,8 @@ async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     assert (await phone.ask("chats.deny", **answer_ids(second)))["code"] == "ok"
     await until(lambda: not live_turns.running(CHAT))
     call_id = second["call_id"]
-    waiting, answered, ended = seen
+    started, waiting, answered, ended = seen
+    assert started == ("started", CHAT)
     assert (waiting[:3], answered) == (("waiting", CHAT, call_id), ("answered", CHAT, call_id))
     assert (ended[0], ended[1], ended[3]) == ("ended", CHAT, "done")
     assert waiting[3] != ended[2]
@@ -4159,8 +4197,8 @@ async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     world.script = holding(asyncio.Event())
     world.desk()
     (await world.turn()).stop()
-    await until(lambda: seen)
-    assert seen[0][3] is None
+    await until(lambda: len(seen) > 1)
+    assert seen[1][3] is None
     opened = (await phone.ask("chats.open", chat=CHAT))["body"]
     await phone.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
     await world.bridge.send_signal("needs_you", CHAT, waiting[3])
@@ -4172,6 +4210,122 @@ async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     await until(lambda: world.bridge._phones[phone.id].sessions["relay"].lost_at is not None)
     await world.bridge.send_signal("needs_you", CHAT, waiting[3])
     assert world.relay.signals[-1].get("skip_phone_ids", []) == []
+
+
+async def test_a_request_and_its_answer_reach_the_server(world: World) -> None:
+    """A phone that is not in the chat gets a push, and its removal has the same event. Off sends nothing."""
+    phone = await world.phone()
+    approval = await waiting_approval(world, phone)
+    await until(lambda: world.relay.signals)
+    event = world.relay.signals[0]["event_id"]
+    assert world.relay.signals == [{"type": "needs_you", "chat_id": CHAT, "event_id": event}]
+    assert (await phone.ask("chats.deny", **answer_ids(approval)))["code"] == "ok"
+    await until(lambda: len(world.relay.signals) == 2)
+    assert world.relay.signals[1] == {"type": "answered", "chat_id": CHAT, "event_id": event}
+    await until(lambda: not live_turns.running(CHAT))
+    await world.change(enabled=False)
+    assert world.bridge.push is None
+
+
+async def test_a_request_waits_while_phone_control_goes_off_and_on(world: World) -> None:
+    """The push of a request that still waits stays. The answer removes it, also when it comes while control is off."""
+    phone = await world.phone()
+    await waiting_approval(world, phone)
+    await until(lambda: world.relay.signals)
+    event = world.relay.signals[0]["event_id"]
+    for _ in range(2):
+        await world.change(enabled=False)
+        await world.change(enabled=True)
+        await until(lambda: world.bridge.connection == "online")
+    signals = world.bridge.push
+    assert isinstance(signals, PushSignals)
+    await signals.send_due()
+    assert [signal["type"] for signal in world.relay.signals] == ["needs_you"]
+    await world.change(enabled=False)
+    (await world.turn()).stop()
+    await until(lambda: not live_turns.running(CHAT))
+    await world.change(enabled=True)
+    await until(lambda: len(world.relay.signals) == 2)
+    assert world.relay.signals[1] == {"type": "answered", "chat_id": CHAT, "event_id": event}
+
+
+async def test_a_signal_before_the_registration_goes_out_after_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server refuses a computer that it does not know yet. This refusal is not the end of the signal."""
+    monkeypatch.setattr(notify, "RETRY_SECONDS", 0.05)
+    await until(lambda: world.bridge.connection == "online")
+    world.pair(FakePhone(world.relay))
+    for refusal in ("remote.computer_not_found", "remote.phone_control_off"):
+        world.relay.refusal, world.relay.signals = refusal, []
+        assert world.bridge.push is not None
+        world.bridge.push.waiting(CHAT, refusal, refusal)
+        await asyncio.sleep(0.2)
+        assert world.relay.signals == []
+        world.relay.refusal = None
+        await until(lambda: world.relay.signals)
+
+
+async def test_the_bridge_the_client_and_the_real_route_give_one_push_and_its_removal(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phone control goes off and on in the middle, so the real server also refuses and registers again."""
+    database = relay_tests.sqlite_engine(tmp_path / "server.db")
+    Base.metadata.create_all(database)
+    registry_tests._add_users(database)
+    mac, phone_link = registry_tests.Link(database), registry_tests._phone_link(database)
+    pushes: list[tuple[str, Any]] = []
+
+    def record(_username: str, event_type: str, _path: str, _thread_id: str, **more: Any) -> str:
+        """Keep one push at the door of the Apple sender."""
+        assert set(more["link_ids"]) == {phone_link.id}
+        pushes.append((event_type, more.get("answered") or more["collapse_id"]))
+        return "queued"
+
+    monkeypatch.setattr(dispatch, "send_push", record)
+    monkeypatch.setattr(relay_client.hosted_link, "access_token", lambda *_: mac.token)
+    monkeypatch.setattr(relay_client, "_mac_name", lambda: "Studio Mac")
+    monkeypatch.setattr(relay_client.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(notify, "RETRY_SECONDS", 0.2)
+    configure_notification_preferences(database)
+    copy = relay_tests.Copy(relay_tests.relay_app(database, MemoryStore()))
+    monkeypatch.setattr(settings, "hosted_api_url", copy.url)
+    phone = FakePhone(world.relay)
+    world.pair(phone)
+    await world.bridge.stop()
+    world.relay = cast(Any, relay_client.HostedRelay(world.engine, USER))
+    await world.restart()
+    try:
+        await until(lambda: world.bridge.connection == "online")
+        with Session(database) as session:
+            server_registry.add_phone(
+                session,
+                registry_tests.ALICE,
+                computer_id_for(public_key_bytes(base.COMPUTER_KEY)),
+                mac.id,
+                phone_link_id=phone_link.id,
+                name=phone.name,
+                device_public_key=to_base64(phone.paired.device_key),
+                command_public_key=to_base64(phone.paired.command_key),
+                now=datetime.now(UTC),
+            )
+        world.script = asks
+        world.desk()
+        turn = await world.turn()
+        await until(lambda: pushes)
+        [(event_type, event_id)] = pushes
+        assert event_type == "computer_needs_you"
+        await world.change(enabled=False)
+        await world.change(enabled=True)
+        turn.stop()
+        await until(lambda: len(pushes) == 2)
+        assert pushes[1][1] == event_id
+        await until(lambda: not live_turns.running(CHAT))
+    finally:
+        await world.bridge.stop()
+        copy.stop()
+        configure_notification_preferences(None)
+        database.dispose()
 
 
 def test_a_card_hides_nothing() -> None:
@@ -4194,6 +4348,21 @@ def test_a_card_hides_nothing() -> None:
     assert requests.approval_of("t", ("", ""), {**card, "id": "a b"}) is None
     huge = {"request_id": "q", "questions": [{"id": "1", "question": "x" * 19_000, "options": []}] * 20}
     assert requests.questions_of("t", huge) is None
+
+
+@pytest.mark.parametrize("parent", ["bad id", "x" * 201, "a\ud83d", None])
+def test_a_strange_subagent_does_not_keep_a_request_from_the_phone(parent: str | None) -> None:
+    """Send the card and the question with no name when the contract does not allow the id of the subagent."""
+    named = {"subagent": {"id": "script-1/0", "name": "Tests"}}
+    strange = {"subagent": {"id": parent, "name": "Tests"}}
+    card = {"id": "c", "tool": "exec_command", "kind": "command", "arguments": {"command": "make"}}
+    ask = {"request_id": "q", "questions": [{"id": "1", "question": "Go on?", "options": []}]}
+    for build, data in ((requests.approval_of, (("", ""), card)), (requests.questions_of, (ask,))):
+        *folder, event = data
+        plain = build("t", *folder, event)
+        assert plain is not None
+        assert build("t", *folder, {**event, **named}) == {**plain, **named}
+        assert build("t", *folder, {**event, **strange}) == plain
 
 
 async def start_pairing(world: World) -> tuple[dict[str, Any], str]:

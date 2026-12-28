@@ -38,7 +38,7 @@ from ...storage.models import (
     NotificationModel,
 )
 from .. import apns
-from ..catalog import EVENT_TYPES, PHONE_PAIRED, PRODUCT_NEWS, PUSH_TEXTS
+from ..catalog import COMPUTER_PUSH_TEXTS, EVENT_TYPES, PHONE_PAIRED, PRODUCT_NEWS, PUSH_TEXTS
 from ..channels import Delivery, IosChannel, get_channel
 from ..dispatch import notify
 from ..notifier import notify_job_completed
@@ -461,6 +461,24 @@ def test_the_text_is_in_the_language_of_the_phone(
         assert named["body"]
         assert "{" not in named["body"]
         assert "email." not in named["body"]
+
+
+@pytest.mark.parametrize("locale", LANGUAGES)
+def test_a_computer_push_names_only_the_computer(
+    engine: Engine, servers: dict[str, _FakeApns], signing_key: object, locale: str
+) -> None:
+    """The fixed text of each language has no title, and Apple drops an old request."""
+    _phone(engine, locale=f"{locale}-US")
+    for event_type in COMPUTER_PUSH_TEXTS:
+        _send(event_type=event_type, path=COMPUTER_PATH, thread_id="chat-1", name="Studio Mac", ttl=900)
+    messages = json.loads((CATALOG_PATH.parent / f"{locale}.json").read_text(encoding="utf-8"))["messages"]
+    requests = servers["production"].requests
+    assert len(requests) == 4
+    for request, key in zip(requests, COMPUTER_PUSH_TEXTS.values(), strict=True):
+        assert "{computer}" in messages[key]
+        alert = json.loads(request.body)["aps"]["alert"]
+        assert alert == {"body": messages[key].replace("{computer}", "Studio Mac")}
+        assert 0 < int(request.headers["apns-expiration"]) - time.time() <= 901
 
 
 def test_there_are_17_languages() -> None:

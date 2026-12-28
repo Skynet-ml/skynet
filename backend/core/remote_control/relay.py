@@ -57,7 +57,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -79,6 +79,7 @@ from ..api.desktop_auth import REMOTE_SCOPE
 from ..api.errors import DomainError
 from ..config import settings
 from ..connectors.vault import vault_cipher
+from ..notifications.dispatch import clear_computer, computer_push_wanted, notify_computer
 from ..storage.models import DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .pairing import (
     MAX_HANDSHAKE_WIRE_BYTES,
@@ -98,7 +99,7 @@ from .pairing import (
     to_base64,
 )
 from .protocol import COMMANDS, RATE_PARTS
-from .registry import RESULT_OK, _computer_linked, _live_link, pairing_ended
+from .registry import RESULT_OK, _computer_linked, _live_link, check_signal, pairing_ended
 from .session import _HEADER_READERS, MAX_MESSAGE_WIRE_BYTES, SESSION_ID_BYTES
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,10 @@ PAIRING_SECONDS = 300
 NEW_STREAMS_PER_MINUTE = 20
 # Pairing offers of one account. Each new connection of the computer gives the open offer again.
 OFFERS_PER_MINUTE = 20
+# Pushes of one computer. The next one in the hour is a summary, and then nothing comes until an hour later.
+PUSHES_PER_HOUR = 30
+# A repeated signal comes within minutes. This is far longer, and as long as Apple keeps a push.
+PUSH_EVENT_SECONDS = 24 * 3600
 
 _READ_COUNT = 8
 _READ_WAIT_SECONDS = 1.0
@@ -543,7 +548,7 @@ class RelayStore(Protocol):
         """
         ...
 
-    async def remember(self, key: str, value: str, ttl: int, *, name: str = "") -> None:
+    async def remember(self, key: str, value: str, ttl: int, *, name: str = "", only_new: bool = False) -> bool:
         """Store a small value for ``ttl`` seconds. A store outside this process encrypts it.
 
         Args:
@@ -551,6 +556,10 @@ class RelayStore(Protocol):
             value: The value.
             ttl: Its life.
             name: Names this value, so that :meth:`forget` never deletes a newer one.
+            only_new: Keep a value that is there already. This is one step for all API copies.
+
+        Returns:
+            True when it stored the value.
         """
         ...
 
@@ -849,9 +858,10 @@ class RedisStore:
             pipe.set(f"{_KEY_PREFIX}{key}:mark", 1, nx=True, ex=ttl)
         return [bool(new) for new in await self._run(pipe.execute())]
 
-    async def remember(self, key: str, value: str, ttl: int, *, name: str = "") -> None:
+    async def remember(self, key: str, value: str, ttl: int, *, name: str = "", only_new: bool = False) -> bool:
         """See :meth:`RelayStore.remember`."""
-        await self._run(self._redis.set(f"{_KEY_PREFIX}{key}", self._tag(name) + self._encrypt(value), ex=ttl))
+        stored = self._tag(name) + self._encrypt(value)
+        return bool(await self._run(self._redis.set(f"{_KEY_PREFIX}{key}", stored, ex=ttl, nx=only_new)))
 
     async def recall(self, key: str) -> str | None:
         """See :meth:`RelayStore.recall`."""
@@ -1047,12 +1057,15 @@ class MemoryStore:
                 await self.remember(f"{key}:mark", "1", ttl)
         return answer
 
-    async def remember(self, key: str, value: str, ttl: int, *, name: str = "") -> None:
+    async def remember(self, key: str, value: str, ttl: int, *, name: str = "", only_new: bool = False) -> bool:
         """See :meth:`RelayStore.remember`."""
+        if only_new and await self.recall(key) is not None:
+            return False
         now = self._clock()
         self._values = {name: held for name, held in self._values.items() if held[1] > now}
         self._names = {held: other for held, other in self._names.items() if held in self._values}
         self._values[key], self._names[key] = (value, now + ttl), name
+        return True
 
     async def recall(self, key: str) -> str | None:
         """See :meth:`RelayStore.recall`."""
@@ -2086,6 +2099,63 @@ class Relay:
         store = self._require_store()
         await run_in_threadpool(self._read, computer_access, username, computer, link_id)
         await store.forget(_box("offer", username, computer), offer_id)
+
+    async def send_signal(
+        self, username: str, link_id: str, computer: str, signal: Mapping[str, Any], signature: str
+    ) -> None:
+        """Push a signal of a computer to its paired phones: one push for each event.
+
+        A signal that needs no push is no error: the switch is off, each phone
+        follows the chat, or it is a repeat.
+
+        Args:
+            username: The account of the caller.
+            link_id: The desktop link of the caller.
+            computer: The computer id from the path.
+            signal: A value of ``SIGNAL``.
+            signature: The signature of the computer key over the signal.
+
+        Raises:
+            DomainError: A refusal of :func:`computer_access` or :func:`check_signal`, or 503 ``remote.unavailable``.
+        """
+        store = self._require_store()
+        access = await run_in_threadpool(self._read, computer_access, username, computer, link_id)
+        name = await run_in_threadpool(self._read, check_signal, username, link_id, computer, signal, signature)
+        kind, chat_id, event_id = signal["type"], signal["chat_id"], signal["event_id"]
+        # One value for each event: it is the mark against a repeat, and it lists the phones that a removal must reach.
+        pushed = _box("pushed", username, computer, event_id)
+        if kind == "answered":
+            # An answer that comes before its request leaves an empty list, so that the late request pushes nothing.
+            if await store.remember(pushed, "[]", PUSH_EVENT_SECONDS, name=event_id, only_new=True):
+                return
+            links = set(json.loads(await store.recall(pushed) or "[]")) & access.paired.keys()
+            if links:
+                await run_in_threadpool(clear_computer, username, links, chat_id=chat_id, event_id=event_id)
+                await store.remember(pushed, "[]", PUSH_EVENT_SECONDS, name=event_id)
+            return
+        skipped = signal.get("skip_phone_ids", ())
+        links = {link for link, phone in access.paired.items() if phone.phone_id not in skipped}
+        if not links or not await run_in_threadpool(computer_push_wanted, username, kind):
+            return
+        refused = await store.take([Limit("", _box("pushes", username, computer), 1, PUSHES_PER_HOUR, 3600)])
+        # A summary has no event, and only a request gets a removal.
+        reached = json.dumps(sorted(links) if kind == "needs_you" and refused is None else [])
+        # After an error before this step, a repeat of the signal still gets out.
+        if not await store.remember(pushed, reached, PUSH_EVENT_SECONDS, name=event_id, only_new=True):
+            return
+        # The mark ends with the hour that is full, so that the next full hour gets its own summary.
+        if refused is None or (await store.mark([_box("push-summary", username, computer)], refused[1]))[0]:
+            await run_in_threadpool(
+                notify_computer,
+                username,
+                kind,
+                links,
+                computer=computer,
+                name=name,
+                chat_id=chat_id,
+                event_id=event_id,
+                is_summary=refused is not None,
+            )
 
     async def send_commands(
         self, username: str, link_id: str, computer: str, texts: Sequence[str], require_consent: Callable[[], None]

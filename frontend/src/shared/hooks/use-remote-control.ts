@@ -48,8 +48,29 @@ export function usePhoneControlBridge(): PhoneControlBridge | null {
   return bridge;
 }
 
-const REMOTE_CONTROL_KEY = "local:remote-control";
+export const REMOTE_CONTROL_KEY = "local:remote-control";
 const POLL_MS = 5_000;
+
+// One timer for the page: the chat panel, its header and Settings can be on the screen together.
+let watchers = 0;
+let timer: ReturnType<typeof setInterval> | undefined;
+
+/** Read the state again every 5 seconds while phone control is on. */
+export function useRemoteControlUpdates(enabled: boolean): void {
+  React.useEffect(() => {
+    if (!enabled) return;
+    watchers += 1;
+    timer ??= setInterval(() => {
+      prefetchResource(REMOTE_CONTROL_KEY, getRemoteControl).catch(() => undefined);
+    }, POLL_MS);
+    return () => {
+      watchers -= 1;
+      if (watchers > 0) return;
+      clearInterval(timer);
+      timer = undefined;
+    };
+  }, [enabled]);
+}
 
 /** Ask the person about a waiting change in the native dialog, and say why it did not happen. */
 export async function confirmPhoneChange(bridge: PhoneControlBridge, id: string): Promise<string> {
@@ -80,15 +101,7 @@ export function useRemoteControl(bridge: PhoneControlBridge) {
     reload,
   } = useCachedResource<RemoteControlState | null>(REMOTE_CONTROL_KEY, getRemoteControl);
   const [running, setRunning] = React.useState(0);
-  const enabled = state?.enabled === true;
-
-  React.useEffect(() => {
-    if (!enabled) return;
-    const timer = setInterval(() => {
-      prefetchResource(REMOTE_CONTROL_KEY, getRemoteControl).catch(() => undefined);
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [enabled]);
+  useRemoteControlUpdates(state?.enabled === true);
 
   const change = React.useCallback(
     async (send: () => Promise<RemoteControlAnswer | unknown>) => {

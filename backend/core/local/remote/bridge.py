@@ -17,6 +17,7 @@ import asyncio
 import inspect
 import json
 import logging
+import tempfile
 import threading
 import time
 from collections import defaultdict
@@ -25,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Engine
@@ -66,11 +68,13 @@ from .handlers.base import (
     Services,
     failed,
 )
+from .handlers.notify import PushSignals, Signal, window_in_use
 from .local_listener import DirectConnection, DirectHost, LocalListener
 from .pairings import Pairings
 from .phone_session import PhoneLink, PhoneSession, Route
 from .policy import SWITCHED_GROUPS, ChatMissingError, LimitError, Limits, chat_folders
 from .relay import (
+    UNPROVED_CODES,
     Frame,
     PairingText,
     PhonePresence,
@@ -235,6 +239,8 @@ class Bridge:
         self._gate = threading.RLock()
         # The limits from the last read. ``None`` allows nothing.
         self._limits: Limits | None = None
+        # One for the life of the process: a new one ends each request of the file, as after a restart.
+        self._signals: PushSignals | None = None
         # When this process first saw each pairing, on the monotonic clock. No feed is older than the process.
         self._paired_at: dict[tuple[str, datetime], float] = {}
         self._key: Any = None
@@ -287,6 +293,9 @@ class Bridge:
         self._chats = self.handlers["chats"]
         assert isinstance(self._chats, chats.Handler)
         self._chats.topics = self._topics
+        controls_handler, new_chat_handler = self.handlers["controls"], self.handlers["new_chat"]
+        if isinstance(controls_handler, controls.Handler) and isinstance(new_chat_handler, new_chat.Handler):
+            controls_handler.chats, controls_handler.read_choices = self._chats, new_chat_handler.read_choices
         self._commands = {name: run for handler in self.handlers.values() for name, run in handler.commands().items()}
         self._topics.settings_of = self._settings_of
         self._topics.limits_now = lambda: self._limits
@@ -502,14 +511,30 @@ class Bridge:
                 self._turns.find_folder = self._find_folder
                 self._turns.name_card = self._name_card
                 self._turns.desk_message = self._desk_message
+                self._turns.desk_request = self._desk_request
                 self._turns.keep_open = partial(keep_open, self._engine)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
-                self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
+                state_dir = Path(settings.local_state_dir or tempfile.gettempdir())
+                if self._signals is None:
+                    self._signals = PushSignals(
+                        state_dir / "push-signals.json",
+                        send=self._send_push,
+                        allowed=self._is_chat_shown,
+                        at_desk=lambda: window_in_use(state_dir, time.time()),
+                    )
+                signals = self.push = self._signals
+                # The turns went on while phone control was off, so a request can still wait.
+                signals.resume(
+                    [(turn.chat_id, ask["id"]) for turn in self._turns.all_running() for ask in turn.open_requests()]
+                )
+                works = (self.relay.run(), self._keep_house(), watch, signals.run())
+                self._on = [asyncio.create_task(work) for work in works]
             elif not is_on and self._on:
                 for task in self._on:
                     task.cancel()
                 await asyncio.gather(*self._on, return_exceptions=True)
                 self._on = []
+                self.push = None
                 self._topics.clear()
                 self._turns.listener = None
                 if limits is not None:
@@ -734,6 +759,41 @@ class Bridge:
         """
         self._topics.push = listener
 
+    async def _is_chat_shown(self, chat_id: str) -> bool:
+        """Tell whether a phone may see a chat now.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            True when at least one phone may see it.
+
+        Raises:
+            RelayError: Phone control is off now, or nobody can read the limits.
+        """
+        limits = self._limits
+        if limits is None or not limits.enabled:
+            # The signal must wait and not end: phone control can come back while the request still waits.
+            raise RelayError("remote.phone_control_off")
+        return bool(await asyncio.to_thread(self._allowed_chats, limits, {chat_id}))
+
+    async def _send_push(self, signal: Signal) -> None:
+        """Send a signal of the push listener.
+
+        Args:
+            signal: The signal.
+
+        Raises:
+            RelayError: A new try can help.
+        """
+        try:
+            await self.send_signal(signal.type, signal.chat_id, signal.event_id)
+        except RelayError as error:
+            # The server refuses these until the registration of this computer ends.
+            if not error.final or error.code in UNPROVED_CODES:
+                raise
+            logger.warning("The server refused a push signal (%s)", error.code)
+
     async def send_signal(self, signal_type: str, chat_id: str, event_id: str) -> None:
         """Ask the server for a push to the phones that do not follow the chat now.
 
@@ -874,6 +934,26 @@ class Bridge:
             The event.
         """
         return self.handlers["tasks"].name_card(turn, event)
+
+    def phone_settings(self) -> Mapping[str, Mapping[str, Any]]:
+        """Return the settings that the desktop window shows in the chats that a phone changed.
+
+        Returns:
+            The settings by chat.
+        """
+        return self.handlers["controls"].phone_settings()
+
+    def _desk_request(self, chat_id: str, request: Any) -> Any:
+        """Let the handler of the controls correct a message from the desk.
+
+        Args:
+            chat_id: The chat.
+            request: The message.
+
+        Returns:
+            The message that the turn runs with.
+        """
+        return self.handlers["controls"].desk_request(chat_id, request)
 
     def _desk_message(self, chat_id: str, request: Any) -> None:
         """Tell the handlers the settings of a message from the desk.

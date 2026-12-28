@@ -158,6 +158,55 @@ extension Launch {
         }
     }
 
+    // MARK: Chats on a computer
+
+    private func computerChat() throws -> ComputerPushTarget {
+        try #require(ComputerPushTarget(userInfo: ["path": "/computers/c9/chats/a", "signal": "needs_you"]))
+    }
+
+    /// This phone has no pairing with the computer, so the route says that and asks for no Face ID.
+    @Test func aTapOnAComputerPushOpensTheChatTab() async throws {
+        let target = try computerChat()
+        try await launch.run {
+            try await signInAndRegister()
+            let session = try #require(launch.model.signedIn)
+            push.tapped(target)
+            #expect(session.tab == .chat)
+            #expect(session.openedTargets == 1)
+            try await launch.wait { session.computerPush.screen == .notPaired }
+        }
+    }
+
+    @Test func aTapOnAComputerPushWaitsForTheSignIn() async throws {
+        try await launch.run { try await signInAndRegister() }
+        let next = Launch(server: server, notifications: store, tokens: launch.store)
+        next.model.push.tapped(Self.run)
+        next.model.push.tapped(try computerChat())
+        try await next.run {
+            await next.model.start()
+            try await next.wait { next.model.signedIn?.computerPush.screen == .notPaired }
+            // The last tap wins.
+            #expect(next.model.signedIn?.openedTargets == 1)
+            #expect(next.model.signedIn?.tab == .chat)
+        }
+    }
+
+    @Test func aComputerPushOfAnotherPersonOpensAndShowsNothing() async throws {
+        let target = try computerChat()
+        #expect(!push.arrived(target))
+        try await launch.run {
+            try await signInAndRegister()
+            #expect(push.arrived(target))
+            store.deviceOwner = "other@example.com"
+            #expect(!push.arrived(target))
+            push.tapped(target)
+            #expect(launch.model.signedIn?.openedTargets == 0)
+            store.deviceOwner = nil
+            push.tapped(target)
+            #expect(launch.model.signedIn?.tab == .inbox)
+        }
+    }
+
     @Test func aDeletedAccountLeavesNoOwner() async throws {
         await server.set("/account/delete", 200, "{}")
         try await launch.run {

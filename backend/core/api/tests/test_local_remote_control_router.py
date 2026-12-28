@@ -388,3 +388,12 @@ def test_with_no_secret_only_a_lower_limit_works(client: TestClient, monkeypatch
     refused = client.put(f"{_BASE}/switches/enabled", json={"on": True})
     assert (refused.status_code, refused.json()) == (503, {"code": "local.remote.no_dialog"})
     assert client.put(f"{_BASE}/switches/enabled", json={"on": False}).status_code == 200
+
+
+def test_a_computer_without_phone_control_names_no_chat_settings(client: TestClient) -> None:
+    """The window reads the state also while phone control is off, and then keeps its own settings.
+
+    Args:
+        client: The client.
+    """
+    assert client.get(_BASE).json()["chat_settings"] == {}

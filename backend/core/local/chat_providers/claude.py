@@ -382,6 +382,26 @@ def _session_permission_updates(tool_name: str, suggestions: Any) -> list[dict[s
     return [{"type": "addRules", "rules": [{"toolName": tool_name}], "behavior": "allow", "destination": "session"}]
 
 
+def _is_narrow(tool_name: str, suggestions: Any) -> bool:
+    """Tell whether a session answer adds only allow rules for the tool that asks.
+
+    Args:
+        tool_name: The CLI's tool name.
+        suggestions: The request's ``permission_suggestions``, all of which a session answer applies.
+
+    Returns:
+        False for a mode change, a new folder, a rule of another tool, or a shape that Skynet does not know.
+    """
+    return all(
+        isinstance(item, dict)
+        and item.get("type") == "addRules"
+        and item.get("behavior") == "allow"
+        and isinstance(rules := item.get("rules"), list)
+        and all(isinstance(rule, dict) and rule.get("toolName") == tool_name for rule in rules)
+        for item in suggestions or []
+    )
+
+
 def permission_result(
     decision: ApprovalDecision,
     tool_name: str,
@@ -3752,6 +3772,7 @@ class ClaudeCodeSession:
                 input=tool_input,
                 reason="" if reason == prompt else reason,
                 session_scope=suppress is not True and not once,
+                session_narrow=_is_narrow(tool_name, suggestions),
                 mcp_server=server,
                 mcp_tool=tool,
             )

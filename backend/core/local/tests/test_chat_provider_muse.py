@@ -121,6 +121,10 @@ _FAKE = textwrap.dedent(
             note("approval/requested", approvalId="a1", turnId=state["turn"], toolName="shell", rawArgs="{}",
                  currentRequirementId="req-1", availableChoices=[CHOICES[0], CHOICES[3]],
                  subject={"kind": "shell", "command": "rm x"})
+        elif scenario == "amend":
+            note("approval/requested", approvalId="a1", turnId=state["turn"], toolName="shell", rawArgs="{}",
+                 currentRequirementId="req-1", availableChoices=[CHOICES[0], CHOICES[1], CHOICES[3]],
+                 subject={"kind": "shell", "command": "rm x"})
         elif scenario in ("child", "child-fail"):
             note("approval/requested", approvalId="a1", turnId="child-run", toolName="shell", rawArgs="{}",
                  currentRequirementId="req-1", availableChoices=CHOICES, subagentOrigin={"runId": "child-run"},
@@ -530,13 +534,35 @@ async def test_approval_round_trip(
     finally:
         await session.close()
     assert events[0] == ApprovalRequested(
-        "a1", "command", "rm x", '{"command": "rm x"}', {"command": "rm x"}, options=tuple(ApprovalDecision)
+        "a1",
+        "command",
+        "rm x",
+        '{"command": "rm x"}',
+        {"command": "rm x"},
+        options=tuple(ApprovalDecision),
+        session_narrow=True,
     )
     decided = _calls(tmp_path, "approval/decide")
     assert [(d["approvalId"], d["requirementId"], d["choiceId"]) for d in decided] == [("a1", "req-1", choice)]
     assert {"jsonrpc": "2.0", "id": "srv-1", "result": {}} in _log(tmp_path)
     assert events[-1].stop_reason == stop
     assert bool(_calls(tmp_path, "turn/interrupt")) is (decision is ApprovalDecision.CANCEL)
+
+
+async def test_a_policy_amendment_for_the_session_is_not_narrow(tmp_path: Path, fake_muse: Path) -> None:
+    """The desktop still offers the amendment, but the event does not call it a kind of action.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "amend"), ApprovalDecision.ACCEPT_FOR_SESSION)
+    finally:
+        await session.close()
+    assert (events[0].session_scope, events[0].session_narrow) == (True, False)
+    assert _calls(tmp_path, "approval/decide")[0]["choiceId"] == "c-amend"
 
 
 async def test_unoffered_decision_raises_and_keeps_request(tmp_path: Path, fake_muse: Path) -> None:

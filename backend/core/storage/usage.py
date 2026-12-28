@@ -42,6 +42,7 @@ from .models import (
     JobModel,
     LogEntryModel,
     ProgressEventModel,
+    RemoteControlQueueModel,
     RunCallModel,
     SetupDraftModel,
     TreeObjectModel,
@@ -197,6 +198,21 @@ def _run_call_bytes(dialect_name: str):
 UNSENT_MEDIA_RETENTION = timedelta(days=1)
 
 
+def queued_chat_media(session: Session, username: str) -> list[str]:
+    """Return the ids of the files that a message of a phone uses while it waits for its turn (SKY-1734).
+
+    No chat holds these files yet, so their rows look unsent.
+
+    Args:
+        session: An open session.
+        username: The owner, already normalized.
+    """
+    waiting = session.scalars(
+        select(RemoteControlQueueModel.messages).where(RemoteControlQueueModel.username == username)
+    )
+    return [media_id for messages in waiting for message in messages for media_id, _name in message["media"]]
+
+
 def sweep_unsent_chat_media(engine: Engine | Connection, username: str) -> None:
     """Delete the user's chat files that no chat sent within the retention time.
 
@@ -208,11 +224,13 @@ def sweep_unsent_chat_media(engine: Engine | Connection, username: str) -> None:
         username: The owner, already normalized.
     """
     with Session(engine) as session:
+        queued = queued_chat_media(session, username) if settings.local_mode else []
         session.execute(
             delete(ChatMediaModel).where(
                 ChatMediaModel.username == username,
                 ChatMediaModel.conversation_id.is_(None),
                 ChatMediaModel.created_at < datetime.now(UTC) - UNSENT_MEDIA_RETENTION,
+                ChatMediaModel.id.not_in(queued),
             )
         )
         session.commit()

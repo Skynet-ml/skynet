@@ -35,6 +35,7 @@ import { NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo 
 import { executableName, installedNames, isWindows } from "./platform";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
+import { watchWindowUse } from "./remote-focus";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { type ConsentBackend, createConsent, readRemoteControl } from "./remote-consent";
 import { PhoneApproval } from "./phone-approval";
@@ -1027,6 +1028,7 @@ function createWindow(): void {
     if (win?.isFocused()) win.webContents.focus();
   });
   win.on("focus", () => win?.webContents.focus());
+  watchWindowUse(win, localStateDir, log);
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {

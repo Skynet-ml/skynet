@@ -8,17 +8,29 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from ...remote_control.pairing import RemoteControlError
-from ...remote_control.protocol import APPROVAL, QUESTIONS, _check, approval_to_show
+from ...remote_control.protocol import APPROVAL, QUESTIONS, TASK_ID, _check, approval_to_show
 from ...service_gateway.agents.attachment_sandbox import EXEC_COMMAND_TOOL
 
 logger = logging.getLogger(__name__)
 
 _KINDS = ("command", "file_change", "file_read", "mcp_tool", "other")
 _CHOICES = ("accept", "accept_for_session", "decline", "cancel")
+SessionReach = Literal["action", "kind"]
+# How much one "accept for session" allows in each CLI: only the same action again, or every action of its
+# kind. A CLI that is not here gets no such answer from a phone: an ACP agent and fx take it as
+# ``allow_always``, which can stay after the session, and Kiro saves it for the whole folder.
+_SESSION_REACH: dict[str, SessionReach] = {
+    "claude-code": "kind",
+    "codex-cli": "kind",
+    "muse": "kind",
+    "opencode": "action",
+    "pi": "action",
+}
 _NAME_CHARS = 256
 _SHOWN_CHARS = 4096
 _MAX_QUESTIONS_CHARS = 200_000
@@ -35,6 +47,7 @@ _PLACED = frozenset(
         "options",
         "session_scope",
         "session_warning",
+        "x_session_cli",
         "chat_rule",
         "native",
         "comment",
@@ -57,6 +70,23 @@ def _text(value: object) -> str:
         return ""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2, default=str)
     return text.encode("utf-8", "replace").decode()
+
+
+def session_reach(card: Mapping[str, Any]) -> SessionReach | None:
+    """Tell what "Allow for this session" would allow when a phone answers a card with it.
+
+    Args:
+        card: The data of the ``pending_approval`` event.
+
+    Returns:
+        ``action`` for only the same action, ``kind`` for every action of its kind, or ``None`` when the request does
+        not offer it, its CLI does not end it with the session, or the card does not name the CLI. The CLI of the chat
+        is no answer: a helper can run on another one.
+    """
+    offered = card.get("native") and card.get("session_scope")
+    if not offered or "accept_for_session" not in card.get("options", ()):
+        return None
+    return _SESSION_REACH.get(card.get("x_session_cli") or "")
 
 
 def approval_of(turn_id: str, folder: tuple[str, str], card: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -142,10 +172,11 @@ def _subagent(data: Mapping[str, Any]) -> dict[str, Any]:
         data: The data of the event.
 
     Returns:
-        The field ``subagent``, or nothing.
+        The field ``subagent``, or nothing. A subagent whose id the contract does not allow has no name on the card,
+        because the name must not keep the request from the phone.
     """
     subagent = data.get("subagent")
-    if not isinstance(subagent, dict) or not subagent.get("id"):
+    if not isinstance(subagent, dict) or not re.fullmatch(TASK_ID["pattern"], str(subagent.get("id") or "")):
         return {}
     return {"subagent": {"id": str(subagent["id"]), "name": _text(subagent.get("name"))[:_NAME_CHARS]}}
 

@@ -120,6 +120,8 @@ _STATE_TIMEOUT_SECONDS = 15.0
 _STOP_GRACE_SECONDS = 3.0
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
+# The end of ``toolInputSummary`` in Skynet's extension, which names the complete input.
+_CUT_INPUT = re.compile(r"\n\.\.\. \d+ more characters not shown \(sha256 [0-9a-f]{64}\)\Z")
 # T3's mcpInjection: `auto` maps to approval-required, because Pi has no auto reviewer.
 _RUNTIME_MODES = {
     ChatMode.SUPERVISED: "approval-required",
@@ -1981,7 +1983,15 @@ class PiChatSession:
         # Any Pi extension can write a dialog title, so the approval names no MCP server and always shows its card.
         self._events.put_nowait(
             ApprovalRequested(
-                dialog_id, _approval_kind(title), title, detail, parsed if isinstance(parsed, dict) else {}
+                dialog_id,
+                _approval_kind(title),
+                title,
+                detail,
+                parsed if isinstance(parsed, dict) else {},
+                # Skynet's own extension writes the whole input of the tool, or a cut one with its hash. The
+                # dialog of another extension can leave out what it runs.
+                session_narrow=title.startswith("Allow ")
+                and (isinstance(parsed, dict) or bool(_CUT_INPUT.search(detail))),
             )
         )
 

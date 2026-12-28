@@ -16,10 +16,11 @@ import {
 const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info(m) { (globalThis.toastInfos ??= []).push(m); }, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
-    "export const localAgentEffort = () => null;" +
+    "export const localAgentEffort = (_model, effort) => (globalThis.echoPicks ? effort : null);" +
     "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async (...args) => { (globalThis.modelAsks ??= []).push(args);" +
     " args[3]?.listed?.(globalThis.turnLists ?? null);" +
+    " if (globalThis.echoPicks) return args[0];" +
     " return globalThis.modelAnswer ? globalThis.modelAnswer() : globalThis.cliModel ?? null; };" +
     "export const localModelRefusalMessage = () => null;" +
     "export const noteTurnRefusal = (...args) => { (globalThis.turnRefusals ??= []).push(args); };" +
@@ -43,7 +44,11 @@ const stubs: Record<string, string> = {
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedWeb !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
+  "@/shared/hooks/use-remote-control": "export const REMOTE_CONTROL_KEY = 'remote'; export const useRemoteControlUpdates = () => {};",
+  "@/shared/hooks/use-cached-resource":
+    "export const useCachedResource = (key, read) => { globalThis.readRemote = read; return { data: globalThis.remoteState ?? null }; };",
   "@/shared/lib/api":
+    "export const getRemoteControl = async () => { globalThis.remoteReads = (globalThis.remoteReads ?? 0) + 1; return null; };" +
     "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
     "export const postAgentSteer = async (...args) => { (globalThis.steers ??= []).push(args); return null; };" +
@@ -1678,6 +1683,95 @@ test("a stored chat keeps its plan mode after a switch to another chat and back"
     assert.equal(back, true);
     assert.equal(agent().interactionMode, "plan");
   } finally {
+    await unmount();
+  }
+});
+
+const phoneGlobals = globalThis as { echoPicks?: boolean; cliCaps?: Set<string>; remoteState?: unknown; remoteReads?: number; hostedWeb?: boolean; readRemote?: () => Promise<unknown> };
+/** The settings of chat a, as the computer stores them after a phone changed them. */
+const fromPhone = (over: Record<string, unknown> = {}) => ({
+  chat_settings: {
+    a: { change: 7, model: "codex-cli/phone", effort: "low", fast: true, ultrafast: false, mode: "supervised", plan: true, ...over },
+  },
+});
+/** The turns send the picks as they are, to a CLI with a plan mode. */
+const picksGoOut = { echoPicks: true, cliCaps: new Set(["plan_mode", "fast_mode"]) };
+const sent = (call: Call) => {
+  const { model, reasoning_effort, trust_mode, interaction_mode, seen_phone_change } = call.req;
+  return [model, reasoning_effort, trust_mode, interaction_mode, seen_phone_change];
+};
+
+test("a chat shows the settings that a phone changed, and its next message sends them", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().setModel("codex-cli/desk"));
+    await act(() => agent().setReasoningEffort("high"));
+    Object.assign(phoneGlobals, { remoteState: fromPhone(), ...picksGoOut });
+    await act(() => agent().openConversation("a", [] as never));
+    assert.deepEqual(
+      [agent().model, agent().reasoningEffort, agent().fastMode, agent().phoneMode, agent().interactionMode],
+      ["codex-cli/phone", "low", true, "supervised", "plan"],
+    );
+    await act(() => agent().send("go"));
+    assert.deepEqual(sent(calls[0]!), ["codex-cli/phone", "low", "supervised", "plan", 7]);
+
+    // Another chat keeps the pick of the desk.
+    await act(() => agent().openConversation("b", [] as never));
+    assert.deepEqual([agent().model, agent().reasoningEffort, agent().phoneMode], ["codex-cli/desk", "high", null]);
+    await act(() => agent().send("go"));
+    assert.deepEqual(sent(calls[1]!), ["codex-cli/desk", "high", "supervised", undefined, undefined]);
+  } finally {
+    delete phoneGlobals.remoteState;
+    delete phoneGlobals.echoPicks;
+    delete phoneGlobals.cliCaps;
+    await unmount();
+  }
+});
+
+test("a pick at the desk after a phone's change wins until the phone changes the chat again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    Object.assign(phoneGlobals, { remoteState: fromPhone(), ...picksGoOut });
+    const loaded = [{ role: "user", content: "x" }, { role: "assistant", content: "y" }] as never;
+    await act(() => agent().openConversation("a", loaded));
+    await act(() => agent().setModel("codex-cli/desk"));
+    await act(() => agent().setPhoneMode("full_access"));
+    await act(() => agent().setInteractionMode("default"));
+    // The same change comes with each read. It must not undo the pick.
+    phoneGlobals.remoteState = fromPhone();
+    await act(() => agent().openConversation("b", [] as never));
+    // The pick belongs to that chat only.
+    assert.equal(agent().model, null);
+    await act(() => void agent().activateConversation("a"));
+    await act(() => agent().send("go"));
+    assert.deepEqual(sent(calls[0]!), ["codex-cli/desk", "low", "full_access", undefined, 7]);
+    await act(() => calls[0]!.handlers.onDone!(done));
+
+    phoneGlobals.remoteState = fromPhone({ change: 8, mode: "auto_accept_edits" });
+    await act(() => agent().setCliAccount("codex-cli", "work"));
+    assert.deepEqual([agent().model, agent().phoneMode], ["codex-cli/phone", "auto_accept_edits"]);
+    await act(() => agent().send("again"));
+    assert.deepEqual(sent(calls.at(-1)!), ["codex-cli/phone", "low", "auto_accept_edits", "plan", 8]);
+  } finally {
+    delete phoneGlobals.remoteState;
+    delete phoneGlobals.echoPicks;
+    delete phoneGlobals.cliCaps;
+    await unmount();
+  }
+});
+
+test("only the computer's own window reads the settings of phones", async () => {
+  const { unmount } = await mount();
+  try {
+    phoneGlobals.remoteReads = 0;
+    phoneGlobals.hostedWeb = true;
+    assert.equal(await phoneGlobals.readRemote!(), null);
+    assert.equal(phoneGlobals.remoteReads, 0);
+    phoneGlobals.hostedWeb = false;
+    await phoneGlobals.readRemote!();
+    assert.equal(phoneGlobals.remoteReads, 1);
+  } finally {
+    delete phoneGlobals.hostedWeb;
     await unmount();
   }
 });

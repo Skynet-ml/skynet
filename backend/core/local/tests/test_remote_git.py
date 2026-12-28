@@ -2252,6 +2252,7 @@ async def test_the_phone_gets_the_status_without_a_path(desk: _Desk) -> None:
     desk.repo.write("a.txt", "two\n")
     status = (await desk.ask("status"))["body"]
     assert (status["folder_id"], status["folder_name"], status["agent_works"]) == (desk.folder_id, "project", False)
+    assert status["folder_path"] == ""
     assert [file["path"] for file in status["files"]] == ["a.txt"]
     status.pop("remote_address")
     assert str(desk.world.project) not in json.dumps(status)
@@ -2450,6 +2451,11 @@ async def test_the_repository_of_a_chat_below_the_approved_folder(desk: _Desk, t
     assert (await desk.ask("status", many))["reason"] == "not_repository"
     status = await desk.ask("status", many, chat=bridge_tests.OUTSIDE)
     assert (status["body"]["folder_name"], status["body"]["folder_id"]) == ("app", "many")
+    # The file panel reads from the approved folder, and the paths of the status start in the repository.
+    assert status["body"]["folder_path"] == "app"
+    wrong = {**many, "branch": status["body"]["branch"], "commit": "0" * 40, "remote_key": status["body"]["remote_key"]}
+    late = await desk.ask("make_branch", {**wrong, "name": "fix/late"}, chat=bridge_tests.OUTSIDE)
+    assert (late["reason"], late["body"]["status"]["folder_path"]) == ("changed", "app")
     # The chat works in another approved folder than the command names.
     assert (await desk.ask("status", many, chat=bridge_tests.CHAT))["code"] == "not_allowed"
     shutil.rmtree(parent / "app" / ".git")
