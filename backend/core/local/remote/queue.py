@@ -10,17 +10,18 @@ import asyncio
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Engine, delete, select
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 
 from ...remote_control.protocol import NAME, QUEUE, WORD
-from ...storage.models import RemoteControlQueueModel
+from ...storage.models import ChatMediaModel, RemoteControlQueueModel
 from .turns import TurnSettings
 
 # Fewer than the contract allows, because each change of the queue goes out with all texts.
@@ -190,6 +191,7 @@ class ChatQueues:
         chat_id: str,
         change: Callable[[Queue], Queue],
         commit: Callable[[], AbstractContextManager[None]] = nullcontext,
+        returned: Sequence[str] = (),
     ) -> Queue:
         """Change a queue. A phone sees it only after it is stored.
 
@@ -197,6 +199,7 @@ class ChatQueues:
             chat_id: The chat.
             change: Makes the new queue from the one of now. It can raise to change nothing.
             commit: The block around the database commit. It asks the limits again.
+            returned: The ids of the files that go back to a draft. ``change`` can still fill it.
 
         Returns:
             The new queue.
@@ -209,7 +212,7 @@ class ChatQueues:
                 after = Queue()
             if after == before:
                 return before
-            await asyncio.to_thread(self._store, chat_id, after, commit)
+            await asyncio.to_thread(self._store, chat_id, after, commit, returned)
             if after.messages:
                 self._queues[chat_id] = after
             else:
@@ -217,13 +220,20 @@ class ChatQueues:
         self._on_change(chat_id)
         return after
 
-    def _store(self, chat_id: str, queue: Queue, commit: Callable[[], AbstractContextManager[None]]) -> None:
+    def _store(
+        self,
+        chat_id: str,
+        queue: Queue,
+        commit: Callable[[], AbstractContextManager[None]],
+        returned: Sequence[str],
+    ) -> None:
         """Write a queue. It runs in a worker thread.
 
         Args:
             chat_id: The chat.
             queue: Its queue.
             commit: The block around the commit.
+            returned: The ids of the files that go back to a draft.
         """
         with Session(self._engine) as session:
             if queue.messages:
@@ -238,6 +248,17 @@ class ChatQueues:
             else:
                 session.execute(
                     delete(RemoteControlQueueModel).where(RemoteControlQueueModel.conversation_id == chat_id)
+                )
+            if returned:
+                # The queue kept an old file from the sweep of unsent files. The draft gets the usual time to send it.
+                session.execute(
+                    update(ChatMediaModel)
+                    .where(
+                        ChatMediaModel.id.in_(returned),
+                        ChatMediaModel.username == self._username,
+                        ChatMediaModel.conversation_id.is_(None),
+                    )
+                    .values(created_at=datetime.now(UTC))
                 )
             with commit():
                 session.commit()

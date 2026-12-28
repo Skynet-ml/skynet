@@ -12,6 +12,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,9 +41,10 @@ from ..remote.handlers.attachments import (
     Handler,
     attachment_transfers,
 )
+from ..remote.turns import live_turns
 from . import test_remote_bridge
 from .fake_phone import FakePhone
-from .test_remote_bridge import CHAT, USER, World, on_thread, other_phone, until
+from .test_remote_bridge import CHAT, USER, World, holding, on_thread, other_phone, put, queue_of, until
 
 world = test_remote_bridge.world
 _USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
@@ -624,6 +626,74 @@ async def test_a_file_that_no_message_used_goes_after_a_day(world: World, files:
     with Session(world.engine) as session:
         assert session.scalars(select(ChatMediaModel.id)).all() == [queued]
     assert not await on_thread(files.is_own_file, phone.id, unused)
+
+
+def _make_old(world: World) -> datetime:
+    """Give each stored file an age of more than a day.
+
+    Args:
+        world: The computer.
+
+    Returns:
+        The new time of the files, as the database gives it back.
+    """
+    with Session(world.engine) as session, session.begin():
+        for row in session.scalars(select(ChatMediaModel)):
+            row.created_at = datetime.now(UTC) - UNSENT_MEDIA_RETENTION - timedelta(hours=1)
+    return _stored_at(world)
+
+
+def _stored_at(world: World) -> datetime:
+    """Return the time of the one stored file.
+
+    Args:
+        world: The computer.
+    """
+    with Session(world.engine) as session:
+        return session.scalars(select(ChatMediaModel.created_at)).one()
+
+
+async def test_an_old_file_that_the_phone_takes_back_reaches_the_next_turn(world: World, files: Handler) -> None:
+    """The file waited in the queue for more than a day. The draft that has it now can still send it."""
+    phone, release = await world.phone(), asyncio.Event()
+    world.script = holding(release)
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    media_id = await _upload(phone)
+    waiting = await put(phone, "read it", media_ids=[media_id])
+    _make_old(world)
+    taken = await phone.ask("chats.take_back", {"queued_message_id": waiting}, chat=CHAT)
+    assert taken["body"] == {"text": "read it", "media_ids": [media_id]}
+    release.set()
+    await until(lambda: not live_turns.running(CHAT))
+    sent = await phone.ask("chats.send", {"client_turn_id": "2", **taken["body"]}, chat=CHAT)
+    assert sent["code"] == "ok", sent
+    with Session(world.engine) as session:
+        assert session.scalars(select(ChatMediaModel.conversation_id)).all() == [CHAT]
+
+
+@pytest.mark.parametrize("who", ["another phone", "a removed phone"])
+async def test_a_take_back_that_gives_no_file_renews_none(world: World, files: Handler, who: str) -> None:
+    """The file keeps its age when its phone does not get it back."""
+    phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    world.script = holding(asyncio.Event())
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    waiting = await put(phone, "read it", media_ids=[await _upload(phone)])
+    old = _make_old(world)
+    if who == "another phone":
+        taken = await second.ask("chats.take_back", {"queued_message_id": waiting}, chat=CHAT)
+        assert taken["body"] == {"text": "read it"}
+    else:
+
+        def refuse() -> AbstractContextManager[None]:
+            """Refuse the commit, as the bridge does for a removed phone."""
+            raise policy.LimitError("phone")
+
+        [message] = queue_of(world).messages
+        queues = world.bridge.handlers["chats"].queues
+        with pytest.raises(policy.LimitError):
+            await queues.change(CHAT, lambda queue: queue.without(waiting), refuse, [message.media[0][0]])
+        assert queue_of(world).find(waiting)
+    assert _stored_at(world) == old
 
 
 async def test_a_record_that_does_not_save_keeps_the_transfer(

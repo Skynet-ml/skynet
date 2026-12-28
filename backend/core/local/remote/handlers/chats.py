@@ -327,18 +327,21 @@ class Handler(GroupHandler):
         """
         chat_id, message_id = context.command.chat_id, context.body["queued_message_id"]
         taken: list[QueuedMessage] = []
+        files: list[str] = []
 
         def take(queue: Queue) -> Queue:
             """Leave the message out."""
-            taken.append(self._waiting(queue, message_id))
+            message = self._waiting(queue, message_id)
+            taken.append(message)
+            if message.file_owner == context.phone_id:
+                files.extend(file for file, _name in message.media)
             return queue.without(message_id)
 
         try:
-            await self.queues.change(chat_id, take, context.commit)
+            await self.queues.change(chat_id, take, context.commit, files)
         except _StartedError:
             return _ALREADY_STARTED
         [message] = taken
-        files = [file for file, _name in message.media] if message.file_owner == context.phone_id else []
         return Result(Code.OK, {"text": message.text, **({"media_ids": files} if files else {})})
 
     async def _send_queued(self, context: CommandContext) -> Result:
