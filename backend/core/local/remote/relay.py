@@ -243,9 +243,8 @@ class RelayConnection:
         self._host = host
         self._first_delay = first_delay
         self.state: RelayState = "off"
-        # On the monotonic clock: when the connection was lost, and when the last list of removed phones came.
+        # On the monotonic clock: when the connection was lost.
         self.lost_at: float | None = None
-        self.list_at: float | None = None
         self._online = asyncio.Event()
         self._again = asyncio.Event()
         self._waiting: OrderedDict[tuple[Receiver, str], deque[str]] = OrderedDict()
@@ -335,7 +334,6 @@ class RelayConnection:
                     await self._host.phones_removed(frame.phone_ids)
                     if frame.phone_ids:
                         await self.transport.confirm_removed(frame.phone_ids)
-                    self.list_at = time.monotonic()
                     if not self._online.is_set():
                         await self.transport.keep_phones(self._host.paired_ids())
                         self._online.set()
