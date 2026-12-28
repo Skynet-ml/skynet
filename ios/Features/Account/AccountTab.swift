@@ -8,7 +8,7 @@ struct AccountTab: View {
     let signOut: @MainActor () async -> Bool
 
     private enum Sheet: String, Identifiable {
-        case licenses, consent, export, delete
+        case licenses, consent, computers, export, delete
         var id: Self { self }
     }
 
@@ -43,6 +43,8 @@ struct AccountTab: View {
                     Divider()
                     GitHubDisconnectRow(session: session)
                     AIConsentRow(model: session.consent) { sheet = .consent }
+                    SkynetListRow(Localized.text("mobile.computers.title"), icon: .desktop) { sheet = .computers }
+                        .accessibilityIdentifier("computers")
                     SkynetListRow(Localized.text("mobile.account.export"), icon: .downloadSimple) { sheet = .export }
                     SkynetListRow(Localized.text("mobile.account.sign_out"), icon: .signOut) { asksSignOut = true }
                         .accessibilityIdentifier("sign-out")
@@ -92,6 +94,15 @@ struct AccountTab: View {
                     ) { tab in
                         self.sheet = nil
                         session.tab = tab
+                    }
+                case .computers:
+                    NavigationStack {
+                        List { PairedComputersSection(model: session.computers) }
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button(Localized.text("mobile.common.close")) { self.sheet = nil }
+                                }
+                            }
                     }
                 case .export:
                     AccountExportView(model: AccountExportModel(client: session.client))

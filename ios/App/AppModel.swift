@@ -66,6 +66,10 @@ final class AppModel {
                 // After a lost link the same person comes back, and an open start must not run a second time.
                 if let ended, reason == nil || reason == .accountDeleted {
                     RunSetupStore(account: ended.account.email).removeAll()
+                    // A new pairing replaces the item, and a phone without a link cannot use an old one.
+                    try? ended.computers.signOut()
+                } else {
+                    ended?.computers.disconnect()
                 }
                 signedIn = nil
                 signIn = SignInModel(flow: environment.makeSignInFlow())

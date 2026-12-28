@@ -3,11 +3,13 @@ import SkynetCore
 import SkynetUI
 import SwiftUI
 
-/// The person's cloud chats. It needs a navigation stack around it, for its title and search field.
+/// The person's cloud chats, and the computers. It needs a navigation stack around it, for its title and search field.
 struct ChatListScreen: View {
     let store: ChatListStore
     let balance: BalanceModel
+    let computers: ComputersModel
     let onOpen: (ChatSummary) -> Void
+    let onOpenComputer: () -> Void
     @State private var isRenaming = false
     @State private var renamed: ChatSummary?
     @State private var newTitle = ""
@@ -24,10 +26,8 @@ struct ChatListScreen: View {
                 SkynetText(Localized.text("mobile.chat.cloud"), style: TypeTokens.label, color: ColorTokens.text2)
                     .accessibilityAddTraits(.isHeader)
             }
-            // No build defines it. The remote control issues put their section here and remove the condition.
-            #if REMOTE_CONTROL
-            Section {}
-            #endif
+            // The search is about the cloud chats.
+            if state.search.isEmpty { ComputersSection(model: computers, open: onOpenComputer) }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -39,8 +39,9 @@ struct ChatListScreen: View {
         )
         .refreshable {
             async let balanceLoad: Void = balance.load()
+            async let computersLoad: Void = computers.load()
             await model.refresh()
-            await balanceLoad
+            _ = await (balanceLoad, computersLoad)
         }
         .modifier(ChatDeleteDialog(chat: state.deletePrompt, model: model))
         .alert(

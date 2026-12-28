@@ -84,6 +84,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # The command key of remote control asks for Face ID.
         NSFaceIDUsageDescription: Skynet uses Face ID to approve commands on your computer.
+        NSCameraUsageDescription: Skynet uses the camera to scan the pairing code on your computer.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

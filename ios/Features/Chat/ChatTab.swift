@@ -17,7 +17,8 @@ struct ChatRoot: View {
     private let session: AppSession
     @State private var list: ChatListStore
     @State private var pages: ChatPages
-    @State private var path: [ChatPageStore] = []
+    @State private var path = NavigationPath()
+    @State private var pairing: AddComputerModel?
     @Environment(Connectivity.self) private var connectivity
 
     // It has no account: each call brings its own token.
@@ -43,11 +44,15 @@ struct ChatRoot: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ChatListScreen(store: list, balance: session.balance) { path = [pages.chat($0.id)] }
+            ChatListScreen(store: list, balance: session.balance, computers: session.computers) {
+                open(pages.chat($0.id))
+            } onOpenComputer: {
+                path = NavigationPath([ComputerPage()])
+            }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         SkynetButton(icon: .notePencil, label: Localized.text("mobile.chat.untitled")) {
-                            path = [pages.newChat()]
+                            open(pages.newChat())
                         }
                         .accessibilityIdentifier("new-chat")
                     }
@@ -57,6 +62,15 @@ struct ChatRoot: View {
                         // Another chat at the same place starts its own work.
                         .id(page)
                 }
+                .navigationDestination(for: ComputerPage.self) { _ in
+                    if let computer = session.computers.current {
+                        ComputerChatsView(model: computer) {
+                            pairing = session.computers.makeAddModel(replacing: computer.computer.id)
+                        }
+                    }
+                }
+                .sheet(item: $pairing, onDismiss: pairedAgain) { AddComputerView(model: $0) }
+                .closesForNewScreen(Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } }))
         }
         .environment(\.setupConnection, session.setupConnection)
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
@@ -64,10 +78,21 @@ struct ChatRoot: View {
         }
         .onChange(of: ChatOpener.shared.request, initial: true) {
             guard let id = ChatOpener.shared.take(for: session.account) else { return }
-            path = [pages.chat(id)]
+            open(pages.chat(id))
         }
     }
+
+    private func open(_ page: ChatPageStore) { path = NavigationPath([page]) }
+
+    /// The saved pairing closed the old model of the computer.
+    private func pairedAgain() {
+        if session.computers.current == nil { path = NavigationPath() }
+        Task { await session.computers.load() }
+    }
 }
+
+/// The page of the computer that is open, `ComputersModel.current`.
+private struct ComputerPage: Hashable {}
 
 /// One chat: its transcript, with the composer below it.
 struct ChatPageView: View {
