@@ -14,7 +14,7 @@ import os
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import Engine, select
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from ...api.routers.agent_history import FOLDER_CHANGES_KEY
 from ...storage.models import AgentMessageModel
 from .. import git_actions
-from ..git_actions import FolderState
+from ..git_actions import FileState, FolderState
 from .handlers.git import _top
 from .private_files import is_private_file
 from .turns import LOOK_SECONDS, LiveTurn
@@ -88,33 +88,76 @@ def _changed_files(before: FolderState, after: FolderState, folder: Path) -> lis
     Returns:
         ``path`` in the folder, ``change`` and ``hidden`` for each file that is different.
     """
-    # A commit changes no file, so a file that only got committed must not look changed: the two contents decide.
     moved = before.commit != after.commit
     commits = git_actions.read_commit_changes(before.root, before.commit, after.commit) if moved else {}
+    paths = [
+        path for path in sorted({*before.files, *after.files, *commits}) if (before.root / path).is_relative_to(folder)
+    ]
+    # Git stops to list a file that is committed or ignored, and it is still on disk.
+    known = {
+        path: before.files[path].content if path in before.files else commits[path][0]
+        for path in paths
+        if path not in after.files and (path in before.files or commits[path][0])
+    }
+    now = {**after.files, **git_actions.read_files(before.root, known)}
     files = []
-    for path in sorted({*before.files, *after.files, *commits}):
-        first, last = before.files.get(path), after.files.get(path)
-        if path in commits:
-            old, new = commits[path]
-        else:
-            # Both commits have the same file, or both have none.
-            known = first or last
-            old = new = None if known is not None and known.change == "added" else "committed"
-        old = first.content if first else old
-        new = last.content if last else new
-        full = before.root / path
-        if old == new or not full.is_relative_to(folder):
+    for path in paths:
+        change = _change(path, before, now.get(path), commits.get(path), listed=path in after.files)
+        # A submodule that is only out of the index has a second name, with a slash.
+        if change is None or (path.endswith("/") and path[:-1] in paths):
             continue
+        full = before.root / path
         name = full.relative_to(folder).as_posix()
         shown = name.encode("utf-8", "replace").decode()
         files.append(
             {
                 "path": shown,
-                "change": "added" if old is None else "deleted" if new is None else "modified",
+                "change": change,
                 "hidden": shown != name or is_private_file(before.root, path.rstrip("/")),
             }
         )
     return files
+
+
+def _change(
+    path: str,
+    before: FolderState,
+    last: FileState | None,
+    commits: tuple[str | None, str | None] | None,
+    *,
+    listed: bool,
+) -> str | None:
+    """Tell what happened to one file on disk. What Git thinks of the file can change while the file does not.
+
+    Args:
+        path: The path in the repository.
+        before: The first state of the repository.
+        last: The file after the turn, or ``None`` for a new file that is only in the second commit.
+        commits: The file in the two commits, if it is different there.
+        listed: ``git status`` lists the file after the turn.
+
+    Returns:
+        The change, or ``None`` when there is none or when nobody can know it.
+    """
+    if path in before.files and last is not None:
+        old, new = before.files[path].content, last.content
+        return None if old == new else "added" if old is None else "deleted" if new is None else "modified"
+    old, committed = commits or (last and last.committed, None)
+    if old is None:
+        # An ignored file, or one in a nested repository, can be older than the turn.
+        places = {path, f"{path}/", *(f"{folder}/" for folder in PurePosixPath(path).parents)}
+        gone = last is not None and last.content is None
+        return None if gone or places & before.unlisted else "added"
+    if last is None or last.content is None:
+        return "deleted"
+    if last.content == old:
+        return None
+    if commits is None and last.change == "modified":
+        return "modified"
+    if committed and not listed and (not last.forms or last.content == committed):
+        return "modified"
+    # The first look did not read this file, so only its form in the commit is known.
+    return "modified" if last.forms and old not in last.forms else None
 
 
 def read_turn_files(engine: Engine, chat_id: str) -> tuple[dict[str, TurnFile], bool]:

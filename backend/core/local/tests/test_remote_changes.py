@@ -7,6 +7,7 @@ through the real stop route.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import subprocess
 import threading
@@ -36,6 +37,7 @@ from ...storage.remote import RemoteDBJobStore
 from .. import git_actions
 from ..chat_providers.claude import file_changes as claude_changes
 from ..chat_providers.codex import file_change_patch
+from ..remote import turn_changes
 from ..remote import turns as turns_module
 from ..remote.handlers import changes as changes_handler
 from ..remote.handlers import tasks as tasks_handler
@@ -1340,6 +1342,175 @@ def test_a_look_writes_nothing_to_the_repository(tmp_path: Path) -> None:
     # The id is the one that a commit gives.
     content = state.files["base.txt"].content
     assert content == f"100644 {_git(tmp_path, 'hash-object', 'base.txt').strip()}"
+
+
+def _difference(folder: Path, *steps: Callable[[], Any]) -> dict[str, tuple[str, bool]]:
+    """Compare a repository before and after some steps, as a turn does.
+
+    Args:
+        folder: The repository.
+        *steps: What the turn does.
+
+    Returns:
+        The change of each file, and whether its name is hidden.
+    """
+    before = git_actions.read_state(folder)
+    for step in steps:
+        step()
+    files = turn_changes._changed_files(before, git_actions.read_state(folder), folder.resolve())
+    return {file["path"]: (file["change"], file["hidden"]) for file in files}
+
+
+def _commit_all(folder: Path) -> None:
+    """Commit each file that is not ignored."""
+    _git(folder, "add", "-A")
+    _git(folder, "commit", "-qm", "next")
+
+
+def test_a_new_ignore_rule_deletes_no_file(tmp_path: Path) -> None:
+    """Show only a real delete when a turn makes untracked files ignored."""
+    _repository(tmp_path)
+    for name in ("same", "edited", "gone"):
+        (tmp_path / f"{name}.tmp").write_text("old\n")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / ".gitignore").write_text("*.tmp\n"),
+        lambda: (tmp_path / "edited.tmp").write_text("new\n"),
+        (tmp_path / "gone.tmp").unlink,
+    )
+    assert found == {
+        ".gitignore": ("modified", False),
+        "edited.tmp": ("modified", False),
+        "gone.tmp": ("deleted", False),
+    }
+
+
+@pytest.mark.parametrize("ignore", [False, True])
+@pytest.mark.parametrize("commit", [False, True])
+def test_a_file_out_of_the_index_is_still_there(tmp_path: Path, ignore: bool, commit: bool) -> None:
+    """Show no change for ``git rm --cached``, but show an edit or a delete that comes with it."""
+    _repository(tmp_path, same="s\n", edited="e\n", gone="g\n")
+    (tmp_path / "link").symlink_to("base.txt")
+    _commit_all(tmp_path)
+
+    def turn() -> None:
+        """Take the files out of the index, and change two of them."""
+        _git(tmp_path, "rm", "-q", "--cached", "same.txt", "edited.txt", "gone.txt", "link")
+        (tmp_path / "edited.txt").write_text("new\n")
+        (tmp_path / "gone.txt").unlink()
+        if ignore:
+            (tmp_path / ".git" / "info" / "exclude").write_text("same.txt\nedited.txt\ngone.txt\nlink\n")
+        if commit:
+            _git(tmp_path, "commit", "-qm", "next")
+
+    assert _difference(tmp_path, turn) == {"edited.txt": ("modified", False), "gone.txt": ("deleted", False)}
+
+
+@pytest.mark.parametrize("commit", [False, True])
+def test_a_removed_ignore_rule_adds_no_file(tmp_path: Path, commit: bool) -> None:
+    """Show only the file that the turn made, not the old files that became visible."""
+    _repository(tmp_path)
+    (tmp_path / "old.log").write_text("old\n")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "old.txt").write_text("old\n")
+    (tmp_path / ".gitignore").write_text("*.log\nout/\n")
+    _commit_all(tmp_path)
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / ".gitignore").write_text("\n"),
+        lambda: (tmp_path / "new.log").write_text("new\n"),
+        lambda: _commit_all(tmp_path) if commit else None,
+    )
+    assert found == {".gitignore": ("modified", False), "new.log": ("added", False)}
+
+
+def test_a_commit_with_other_line_ends_changes_no_file(tmp_path: Path) -> None:
+    """Compare the bytes on disk, because the commit of a CRLF file holds other bytes."""
+    _repository(tmp_path, dirty="d\n", clean="c\n", edited="e\n")
+    _git(tmp_path, "config", "core.autocrlf", "true")
+    (tmp_path / "dirty.txt").write_bytes(b"mine\r\n")
+    (tmp_path / "new.txt").write_bytes(b"new\r\n")
+    (tmp_path / "clean.txt").write_bytes(b"c\r\n")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "edited.txt").write_bytes(b"more\r\n"),
+        lambda: _commit_all(tmp_path),
+        lambda: _git(tmp_path, "rm", "-q", "--cached", "clean.txt"),
+    )
+    assert found == {"edited.txt": ("modified", False)}
+
+
+def test_a_commit_of_new_line_ends_is_a_change(tmp_path: Path) -> None:
+    """Show a file whose line ends the turn changed on disk, with and without a commit."""
+    _repository(tmp_path, one="1\n", two="2\n")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "one.txt").write_bytes(b"1\r\n"),
+        lambda: _commit_all(tmp_path),
+        lambda: (tmp_path / "two.txt").write_bytes(b"2\r\n"),
+    )
+    assert found == {"one.txt": ("modified", False), "two.txt": ("modified", False)}
+
+
+def test_a_commit_of_unopened_files_changes_none(tmp_path: Path) -> None:
+    """Show no row for a link and a private file that only got committed, and still show a real change."""
+    _repository(tmp_path)
+    (tmp_path / ".env.old").write_text("KEY=1")
+    _commit_all(tmp_path)
+    (tmp_path / "link").symlink_to("base.txt")
+    (tmp_path / ".env").write_text("KEY=1")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / ".env.old").write_text("KEY=2"),
+        lambda: (tmp_path / "new").symlink_to("base.txt"),
+        lambda: _commit_all(tmp_path),
+    )
+    assert found == {".env.old": ("modified", True), "new": ("added", True)}
+
+
+def test_a_commit_of_a_large_file_pointer_changes_no_file(tmp_path: Path) -> None:
+    """Know a Git LFS file by its content, also where the commit holds only the pointer."""
+    _repository(tmp_path)
+    content = b"large\n"
+    pointer = (
+        f"version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(content).hexdigest()}\n"
+        f"size {len(content)}\n"
+    )
+    (tmp_path / "pointer").write_text(pointer)
+    _git(tmp_path, "config", "filter.lfs.clean", f"cat '{tmp_path / 'pointer'}'")
+    (tmp_path / ".gitattributes").write_text("*.bin filter=lfs\n")
+    (tmp_path / "old.bin").write_bytes(content)
+    _commit_all(tmp_path)
+    assert _git(tmp_path, "show", "HEAD:old.bin") == pointer
+    (tmp_path / "new.bin").write_bytes(content)
+    found = _difference(
+        tmp_path, lambda: _commit_all(tmp_path), lambda: _git(tmp_path, "rm", "-q", "--cached", "old.bin")
+    )
+    assert found == {}
+
+
+def test_a_folder_that_became_a_link_does_not_keep_its_files(tmp_path: Path) -> None:
+    """Look for a deleted file without a step through a link."""
+    _repository(tmp_path)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "file.txt").write_text("same\n")
+    _commit_all(tmp_path)
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "one").rename(tmp_path / "moved.log"),
+        lambda: (tmp_path / "one").symlink_to("two"),
+    )
+    assert found["one/file.txt"][0] == "deleted"
+
+
+def test_a_submodule_out_of_the_index_is_no_change(tmp_path: Path) -> None:
+    """Show no row for a nested repository that only left the index or came into it."""
+    _repository(tmp_path)
+    (tmp_path / "sub").mkdir()
+    _repository(tmp_path / "sub")
+    assert _difference(tmp_path, lambda: _commit_all(tmp_path)) == {}
+    assert _difference(tmp_path, lambda: _git(tmp_path, "rm", "-q", "--cached", "sub")) == {}
 
 
 def test_a_look_ends_at_its_moment(tmp_path: Path) -> None:

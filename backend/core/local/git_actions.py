@@ -49,6 +49,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -56,7 +57,7 @@ import unicodedata
 from collections.abc import Callable, Generator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -64,7 +65,7 @@ from ..connectors.github import BRANCH_LIMIT
 from ..connectors.github_repo import RepoFetchError, git_command, git_environment
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..remote_control.protocol import PROJECT_PATH
-from ..safe_paths import check_name, is_redirect, open_below
+from ..safe_paths import check_name, entry_mode, is_redirect, open_below, parent_of
 from . import git_access, git_programs
 from .claude_code import search_path
 from .cli_probe import cli_env
@@ -387,13 +388,17 @@ class RepositoryStatus:
 
 @dataclass(frozen=True)
 class FileState:
-    """One changed file: its change, and its mode and blob id. ``content`` is ``None`` for a file that is not there.
+    """One file on disk: its change, and its mode and blob id. ``content`` is ``None`` for a file that is not there.
 
     A file that Skynet does not open, such as a private file, has the reason in place of the blob id.
     """
 
     change: Literal["added", "modified", "deleted"]
     content: str | None
+    # The mode and blob id in the present commit, if the file is there.
+    committed: str | None = None
+    # Each id that a commit can give this content. It is empty for a file that Skynet does not open.
+    forms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -403,6 +408,8 @@ class FolderState:
     root: Path
     commit: str
     files: dict[str, FileState]
+    # What is there but not in ``files``. A folder ends with a slash and stands for all that is in it.
+    unlisted: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -539,6 +546,7 @@ class _Change:
     kind: Literal["added", "modified", "deleted"]
     staged: bool
     head_mode: str = "000000"
+    head_id: str = ""
     index_mode: str = "000000"
     index_id: str = ""
     blocked: BlockedReason | None = None
@@ -1224,20 +1232,26 @@ def _status_settings(repo: _Repo) -> tuple[tuple[str, str], ...]:
     return tuple((key, repo.config[key][-1]) for key in _STATUS_SETTINGS if key in repo.config)
 
 
-def _changes(repo: _Repo) -> dict[str, _Change]:
+def _changes(repo: _Repo, ignored: set[str] | None = None) -> dict[str, _Change]:
     """Read the changed files with a command that starts no other program.
 
     Args:
         repo: The repository.
+        ignored: Gets the ignored files and folders, if the caller needs them.
 
     Returns:
         The changes by path, sorted.
     """
     options = ("--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty")
+    if ignored is not None:
+        options = (*options, "--ignored=matching")
     with tempfile.TemporaryDirectory(prefix="skynet-git-") as folder:
         extra = _status_folder(repo, Path(folder))
         done = _must(_git(repo.root, "status", *options, settings=_status_settings(repo), extra=extra))
         changes = _read_changes(done)
+        if ignored is not None:
+            entries = done.out.decode("utf-8", "surrogateescape").split("\0")
+            ignored.update(entry[2:] for entry in entries if entry.startswith("! "))
         if any(key.startswith("filter.lfs.") for key in repo.config):
             for path in _unchanged_lfs(repo, changes, extra):
                 del changes[path]
@@ -1259,8 +1273,9 @@ def _read_changes(done: _Done) -> dict[str, _Change]:
         if change is None:
             continue
         # ``git rm --cached`` gives a deleted and a new entry for one file.
-        if change.path in changes:
+        if first := changes.get(change.path):
             change.blocked = "partly_staged"
+            change.head_mode, change.head_id = first.head_mode, first.head_id
         changes[change.path] = change
     return changes
 
@@ -1326,8 +1341,8 @@ def _change(entry: str) -> _Change | None:
         return _Change(entry.split(" ", 10)[10], "modified", staged=True, blocked="conflict")
     if kind != "1 ":
         return None
-    _, state, _, head_mode, index_mode, file_mode, _, index_id, path = entry.split(" ", 8)
-    change = _Change(path, "modified", state[0] != ".", head_mode, index_mode, index_id)
+    _, state, _, head_mode, index_mode, file_mode, head_id, index_id, path = entry.split(" ", 8)
+    change = _Change(path, "modified", state[0] != ".", head_mode, head_id, index_mode, index_id)
     if file_mode == "000000":
         change.kind = "deleted"
     elif head_mode == "000000":
@@ -1508,6 +1523,61 @@ def _unopened(repo: _Repo, path: str, shown: ChangedFile) -> str:
     return str(shown.blocked)
 
 
+def _on_disk(repo: _Repo, change: _Change) -> bool:
+    """Tell whether a path is there, without a step through a link.
+
+    Args:
+        repo: The repository.
+        change: The change. Only a nested repository can be a folder.
+
+    Returns:
+        True also when the system does not let Skynet look.
+    """
+    try:
+        with parent_of(repo.root, change.path.rstrip("/")) as (folder, name):
+            return change.blocked == "nested_repository" or not stat.S_ISDIR(entry_mode(folder, name))
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _file_state(repo: _Repo, change: _Change, budget: int) -> tuple[FileState, int]:
+    """Read what one file holds on disk.
+
+    Args:
+        repo: The repository.
+        change: The change.
+        budget: The most bytes to read.
+
+    Returns:
+        The state, and the number of bytes that were read.
+
+    Raises:
+        GitActionError: ``too_large`` when the budget is too small for the file.
+    """
+    _check_deadline()
+    committed = None if change.head_mode == "000000" else f"{change.head_mode} {change.head_id}"
+    if not _on_disk(repo, change):
+        return FileState(change.kind, None, committed), 0
+    # A file that is only out of the index is still there to read.
+    kind = "added" if change.kind == "deleted" else change.kind
+    mode = change.head_mode if change.index_mode == "000000" else change.index_mode
+    shown, mode, data = _inspect(repo, replace(change, kind=kind, index_mode=mode), budget)
+    if shown.blocked == "too_large" and budget < MAX_FILE_BYTES:
+        raise GitActionError("too_large")
+    if shown.blocked:
+        return FileState(change.kind, _unopened(repo, change.path, shown), committed), 0
+    forms = [data]
+    if b"\r\n" in data:
+        forms.append(data.replace(b"\r\n", b"\n"))
+    if any(key.startswith("filter.lfs.") for key in repo.config):
+        oid = hashlib.sha256(data).hexdigest()
+        forms.append(f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(data)}\n".encode())
+    ids = tuple(_blob(repo, mode, form) for form in forms)
+    return FileState(change.kind, ids[0], committed, ids), len(data)
+
+
 def read_state(folder: str | os.PathLike[str]) -> FolderState:
     """Read what each changed file holds, to compare it with a later state. It writes nothing.
 
@@ -1524,28 +1594,51 @@ def read_state(folder: str | os.PathLike[str]) -> FolderState:
     repo = _open(folder)
     if repo.commit is None:
         raise GitActionError("unborn_branch")
-    changes = _changes(repo)
+    unlisted: set[str] = set()
+    changes = _changes(repo, unlisted)
     if len(changes) > MAX_STATUS_FILES:
         raise GitActionError("too_large")
     files = {}
     budget = MAX_TOTAL_BYTES
     for path, change in changes.items():
-        _check_deadline()
         if change.blocked in ("partly_staged", "conflict"):
             # Only a commit from the phone has a problem with these. Their content is as readable as any other.
             change.blocked = None
-        shown, mode, data = _inspect(repo, change, budget)
-        budget -= len(data)
-        if shown.blocked == "too_large":
+        files[path], size = _file_state(repo, change, budget)
+        if (files[path].content or "").startswith("too_large"):
             raise GitActionError("too_large")
-        if change.kind == "deleted" and not os.path.lexists(repo.root / path):
-            content = None
-        elif shown.blocked:
-            content = _unopened(repo, path, shown)
-        else:
-            content = _blob(repo, mode, data)
-        files[path] = FileState(change.kind, content)
-    return FolderState(repo.root, repo.commit, files)
+        budget -= size
+    unlisted.update(path for path in files if path.endswith("/"))
+    return FolderState(repo.root, repo.commit, files, frozenset(unlisted))
+
+
+def read_files(root: Path, known: Mapping[str, str | None]) -> dict[str, FileState]:
+    """Read files that ``git status`` does not list, in the same way as :func:`read_state`. It writes nothing.
+
+    Args:
+        root: The top folder of the repository, from :func:`read_state`.
+        known: The paths, each with its earlier content: the mode and blob id, or the reason.
+
+    Returns:
+        The state of each path.
+
+    Raises:
+        GitActionError: When there are too many files, or too much to read.
+    """
+    if len(known) > MAX_STATUS_FILES:
+        raise GitActionError("too_large")
+    files = {}
+    if known:
+        repo = _open(root)
+        budget = MAX_TOTAL_BYTES
+        for path, content in known.items():
+            mode = (content or "").split(" ")[0]
+            nested = mode in ("160000", "nested_repository")
+            # Without file modes in the repository, the earlier mode is the only one that is known.
+            change = _Change(path, "added", False, index_mode=mode, blocked="nested_repository" if nested else None)
+            files[path], size = _file_state(repo, change, budget)
+            budget -= size
+    return files
 
 
 def read_commit_changes(root: Path, old: str, new: str) -> dict[str, tuple[str | None, str | None]]:
