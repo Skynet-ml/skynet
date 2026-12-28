@@ -31,6 +31,10 @@ public struct ComputerChatEncoder: ComputerChatEncoding {
         let skipped: Bool
     }
 
+    // The computer counts Unicode code points.
+    private static let maxTextLength = 100_000
+    private static let maxAnswerLength = 20_000
+
     public let topic: String
 
     public init(chatID: String) { topic = chatID }
@@ -43,8 +47,14 @@ public struct ComputerChatEncoder: ComputerChatEncoding {
             body: Follow(log_id: logID ?? "none", after: logID == nil ? nil : lastEventID))
     }
 
+    /// - Throws: `tooLarge` for a text that the computer does not take.
     public func command(for action: ComputerChatAction) throws -> RemoteCommand {
         switch action {
+        case .send(let text), .steer(let text, _), .queue(let text):
+            guard text.text.unicodeScalars.count <= Self.maxTextLength else { throw RemoteControlError.tooLarge }
+        default: break
+        }
+        return switch action {
         case .send(let text):
             try RemoteCommand(.chatsSend, chatID: topic, body: Text(text, isNewTurn: true))
         case .steer(let text, let turnID):
@@ -73,6 +83,9 @@ public struct ComputerChatEncoder: ComputerChatEncoding {
     private func answer(_ question: ComputerChatQuestion, _ values: [String: [String]]) throws -> RemoteCommand {
         guard question.canBeAnswered else { throw RemoteControlError.tooLargeToShow }
         guard !question.isConfirmation || values == question.acceptance else { throw RemoteControlError.requestChanged }
+        guard values.values.joined().allSatisfy({ $0.unicodeScalars.count <= Self.maxAnswerLength }) else {
+            throw RemoteControlError.tooLarge
+        }
         return try RemoteCommand(
             .chatsAnswer, chatID: topic, turnID: question.turnID, callID: question.id,
             body: Answers(

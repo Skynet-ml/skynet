@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "无需确认即可执行命令和编辑。",
   "mobile.computer_chat.mode.supervised": "监督",
   "mobile.computer_chat.notice.already_read": "智能体已经读取了这条消息。",
+  "mobile.computer_chat.notice.too_long": "这条消息太长。未发送任何内容。",
   "mobile.computer_chat.notice.answered": "已在 {device} 上回答",
   "mobile.computer_chat.notice.chat_changed": "对话已更改。未发送任何内容。请检查后重试。",
   "mobile.computer_chat.notice.not_confirmed": "你没有确认。未发送任何内容。",

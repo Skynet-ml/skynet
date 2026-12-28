@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "Komutlara ve düzenlemelere sormadan izin verir.",
   "mobile.computer_chat.mode.supervised": "Denetimli",
   "mobile.computer_chat.notice.already_read": "Ajan bu mesajı zaten okudu.",
+  "mobile.computer_chat.notice.too_long": "Bu mesaj çok uzun. Hiçbir şey gönderilmedi.",
   "mobile.computer_chat.notice.answered": "{device} cihazında yanıtlandı",
   "mobile.computer_chat.notice.chat_changed": "Sohbet değişti. Hiçbir şey gönderilmedi. Kontrol edip tekrar deneyin.",
   "mobile.computer_chat.notice.not_confirmed": "Onaylamadınız. Hiçbir şey gönderilmedi.",

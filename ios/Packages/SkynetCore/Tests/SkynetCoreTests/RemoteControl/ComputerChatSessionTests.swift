@@ -220,6 +220,11 @@ struct ComputerChatSessionTests {
         await eventually("end") { reader.failure == .refused(code: "not_allowed", reason: "") }
     }
 
+    @Test func aCommandGivesTheAnswerOfTheComputer() async throws {
+        _ = await open()
+        #expect(try await session.send(.compact) == Data("done chats.compact".utf8))
+    }
+
     @Test func aTextIsSentOneTimeAlsoWhenTheAnswerIsLost() async {
         let reader = await open()
         await eventually("snapshot") { reader.texts == [] }

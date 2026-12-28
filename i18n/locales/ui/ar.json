@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "يسمح بالأوامر والتعديلات دون سؤال.",
   "mobile.computer_chat.mode.supervised": "تحت الإشراف",
   "mobile.computer_chat.notice.already_read": "قرأ الوكيل هذه الرسالة بالفعل.",
+  "mobile.computer_chat.notice.too_long": "هذه الرسالة طويلة جدًا. لم يُرسل شيء.",
   "mobile.computer_chat.notice.answered": "تمت الإجابة على {device}",
   "mobile.computer_chat.notice.chat_changed": "تغيّرت المحادثة. لم يُرسل شيء. راجعها ثم أعد المحاولة.",
   "mobile.computer_chat.notice.not_confirmed": "لم يتم التأكيد. لم يُرسل شيء.",

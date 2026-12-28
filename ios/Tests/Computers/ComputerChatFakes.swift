@@ -24,7 +24,9 @@ final class FakeChatLink: ComputerChatLink {
     private(set) var starts = 0
     private(set) var sent: [ComputerChatAction] = []
     /// Throws these for the next answers, one for each command.
-    var errors: [RelayFailure] = []
+    var errors: [any Error] = []
+    /// The answer of the computer to each command.
+    var answer: Data?
     /// Holds the answers of the next commands, and the numbers of the next reloads.
     var sendGates: [Gate] = []
     var reloadGates: [Gate] = []
@@ -44,10 +46,11 @@ final class FakeChatLink: ComputerChatLink {
         if !reloadGates.isEmpty { _ = try? await reloadGates.removeFirst().wait() }
         return number
     }
-    func send(_ action: ComputerChatAction) async throws {
+    func send(_ action: ComputerChatAction) async throws -> Data? {
         sent.append(action)
         if !sendGates.isEmpty { _ = try await sendGates.removeFirst().wait() }
         if !errors.isEmpty { throw errors.removeFirst() }
+        return answer
     }
     func start() async { starts += 1 }
 

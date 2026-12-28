@@ -238,6 +238,7 @@ struct ServerComputersTests {
         let pairing = ServerComputerPairing(server: server, account: "person@example.com", maker: .software)
         _ = try await pairing.start(code: ComputerFakeServer.code)
         pairing.confirm(true)
+        await studio.allow()
         let computer = try await pairing.waitForAllow()
         try saved().save(computer)
         let services = ComputerServices.live(

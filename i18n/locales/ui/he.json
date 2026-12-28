@@ -6718,6 +6718,7 @@
   "mobile.computer_chat.notice.request_closed": "הבקשה הזו השתנתה או כבר לא ממתינה.",
   "mobile.computer_chat.notice.answered": "נענה ב־{device}",
   "mobile.computer_chat.notice.already_read": "הסוכן כבר קרא את ההודעה הזו.",
+  "mobile.computer_chat.notice.too_long": "ההודעה ארוכה מדי. לא נשלח דבר.",
   "mobile.computer_chat.question.other": "תשובה אחרת",
   "mobile.computer_chat.question.accept": "אישור",
   "mobile.computer_chat.question.decline": "דחייה",

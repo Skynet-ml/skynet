@@ -1,3 +1,4 @@
+import Foundation
 import SkynetCore
 
 /// One chat on a computer. The adapter has a `ComputerChatSession` and the relay client of the
@@ -15,7 +16,8 @@ protocol ComputerChatLink<Transcript> {
     func contents() async -> AsyncThrowingStream<ComputerChatContent<Transcript>, any Error>
     /// Asks for a new snapshot and returns the number of its load.
     func reload() async -> Int
-    func send(_ action: ComputerChatAction) async throws
+    /// Gives the answer of the computer, or nothing when only the state of the command is known.
+    func send(_ action: ComputerChatAction) async throws -> Data?
     /// Connects, or tries again at once.
     func start() async
 }

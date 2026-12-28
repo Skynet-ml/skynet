@@ -14,7 +14,14 @@ enum ComputerChatNotice: Equatable {
     case answered(device: String)
     /// The agent read the message before it was taken back.
     case alreadyRead
+    /// The computer does not take a text of this length, so nothing was sent.
+    case tooLong
     case failed(RelayFailure)
+}
+
+/// The answer to "take back".
+private struct TakenBackMessage: Decodable {
+    let text: String
 }
 
 /// One chat on a computer: its content, its draft and what the person can do now.
@@ -57,6 +64,8 @@ final class ComputerChatModel<Transcript: Sendable> {
     private(set) var isClosed = false
     /// Runs with each new content, so that the transcript on the screen does not compare all of it.
     @ObservationIgnored var onContent: ((Transcript, ComputerChatStatus) -> Void)?
+    /// What went back into the draft since the last send began.
+    @ObservationIgnored private var returnedTexts: [String] = []
     /// What the person picked or typed for a question that waits.
     private var questionAnswers: [String: ComputerQuestionAnswers] = [:]
     /// After a lost answer, the number of the load that shows what the computer did.
@@ -314,10 +323,14 @@ final class ComputerChatModel<Transcript: Sendable> {
             guard let turnID = status?.turnID else { return }
             action = .steer(text, turnID: turnID)
         }
+        returnedTexts = []
         // The person can take a file out while Face ID asks. It must not go then.
         let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
         guard failure == nil else { return }
-        if draft == written { draft = "" }
+        // A text that came back into the draft during the send stays there.
+        if draft == ([written] + returnedTexts).filter({ !$0.isEmpty }).joined(separator: "\n") {
+            draft = returnedTexts.joined(separator: "\n")
+        }
         files?.remove(mediaIDs: sent)
     }
 
@@ -336,12 +349,23 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// Puts a queued message back into the draft.
     func takeBack(_ message: ComputerChatQueuedMessage) async {
         guard canTakeBack(message) else { return }
-        switch await work(.takeBack(messageID: message.id), ifLost: { self.maybeTakenBack = message }) {
-        case nil where !isClosed: returnToDraft(message.text)
-        case .refused(let code, _) where !isClosed && !Self.isPolicy(code): notice = .alreadyRead
+        // Another phone can edit the message during Face ID, and its removal can arrive before the answer.
+        var known = message
+        var answer: Data?
+        let failure = await work(
+            .takeBack(messageID: message.id), isValid: { canTakeBack(queued(message.id) ?? message) },
+            beforeSend: { known = queued(message.id) ?? message }, ifDone: { answer = $0 },
+            ifLost: { maybeTakenBack = queued(message.id) ?? known })
+        switch failure {
+        case nil where !isClosed:
+            let taken = answer.flatMap { try? JSONDecoder().decode(TakenBackMessage.self, from: $0) }
+            returnToDraft(taken?.text ?? known.text)
+        case .refused(_, "already_started") where !isClosed: notice = .alreadyRead
         default: break
         }
     }
+
+    private func queued(_ id: String) -> ComputerChatQueuedMessage? { status?.queue.first { $0.id == id } }
 
     /// The name of the folder of a request: the approved one, or the one in the request.
     func folderName(_ approval: ComputerChatApproval) -> String {
@@ -424,6 +448,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     private static func isPolicy(_ code: String) -> Bool { code == "not_allowed" || code == "not_supported" }
 
     private func returnToDraft(_ text: String) {
+        returnedTexts.append(text)
         draft = draft.isEmpty ? text : draft + "\n" + text
     }
 
@@ -431,7 +456,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     /// returns `.unreachable`.
     private func work(
         _ action: ComputerChatAction, isValid: () -> Bool = { true }, beforeSend: () -> Void = {},
-        ifLost: () -> Void = {}
+        ifDone: (Data?) -> Void = { _ in }, ifLost: () -> Void = {}
     ) async -> RelayFailure? {
         guard !isWorking, obstacle(startsWork: action.startsWork) == nil, let mode = status?.mode else {
             return .unreachable
@@ -464,13 +489,18 @@ final class ComputerChatModel<Transcript: Sendable> {
             return .unreachable
         }
         beforeSend()
-        return await send(action, ifLost: ifLost)
+        return await send(action, ifDone: ifDone, ifLost: ifLost)
     }
 
-    private func send(_ action: ComputerChatAction, ifLost: () -> Void = {}) async -> RelayFailure? {
+    private func send(
+        _ action: ComputerChatAction, ifDone: (Data?) -> Void = { _ in }, ifLost: () -> Void = {}
+    ) async -> RelayFailure? {
         do {
-            try await link.send(action)
+            ifDone(try await link.send(action))
             return nil
+        } catch RemoteControlError.tooLarge {
+            if !isClosed { notice = .tooLong }
+            return .unreachable
         } catch {
             let failure = error as? RelayFailure ?? .unreachable
             guard !isClosed else { return failure }

@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "बिना पूछे कमांड और संपादन चलाता है।",
   "mobile.computer_chat.mode.supervised": "निगरानी में",
   "mobile.computer_chat.notice.already_read": "एजेंट यह संदेश पहले ही पढ़ चुका है।",
+  "mobile.computer_chat.notice.too_long": "यह संदेश बहुत लंबा है। कुछ नहीं भेजा गया।",
   "mobile.computer_chat.notice.answered": "{device} पर जवाब दिया गया",
   "mobile.computer_chat.notice.chat_changed": "चैट बदल गई। कुछ नहीं भेजा गया। इसे देखें और फिर से कोशिश करें।",
   "mobile.computer_chat.notice.not_confirmed": "आपने पुष्टि नहीं की। कुछ नहीं भेजा गया।",

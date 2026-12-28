@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "فرمان‌ها و ویرایش‌ها را بدون پرسش اجرا می‌کند.",
   "mobile.computer_chat.mode.supervised": "تحت نظارت",
   "mobile.computer_chat.notice.already_read": "عامل این پیام را قبلاً خوانده است.",
+  "mobile.computer_chat.notice.too_long": "این پیام بیش از حد طولانی است. چیزی ارسال نشد.",
   "mobile.computer_chat.notice.answered": "در {device} پاسخ داده شد",
   "mobile.computer_chat.notice.chat_changed": "گفتگو تغییر کرد. چیزی ارسال نشد. آن را بررسی کنید و دوباره تلاش کنید.",
   "mobile.computer_chat.notice.not_confirmed": "تأیید نکردید. چیزی ارسال نشد.",

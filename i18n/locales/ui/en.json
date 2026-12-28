@@ -6718,6 +6718,7 @@
   "mobile.computer_chat.notice.request_closed": "This request changed or does not wait any more.",
   "mobile.computer_chat.notice.answered": "Answered on {device}",
   "mobile.computer_chat.notice.already_read": "The agent already read this message.",
+  "mobile.computer_chat.notice.too_long": "This message is too long. Nothing was sent.",
   "mobile.computer_chat.question.other": "Other answer",
   "mobile.computer_chat.question.accept": "Accept",
   "mobile.computer_chat.question.decline": "Decline",

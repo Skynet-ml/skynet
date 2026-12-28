@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "Дозволяє команди та правки без запитів.",
   "mobile.computer_chat.mode.supervised": "Під наглядом",
   "mobile.computer_chat.notice.already_read": "Агент уже прочитав це повідомлення.",
+  "mobile.computer_chat.notice.too_long": "Повідомлення задовге. Нічого не надіслано.",
   "mobile.computer_chat.notice.answered": "Відповідь надано на пристрої {device}",
   "mobile.computer_chat.notice.chat_changed": "Чат змінився. Нічого не надіслано. Перевірте його та спробуйте ще раз.",
   "mobile.computer_chat.notice.not_confirmed": "Ви не підтвердили дію. Нічого не надіслано.",

@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "Autorise commandes et modifications sans demander.",
   "mobile.computer_chat.mode.supervised": "Supervisé",
   "mobile.computer_chat.notice.already_read": "L’agent a déjà lu ce message.",
+  "mobile.computer_chat.notice.too_long": "Ce message est trop long. Rien n’a été envoyé.",
   "mobile.computer_chat.notice.answered": "Réponse donnée sur {device}",
   "mobile.computer_chat.notice.chat_changed": "La discussion a changé. Rien n’a été envoyé. Vérifiez-la et réessayez.",
   "mobile.computer_chat.notice.not_confirmed": "Vous n’avez pas confirmé. Rien n’a été envoyé.",

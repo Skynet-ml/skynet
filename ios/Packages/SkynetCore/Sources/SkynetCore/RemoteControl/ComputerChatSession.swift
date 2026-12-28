@@ -97,12 +97,15 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
 
     /// Sends one time. When the answer is lost, it asks the computer what became of the command. After
     /// `.answerLost` nobody knows, and the computer may have done the work.
-    public func send(_ action: ComputerChatAction) async throws {
+    /// - Returns: What the computer answered. Nothing when only the state of the command is known.
+    @discardableResult
+    public func send(_ action: ComputerChatAction) async throws -> Data? {
         let command = try encoder.command(for: action)
         do {
-            _ = try await relay.send(command, timeout: .seconds(60))
+            return try await relay.send(command, timeout: .seconds(60))
         } catch RelayFailure.answerLost {
             try await confirm(command)
+            return nil
         }
     }
 

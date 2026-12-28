@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "唔使問就可以執行指令同編輯。",
   "mobile.computer_chat.mode.supervised": "監督模式",
   "mobile.computer_chat.notice.already_read": "代理已經睇咗呢個訊息。",
+  "mobile.computer_chat.notice.too_long": "呢條訊息太長。乜都冇傳送。",
   "mobile.computer_chat.notice.answered": "已經喺 {device} 回答",
   "mobile.computer_chat.notice.chat_changed": "對話有變。乜都冇傳送。請睇清楚再試。",
   "mobile.computer_chat.notice.not_confirmed": "你冇確認。乜都冇傳送。",

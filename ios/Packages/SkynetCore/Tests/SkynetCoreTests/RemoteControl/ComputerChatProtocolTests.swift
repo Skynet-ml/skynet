@@ -204,6 +204,26 @@ struct ComputerChatProtocolTests {
                 == ["answers": [["question_id": "1", "values": ["yes"]]], "skipped": false])
     }
 
+    @Test func aTextThatIsTooLongForTheComputerIsNotSent() throws {
+        // One character with two code points.
+        let flag = "\u{1F1EE}\u{1F1F1}"
+        let longest = ComputerChatText(String(repeating: "a", count: 99_998) + flag)
+        let tooLong = ComputerChatText(longest.text + "a")
+        let actions: [(ComputerChatText) -> ComputerChatAction] = [
+            { .send($0) }, { .queue($0) }, { .steer($0, turnID: "t1") },
+        ]
+        for action in actions {
+            _ = try encoder.command(for: action(longest))
+            #expect(throws: RemoteControlError.tooLarge) { try encoder.command(for: action(tooLong)) }
+        }
+        let question = ComputerChatQuestion(id: "q1", turnID: "t1", items: [.init(id: "1", text: "A?", options: [])])
+        let answer = String(repeating: "a", count: 20_000)
+        _ = try encoder.command(for: .answer(question, ["1": [answer]]))
+        #expect(throws: RemoteControlError.tooLarge) {
+            try encoder.command(for: .answer(question, ["1": [answer + "a"]]))
+        }
+    }
+
     private func confirmation(others: String = "") throws -> ComputerChatQuestion {
         var reducer = try loaded()
         try apply(

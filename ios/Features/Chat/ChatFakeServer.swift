@@ -26,7 +26,12 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
 
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
         #if DEBUG
-        if let computer, Self.isForComputer(request) { return try await computer.send(request) }
+        if let computer, Self.isForComputer(request) {
+            let answer = try await computer.send(request)
+            // The person at the computer allows each phone at once.
+            await computer.allow()
+            return answer
+        }
         #endif
         let chat = "/agent/conversations/chat"
         switch request.url?.path {

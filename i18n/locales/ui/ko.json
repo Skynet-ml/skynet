@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "묻지 않고 명령과 편집을 허용합니다.",
   "mobile.computer_chat.mode.supervised": "감독",
   "mobile.computer_chat.notice.already_read": "에이전트가 이미 이 메시지를 읽었습니다.",
+  "mobile.computer_chat.notice.too_long": "메시지가 너무 깁니다. 아무것도 보내지 않았습니다.",
   "mobile.computer_chat.notice.answered": "{device}에서 답변함",
   "mobile.computer_chat.notice.chat_changed": "채팅이 변경되었습니다. 아무것도 보내지 않았습니다. 확인한 후 다시 시도하세요.",
   "mobile.computer_chat.notice.not_confirmed": "확인하지 않았습니다. 아무것도 보내지 않았습니다.",

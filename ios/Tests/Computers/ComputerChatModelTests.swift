@@ -184,11 +184,34 @@ struct ComputerChatModelTests {
         #expect(model.draft == "b")
     }
 
+    @Test func aTextThatIsTooLongSaysSoAndStays() async {
+        let model = await open()
+        model.draft = "long"
+        link.errors = [RemoteControlError.tooLarge]
+        await model.sendDraft(.send)
+        #expect(model.notice == .tooLong)
+        #expect(model.draft == "long")
+    }
+
+    /// The question gets its answer at the desk while the draft is on its way.
+    @Test func aTypedAnswerThatComesBackDuringTheSendStaysAlone() async {
+        let model = await open()
+        var answers = ComputerQuestionAnswers()
+        answers.typed["1"] = "C"
+        model.setAnswers(answers, to: Self.question)
+        model.draft = "a"
+        await beforeTheAnswer({ await model.sendDraft(.queue) }) {
+            await write(model) { $0.questions = [] }
+            #expect(model.draft == "a\nC")
+        }
+        #expect(model.draft == "C")
+    }
+
     // MARK: Lost answer
 
     @Test func aLostAnswerLoadsTheChatAndNeverSendsAgain() async {
         let model = await open()
-        link.errors = [.answerLost]
+        link.errors = [RelayFailure.answerLost]
         model.draft = "a"
         await model.sendDraft(.send)
         #expect(model.isResultUnknown)
@@ -211,7 +234,7 @@ struct ComputerChatModelTests {
 
     @Test func anOldContentDoesNotEndTheWaitForTheSnapshot() async throws {
         let model = await open()
-        link.errors = [.answerLost]
+        link.errors = [RelayFailure.answerLost]
         await model.compact()
         link.write(["old"], try #require(model.status), load: 1)
         await eventually("old content") { model.transcript == ["old"] }
@@ -223,7 +246,7 @@ struct ComputerChatModelTests {
         let first = Gate()
         let second = Gate()
         link.reloadGates = [first, second]
-        link.errors = [.answerLost, .answerLost]
+        link.errors = [RelayFailure.answerLost, RelayFailure.answerLost]
         let stopping = Task { await model.stop() }
         await first.isReached()
         let denying = Task { await model.deny(Self.approval) }
@@ -249,6 +272,25 @@ struct ComputerChatModelTests {
         #expect(model.draft == "first\nlater")
     }
 
+    @Test func aTakenBackMessageHasTheTextOfTheComputer() async {
+        let model = await open()
+        link.answer = Data(#"{"text":"newest"}"#.utf8)
+        await model.takeBack(Self.queued)
+        #expect(model.draft == "newest")
+    }
+
+    @Test(arguments: [true, false])
+    func anEditDuringFaceIDIsNotLost(_ isLost: Bool) async {
+        let model = await open(mode: .auto, limit: .auto)
+        if isLost { link.errors = [RelayFailure.answerLost] }
+        await duringFaceID({ await model.takeBack(Self.queued) }) {
+            await write(model) { $0.queue = [ComputerChatQueuedMessage(id: "m1", text: "edited")] }
+        }
+        #expect(link.sent == [.takeBack(messageID: "m1")])
+        await write(model) { $0.queue = [] }
+        #expect(model.draft == "edited")
+    }
+
     /// The draft cannot hold the files of the message, so a take-back would lose them.
     @Test func aMessageWithFilesStaysInTheQueue() async {
         let model = await open()
@@ -263,7 +305,7 @@ struct ComputerChatModelTests {
     @Test(arguments: [true, false])
     func aLostTakeBackLosesNoText(_ isGone: Bool) async {
         let model = await open()
-        link.errors = [.answerLost]
+        link.errors = [RelayFailure.answerLost]
         await model.takeBack(Self.queued)
         #expect(model.draft.isEmpty)
         await write(model) { if isGone { $0.queue = [] } }
@@ -276,7 +318,7 @@ struct ComputerChatModelTests {
         let model = await open()
         let gate = Gate()
         link.reloadGates = [gate]
-        link.errors = [.answerLost]
+        link.errors = [RelayFailure.answerLost]
         let taking = Task { await model.takeBack(Self.queued) }
         await gate.isReached()
         await write(model) { $0.queue = [] }
@@ -287,9 +329,19 @@ struct ComputerChatModelTests {
 
     @Test func aMessageThatTheAgentReadStaysThere() async {
         let model = await open()
-        link.errors = [.refused(code: "already_read", reason: "")]
+        link.errors = [RelayFailure.refused(code: "failed", reason: "already_started")]
         await model.takeBack(Self.queued)
         #expect(model.notice == .alreadyRead)
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test(arguments: ["error", "cancelled"])
+    func aTakeBackThatFailsDoesNotSayThatTheAgentReadIt(_ reason: String) async {
+        let model = await open()
+        let failure = RelayFailure.refused(code: "failed", reason: reason)
+        link.errors = [failure]
+        await model.takeBack(Self.queued)
+        #expect(model.notice == .failed(failure))
         #expect(model.draft.isEmpty)
     }
 
@@ -373,7 +425,7 @@ struct ComputerChatModelTests {
 
     @Test func anApprovalThatTheComputerRefusesIsLoadedAgain() async {
         let model = await open()
-        link.errors = [.refused(code: "changed", reason: "")]
+        link.errors = [RelayFailure.refused(code: "changed", reason: "")]
         await model.approve(Self.approval)
         #expect(model.notice == .requestClosed)
         #expect(!model.answeredHere.contains("a1"))
@@ -382,7 +434,7 @@ struct ComputerChatModelTests {
 
     @Test func aPolicyRefusalSaysSoAndKeepsTheCard() async {
         let model = await open()
-        link.errors = [.refused(code: "not_allowed", reason: "")]
+        link.errors = [RelayFailure.refused(code: "not_allowed", reason: "")]
         await model.approve(Self.approval)
         #expect(model.notice == .failed(.refused(code: "not_allowed", reason: "")))
         #expect(model.status?.approvals == [Self.approval])
@@ -430,7 +482,7 @@ struct ComputerChatModelTests {
         var answers = ComputerQuestionAnswers()
         answers.typed["1"] = "C"
         model.setAnswers(answers, to: Self.question)
-        link.errors = [.refused(code: "already_answered", reason: "")]
+        link.errors = [RelayFailure.refused(code: "already_answered", reason: "")]
         await model.answer(Self.question, ["1": ["C"]])
         #expect(model.draft == "C")
         await write(model) { $0.questions = [] }
@@ -449,7 +501,7 @@ struct ComputerChatModelTests {
 
     @Test func aDeskThatIsFasterNamesTheDevice() async {
         let model = await open()
-        link.errors = [.refused(code: "already_answered", reason: "")]
+        link.errors = [RelayFailure.refused(code: "already_answered", reason: "")]
         await beforeTheAnswer({ await model.approve(Self.approval) }) {
             await write(model) {
                 $0.approvals = []
@@ -497,7 +549,7 @@ struct ComputerChatModelTests {
     func denyAndStopEndTheTextAboutALostAnswer(_ isDeny: Bool) async {
         let model = await open()
         model.draft = "a"
-        link.errors = [.answerLost]
+        link.errors = [RelayFailure.answerLost]
         await model.sendDraft(.steer)
         #expect(model.isResultUnknown)
         if isDeny { await model.deny(Self.approval) } else { await model.stop() }
@@ -568,7 +620,7 @@ struct ComputerChatModelTests {
 
     @Test func aServerThatWantsConsentClosesTheComposer() async {
         let model = await open()
-        link.errors = [.noConsent]
+        link.errors = [RelayFailure.noConsent]
         model.draft = "a"
         await model.sendDraft(.send)
         #expect(model.obstacle == .noConsent)
@@ -658,7 +710,7 @@ struct ComputerChatModelTests {
     @Test func aRemovalDuringASendShowsNoOldContent() async {
         let model = await open()
         model.draft = "a"
-        link.errors = [.answerLost]
+        link.errors = [RelayFailure.answerLost]
         await beforeTheAnswer({ await model.sendDraft(.send) }) {
             link.state.continuation.yield(.stopped(.removed))
             await eventually("removed") { model.transcript == nil }
@@ -715,7 +767,7 @@ struct ComputerChatModelTests {
         await model.sendDraft(.send)
         #expect(link.sent.isEmpty)
         files.isReady = true
-        link.errors = [.offline]
+        link.errors = [RelayFailure.offline]
         await model.sendDraft(.send)
         #expect(files.mediaIDs == ["f1"])
         await model.sendDraft(.send)

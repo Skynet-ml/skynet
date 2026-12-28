@@ -6722,6 +6722,7 @@
   "mobile.computer_chat.mode.full_access.effect": "Разрешает команды и правки без вопросов.",
   "mobile.computer_chat.mode.supervised": "Под контролем",
   "mobile.computer_chat.notice.already_read": "Агент уже прочитал это сообщение.",
+  "mobile.computer_chat.notice.too_long": "Сообщение слишком длинное. Ничего не отправлено.",
   "mobile.computer_chat.notice.answered": "Ответ дан на устройстве {device}",
   "mobile.computer_chat.notice.chat_changed": "Чат изменился. Ничего не отправлено. Проверьте его и повторите попытку.",
   "mobile.computer_chat.notice.not_confirmed": "Вы не подтвердили действие. Ничего не отправлено.",
