@@ -4192,16 +4192,14 @@ async def direct(world: World, phone: FakePhone) -> tuple[FakeConnection, Awaita
 async def test_one_command_id_over_both_routes_runs_one_time(world: World) -> None:
     """The direct connection uses the same session, limits and log, and a removal closes its socket."""
     phone = await world.phone()
-    body, command_id = {"client_turn_id": "t", "text": "one"}, b"d" * 16
-    first = await phone.ask("chats.send", body, command_id=command_id, chat=CHAT)
-    await until(lambda: world.calls)
+    first = await phone.ask("limits.read", command_id=b"d" * 16)
     fresh, world.bridge._list_deadline = world.bridge._list_deadline, None
     connection, serving = await direct(world, phone)
     # With an old list of removed phones, not even the names of the folders go out on this route.
     assert phone.ready["limits"]["folders"] == []
     world.bridge._list_deadline = fresh
-    again = await phone.ask("chats.send", body, command_id=command_id, chat=CHAT)
-    assert (again["repeated"], again["body"], len(world.calls)) == (True, first["body"], 1)
+    again = await phone.ask("limits.read", command_id=b"d" * 16)
+    assert (first["repeated"], again["code"], again["repeated"]) == (False, "ok", True)
     # No command runs then either.
     world.bridge._list_deadline = None
     old = await phone.ask("limits.read", command_id=b"e" * 16)

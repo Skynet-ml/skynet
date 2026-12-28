@@ -37,6 +37,7 @@ from ...api.routers.local_hosted_link import _mac_name
 from ...config import app_env, settings
 from ...remote_control.pairing import Deadline, PairedPhone, RemoteControlError, computer_id_for, public_key_bytes
 from ...remote_control.protocol import (
+    COMMANDS,
     STATUS,
     Code,
     Command,
@@ -1006,10 +1007,14 @@ class Bridge:
             if command is None:
                 # A route brought the same text two times.
                 return
-            if route_name == "direct" and not self._has_fresh_list():
-                # Not in the log, so the same command works after the next list.
-                session.send_result(command.command_id, command.type, Result(Code.SERVER_NEEDED))
-                return
+            if route_name == "direct":
+                is_fresh = self._has_fresh_list()
+                if not is_fresh or COMMANDS[command.type].consent:
+                    # Only the server can check the AI consent. Not in the log, so the same command works there, and
+                    # after the next list.
+                    reason = "consent" if is_fresh else ""
+                    session.send_result(command.command_id, command.type, Result(Code.SERVER_NEEDED, reason=reason))
+                    return
             self._take_command(phone, session, command)
 
     def _finish_handshake(self, phone_id: str, phone: _Phone, route_name: Route, text: str) -> None:

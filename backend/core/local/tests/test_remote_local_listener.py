@@ -56,7 +56,7 @@ from core.local.tests.fake_phone import FakePhone, base
 from core.local.tests.test_remote_bridge import CHAT, USER, World, desk_answers, holding, on_thread, until, world  # noqa: F401
 from core.remote_control import pairing
 from core.remote_control.pairing import RemoteControlError
-from core.remote_control.protocol import Code, Result
+from core.remote_control.protocol import COMMANDS, STATUS, Code, Command, Result
 from core.remote_control.session import MAX_MESSAGE_WIRE_BYTES
 from core.storage.models import RemoteControlCommandModel, RemoteControlPhoneModel
 
@@ -67,6 +67,11 @@ try:
 finally:
     sys.path.remove(str(CONTRACT))
 VECTORS = json.loads((CONTRACT / "vectors" / "direct.json").read_text(encoding="utf-8"))
+# A correct body for each command.
+BODIES = {
+    entry["type"]: json.loads(entry["body"])
+    for entry in json.loads((CONTRACT / "vectors" / "protocol.json").read_text(encoding="utf-8"))["commands"]
+}
 
 LOOPBACK = "127.0.0.1"
 
@@ -1373,22 +1378,98 @@ async def test_command_id_over_both_routes_runs_one_time(world: World) -> None: 
     """The second route gets the first result, in both directions, also when both come at one time."""
     relayed, phone = await paired_on_both(world)
     routes: list[FakePhone] = [relayed, phone]
+    run = world.bridge._commands["limits.read"]
+    runs: list[str] = []
+
+    async def counted(context: Any) -> Result:
+        """Count each run of the handler."""
+        runs.append(context.command.command_id)
+        found = run(context)
+        return await found if asyncio.iscoroutine(found) else found
+
+    world.bridge._commands["limits.read"] = counted
     for number, (first, second) in enumerate((routes, routes[::-1]), 1):
-        body = {"client_turn_id": f"t{number}", "text": f"text {number}"}
         command_id = bytes([number]) * 16
-        done = await first.ask("chats.send", body, command_id=command_id, chat=CHAT)
-        again = await second.ask("chats.send", body, command_id=command_id, chat=CHAT)
+        done = await first.ask("limits.read", command_id=command_id)
+        again = await second.ask("limits.read", command_id=command_id)
         assert (done["code"], again["code"], again["repeated"]) == ("ok", "ok", True)
-        await until(lambda sent=number: len(world.messages()) == 2 * sent and not live_turns.running(CHAT))
-    body = {"client_turn_id": "t3", "text": "text 3"}
-    asked = [route.command("chats.send", body, command_id=b"3" * 16, chat=CHAT) for route in routes]
+    asked = [route.command("limits.read", command_id=b"3" * 16) for route in routes]
     answers = [await route.result(command_id) for route, command_id in zip(routes, asked, strict=True)]
     assert sorted(answer["repeated"] for answer in answers) == [False, True] or "in_progress" in [
         answer["code"] for answer in answers
     ]
-    await until(lambda: len(world.messages()) == 6)
-    assert len(world.calls) == 3
+    assert (len(runs), len(set(runs))) == (3, 3)
     assert len(world.rows(RemoteControlCommandModel)) == 3
+
+
+@with_port
+async def test_command_that_needs_the_consent_runs_only_through_the_server(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The direct route refuses each marked type before the log and runs each other one. The server route runs all."""
+    relayed, phone = await paired_on_both(world)
+    runs: list[str] = []
+
+    async def checked(_session: Any, command: Command, *_more: Any) -> Result:
+        """Count the command in place of its limits and its handler."""
+        runs.append(command.type)
+        return Result(Code.NOT_FOUND)
+
+    monkeypatch.setattr(world.bridge, "_checked", checked)
+    places = {"chat": CHAT, "turn": "turn-1", "call": "call-1"}
+    marked = [name for name, spec in COMMANDS.items() if spec.consent]
+    assert marked
+    # The types are mixed in the table, so each allowed one also shows that the session goes on after a refusal.
+    for number, (name, spec) in enumerate(COMMANDS.items(), 1):
+        command: dict[str, Any] = {"body": BODIES[name], "command_id": bytes([number]) * 16}
+        command |= {place: places[place] for place in spec.ids}
+        runs.clear()
+        logged = len(world.rows(RemoteControlCommandModel))
+        answer = await phone.ask(name, **command)
+        head = (answer["code"], answer["reason"], answer["message"], answer["repeated"], answer["body"])
+        if not spec.consent:
+            assert (answer["code"], runs) == (("ok", []) if name == STATUS else ("not_found", [name]))
+            continue
+        assert head == ("server_needed", "consent", "", False, {})
+        assert (runs, len(world.rows(RemoteControlCommandModel))) == ([], logged)
+        first = await relayed.ask(name, **command)
+        again = await relayed.ask(name, **command)
+        assert (first["code"], first["repeated"], again["code"], again["repeated"]) == (
+            "not_found",
+            False,
+            "not_found",
+            True,
+        )
+        # Also a repeat of a command that ran gets no answer of the log here.
+        assert (await phone.ask(name, **command))["code"] == "server_needed"
+        assert (runs, len(world.rows(RemoteControlCommandModel))) == ([name], logged + 1)
+
+
+@with_port
+async def test_commands_with_the_consent_between_others_on_the_direct_route(
+    world: World,  # noqa: F811
+) -> None:
+    """Commands that come at one time are judged one by one, and a new session of the phone changes nothing."""
+    relayed, phone = await paired_on_both(world)
+    body, command_id = {"client_turn_id": "t", "text": "one"}, b"c" * 16
+    for _session in range(2):
+        asked = [
+            phone.command("limits.read"),
+            phone.command("chats.send", body, command_id=command_id, chat=CHAT),
+            phone.command("chats.list"),
+        ]
+        assert [(await phone.result(one))["code"] for one in asked] == ["ok", "server_needed", "ok"]
+        phone.client.transport.abort()
+        phone = await DirectPhone(world.relay).dial(world.bridge)
+    question = {"command_id": pairing.to_base64(command_id)}
+    assert (await phone.ask(STATUS, question))["body"] == {"state": "not_known"}
+    assert (world.calls, world.messages()) == ([], [])
+    sent = await relayed.ask("chats.send", body, command_id=command_id, chat=CHAT)
+    assert (sent["code"], sent["repeated"]) == ("ok", False)
+    await until(lambda: len(world.messages()) == 2 and not live_turns.running(CHAT))
+    assert len(world.calls) == 1
+    assert (await phone.ask(STATUS, question))["body"]["state"] == "done"
 
 
 @with_port
@@ -1453,15 +1534,15 @@ async def test_old_list_of_removed_phones_stops_the_direct_route(
     before = len(world.rows(RemoteControlCommandModel))
     for command, value, ids in (("chats.send", body, {"chat": CHAT}), ("chats.list", {}, {}), ("limits.read", {}, {})):
         answer = await phone.ask(command, value, command_id=command.encode().ljust(16), **ids)
-        assert (answer["code"], answer["body"]) == ("server_needed", {})
+        # The reason ``consent`` is for one command. Here the phone must leave the route.
+        assert (answer["code"], answer["reason"], answer["body"]) == ("server_needed", "", {})
     assert (world.calls, len(world.rows(RemoteControlCommandModel))) == ([], before)
     world.relay.is_down = False
     # The session began with an old list, so the phone connects again.
     await phone.closed_after(0)
     phone = await DirectPhone(world.relay).dial(world.bridge)
-    sent = await phone.ask("chats.send", body, command_id=b"chats.send".ljust(16), chat=CHAT)
-    assert (sent["code"], sent["repeated"]) == ("ok", False)
-    await until(lambda: len(world.messages()) == 2)
+    listed = await phone.ask("chats.list", command_id=b"chats.list".ljust(16))
+    assert (listed["code"], listed["repeated"]) == ("ok", False)
 
 
 @with_port
@@ -1668,9 +1749,9 @@ async def test_old_list_wins_over_the_log(world: World) -> None:  # noqa: F811
     assert [row["result"] for row in after] == [row["result"] for row in before] == ["ok"]
     # The server route knows the truth, and the direct one too after the next list.
     world.bridge._list_deadline = fresh
+    again = await relayed.ask("chats.send", body, command_id=command_id, chat=CHAT)
+    assert (again["code"], again["repeated"], again["body"]) == ("ok", True, first["body"])
     for route in (relayed, phone):
-        again = await route.ask("chats.send", body, command_id=command_id, chat=CHAT)
-        assert (again["code"], again["repeated"], again["body"]) == ("ok", True, first["body"])
         assert (await route.ask("command.status", question))["body"]["state"] == "done"
     assert len(world.calls) == 1
 
@@ -1716,15 +1797,15 @@ async def test_queue_of_one_route_is_on_the_other(world: World) -> None:  # noqa
     """A text that waits is in the queue of the chat, and not of the route that brought it."""
     relayed, phone = await paired_on_both(world)
     routes: list[FakePhone] = [relayed, phone]
-    for sender, watcher in (routes, routes[::-1]):
+    for watcher in routes[::-1]:
         release = asyncio.Event()
         world.script = holding(release)
         window = world.desk()
         await world.turn()
         opened = (await watcher.ask("chats.open", chat=CHAT))["body"]
         await watcher.ask("chats.follow", {"log_id": opened["log_id"], "after": opened["last_event_id"]}, chat=CHAT)
-        body = {"client_turn_id": f"q-{sender is phone}", "text": "waits"}
-        queued = (await sender.ask("chats.queue", body, chat=CHAT))["body"]["queued_message_id"]
+        body = {"client_turn_id": f"q-{watcher is phone}", "text": "waits"}
+        queued = (await relayed.ask("chats.queue", body, chat=CHAT))["body"]["queued_message_id"]
         shown = (await watcher.event("chat.queue"))["queue"]["messages"]
         assert [message["queued_message_id"] for message in shown] == [queued]
         taken = await watcher.ask("chats.take_back", {"queued_message_id": queued}, chat=CHAT)

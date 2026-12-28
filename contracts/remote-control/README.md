@@ -247,6 +247,14 @@ open for these answers, but it sends no more events. A new session gets the lowe
 `remote.ready`. After the next list the computer ends a connection that missed something, and the phone connects again.
 On an open connection the computer reads the list again each hour, and each list starts the 24 hours again.
 
+**AI consent.** Only the server knows the AI consent of the person. So the computer runs no command with the mark
+`consent` (see the message list) on this route. Each one gets `server_needed` with the reason `consent`, also a command
+id that the log knows. It is not in the log, so the phone sends the same command with the same id on the server route,
+and it runs one time. The phone can also send each marked command on the server route at once. All other commands and
+the events stay on the direct route, and the connection stays open. The phone sends one command in one message here, so
+the computer checks each command alone. Without a fresh list of removed phones the reason is empty: then all commands
+need the server.
+
 **Two routes.** The log of command ids is the same for both routes. One command id runs one time.
 
 **Key and certificate.** P-256. The private key is in the encrypted vault. The certificate has the name `localhost`,
@@ -260,6 +268,7 @@ fixed dates and serial number 1 on each computer.
 | A caller tries to use up the computer | The limits above | `test_slow_caller_is_closed`, `test_ten_unknown_callers_at_most`, `test_sixth_try_in_a_minute_is_dropped` |
 | Someone has a lost phone | A removal closes the connection in 1 second, and waiting messages are not read | `test_removal_closes_the_socket_within_a_second`, `test_message_that_waits_is_lost_after_a_removal` |
 | A phone that was removed on the web while the computer had no internet | After 24 hours the computer runs no command on this route | `test_old_list_of_removed_phones_stops_the_direct_route` |
+| A phone sends new content to a model without the AI consent | The computer refuses each command with the mark `consent` on this route | `test_command_that_needs_the_consent_runs_only_through_the_server` |
 | The port is open in a wrong network | The choice of adapters is an allow list. A caller with a public address is dropped before TLS. | `test_only_private_addresses_of_real_adapters`, `test_only_private_callers`, `test_caller_from_outside_is_dropped_before_tls` |
 | A phone is gone with no close frame | The silence limit on both sides | `test_silent_phone_gets_pings_then_the_end`, `test_phone_that_walked_away_does_not_follow` |
 
@@ -301,7 +310,7 @@ test compares the Swift list with it.
 | `group` | The limit on the computer that holds for the command. A group that is off gives `not_allowed`. A group that is not built gives `not_supported`. `command.status` has an empty group: no limit holds for it. |
 | `key` | `device` signs with no question. `command` needs Face ID or the passcode. The computer refuses the other key with `wrong_key`, in both directions. |
 | `work` | The command starts or continues work, so the mode limit holds for it. |
-| `consent` | The command sends new content to a model, so the server first checks the AI consent. |
+| `consent` | The command sends new content to a model, so the server first checks the AI consent. The computer refuses it on the direct route with `server_needed` and the reason `consent`. |
 | `rate` | How the relay counts the command. `parts` is for `attachments.part`, `files.read` and `terminal.input`, which come many at a time. All others are `commands`. |
 
 **Form.** The plaintext in a session message is a head line in JSON, one line feed, and the body in JSON. The type is in
