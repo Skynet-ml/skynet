@@ -14,11 +14,7 @@ import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { DotsSixVertical, Plus, SignIn, SignOut, UserCircle } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import {
-  SETTINGS_DESCRIPTION_CLASS,
-  SETTINGS_TITLE_CLASS,
-  SettingsHeading,
-} from "@/shared/ui/settings-row";
+import { SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
