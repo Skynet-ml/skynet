@@ -25,6 +25,8 @@ final class ComputerAttachmentUploads {
         case waiting
         case sending
         case waitingForConnection
+        /// The computer did not answer some tries in a row, with a connection that looks good.
+        case noAnswer
         /// It goes on after the person opens the command key.
         case locked(UnlockFailure)
         case ready(mediaID: String)
@@ -32,7 +34,7 @@ final class ComputerAttachmentUploads {
 
         fileprivate var isPaused: Bool {
             switch self {
-            case .waitingForConnection, .locked: true
+            case .waitingForConnection, .noAnswer, .locked: true
             case .waiting, .sending, .ready, .failed: false
             }
         }
@@ -44,6 +46,8 @@ final class ComputerAttachmentUploads {
         fileprivate(set) var phase: Phase
         /// From 0 to 1.
         fileprivate(set) var progress: Double = 0
+        /// Before the computer stored the file. A file of a message that the person took back has no time.
+        fileprivate var storedAfter: ContinuousClock.Instant?
     }
 
     private struct Source {
@@ -51,8 +55,8 @@ final class ComputerAttachmentUploads {
         var isPrepared = false
         /// The transfer that is open on the computer.
         var transferID: String?
-        /// All parts arrived, but the answer to the end did not.
-        var isEnding = false
+        /// The time of the first end. All parts arrived, but the answer to the end did not.
+        var endedAt: ContinuousClock.Instant?
         /// The begin with no answer. The computer may have a transfer for it, with an id that the phone does not know.
         var unansweredOffer: ComputerAttachmentOffer?
 
@@ -85,19 +89,25 @@ final class ComputerAttachmentUploads {
     @ObservationIgnored private let photos: any ComputerPhotoPreparing
     @ObservationIgnored private var sources: [UUID: Source] = [:]
     @ObservationIgnored private var abandoned: [Abandoned] = []
-    /// `waitingForConnection` or `locked` while nothing can go. Then no item is `waiting`, so each file that
-    /// did not go offers "Try again".
+    /// `waitingForConnection`, `noAnswer` or `locked` while nothing can go. Then no item is `waiting`, so each
+    /// file that did not go offers "Try again".
     @ObservationIgnored private var pause: Phase?
     @ObservationIgnored private var isClosed = false
-    @ObservationIgnored private let busyPause: Duration
+    /// The answers that did not come since the last one that brought a file further.
+    @ObservationIgnored private var lostAnswers = 0
+    /// The time before another try.
+    @ObservationIgnored var retryPause: Duration
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private var worker: Task<Void, Never>?
 
     init(
-        sender: any ComputerAttachmentSending, photos: any ComputerPhotoPreparing, busyPause: Duration = .seconds(3)
+        sender: any ComputerAttachmentSending, photos: any ComputerPhotoPreparing, retryPause: Duration = .seconds(3),
+        now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
         self.sender = sender
         self.photos = photos
-        self.busyPause = busyPause
+        self.retryPause = retryPause
+        self.now = now
     }
 
     func add(_ files: [ComputerAttachmentFile]) {
@@ -144,6 +154,18 @@ final class ComputerAttachmentUploads {
         }
     }
 
+    /// The computer does not have one of these files, and does not say which one. It deletes a file that no message
+    /// used for a day, so the newer files stay. When no file is that old, the phone does not know, and all go.
+    func removeMissing(mediaIDs: [String]) {
+        let old = items.filter { item in
+            item.storedAfter.map { now() - $0 >= ComputerAttachmentLimits.unusedLifetime } ?? true
+        }
+        let expired = old.compactMap { item in
+            if case .ready(let mediaID) = item.phase, mediaIDs.contains(mediaID) { mediaID } else { nil }
+        }
+        remove(mediaIDs: expired.isEmpty ? mediaIDs : expired)
+    }
+
     /// The chat closed. A photo can finish its load after that, so the draft takes no file any more.
     func close() {
         isClosed = true
@@ -160,7 +182,7 @@ final class ComputerAttachmentUploads {
         case .failed(let failure) where failure.canTryAgain:
             update(id) { $0.phase = .waiting }
             resume()
-        case .waitingForConnection, .locked:
+        case .waitingForConnection, .noAnswer, .locked:
             resume()
         default:
             break
@@ -170,10 +192,10 @@ final class ComputerAttachmentUploads {
     /// Call it when the phone reaches the computer again, also on another network. It never asks for Face ID:
     /// with a closed command key each file waits for "Try again".
     func connectionReturned(isUnlocked: Bool) {
-        guard pause == .waitingForConnection else { return }
+        guard pause == .waitingForConnection || pause == .noAnswer else { return }
         if isUnlocked {
             resume()
-        } else if items.contains(where: { $0.phase == .waitingForConnection }) {
+        } else if items.contains(where: { $0.phase == pause }) {
             halt(.locked(.cancelled))
         }
     }
@@ -181,6 +203,7 @@ final class ComputerAttachmentUploads {
     /// A new file and "Try again" also try the connection and the key.
     private func resume() {
         pause = nil
+        lostAnswers = 0
         for item in items where item.phase.isPaused {
             update(item.id) { $0.phase = .waiting }
         }
@@ -205,6 +228,8 @@ final class ComputerAttachmentUploads {
                     try await clear(next)
                 } catch ComputerAttachmentError.connectionLost {
                     halt(.waitingForConnection)
+                } catch ComputerAttachmentError.answerLost {
+                    await waitForNextTry()
                 } catch ComputerAttachmentError.locked(let reason) {
                     halt(.locked(reason))
                 } catch {
@@ -218,6 +243,15 @@ final class ComputerAttachmentUploads {
         }
     }
 
+    /// Nothing tells the phone to go on while the connection stays, so it tries again by itself.
+    private func waitForNextTry() async {
+        guard lostAnswers < Self.retries else { return halt(.noAnswer) }
+        lostAnswers += 1
+        try? await Task.sleep(for: retryPause)
+    }
+
+    private static let retries = 3
+
     /// A file with an open transfer goes first, because the computer refuses any other file until then.
     private var nextFile: UUID? {
         let waiting = items.filter { $0.phase == .waiting }
@@ -229,6 +263,7 @@ final class ComputerAttachmentUploads {
         switch first {
         case .transfer(let transferID):
             try await sender.cancel(transferID)
+            lostAnswers = 0
             abandoned.removeFirst()
         case .unanswered(let offer):
             // The same begin again gives the id of the open transfer.
@@ -255,21 +290,27 @@ final class ComputerAttachmentUploads {
         update(id) { $0.phase = .sending }
         do {
             let mediaID = try await upload(id)
+            lostAnswers = 0
+            let storedAfter = sources[id]?.endedAt
             update(id) {
                 $0.phase = .ready(mediaID: mediaID)
                 $0.progress = 1
+                $0.storedAfter = storedAfter
             }
             if let source = sources.removeValue(forKey: id) { delete(source.file.url) }
         } catch is Removed {
             return
         } catch ComputerAttachmentError.connectionLost {
             halt(.waitingForConnection)
+        } catch ComputerAttachmentError.answerLost {
+            await waitForNextTry()
+            update(id) { if $0.phase == .sending { $0.phase = .waiting } }
         } catch ComputerAttachmentError.locked(let reason) {
             halt(.locked(reason))
         } catch {
             if let source = sources[id] { abandon(source) }
             sources[id]?.transferID = nil
-            sources[id]?.isEnding = false
+            sources[id]?.endedAt = nil
             sources[id]?.unansweredOffer = nil
             update(id) {
                 $0.phase = .failed(Self.failure(error))
@@ -279,11 +320,11 @@ final class ComputerAttachmentUploads {
     }
 
     private func upload(_ id: UUID) async throws -> String {
-        if let source = sources[id], source.isEnding, let transferID = source.transferID {
+        if let source = sources[id], source.endedAt != nil, let transferID = source.transferID {
             do {
                 return try await end(id, transferID)
             } catch ComputerAttachmentError.refused("not_found") {
-                sources[id]?.isEnding = false
+                sources[id]?.endedAt = nil
                 sources[id]?.transferID = nil
             }
         }
@@ -310,10 +351,10 @@ final class ComputerAttachmentUploads {
         let open: ComputerAttachmentTransfer
         do {
             open = try await begin(id, offer)
-        } catch ComputerAttachmentError.connectionLost {
+        } catch let error as ComputerAttachmentError where error == .connectionLost || error == .answerLost {
             if sources[id] == nil { abandoned.append(.unanswered(offer)) }
             sources[id]?.unansweredOffer = offer
-            throw ComputerAttachmentError.connectionLost
+            throw error
         }
         guard sources[id] != nil else {
             abandoned.append(.transfer(open.id))
@@ -328,10 +369,11 @@ final class ComputerAttachmentUploads {
             let data = try await reader.part(index)
             try checkPresent(id)
             try await sender.part(open.id, index: index, data: data)
+            lostAnswers = 0
             try checkPresent(id)
         }
         showProgress(id, parts: parts, of: offer.size)
-        sources[id]?.isEnding = true
+        sources[id]?.endedAt = now()
         return try await end(id, open.id)
     }
 
@@ -342,7 +384,7 @@ final class ComputerAttachmentUploads {
             do {
                 return try await sender.begin(offer)
             } catch ComputerAttachmentError.refused("busy") {
-                try await Task.sleep(for: busyPause)
+                try await Task.sleep(for: retryPause)
                 try checkPresent(id)
             }
         }

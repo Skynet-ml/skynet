@@ -11,6 +11,8 @@ private actor FakeComputer: ComputerAttachmentSending {
         case lost
         /// The command runs, but its answer does not arrive.
         case answerLost
+        /// The command does not arrive, but the connection stays.
+        case noAnswer
         case refused(String)
         case locked
     }
@@ -92,6 +94,7 @@ private actor FakeComputer: ComputerAttachmentSending {
         guard let index = faults.firstIndex(where: { $0.step == step }) else { return try work() }
         switch faults.remove(at: index).fault {
         case .lost: throw ComputerAttachmentError.connectionLost
+        case .noAnswer: throw ComputerAttachmentError.answerLost
         case .refused(let code): throw ComputerAttachmentError.refused(code)
         case .locked: throw ComputerAttachmentError.locked(.cancelled)
         case .answerLost:
@@ -144,7 +147,7 @@ private func wait(
     private let computer = FakeComputer()
 
     private func uploads(photos: FakePhotos = FakePhotos()) -> ComputerAttachmentUploads {
-        ComputerAttachmentUploads(sender: computer, photos: photos, busyPause: .milliseconds(20))
+        ComputerAttachmentUploads(sender: computer, photos: photos, retryPause: .milliseconds(20))
     }
 
     @Test func sendsAFileInPartsWithItsHash() async throws {
@@ -255,6 +258,68 @@ private func wait(
         #expect(await computer.files == [fourParts, Data("abc".utf8)])
         let next: [FakeComputer.Step] = fault == .lost ? [.begin, .part(2), .part(3)] : [.begin, .part(3)]
         #expect(await Array(computer.steps.dropFirst(4).prefix(next.count)) == next)
+    }
+
+    /// Nothing says that the connection is back, because it never went away.
+    @Test(arguments: [FakeComputer.Step.begin, .part(2), .end])
+    fileprivate func aLostAnswerWithAConnectionTriesAgainByItself(step: FakeComputer.Step) async throws {
+        let uploads = uploads()
+        for _ in 0..<3 { await computer.fail(step, .noAnswer) }
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts, Data("abc".utf8)])
+        #expect(await computer.steps.filter { $0 == .part(0) }.count == 2)
+    }
+
+    @Test func aProgressBetweenLostAnswersStartsTheCountAgain() async throws {
+        let uploads = uploads()
+        for part in 0..<4 {
+            for _ in 0..<2 { await computer.fail(.part(part), .noAnswer) }
+        }
+        uploads.add([try makeFile("build.log", fourParts)])
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts])
+    }
+
+    @Test func aComputerThatNeverAnswersStopsAndOffersAnotherTry() async throws {
+        let uploads = uploads()
+        for _ in 0..<4 { await computer.fail(.part(2), .noAnswer) }
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .noAnswer }
+        #expect(uploads.items[1].phase == .noAnswer && !uploads.isReady)
+        #expect(await computer.steps.filter { $0 == .part(2) }.count == 4)
+
+        uploads.tryAgain(uploads.items[0].id)
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts, Data("abc".utf8)])
+    }
+
+    @Test(arguments: [true, false])
+    func aReconnectAlsoContinuesAfterNoAnswer(isUnlocked: Bool) async throws {
+        let uploads = uploads()
+        for _ in 0..<4 { await computer.fail(.part(0), .noAnswer) }
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .noAnswer }
+        uploads.connectionReturned(isUnlocked: isUnlocked)
+        if !isUnlocked {
+            #expect(uploads.items[0].phase == .locked(.cancelled))
+            uploads.tryAgain(uploads.items[0].id)
+        }
+        try await wait { uploads.isReady }
+    }
+
+    @Test func aFileRemovedBetweenTheTriesIsCancelled() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .part(1))
+        await computer.fail(.part(1), .noAnswer)
+        await computer.fail(.cancel, .noAnswer)
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        await computer.waitUntilHeld()
+        uploads.remove(uploads.items[0].id)
+        await computer.release()
+        try await wait { uploads.isReady }
+        #expect(await computer.steps == [.begin, .part(0), .part(1), .cancel, .cancel, .begin, .part(0), .end])
+        #expect(await computer.files == [Data("abc".utf8)])
     }
 
     @Test func aClosedKeyKeepsTheFilesAndUnlockContinues() async throws {
@@ -433,6 +498,24 @@ private func wait(
         uploads.remove(mediaIDs: ["m1"])
         #expect(uploads.mediaIDs == ["media-1", "m2"])
         #expect(await computer.steps == steps)
+    }
+
+    /// The computer says only that one file is missing. It deletes a file that no message used for a day.
+    @Test func onlyTheOldFilesLeaveTheDraftWhenOneIsMissing() async throws {
+        var time = ContinuousClock.now
+        let uploads = ComputerAttachmentUploads(sender: computer, photos: FakePhotos(), now: { time })
+        uploads.add([try makeFile("old.txt", Data("abc".utf8))])
+        try await wait { uploads.isReady }
+        time = time.advanced(by: .seconds(24 * 60 * 60))
+        uploads.add([try makeFile("new.txt", Data("def".utf8)), try makeFile("last.txt", Data("ghi".utf8))])
+        try await wait { uploads.isReady }
+        uploads.add(mediaIDs: ["m1"], names: ["back.txt"])
+
+        uploads.removeMissing(mediaIDs: ["media-1", "media-2", "m1"])
+        #expect(uploads.items.map(\.name) == ["new.txt", "last.txt"])
+        // No file is old, so the phone does not know which one is missing.
+        uploads.removeMissing(mediaIDs: ["media-2"])
+        #expect(uploads.items.map(\.name) == ["last.txt"])
     }
 
     @Test func aFileOverTwentyMegabytesNeverLeavesThePhone() async throws {

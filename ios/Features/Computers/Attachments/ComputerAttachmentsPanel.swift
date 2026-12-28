@@ -121,7 +121,7 @@ private struct ComputerAttachmentRow: View {
 
     private var removeLabel: LocalizedStringKey {
         switch item.phase {
-        case .waiting, .sending, .waitingForConnection, .locked: "mobile.computer_attachments.cancel"
+        case .waiting, .sending, .waitingForConnection, .noAnswer, .locked: "mobile.computer_attachments.cancel"
         case .ready, .failed: "mobile.computer_attachments.remove"
         }
     }
@@ -133,7 +133,7 @@ private struct ComputerAttachmentRow: View {
 
     private var canTryAgain: Bool {
         switch item.phase {
-        case .waitingForConnection, .locked: true
+        case .waitingForConnection, .noAnswer, .locked: true
         case .failed(let failure): failure.canTryAgain
         case .waiting, .sending, .ready: false
         }
@@ -153,7 +153,7 @@ private struct ComputerAttachmentRow: View {
         case .failed(.diskFull): "mobile.computer_attachments.error.disk_full"
         case .failed(.tooManyUploads): "mobile.computer_attachments.error.rate_limited"
         case .failed(.unreadable): "mobile.computer_attachments.error.unreadable"
-        case .failed(.notSent): "mobile.computer_attachments.error.not_sent"
+        case .noAnswer, .failed(.notSent): "mobile.computer_attachments.error.not_sent"
         }
     }
 }

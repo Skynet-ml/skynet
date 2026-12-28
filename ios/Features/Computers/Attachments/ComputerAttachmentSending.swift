@@ -7,6 +7,8 @@ enum ComputerAttachmentLimits {
     /// The chat on the computer takes no larger image, because a model cannot read it.
     static let imageBytes = 3 * 1024 * 1024
     static let partBytes = 128 * 1024
+    /// The computer deletes a file that no message used for this time.
+    static let unusedLifetime = Duration.seconds(24 * 60 * 60)
 }
 
 /// A file in the temporary folder of the app. The uploads own it and delete it.
@@ -33,8 +35,10 @@ struct ComputerAttachmentTransfer: Equatable, Sendable {
 }
 
 enum ComputerAttachmentError: Error, Equatable {
-    /// No answer came. The computer may have the command or not.
+    /// The phone does not reach the computer. It says when it does again.
     case connectionLost
+    /// No answer came, but the connection can still be there. The computer may have the command or not.
+    case answerLost
     /// The computer refused the command with this code.
     case refused(String)
     /// The person did not open the command key, so nothing was sent.

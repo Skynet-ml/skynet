@@ -88,4 +88,7 @@ final class FakeFiles: ComputerDraftFiles {
         self.names += names
     }
     func remove(mediaIDs sent: [String]) { mediaIDs.removeAll { sent.contains($0) } }
+    /// The files that the computer does not have.
+    var missing: [String] = []
+    func removeMissing(mediaIDs sent: [String]) { remove(mediaIDs: sent.filter(missing.contains)) }
 }

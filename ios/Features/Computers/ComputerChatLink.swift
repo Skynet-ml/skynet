@@ -33,6 +33,8 @@ protocol ComputerDraftFiles: AnyObject {
     /// Takes the files with these ids out of the draft, because they went with a text. A file that the
     /// person added later stays.
     func remove(mediaIDs: [String])
+    /// The computer refused these files, because it does not have all of them.
+    func removeMissing(mediaIDs: [String])
 }
 
 extension ComputerUnlock {

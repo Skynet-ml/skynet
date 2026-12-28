@@ -42,6 +42,7 @@ import Testing
 
     @Test func aFileOpensTheKeyAndACancelWaitsForThePerson() async throws {
         let uploads = try uploads()
+        uploads.retryPause = .milliseconds(20)
         panels.update(connection: .connected)
         world.key.error = .cancelled
         uploads.add([try makeFile()])
@@ -50,7 +51,7 @@ import Testing
 
         world.key.error = nil
         uploads.tryAgain(uploads.items[0].id)
-        await eventually("no answer") { uploads.items[0].phase == .waitingForConnection }
+        await eventually("no answer") { uploads.items[0].phase == .noAnswer }
         #expect(world.key.questions == 2)
     }
 

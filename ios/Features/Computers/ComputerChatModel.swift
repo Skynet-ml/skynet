@@ -314,7 +314,7 @@ final class ComputerChatModel<Transcript: Sendable> {
         let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
         if case .refused(_, "unknown_file") = failure, !isClosed {
             // The computer deletes a file that no message used for a day. The text stays.
-            files?.remove(mediaIDs: sent)
+            files?.removeMissing(mediaIDs: sent)
             notice = .filesMissing
         }
         guard failure == nil else { return }

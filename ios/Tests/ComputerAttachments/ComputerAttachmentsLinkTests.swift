@@ -77,15 +77,20 @@ private actor FakeAttachmentRelay: ComputerRelay {
         #expect(uploads.items[0].name == "../a:b.txt")
     }
 
-    @Test func aLostAnswerContinuesAtTheSamePart() async throws {
+    @Test(arguments: [RelayFailure.answerLost, .unreachable, .offline])
+    func aLostAnswerContinuesAtTheSamePart(_ failure: RelayFailure) async throws {
         let relay = FakeAttachmentRelay([
-            Self.begun, Self.done, .failure(.answerLost), Self.begun, Self.done, Self.ended,
+            Self.begun, Self.done, .failure(failure), Self.begun, Self.done, Self.ended,
         ])
         let (panels, uploads) = try open(relay)
+        uploads.retryPause = .milliseconds(20)
         uploads.add([try makeFile("a.bin", Data(count: ComputerAttachmentLimits.partBytes + 1))])
-        await eventually("the file waits") { uploads.items[0].phase == .waitingForConnection }
-        panels.update(connection: .connecting)
-        panels.update(connection: .connected)
+        // Only the end of a connection brings an event of a new one.
+        if failure == .offline {
+            await eventually("the file waits") { uploads.items[0].phase == .waitingForConnection }
+            panels.update(connection: .connecting)
+            panels.update(connection: .connected)
+        }
         await eventually("ready") { uploads.isReady }
         let commands = await relay.commands
         var parts: [String?] = []

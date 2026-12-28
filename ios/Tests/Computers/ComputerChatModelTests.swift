@@ -744,12 +744,13 @@ struct ComputerChatModelTests {
     @Test func aFileThatTheComputerDoesNotHaveLeavesTheDraft() async {
         let model = await open()
         let files = FakeFiles()
-        files.mediaIDs = ["f1"]
+        files.mediaIDs = ["f1", "f2"]
+        files.missing = ["f1"]
         model.panels.context.draftFiles = files
         model.draft = "look"
         link.errors = [.refused(code: "failed", reason: "unknown_file")]
         await model.sendDraft(.send)
-        #expect(files.mediaIDs.isEmpty)
+        #expect(files.mediaIDs == ["f2"])
         #expect(model.draft == "look")
         #expect(model.notice == .filesMissing)
         #expect(model.canSendDraft)

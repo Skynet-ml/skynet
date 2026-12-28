@@ -156,7 +156,8 @@ private final class ComputerAttachmentsLink: ComputerAttachmentSending, Computer
 
     private static func error(_ failure: RelayFailure) -> ComputerAttachmentError {
         switch failure {
-        case .answerLost, .unreachable, .offline, .sessionEnded, .eventExpired, .badEvent: .connectionLost
+        case .answerLost, .unreachable: .answerLost
+        case .offline, .sessionEnded, .eventExpired, .badEvent: .connectionLost
         case .locked: .locked(.cancelled)
         case .refused(let code, let reason): .refused(reason.isEmpty ? code : reason)
         case .limit: .refused("limit")
