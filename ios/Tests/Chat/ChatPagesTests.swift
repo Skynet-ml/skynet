@@ -34,6 +34,37 @@ import Testing
         page.composer.stop()
     }
 
+    @Test func theFirstSendAsksForTheConsent() async throws {
+        let server = ConsentServer()
+        await server.set(ConsentServer.read, ConsentServer.state(false))
+        await server.set(ConsentServer.accept, ConsentServer.state(true))
+        let model = AIConsentModel(client: try await server.signedInClient())
+        let pages = ChatPages(
+            host: URL(string: "https://api.example.com")!, connection: ChatFakeServer(), consent: model)
+        let page = pages.newChat()
+        let prompt = try #require(page.consent)
+        page.composer.start()
+        page.composer.setText("Say hello")
+
+        let refused = Task { await page.composer.tap() }
+        try await eventually { prompt.isPresented }
+        prompt.notNow()
+        await refused.value
+        #expect(page.input.state.text == "Say hello")
+        #expect(page.read(\.isNewChat))
+
+        let allowed = Task { await page.composer.tap() }
+        try await eventually { prompt.isPresented }
+        await prompt.allow()
+        await allowed.value
+        #expect(!prompt.isPresented)
+        try await eventually { !page.input.state.approvals.isEmpty }
+        // Another page of the same session does not ask again.
+        #expect(pages.chat("c-1").consent?.model === model)
+        #expect(await server.calls.filter { $0 == ConsentServer.accept }.count == 1)
+        page.composer.stop()
+    }
+
     @Test func aDraftStaysWhenItsPageCloses() {
         let first = pages.newChat()
         first.composer.setText("Not sent yet")

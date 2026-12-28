@@ -55,6 +55,8 @@ final class SmokeTests: XCTestCase {
         draft.tap()
         draft.typeText("Say hello")
         app.buttons["chat-send"].tap()
+        XCTAssertTrue(app.buttons["not-now-ai"].waitForExistence(timeout: Self.wait))
+        app.scrollUntilHittable("allow-ai").tap()
 
         XCTAssertTrue(app.element(saying: "echo hello").waitForExistence(timeout: Self.wait))
         let confirm = app.buttons["Confirm"]

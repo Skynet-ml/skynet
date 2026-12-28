@@ -81,9 +81,9 @@ private struct AIConsentSheet: View {
 extension View {
     /// Shows the consent sheet of this screen. Put it on the view that calls `requireConsent()`.
     func aiConsentSheet(_ prompt: AIConsentPrompt) -> some View {
-        sheet(isPresented: Binding(get: { prompt.isPresented }, set: { if !$0 { prompt.notNow() } })) {
-            AIConsentSheet(prompt: prompt)
-        }
+        let isPresented = Binding(get: { prompt.isPresented }, set: { if !$0 { prompt.notNow() } })
+        return sheet(isPresented: isPresented) { AIConsentSheet(prompt: prompt) }
+            .closesForNewScreen(isPresented)
     }
 }
 #endif

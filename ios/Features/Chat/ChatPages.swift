@@ -35,21 +35,31 @@ final class ChatPageStore: Hashable {
     let input: ChatComposerStore
     let setup: ChatSetupStore
     let keys: ProviderKeysModel?
+    /// Asks for the consent on this page. Nil asks nothing.
+    let consent: AIConsentPrompt?
     var photoNames = ChatPhotoNames()
     private let openedID: String?
 
     init(
-        id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient, keys: ProviderKeysModel?
+        id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient, keys: ProviderKeysModel?,
+        consent: AIConsentPrompt?
     ) {
         let composer = ChatComposer(
             chat: model, client: client, locale: { Bundle.main.preferredLocalizations.first ?? "en" },
             keys: { keys?.state.keys })
         self.keys = keys
+        self.consent = consent
         openedID = id
         chat = ChatStore(model)
         input = ChatComposerStore(composer)
         setup = ChatSetupStore(ChatSetupModel(client: history))
         chat.onSendAgain = { Task { await composer.sendLastAgain() } }
+        if let consent {
+            composer.requireConsent = { wasRefused in
+                if wasRefused { consent.model.wasRefused() }
+                return await consent.requireConsent()
+            }
+        }
     }
 
     /// Nil for a new chat until the server stored its first message.
@@ -73,6 +83,7 @@ final class ChatPages {
     private let history: ChatHistoryClient
     private let client: ChatClient
     private let keys: ProviderKeysModel?
+    private let consent: AIConsentModel?
     private let onTurnAccepted: () -> Void
     private var pages: [ChatPageStore] = []
     /// The person's picks, by the chat's id. A chat that opens again must not change who pays without a word.
@@ -80,9 +91,10 @@ final class ChatPages {
 
     init(
         host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil,
-        onTurnAccepted: @escaping () -> Void = {}
+        consent: AIConsentModel? = nil, onTurnAccepted: @escaping () -> Void = {}
     ) {
         self.keys = keys
+        self.consent = consent
         self.onTurnAccepted = onTurnAccepted
         history = ChatHistoryClient(host: host, sender: connection)
         client = ChatClient(host: host, streams: connection, sender: connection)
@@ -103,7 +115,9 @@ final class ChatPages {
         }
         pages.removeAll { !$0.composer.holdsWork }
         if let page = pages.first(where: { $0.id == id }) { return page }
-        let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
+        let page = ChatPageStore(
+            id: id, make(), client: client, history: history, keys: keys,
+            consent: consent.map { AIConsentPrompt(model: $0) })
         if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
         page.composer.onTurnAccepted = onTurnAccepted
         pages.append(page)

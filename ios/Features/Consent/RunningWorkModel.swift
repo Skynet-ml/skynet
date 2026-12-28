@@ -109,8 +109,8 @@ final class RunningWorkModel {
     private func read() async throws -> RunningWork {
         var work = RunningWork()
         for status in Self.activeStatuses {
-            let page: [RunPage.Run] = try await all(Self.runPage) { limit, offset in
-                try await decode(RunPage.self, .runs(status: status, limit: limit, offset: offset)).items
+            let page: [WorkRunPage.Run] = try await all(Self.runPage) { limit, offset in
+                try await decode(WorkRunPage.self, .runs(status: status, limit: limit, offset: offset)).items
             }
             for run in page where !work.runs.contains(run.id) { work.runs.append(run.id) }
         }

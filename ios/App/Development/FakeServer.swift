@@ -12,6 +12,7 @@ actor FakeServer: SessionTransport {
 
     private let minimumVersion: String?
     private var walletErrors: [(code: String, status: Int)]
+    private var hasAIConsent = false
 
     static func environment(arguments: [String]) -> AppEnvironment? {
         guard arguments.contains("-fakeServer") else { return nil }
@@ -66,6 +67,11 @@ actor FakeServer: SessionTransport {
                 ])
             }
             return Self.answer(200, ["balance_cents": 0])
+        case "/ai-consent":
+            if request.method != "GET" { hasAIConsent = request.method == "PUT" }
+            return Self.answer(200, [
+                "text_version": AIConsentModel.textVersion, "accepted": hasAIConsent, "accepted_version": NSNull(),
+            ])
         case "/account/delete":
             guard body["code"] == Self.code else {
                 return Self.answer(400, ["code": "accounts.invalid_verification_code"])

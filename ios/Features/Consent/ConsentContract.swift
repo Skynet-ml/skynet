@@ -16,7 +16,7 @@ struct AIConsentAnswer: Decodable {
 }
 
 /// A page of `GET /optimizations`.
-struct RunPage: Decodable {
+struct WorkRunPage: Decodable {
     struct Run: Decodable {
         let id: String
         private enum CodingKeys: String, CodingKey { case id = "optimization_id" }

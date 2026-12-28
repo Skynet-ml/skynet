@@ -96,6 +96,7 @@ public struct ChatFeed<Document: ChatMarkdownDocument> {
             // In place: a second copy would make each piece copy the whole document.
             markdown[row.id, default: ChatMarkdownRows(id: row.id, kind)]
                 .update(text, isStreaming: row.id == streamed)
+            markdown[row.id]?.setMessage(row.messageID)
             items += markdown[row.id]?.items ?? []
             texts.insert(row.id)
         }

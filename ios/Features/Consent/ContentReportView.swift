@@ -80,6 +80,8 @@ extension View {
     /// Shows the report sheet for the answer in `target`. Put it once on the chat screen.
     func contentReportSheet(_ target: Binding<ContentReportTarget?>, client: SignedInClient) -> some View {
         sheet(item: target) { ContentReportView(model: ContentReportModel(target: $0, client: client)) }
+            .closesForNewScreen(
+                Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }))
     }
 }
 #endif
