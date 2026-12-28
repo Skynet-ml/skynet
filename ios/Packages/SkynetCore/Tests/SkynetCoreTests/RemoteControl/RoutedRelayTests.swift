@@ -1,6 +1,6 @@
 import Foundation
+import Synchronization
 import Testing
-import os
 
 @testable import SkynetCore
 
@@ -307,7 +307,7 @@ struct RoutedRelayTests {
     @Test func aStopEndsAfterItsDirectConnection() async {
         let relay = makeRelay()
         await startWithALateProof(relay)
-        let isOver = OSAllocatedUnfairLock(initialState: false)
+        let isOver = Mutex(false)
         let stop = Task {
             await relay.stop()
             isOver.withLock { $0 = true }
