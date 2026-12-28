@@ -35,6 +35,8 @@ struct ComputerTerminalInput {
     private var part = 0..<0
 
     var isEmpty: Bool { bytes.isEmpty }
+    /// The computer takes a Ctrl+C that is alone in its part also when it has no space for other input.
+    private(set) var isInterruptNext = false
 
     mutating func add(_ new: [UInt8], isBracketedPaste: Bool = false) {
         let start = part.upperBound + bytes.count
@@ -42,12 +44,20 @@ struct ComputerTerminalInput {
         bytes += new
     }
 
+    /// Ctrl+C goes before everything that did not go out yet, and drops it.
+    mutating func interrupt() {
+        drop()
+        bytes = ComputerTerminalKey.interrupt
+        isInterruptNext = true
+    }
+
     mutating func takePart() -> [UInt8] {
-        var count = min(bytes.count, Self.maxPartBytes)
-        if count < bytes.count {
+        var count = min(bytes.count, isInterruptNext ? ComputerTerminalKey.interrupt.count : Self.maxPartBytes)
+        if count < bytes.count, !isInterruptNext {
             // Do not cut a character. Input that is not text has at most three such bytes to step over.
             while count > Self.maxPartBytes - 3, bytes[count] & 0xC0 == 0x80 { count -= 1 }
         }
+        isInterruptNext = false
         defer { bytes.removeFirst(count) }
         part = part.upperBound..<part.upperBound + count
         return Array(bytes.prefix(count))
@@ -58,6 +68,7 @@ struct ComputerTerminalInput {
         cutPastes += pastes.filter { $0.lowerBound < part.upperBound }
         pastes = []
         bytes = []
+        isInterruptNext = false
     }
 
     mutating func partEnded(_ arrival: Arrival) {

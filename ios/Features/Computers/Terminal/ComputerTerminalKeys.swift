@@ -2,6 +2,9 @@
 enum ComputerTerminalKey: Hashable, CaseIterable {
     case escape, tab, control, left, down, up, right, pipe, slash, dash, tilde
 
+    /// Ctrl+C.
+    static let interrupt: [UInt8] = [0x03]
+
     /// What the row shows.
     var label: String {
         switch self {

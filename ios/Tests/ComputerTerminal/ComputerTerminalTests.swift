@@ -174,6 +174,7 @@ import Testing
         await open()
         terminal.press(.control)
         terminal.reported(Array("\u{1B}[<0;1;1M".utf8))
+        await waitUntil { !computer.sent.isEmpty }
         type("c")
         await waitUntil { computer.sentText.hasSuffix("\u{03}") }
         #expect(computer.sentText == "\u{1B}[<0;1;1M\u{03}")
@@ -257,7 +258,7 @@ import Testing
 
     private static let pasteEnd = "\u{1B}[201~"
     /// What goes out when the start or the end can have arrived. It does nothing in a program with no open paste.
-    private static let emptyPaste = "\u{1B}[200~\u{1B}[201~"
+    private nonisolated static let emptyPaste = "\u{1B}[200~\u{1B}[201~"
 
     /// Pastes more than two parts. The first part is then on its way.
     private func startLongPaste() async {
@@ -405,6 +406,88 @@ import Testing
         computer.answer(ComputerTerminalError.answerLost)
         await settleTasks()
         #expect(computer.sent.count == 1)
+    }
+
+    // MARK: - Ctrl+C
+
+    private static let interrupt: [UInt8] = [0x03]
+
+    @Test func controlCDropsTheInputThatWaitsAndGoesNext() async {
+        await open()
+        computer.holds = isSend
+        terminal.paste(String(repeating: "a", count: 40_000))
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("ls\r")
+        terminal.press(.control)
+        type("c")
+        type("pw")
+        type("d")
+        computer.holds = { _ in false }
+        computer.answer()
+        await waitUntil { computer.sent.count >= 3 }
+        await settleTasks()
+        #expect(Array(computer.sent.dropFirst()) == [Self.interrupt, Array("pwd".utf8)])
+    }
+
+    @Test func controlCGoesAfterTheEndOfTheCutPaste() async {
+        await startLongPaste()
+        type("\u{03}")
+        type("x")
+        #expect(computer.sent.count == 1)
+        computer.holds = { _ in false }
+        computer.answer()
+        await waitUntil { computer.sent.count >= 4 }
+        await settleTasks()
+        #expect(Array(computer.sent.dropFirst()) == [Array(Self.pasteEnd.utf8), Self.interrupt, Array("x".utf8)])
+    }
+
+    /// The part before Ctrl+C is the first of a paste, so a refused one started no paste.
+    @Test(arguments: [
+        (ComputerTerminalError.answerLost, [ComputerTerminalTests.emptyPaste, "\u{03}"]), (.refused(.busy), ["\u{03}"]),
+    ])
+    func controlCStillGoesWhenThePartBeforeItFails(error: ComputerTerminalError, after: [String]) async {
+        await startLongPaste()
+        type("\u{03}")
+        computer.holds = { _ in false }
+        computer.answer(error)
+        await waitUntil { computer.sent.count >= after.count + 1 }
+        await settleTasks()
+        #expect(Array(computer.sent.dropFirst()) == after.map { Array($0.utf8) })
+    }
+
+    @Test func controlCGoesBeforeTheEndOfThePasteWhenTheComputerHasNoSpace() async {
+        await startLongPaste()
+        type("\u{03}")
+        type("x")
+        computer.holds = { _ in false }
+        computer.fail(ComputerTerminalError.refused(.busy)) { $0 == .send(Array(Self.pasteEnd.utf8)) }
+        computer.answer()
+        await waitUntil { computer.sent.count >= 5 }
+        await settleTasks()
+        #expect(
+            Array(computer.sent.dropFirst()) == [
+                Array(Self.pasteEnd.utf8), Self.interrupt, Array(Self.emptyPaste.utf8), Array("x".utf8),
+            ])
+        #expect(terminal.notice == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func aControlCInAPasteDropsNothing(isBracketed: Bool) async {
+        await open()
+        screen.usesBracketedPaste = isBracketed
+        computer.holds = isSend
+        type("a")
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("b")
+        for text in ["\u{03}", "c\u{03}d"] {
+            terminal.paste(text)
+            terminal.confirmPaste()
+        }
+        computer.holds = { _ in false }
+        computer.answer()
+        await waitUntil { computer.sent.count >= 2 }
+        await settleTasks()
+        #expect(computer.sentText == (isBracketed ? "ab\u{1B}[200~cd\u{1B}[201~" : "abcd"))
     }
 
     // MARK: - Output
