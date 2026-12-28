@@ -645,18 +645,21 @@ class _Desk:
         event = ApprovalRequested("r1", "command", "", detail, {"command": detail}, **fields)
         await cli_turn._answer(cast(ChatProvider, self.cli), event, set(), approve, set(), self.allowed, {})
 
-    def resolve(self, card: dict[str, Any], approved: bool = True, scope: Any = "conversation") -> bool:
+    def resolve(
+        self, card: dict[str, Any], approved: bool = True, scope: Any = "conversation", *, phone: bool = False
+    ) -> bool:
         """Answer a card as the bridge does: with ``resolve``, which stores nothing.
 
         Args:
             card: The card.
             approved: The answer.
             scope: The scope.
+            phone: Whether a phone answers.
 
         Returns:
             Whether the card waited.
         """
-        post_approval_choice(_OWNER, card["id"], scope, None)
+        post_approval_choice(_OWNER, card["id"], scope, None, narrow=phone)
         return self.registry.resolve(approval_key(card["id"], _OWNER), approved)
 
 
@@ -690,9 +693,9 @@ def _from_phone(controls: SessionControls, desk: _Desk, limits: _Limits = _WIDES
         Args:
             card: The card.
         """
-        request = WaitingApproval(card, desk.cli.provider_id, ChatMode.SUPERVISED)
+        request = WaitingApproval(card, ChatMode.SUPERVISED)
         try:
-            controls.approve_for_session("chat", request, limits=limits, resolve=lambda: desk.resolve(card))
+            controls.approve_for_session("chat", request, limits=limits, resolve=lambda: desk.resolve(card, phone=True))
         except ControlRefusedError as refused:
             card["refused"] = refused.code
             desk.resolve(card, approved=False, scope="once")
@@ -769,8 +772,38 @@ def test_only_a_cli_that_ends_it_offers_it(controls: SessionControls, provider_i
     desk = _Desk(provider_id)
     asyncio.run(desk.ask(_from_phone(controls, desk)))
     [card] = desk.cards
-    assert session_reach(WaitingApproval(card, provider_id, ChatMode.SUPERVISED)) == reach
+    assert session_reach(WaitingApproval(card, ChatMode.SUPERVISED)) == reach
     assert card.get("refused") == (None if reach else "not_offered")
+
+
+def test_a_request_that_the_answer_does_not_cover_offers_no_session(controls: SessionControls) -> None:
+    """A phone gets no session for it, and its earlier answer for the same words does not hold. The desk's does.
+
+    Args:
+        controls: The controls.
+    """
+    desk = _Desk("claude-code")
+    phone = _from_phone(controls, desk)
+
+    async def ask() -> None:
+        """Ask the same thing with an answer that covers it, and one that also changes the mode."""
+        await desk.ask(phone)
+        await desk.ask(phone, session_narrow=False)
+        await desk.ask(phone)
+        await desk.ask(desk.resolve, session_narrow=False)
+        await desk.ask(phone, session_narrow=False)
+
+    asyncio.run(ask())
+    assert [card.get("refused") for card in desk.cards] == [None, "not_offered", None]
+    session = ApprovalDecision.ACCEPT_FOR_SESSION
+    assert desk.cli.decisions == [session, ApprovalDecision.DECLINE, session, session, session]
+
+
+def test_a_card_without_its_cli_offers_no_session() -> None:
+    """The CLI of the chat is no replacement, because a helper can run on another one."""
+    card = {"id": "c1", "native": True, "session_scope": True, "options": ["accept_for_session"], "kind": "command"}
+    assert session_reach(WaitingApproval(card, ChatMode.SUPERVISED)) is None
+    assert session_reach(WaitingApproval({**card, "x_session_cli": "codex-cli"}, ChatMode.SUPERVISED)) == "kind"
 
 
 def test_a_request_must_offer_the_session(controls: SessionControls) -> None:
@@ -789,8 +822,8 @@ def test_a_request_must_offer_the_session(controls: SessionControls) -> None:
 
     asyncio.run(ask())
     assert [card["refused"] for card in desk.cards] == ["not_offered", "not_offered"]
-    own = {"id": "c1", "tool": "exec_command", "chat_rule": True}
-    assert session_reach(WaitingApproval(own, "codex-cli", ChatMode.SUPERVISED)) is None
+    own = {"id": "c1", "tool": "exec_command", "chat_rule": True, "x_session_cli": "codex-cli"}
+    assert session_reach(WaitingApproval(own, ChatMode.SUPERVISED)) is None
 
 
 def test_a_late_session_approval_is_refused(controls: SessionControls) -> None:
@@ -800,7 +833,8 @@ def test_a_late_session_approval_is_refused(controls: SessionControls) -> None:
         controls: The controls.
     """
     card = {"id": "c1", "native": True, "session_scope": True, "options": ["accept_for_session"], "kind": "command"}
-    request = WaitingApproval(card, "codex-cli", ChatMode.SUPERVISED)
+    card["x_session_cli"] = "codex-cli"
+    request = WaitingApproval(card, ChatMode.SUPERVISED)
 
     def approve(waiting: WaitingApproval | None, limits: _Limits = _WIDEST) -> str:
         """Approve a request that no longer waits.
@@ -988,7 +1022,7 @@ async def test_a_phone_approves_a_plan_one_time(computer: World) -> None:
     await computer.change(max_mode="auto_accept_edits")
     phone = await computer.phone()
     plan = await _plan_of(computer, phone)
-    assert plan["text"] == _PLAN
+    assert (plan["text"], plan["complete"]) == (_PLAN, True)
     assert (await phone.ask("chats.open", chat=CHAT))["body"]["plan"] == plan
     ids = {"chat": CHAT, "turn": plan["turn_id"]}
     body = {"plan_id": plan["plan_id"], "decision": "approve", "permission_mode": "auto_accept_edits"}
@@ -1004,6 +1038,24 @@ async def test_a_phone_approves_a_plan_one_time(computer: World) -> None:
     assert (await phone.ask("controls.answer_plan", body, **ids))["reason"] == "old_plan"
     read = (await phone.ask("controls.read", chat=CHAT))["body"]
     assert (read["plan_mode"], "plan" in read, len(computer.calls)) == (False, False, 2)
+
+
+async def test_a_phone_gets_a_part_of_a_long_plan_and_cannot_approve_it(
+    computer: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat opens, the cut is visible, and only feedback is possible."""
+    monkeypatch.setitem(globals(), "_PLAN", "\ud800" + "x" * 100_000)
+    phone = await computer.phone()
+    plan = await _plan_of(computer, phone)
+    assert (len(plan["text"]), plan["text"][-3:], plan["complete"]) == (100_000, "[…]", False)
+    opened = await phone.ask("chats.open", chat=CHAT)
+    assert (opened["code"], opened["body"]["plan"]) == ("ok", plan)
+    ids = {"chat": CHAT, "turn": plan["turn_id"]}
+    body = {"plan_id": plan["plan_id"], "decision": "approve", "permission_mode": "supervised"}
+    answer = await phone.ask("controls.answer_plan", body, **ids)
+    assert (answer["code"], answer["reason"], len(computer.calls)) == ("failed", "plan_too_long", 1)
+    body = {"plan_id": plan["plan_id"], "decision": "feedback", "text": "Shorter."}
+    assert (await phone.ask("controls.answer_plan", body, **ids))["code"] == "ok"
 
 
 async def test_feedback_keeps_plan_mode_on_the_computer(computer: World) -> None:
@@ -1035,6 +1087,39 @@ async def test_a_phone_approves_for_the_session_only_when_the_switch_is_on(compu
     assert (await phone.ask("controls.approve_session", good, **ids))["code"] == "not_waiting"
     handler = cast(controls_module.Handler, computer.bridge.handlers["controls"])
     await until(lambda: not handler.controls._allowed)
+
+
+@pytest.mark.parametrize(
+    ("chat_reach", "helper", "reach"),
+    [
+        ("kind", "fx", None),
+        ("kind", "acp:any", None),
+        ("kind", "", None),
+        ("action", "codex-cli", "kind"),
+        ("action", "claude-code", "kind"),
+        ("kind", "opencode", "action"),
+    ],
+)
+async def test_the_cli_of_a_helper_decides_the_reach(
+    computer: World, monkeypatch: pytest.MonkeyPatch, chat_reach: Any, helper: str, reach: str | None
+) -> None:
+    """A helper can run on another CLI than the chat. An unknown CLI offers no session."""
+    monkeypatch.setitem(requests._SESSION_REACH, "fake", chat_reach)
+    await computer.change(session_approval=True)
+    real = generalist._ask_native_approval
+
+    async def of_helper(registry: Any, emit: Any, owner: Any, pending: dict[str, Any]) -> Any:
+        """Ask as the helper's CLI does."""
+        return await real(registry, emit, owner, {**pending, "x_session_cli": helper})
+
+    monkeypatch.setattr(generalist, "_ask_native_approval", of_helper)
+    phone = await computer.phone()
+    approval = await waiting_approval(computer, phone)
+    assert approval.get("session_reach") == reach
+    assert ("accept_for_session" in approval["choices"]) == (reach is not None)
+    good = {"request_hash": approval_hash(approval)}
+    answer = await phone.ask("controls.approve_session", good, **answer_ids(approval))
+    assert answer["code"] == "ok" if reach else answer["reason"] == "not_offered"
 
 
 async def test_a_cli_that_keeps_the_answer_offers_no_session(computer: World, monkeypatch: pytest.MonkeyPatch) -> None:

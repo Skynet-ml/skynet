@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "This request already has an answer, or its time is over.",
   "mobile.computer_controls.problem.offline": "Your computer is offline.",
   "mobile.computer_controls.problem.old_plan": "This plan is no longer open. Look at the newest plan.",
+  "mobile.computer_controls.problem.plan_too_long": "This plan is too long to show in full here. Approve it on your computer, or give feedback.",
   "mobile.computer_controls.problem.old_state": "This can be out of date. Load it again before you change something.",
   "mobile.computer_controls.problem.other": "This did not work. Try again.",
   "mobile.computer_controls.problem.session_off": "“Allow for this session” is off on your computer.",

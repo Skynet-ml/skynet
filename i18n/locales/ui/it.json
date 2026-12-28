@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "Questa richiesta ha già una risposta o il suo tempo è scaduto.",
   "mobile.computer_controls.problem.offline": "Il tuo computer è offline.",
   "mobile.computer_controls.problem.old_plan": "Questo piano non attende più una risposta. Guarda il piano più recente.",
+  "mobile.computer_controls.problem.plan_too_long": "Questo piano è troppo lungo per essere mostrato per intero qui. Approvalo sul computer o invia un feedback.",
   "mobile.computer_controls.problem.old_state": "Questi dati potrebbero non essere aggiornati. Ricaricali prima di cambiare qualcosa.",
   "mobile.computer_controls.problem.other": "Non ha funzionato. Riprova.",
   "mobile.computer_controls.problem.session_off": "“Consenti per questa sessione” è disattivato sul tuo computer.",

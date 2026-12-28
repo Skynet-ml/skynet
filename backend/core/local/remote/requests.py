@@ -46,6 +46,7 @@ _PLACED = frozenset(
         "options",
         "session_scope",
         "session_warning",
+        "x_session_cli",
         "chat_rule",
         "native",
         "comment",
@@ -70,21 +71,21 @@ def _text(value: object) -> str:
     return text.encode("utf-8", "replace").decode()
 
 
-def session_reach(card: Mapping[str, Any], provider_id: str | None) -> SessionReach | None:
+def session_reach(card: Mapping[str, Any]) -> SessionReach | None:
     """Tell what "Allow for this session" would allow when a phone answers a card with it.
 
     Args:
         card: The data of the ``pending_approval`` event.
-        provider_id: The CLI that asks, or ``None`` for Skynet's own agent.
 
     Returns:
         ``action`` for only the same action, ``kind`` for every action of its kind, or ``None`` when the request does
-        not offer it or its CLI does not end it with the session.
+        not offer it, its CLI does not end it with the session, or the card does not name the CLI. The CLI of the chat
+        is no answer: a helper can run on another one.
     """
     offered = card.get("native") and card.get("session_scope")
     if not offered or "accept_for_session" not in card.get("options", ()):
         return None
-    return _SESSION_REACH.get(provider_id or "")
+    return _SESSION_REACH.get(card.get("x_session_cli") or "")
 
 
 def approval_of(turn_id: str, folder: tuple[str, str], card: Mapping[str, Any]) -> dict[str, Any] | None:

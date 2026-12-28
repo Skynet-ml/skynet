@@ -855,6 +855,7 @@ async def test_native_approvals_wait_together_and_map_the_answer(
         "session_scope": True,
         "options": ["accept", "accept_for_session", "decline", "cancel"],
         "session_warning": "",
+        "x_session_cli": "fake",
     }
     assert asked[1]["options"] == ["accept_for_session"]
     assert len(asked) == 3

@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "Cette demande a déjà une réponse, ou son délai est dépassé.",
   "mobile.computer_controls.problem.offline": "Votre ordinateur est hors ligne.",
   "mobile.computer_controls.problem.old_plan": "Ce plan n’attend plus de réponse. Consultez le plan le plus récent.",
+  "mobile.computer_controls.problem.plan_too_long": "Ce plan est trop long pour être affiché en entier ici. Approuvez-le sur votre ordinateur ou donnez votre avis.",
   "mobile.computer_controls.problem.old_state": "Ces données ne sont peut-être plus à jour. Rechargez-les avant toute modification.",
   "mobile.computer_controls.problem.other": "Cela n’a pas fonctionné. Réessayez.",
   "mobile.computer_controls.problem.session_off": "« Autoriser pour cette session » est désactivé sur votre ordinateur.",

@@ -97,6 +97,16 @@ struct ComputerPanelsTests {
         panels.update(status: status)
         #expect(tasks.changes == 6)
         #expect(tasks.context.title == "Fix the login")
+        // Another phone changed only one of these.
+        for (index, settings) in [
+            ComputerChatStatus.Settings(model: "m"), .init(model: "m", effort: "low"),
+            .init(model: "m", effort: "low", isFast: true),
+            .init(model: "m", effort: "low", isFast: true, isPlanning: true),
+        ].enumerated() {
+            status.settings = settings
+            panels.update(status: status)
+            #expect(tasks.changes == 7 + index)
+        }
         tasks.badge = 2
         (panels.entry(.changes) as? FakePanel)?.badge = 1
         #expect(panels.badge == 3)

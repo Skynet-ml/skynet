@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "इस अनुरोध का जवाब दिया जा चुका है या इसका समय ख़त्म हो गया है।",
   "mobile.computer_controls.problem.offline": "आपका कंप्यूटर ऑफ़लाइन है।",
   "mobile.computer_controls.problem.old_plan": "यह योजना अब जवाब का इंतज़ार नहीं कर रही। सबसे नई योजना देखें।",
+  "mobile.computer_controls.problem.plan_too_long": "यह योजना यहाँ पूरी दिखाने के लिए बहुत लंबी है। इसे अपने कंप्यूटर पर मंज़ूर करें या सुझाव दें।",
   "mobile.computer_controls.problem.old_state": "यह जानकारी पुरानी हो सकती है। कुछ बदलने से पहले इसे फिर से लोड करें।",
   "mobile.computer_controls.problem.other": "यह नहीं हो सका। फिर से कोशिश करें।",
   "mobile.computer_controls.problem.session_off": "“इस सत्र के लिए अनुमति दें” आपके कंप्यूटर पर बंद है।",

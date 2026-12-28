@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "Diese Anfrage wurde schon beantwortet, oder ihre Zeit ist abgelaufen.",
   "mobile.computer_controls.problem.offline": "Dein Computer ist offline.",
   "mobile.computer_controls.problem.old_plan": "Dieser Plan ist nicht mehr offen. Sieh dir den neuesten Plan an.",
+  "mobile.computer_controls.problem.plan_too_long": "Dieser Plan ist zu lang, um ihn hier vollständig zu zeigen. Genehmige ihn an deinem Computer oder gib Feedback.",
   "mobile.computer_controls.problem.old_state": "Das ist vielleicht nicht aktuell. Lade es neu, bevor du etwas änderst.",
   "mobile.computer_controls.problem.other": "Das hat nicht funktioniert. Versuche es noch einmal.",
   "mobile.computer_controls.problem.session_off": "„Für diese Sitzung erlauben“ ist auf deinem Computer aus.",

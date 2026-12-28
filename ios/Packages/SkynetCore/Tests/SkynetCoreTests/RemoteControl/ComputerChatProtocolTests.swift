@@ -76,6 +76,16 @@ struct ComputerChatProtocolTests {
         #expect(reducer.status.approvals.first?.folderName == "web")
     }
 
+    @Test func aSnapshotHasTheSettingsOfTheNextTurn() throws {
+        var reducer = try loaded()
+        #expect(reducer.status.settings == .init())
+        let changed = String(decoding: Self.snapshot(), as: UTF8.self)
+            .replacing(#""folder_id":"f1"},"log_id""#, with: #""folder_id":"f1","model":"big"},"log_id""#)
+            .replacing(#""plan_mode":false,"fast":false,"last"#, with: #""plan_mode":true,"fast":true,"effort":"low","last"#)
+        try reducer.load(Data(changed.utf8))
+        #expect(reducer.status.settings == .init(model: "big", effort: "low", isFast: true, isPlanning: true))
+    }
+
     @Test func eventsContinueTheTurnOfTheSnapshot() throws {
         var reducer = try loaded()
         try apply(#"{"type":"chat.event","data":""# + Self.text("lo") + #""}"#, to: &reducer)

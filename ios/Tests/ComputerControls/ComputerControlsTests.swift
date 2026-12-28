@@ -261,6 +261,7 @@ import Testing
         ("full_access_off", .fullAccessOff), ("effort_not_supported", .notSupported),
         ("fast_not_supported", .notSupported), ("mode_not_supported", .notSupported),
         ("plan_not_supported", .notSupported), ("model_not_found", .modelGone), ("old_plan", .oldPlan),
+        ("plan_too_long", .planTooLong), ("bad_answer", .other),
         ("busy", .busy), ("session_off", .sessionOff), ("not_offered", .notOffered), ("not_waiting", .notWaiting),
         ("not_saved", .notSaved), ("invalid", .other),
     ])
@@ -338,6 +339,18 @@ import Testing
         await controls.revise(old)
         #expect(computer.sent.isEmpty)
         #expect(controls.feedback == "Less.")
+    }
+
+    @Test func aPlanThatIsTooLongGetsOnlyFeedback() async throws {
+        computer.current.plan = ComputerProposedPlan(id: "p1", markdown: "# Plan\n\n[…]", isComplete: false)
+        await controls.load()
+        #expect(controls.approveBlock(try plan) == .planTooLong && controls.planBlock == nil)
+        await controls.approve(try plan, mode: .supervised)
+        #expect(controls.problem == .planTooLong)
+        #expect(computer.sent.isEmpty && faceID.asked.isEmpty)
+        controls.feedback = "Make it shorter."
+        await controls.revise(try plan)
+        #expect(computer.sent == [.revise("p1", "Make it shorter.")])
     }
 
     @Test func aPickedModeDoesNotGoToTheNextPlan() async {

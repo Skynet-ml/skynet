@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "이 요청은 이미 답변되었거나 시간이 지났습니다.",
   "mobile.computer_controls.problem.offline": "컴퓨터가 오프라인입니다.",
   "mobile.computer_controls.problem.old_plan": "이 계획은 더 이상 답변을 기다리지 않습니다. 최신 계획을 확인하세요.",
+  "mobile.computer_controls.problem.plan_too_long": "이 계획은 너무 길어 여기에 전부 표시할 수 없습니다. 컴퓨터에서 승인하거나 피드백을 보내세요.",
   "mobile.computer_controls.problem.old_state": "최신 정보가 아닐 수 있습니다. 변경하기 전에 다시 불러오세요.",
   "mobile.computer_controls.problem.other": "실패했습니다. 다시 시도하세요.",
   "mobile.computer_controls.problem.session_off": "‘이 세션 동안 허용’이 컴퓨터에서 꺼져 있습니다.",

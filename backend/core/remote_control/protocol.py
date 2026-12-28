@@ -440,7 +440,9 @@ QUEUE = _object(
         ),
     }
 )
-PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)})
+MAX_PLAN_CHARACTERS = 100_000
+# A phone cannot approve a plan that is not ``complete``, because the person did not see all of it.
+PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(MAX_PLAN_CHARACTERS), "complete": BOOL})
 SNAPSHOT = _object(
     {
         "chat": CHAT,

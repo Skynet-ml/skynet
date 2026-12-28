@@ -25,8 +25,8 @@
                         Task { await controls.approve(plan, mode: mode) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(controls.isWorking || controls.planBlock != nil)
-                    if let block = controls.planBlock { Text(LocalizedStringKey(block.textKey)).font(.footnote) }
+                    .disabled(controls.isWorking || controls.approveBlock(plan) != nil)
+                    if let block = controls.approveBlock(plan) { Text(LocalizedStringKey(block.textKey)).font(.footnote) }
                     TextField(
                         "mobile.computer_controls.plan.feedback_placeholder", text: $controls.feedback, axis: .vertical)
                     Button("mobile.computer_controls.plan.feedback") { Task { await controls.revise(plan) } }

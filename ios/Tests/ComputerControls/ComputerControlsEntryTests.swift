@@ -68,6 +68,20 @@ import Testing
         #expect(controls.state?.runningMode == nil)
     }
 
+    @Test func aPlanThatThePhoneGetsInPartIsNotComplete() async throws {
+        relay.controls = relay.controls.replacing(#""complete":true"#, with: #""complete":false"#)
+        let controls = try entry().controls
+        await controls.load()
+        #expect(controls.approveBlock(try #require(controls.state?.plan)) == .planTooLong)
+    }
+
+    @Test func aBadAnswerOfTheComputerShowsNoControls() async throws {
+        relay.error = ControlsRelay.badAnswer
+        let controls = try entry().controls
+        await controls.load()
+        #expect(controls.state == nil && controls.block == .oldState)
+    }
+
     @Test(arguments: [
         #"{"permission_mode":"mode_of_a_new_version","plan_mode":true,"fast":false,"models":[]}"#, "{}",
     ])
@@ -117,6 +131,7 @@ import Testing
 
     @Test(arguments: [
         (RelayFailure.refused(code: "failed", reason: "old_plan"), ComputerControlsProblem.oldPlan),
+        (.refused(code: "failed", reason: "plan_too_long"), .planTooLong), (ControlsRelay.badAnswer, .other),
         (.refused(code: "not_allowed", reason: "session_off"), .sessionOff),
         (.refused(code: "not_allowed", reason: ""), .notAllowed),
         (.refused(code: "request_changed", reason: ""), .changed),

@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "此请求已得到回复，或已超时。",
   "mobile.computer_controls.problem.offline": "你的电脑已离线。",
   "mobile.computer_controls.problem.old_plan": "此计划已不再等待回复。请查看最新的计划。",
+  "mobile.computer_controls.problem.plan_too_long": "此计划太长，无法在此完整显示。请在电脑上批准，或提供反馈。",
   "mobile.computer_controls.problem.old_state": "这些信息可能已过时。更改前请重新加载。",
   "mobile.computer_controls.problem.other": "操作未成功。请重试。",
   "mobile.computer_controls.problem.session_off": "电脑上的“在本次会话中允许”已关闭。",

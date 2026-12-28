@@ -166,7 +166,8 @@ final class ComputerPanels {
         let hasNewTitle = status?.title.map { $0 != context.title } == true
         if hasNewTitle, let title = status?.title { context.title = title }
         // The queue and the requests change often, and no closed panel needs them.
-        if status?.turnID != old?.turnID || status?.mode != old?.mode || status?.folderID != old?.folderID
+        if status?.turnID != old?.turnID || status?.mode != old?.mode || status?.settings != old?.settings
+            || status?.folderID != old?.folderID
             || hasNewTitle
         {
             changed()

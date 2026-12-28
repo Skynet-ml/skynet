@@ -1347,6 +1347,7 @@ async def test_permissions_and_network_prompts(tmp_path: Path, fake_codex: Path)
         "need",
     )
     assert command.detail == "curl x\nnetwork https x.com"
+    assert (permissions.session_narrow, command.session_narrow) == (False, True)
 
 
 async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:

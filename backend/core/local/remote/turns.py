@@ -30,7 +30,6 @@ from uuid import uuid4
 from ...remote_control.protocol import approval_to_show
 from ...service_gateway.agents.chat_stop import TurnEnd, stop_ending
 from ...service_gateway.agents.generalist import APPROVAL_TIMEOUT_SECONDS, TurnContext
-from ..chat_providers import registry
 from ..chat_providers.base import ChatMode
 from .feed import held_bytes
 from .policy import normalize_mode
@@ -586,8 +585,7 @@ class LiveTurns:
         if name == "pending_approval":
             approval = approval_of(turn.id, turn.folder, data)
             if approval is not None:
-                found = registry.resolve(turn.settings.model)
-                reach = session_reach(data, found[0].provider_id if found else None)
+                reach = session_reach(data)
                 if reach is None:
                     # The phone gets no button that the computer would refuse.
                     approval["choices"] = [choice for choice in approval["choices"] if choice != "accept_for_session"]

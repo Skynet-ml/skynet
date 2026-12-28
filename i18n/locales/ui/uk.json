@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "На цей запит уже відповіли, або його час минув.",
   "mobile.computer_controls.problem.offline": "Ваш комп’ютер не в мережі.",
   "mobile.computer_controls.problem.old_plan": "Цей план більше не чекає на відповідь. Перегляньте найновіший план.",
+  "mobile.computer_controls.problem.plan_too_long": "Цей план задовгий, щоб показати його тут повністю. Схваліть його на комп’ютері або надішліть відгук.",
   "mobile.computer_controls.problem.old_state": "Дані могли застаріти. Завантажте їх знову, перш ніж щось змінювати.",
   "mobile.computer_controls.problem.other": "Не вдалося. Спробуйте ще раз.",
   "mobile.computer_controls.problem.session_off": "Функцію «Дозволити на цей сеанс» вимкнено на комп’ютері.",

@@ -57,6 +57,11 @@ final class ComputerControls {
         block ?? (computer.access?.hasConsent == false ? .noConsent : nil)
     }
 
+    /// Why the person cannot approve this plan now. Nobody approves on a phone what the phone cannot show.
+    func approveBlock(_ plan: ComputerProposedPlan) -> ComputerControlsProblem? {
+        planBlock ?? (plan.isComplete ? nil : .planTooLong)
+    }
+
     /// Why the person cannot send feedback now. The turn runs in the mode of the chat.
     var feedbackBlock: ComputerControlsProblem? {
         planBlock ?? (loaded.map { isAboveLimit($0.settings.mode) } == true ? .modeAboveLimit : nil)
@@ -162,7 +167,7 @@ final class ComputerControls {
     /// Starts the work of a plan. The plan and the mode are the ones on the screen.
     func approve(_ plan: ComputerProposedPlan, mode: ComputerChatMode) async {
         let isDone = await send(.askAgain) {
-            if let planBlock = self.planBlock { return planBlock }
+            if let block = self.approveBlock(plan) { return block }
             if self.loaded?.plan != plan { return .oldPlan }
             return self.isAboveLimit(mode) ? .modeAboveLimit : self.modes.contains(mode) ? nil : .notSupported
         } command: {

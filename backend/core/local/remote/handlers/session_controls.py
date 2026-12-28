@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 from ....api.routers.agent_history import ConversationMessage
 from ....api.routers.generalist_agent import GeneralistAgentRequest
+from ....remote_control.protocol import MAX_PLAN_CHARACTERS
 from ....service_gateway.agents.attachment_sandbox import local_workspace
 from ....service_gateway.agents.cli_turn import _SESSION_ALLOWED
 from ...chat_providers.base import LEGACY_TRUST_MODES, ChatMode
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 # The same words as the button "Run this plan" of the desktop window.
 PLAN_PROMPT = "PLEASE IMPLEMENT THIS PLAN:\n"
+_CUT_MARK = "\n\n[…]"
 _FIELDS = frozenset({"model", "effort", "fast", "mode", "plan"})
 _MODES = tuple(ChatMode)
 
@@ -121,13 +123,19 @@ class OpenPlan:
     id: str
     markdown: str
 
+    @property
+    def shown(self) -> str:
+        """Return the text for a phone, with a mark at its end when it is not the whole plan."""
+        if len(self.markdown) <= MAX_PLAN_CHARACTERS:
+            return self.markdown
+        return self.markdown[: MAX_PLAN_CHARACTERS - len(_CUT_MARK)] + _CUT_MARK
+
 
 @dataclass(frozen=True)
 class WaitingApproval:
     """An approval that waits now: the data of its ``pending_approval`` event, and the turn that asks."""
 
     card: Mapping[str, Any]
-    provider_id: str
     mode: ChatMode
 
 
@@ -148,7 +156,8 @@ def open_plan(messages: Sequence[ConversationMessage], *, running: bool) -> Open
     last = messages[-1] if messages and not running else None
     if last is None or last.role != "assistant" or not last.proposed_plan or not (last.plan or "").strip():
         return None
-    markdown = (last.plan or "").strip()
+    # The protocol refuses half of a surrogate pair, and the chat would then not open on the phone.
+    markdown = (last.plan or "").strip().encode(errors="replace").decode()
     return OpenPlan(hashlib.sha256(f"{last.id}\n{markdown}".encode()).hexdigest(), markdown)
 
 
@@ -162,7 +171,7 @@ def session_reach(request: WaitingApproval) -> SessionReach | None:
         ``action`` for only the same action, ``kind`` for every action of its kind, or ``None`` when the request
         does not offer it or its CLI does not end it with the session.
     """
-    return card_reach(request.card, request.provider_id)
+    return card_reach(request.card)
 
 
 class SessionControls:
@@ -300,11 +309,13 @@ class SessionControls:
             The settings of the turn.
 
         Raises:
-            ControlRefusedError: ``old_plan`` when another plan or none waits, ``busy`` during another answer, or a
-                refusal of the mode.
+            ControlRefusedError: ``old_plan`` when another plan or none waits, ``plan_too_long`` when the phone got
+                only a part of it, ``busy`` during another answer, or a refusal of the mode.
         """
         with self._answer(chat_id):
             plan = _same_plan(await asyncio.to_thread(read_plan), plan_id)
+            if plan.shown != plan.markdown:
+                raise ControlRefusedError("plan_too_long")
             fields = {"mode": mode, "plan": False}
             return await self._start(chat_id, PLAN_PROMPT + plan.markdown, fields, models, limits, start)
 
@@ -390,7 +401,7 @@ class SessionControls:
         folder = local_workspace(chat_id)
         for session, allowed in _SESSION_ALLOWED.items():
             if actions and Path(json.loads(session)[0]).is_relative_to(folder):
-                # A key is ``[provider, kind, title, detail, server, tool]``, see ``_allow_key``.
+                # A key starts with ``[provider, kind, title, detail]``, see ``_allow_key``.
                 allowed.difference_update([key for key in allowed if tuple(json.loads(key)[1:4]) in actions])
 
     @contextmanager

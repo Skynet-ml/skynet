@@ -40,7 +40,7 @@ def approve(context: CommandContext, scope: Literal["once", "conversation"] = "o
         check_approval(context.command, turn.approvals.get(call_id), turn.chat_id)
         if scope != "once":
             # Before the answer, because the waiting tool reads it at once.
-            post_approval_choice(turn.username, call_id, scope, None)
+            post_approval_choice(turn.username, call_id, scope, None, narrow=True)
         turn.answered[call_id] = context.device
 
     try:

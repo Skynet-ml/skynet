@@ -18,6 +18,7 @@ enum ComputerControlsProblem: String, CaseIterable, Equatable {
     case notSupported = "not_supported"
     case modelGone = "model_gone"
     case oldPlan = "old_plan"
+    case planTooLong = "plan_too_long"
     case busy
     case sessionOff = "session_off"
     case notOffered = "not_offered"
@@ -41,6 +42,7 @@ enum ComputerControlsProblem: String, CaseIterable, Equatable {
                     .notSupported
                 case "model_not_found": .modelGone
                 case "old_plan": .oldPlan
+                case "plan_too_long": .planTooLong
                 case "busy": .busy
                 case "session_off": .sessionOff
                 case "not_offered": .notOffered

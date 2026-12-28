@@ -16,7 +16,6 @@ from typing import Any
 
 from ....config import settings as app_settings
 from ....remote_control.protocol import Code, Command, Result
-from ...chat_providers import registry
 from ...chat_providers.base import ChatMode
 from ..approve import NOT_WAITING, approve
 from ..capabilities import REFUSALS, Choices, chat_models
@@ -52,6 +51,7 @@ _TEXTS = {
     "not_offered": "This request does not offer an approval for the session.",
     "not_saved": "Your computer could not save the change.",
     "old_plan": "This plan does not wait any more.",
+    "plan_too_long": "This plan is too long for a phone. Approve it on your computer.",
     "plan_not_supported": "This model does not have plan mode.",
     "session_off": "Your computer does not let a phone approve for the session.",
 }
@@ -93,19 +93,6 @@ def _refused(code: str) -> Result:
         return NOT_WAITING
     text = FixedText(_TEXTS.get(code) or REFUSALS[code])
     return Result(Code.NOT_ALLOWED, reason=code, message=text) if code in _ABOVE_LIMIT else failed(code, text)
-
-
-def _provider_id(model: str | None) -> str | None:
-    """Return the CLI that runs a model.
-
-    Args:
-        model: The real model value.
-
-    Returns:
-        The id, or ``None`` for Skynet's own agent.
-    """
-    found = registry.resolve(model)
-    return found[0].provider_id if found else None
 
 
 def _chat_settings(present: TurnSettings) -> ChatSettings:
@@ -230,7 +217,10 @@ class Handler(GroupHandler):
         """
         plan = open_plan(messages, running=running)
         # The turn is over, and no message keeps its id. The id of the plan names the message and its text.
-        return {"plan": {"turn_id": plan.id, "plan_id": plan.id, "text": plan.markdown}} if plan else {}
+        if plan is None:
+            return {}
+        shown = {"turn_id": plan.id, "plan_id": plan.id, "text": plan.shown, "complete": plan.shown == plan.markdown}
+        return {"plan": shown}
 
     def limit_refused(self, error: LimitError, command: Command) -> Result:
         """Say that a mode is above the limit, or that a switch is off. The phone knows both already.
@@ -399,7 +389,7 @@ class Handler(GroupHandler):
         waiting = None
         if turn is not None and card is not None:
             context.detail["mode"] = turn.settings.mode.value
-            waiting = WaitingApproval(card, _provider_id(turn.settings.model) or "", turn.settings.mode)
+            waiting = WaitingApproval(card, turn.settings.mode)
 
         def resolve() -> bool:
             """Approve with the check of the hash, and keep the exact answer."""

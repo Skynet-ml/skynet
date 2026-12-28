@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "تم الرد على هذا الطلب، أو انتهى وقته.",
   "mobile.computer_controls.problem.offline": "الكمبيوتر غير متصل.",
   "mobile.computer_controls.problem.old_plan": "لم تعد هذه الخطة تنتظر ردًا. انظر إلى أحدث خطة.",
+  "mobile.computer_controls.problem.plan_too_long": "هذه الخطة أطول من أن تُعرض كاملة هنا. وافق عليها من جهاز الكمبيوتر، أو أرسل ملاحظات.",
   "mobile.computer_controls.problem.old_state": "قد تكون هذه البيانات قديمة. حمّلها مجددًا قبل إجراء أي تغيير.",
   "mobile.computer_controls.problem.other": "لم ينجح ذلك. حاول مجددًا.",
   "mobile.computer_controls.problem.session_off": "خيار «السماح لهذه الجلسة» متوقف على الكمبيوتر.",

@@ -29,6 +29,8 @@ struct ComputerProposedPlan: Identifiable, Equatable, Sendable {
     /// The computer names the plan with it too.
     var turnID = ""
     let markdown: String
+    /// False when the plan is too long for the phone. The person then approves it on the computer.
+    var isComplete = true
 }
 
 struct ComputerControlsState: Equatable, Sendable {

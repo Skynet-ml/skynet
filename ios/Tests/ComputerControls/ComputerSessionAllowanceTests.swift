@@ -46,6 +46,17 @@ import Testing
         #expect(!allowance.isOffered(request))
     }
 
+    @Test func aHelperOnAnotherCLIHasItsOwnReach() throws {
+        let forgets = ComputerChatApproval.helper("h1", reach: nil)
+        let remembers = ComputerChatApproval.helper("h2", reach: .action)
+        #expect(forgets.subagent == "Reviewer")
+        computer.waiting = [request, forgets, remembers]
+        #expect(allowance.isOffered(request) && !allowance.isOffered(forgets) && allowance.isOffered(remembers))
+        #expect(remembers.reachKey == "mobile.computer_controls.session.reach.action")
+        allowance.ask(forgets)
+        #expect(allowance.asked == nil)
+    }
+
     @Test func aCancelSendsNothing() async {
         allowance.ask(request)
         allowance.cancel()

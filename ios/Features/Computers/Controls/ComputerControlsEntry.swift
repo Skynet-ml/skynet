@@ -112,7 +112,7 @@ private final class ComputerControlsLink: ComputerControlling {
             settings: settings, models: read.models.map(\.choice),
             // While a turn runs, the chat shows the mode of this turn.
             runningMode: context.status.flatMap { $0.turnID == nil ? nil : $0.mode },
-            plan: read.plan.map { .init(id: $0.plan_id, turnID: $0.turn_id, markdown: $0.text) })
+            plan: read.plan.map { .init(id: $0.plan_id, turnID: $0.turn_id, markdown: $0.text, isComplete: $0.complete) })
     }
 
     func change(_ change: ComputerControlChange) async throws -> ComputerControlSettings {
@@ -212,7 +212,10 @@ private struct ControlsAnswer: Decodable {
         let fast, plan_mode: Bool
     }
 
-    struct Plan: Decodable { let turn_id, plan_id, text: String }
+    struct Plan: Decodable {
+        let turn_id, plan_id, text: String
+        let complete: Bool
+    }
 
     let permission_mode: String
     let model, effort: String?

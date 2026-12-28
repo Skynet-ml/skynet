@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "הבקשה כבר נענתה, או שהזמן שלה עבר.",
   "mobile.computer_controls.problem.offline": "המחשב שלך לא מחובר.",
   "mobile.computer_controls.problem.old_plan": "התוכנית הזו כבר לא ממתינה לתשובה. עברו לתוכנית החדשה ביותר.",
+  "mobile.computer_controls.problem.plan_too_long": "התוכנית ארוכה מכדי להציג אותה כאן במלואה. אשרו אותה במחשב, או שלחו משוב.",
   "mobile.computer_controls.problem.old_state": "ייתכן שהמידע לא מעודכן. טענו אותו שוב לפני שינוי.",
   "mobile.computer_controls.problem.other": "זה לא הצליח. נסו שוב.",
   "mobile.computer_controls.problem.session_off": "האפשרות ״אישור לכל הסשן״ כבויה במחשב.",

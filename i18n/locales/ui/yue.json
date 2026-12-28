@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "呢個要求已經有回覆，或者已經過時。",
   "mobile.computer_controls.problem.offline": "你部電腦離線。",
   "mobile.computer_controls.problem.old_plan": "呢個計劃已經唔再等回覆。請睇最新嘅計劃。",
+  "mobile.computer_controls.problem.plan_too_long": "呢個計劃太長，喺度顯示唔晒。請喺電腦度批准，或者畀意見。",
   "mobile.computer_controls.problem.old_state": "呢啲資料可能過時。更改之前請重新載入。",
   "mobile.computer_controls.problem.other": "唔成功。請再試一次。",
   "mobile.computer_controls.problem.session_off": "電腦上嘅「喺呢個工作階段允許」已關閉。",

@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "Este pedido já tem resposta ou o tempo dele acabou.",
   "mobile.computer_controls.problem.offline": "Seu computador está offline.",
   "mobile.computer_controls.problem.old_plan": "Este plano não espera mais uma resposta. Veja o plano mais recente.",
+  "mobile.computer_controls.problem.plan_too_long": "Este plano é longo demais para ser mostrado por inteiro aqui. Aprove-o no computador ou envie um feedback.",
   "mobile.computer_controls.problem.old_state": "Isto pode estar desatualizado. Carregue de novo antes de alterar algo.",
   "mobile.computer_controls.problem.other": "Não funcionou. Tente de novo.",
   "mobile.computer_controls.problem.session_off": "“Permitir nesta sessão” está desativado no seu computador.",

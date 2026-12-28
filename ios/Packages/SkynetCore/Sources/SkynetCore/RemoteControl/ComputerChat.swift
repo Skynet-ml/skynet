@@ -210,7 +210,23 @@ public struct ComputerChatQueuedMessage: Identifiable, Equatable, Sendable {
 
 /// Everything around the transcript: what runs, what waits, and in which mode.
 public struct ComputerChatStatus: Equatable, Sendable {
+    /// What the next turn runs with, apart from its mode. Another device can change it at any time.
+    public struct Settings: Equatable, Sendable {
+        public var model: String?
+        public var effort: String?
+        public var isFast: Bool
+        public var isPlanning: Bool
+
+        public init(model: String? = nil, effort: String? = nil, isFast: Bool = false, isPlanning: Bool = false) {
+            self.model = model
+            self.effort = effort
+            self.isFast = isFast
+            self.isPlanning = isPlanning
+        }
+    }
+
     public var mode: ComputerChatMode
+    public var settings: Settings
     /// The id of the approved folder of the chat. Nothing when the computer does not send it.
     public var folderID: String?
     public var title: String?
@@ -226,11 +242,13 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var answeredBy: [String: String]
 
     public init(
-        mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
-        turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
+        mode: ComputerChatMode, settings: Settings = Settings(), folderID: String? = nil, title: String? = nil,
+        turnID: String? = nil, turnStartedAt: Date? = nil, approvals: [ComputerChatApproval] = [],
+        questions: [ComputerChatQuestion] = [],
         queue: [ComputerChatQueuedMessage] = [], isQueueHeld: Bool = false, answeredBy: [String: String] = [:]
     ) {
         self.mode = mode
+        self.settings = settings
         self.folderID = folderID
         self.title = title
         self.turnID = turnID

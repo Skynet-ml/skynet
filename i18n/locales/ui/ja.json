@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "このリクエストは回答済みか、期限が切れています。",
   "mobile.computer_controls.problem.offline": "コンピュータはオフラインです。",
   "mobile.computer_controls.problem.old_plan": "このプランはもう回答待ちではありません。最新のプランを確認してください。",
+  "mobile.computer_controls.problem.plan_too_long": "このプランは長すぎるため、ここでは全体を表示できません。パソコンで承認するか、フィードバックを送ってください。",
   "mobile.computer_controls.problem.old_state": "情報が古い可能性があります。変更する前に読み込み直してください。",
   "mobile.computer_controls.problem.other": "うまくいきませんでした。もう一度お試しください。",
   "mobile.computer_controls.problem.session_off": "「このセッションで許可」はコンピュータでオフになっています。",

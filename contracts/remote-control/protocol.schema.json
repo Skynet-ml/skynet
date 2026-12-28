@@ -788,7 +788,8 @@
             "required": [
               "turn_id",
               "plan_id",
-              "text"
+              "text",
+              "complete"
             ],
             "properties": {
               "turn_id": {
@@ -803,6 +804,9 @@
                 "type": "string",
                 "minLength": 0,
                 "maxLength": 100000
+              },
+              "complete": {
+                "type": "boolean"
               }
             }
           },
@@ -1343,7 +1347,8 @@
                 "required": [
                   "turn_id",
                   "plan_id",
-                  "text"
+                  "text",
+                  "complete"
                 ],
                 "properties": {
                   "turn_id": {
@@ -1358,6 +1363,9 @@
                     "type": "string",
                     "minLength": 0,
                     "maxLength": 100000
+                  },
+                  "complete": {
+                    "type": "boolean"
                   }
                 }
               },
@@ -2564,7 +2572,8 @@
             "required": [
               "turn_id",
               "plan_id",
-              "text"
+              "text",
+              "complete"
             ],
             "properties": {
               "turn_id": {
@@ -2579,6 +2588,9 @@
                 "type": "string",
                 "minLength": 0,
                 "maxLength": 100000
+              },
+              "complete": {
+                "type": "boolean"
               }
             }
           }
@@ -5822,7 +5834,8 @@
               "required": [
                 "turn_id",
                 "plan_id",
-                "text"
+                "text",
+                "complete"
               ],
               "properties": {
                 "turn_id": {
@@ -5837,6 +5850,9 @@
                   "type": "string",
                   "minLength": 0,
                   "maxLength": 100000
+                },
+                "complete": {
+                  "type": "boolean"
                 }
               }
             },

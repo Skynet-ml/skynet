@@ -137,15 +137,24 @@ extension ComputerChatApproval {
             id: id, turnID: "t1", kind: .command, tool: "bash", command: text, folder: "f1", sessionReach: reach,
             request: .sample(id, text: text ?? ""))
     }
+
+    /// A request of a helper. The helper can run on another CLI than the chat, so it has its own reach.
+    static func helper(_ id: String, reach: Reach?) -> Self {
+        Self(.sample(id, text: "make test", helper: "Reviewer", reach: reach))
+    }
 }
 
 extension RemoteApproval {
-    static func sample(_ id: String, text: String) -> Self {
-        let fields: [String: Any] = [
+    static func sample(
+        _ id: String, text: String, helper: String? = nil, reach: ComputerChatApproval.Reach? = nil
+    ) -> Self {
+        var fields: [String: Any] = [
             "turn_id": "t1", "call_id": id, "kind": "command", "tool": "bash", "title": "Run", "detail": "",
             "reason": "", "arguments": text, "folder_id": "f1", "folder_name": "web",
             "choices": ["accept", "accept_for_session", "decline"], "session_warning": "", "complete": true,
         ]
+        if let helper { fields["subagent"] = ["id": "h1", "name": helper] }
+        if let reach { fields["session_reach"] = reach.rawValue }
         // swiftlint:disable:next force_try
         return try! JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: fields))
     }
@@ -154,13 +163,16 @@ extension RemoteApproval {
 /// Keeps the commands and gives the answers of the computer.
 @MainActor
 final class ControlsRelay: ComputerRelay {
+    /// What the computer sends when its own answer breaks the protocol.
+    static let badAnswer = RelayFailure.refused(code: "failed", reason: "bad_answer")
+
     private(set) var sent: [RemoteCommand] = []
     var error: RelayFailure?
     var controls = """
         {"permission_mode":"supervised","plan_mode":true,"fast":false,"model":"big","effort":"high",
         "models":[{"model":"big","label":"Big","efforts":["low","high"],"fast":true,
         "permission_modes":["supervised","auto","mode_of_a_new_version"],"plan_mode":true}],
-        "plan":{"turn_id":"t9","plan_id":"p9","text":"# Plan"}}
+        "plan":{"turn_id":"t9","plan_id":"p9","text":"# Plan","complete":true}}
         """
 
     func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data {

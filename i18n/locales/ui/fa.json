@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "به این درخواست پاسخ داده شده یا زمان آن تمام شده است.",
   "mobile.computer_controls.problem.offline": "رایانهٔ شما آفلاین است.",
   "mobile.computer_controls.problem.old_plan": "این برنامه دیگر منتظر پاسخ نیست. تازه‌ترین برنامه را ببینید.",
+  "mobile.computer_controls.problem.plan_too_long": "این برنامه برای نمایش کامل در اینجا بیش از حد طولانی است. آن را در رایانه‌تان تأیید کنید یا بازخورد بدهید.",
   "mobile.computer_controls.problem.old_state": "شاید این اطلاعات به‌روز نباشد. پیش از تغییر، دوباره بارگیری کنید.",
   "mobile.computer_controls.problem.other": "این کار انجام نشد. دوباره تلاش کنید.",
   "mobile.computer_controls.problem.session_off": "«اجازه برای این نشست» در رایانهٔ شما خاموش است.",

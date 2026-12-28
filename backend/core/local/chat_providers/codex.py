@@ -1892,7 +1892,18 @@ class CodexChatSession:
         request_id = str(rpc_id)
         self._pending[request_id] = _Pending(rpc_id, method, params, allow_key)
         self._emit(
-            ApprovalRequested(request_id, kind, title, detail, params, reason, mcp_server=mcp[0], mcp_tool=mcp[1])
+            ApprovalRequested(
+                request_id,
+                kind,
+                title,
+                detail,
+                params,
+                reason,
+                # A permission profile for the session adds folders or network access, which are no kind of action.
+                session_narrow=method != "item/permissions/requestApproval",
+                mcp_server=mcp[0],
+                mcp_tool=mcp[1],
+            )
         )
 
     @staticmethod

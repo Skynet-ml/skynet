@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "На этот запрос уже ответили, или его время истекло.",
   "mobile.computer_controls.problem.offline": "Ваш компьютер не в сети.",
   "mobile.computer_controls.problem.old_plan": "Этот план больше не ждёт ответа. Посмотрите самый новый план.",
+  "mobile.computer_controls.problem.plan_too_long": "Этот план слишком длинный, чтобы показать его здесь полностью. Одобрите его на компьютере или отправьте отзыв.",
   "mobile.computer_controls.problem.old_state": "Данные могли устареть. Загрузите их снова, прежде чем что-то менять.",
   "mobile.computer_controls.problem.other": "Не получилось. Повторите попытку.",
   "mobile.computer_controls.problem.session_off": "Функция «Разрешить на этот сеанс» выключена на компьютере.",

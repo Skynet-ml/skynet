@@ -6800,6 +6800,7 @@
   "mobile.computer_controls.problem.not_waiting": "Bu istek zaten yanıtlandı veya süresi doldu.",
   "mobile.computer_controls.problem.offline": "Bilgisayarınız çevrimdışı.",
   "mobile.computer_controls.problem.old_plan": "Bu plan artık yanıt beklemiyor. En yeni plana bakın.",
+  "mobile.computer_controls.problem.plan_too_long": "Bu plan burada tamamı gösterilemeyecek kadar uzun. Bilgisayarınızda onaylayın veya geri bildirim verin.",
   "mobile.computer_controls.problem.old_state": "Bu bilgiler güncel olmayabilir. Bir şey değiştirmeden önce yeniden yükleyin.",
   "mobile.computer_controls.problem.other": "Bu işe yaramadı. Yeniden deneyin.",
   "mobile.computer_controls.problem.session_off": "“Bu oturum için izin ver” bilgisayarınızda kapalı.",
