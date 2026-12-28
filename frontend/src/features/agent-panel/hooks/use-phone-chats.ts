@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
-import { REMOTE_CONTROL_KEY } from "@/shared/hooks/use-remote-control";
+import { REMOTE_CONTROL_KEY, useRemoteControlUpdates } from "@/shared/hooks/use-remote-control";
 import { getRemoteControl, type PhoneChatSettings, type RemoteControlState } from "@/shared/lib/api";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -14,8 +14,8 @@ const readState = async () => (isLocalMode() ? getRemoteControl() : null);
  * Keep the settings of the chats that a paired phone changed.
  *
  * The Mac app has one pick for all chats. A chat that a phone changed leaves it: it shows the
- * settings that the computer stored, and a pick at the desk then changes only that chat. The chat
- * header reads the state again while phone control is on, so this hook has no timer.
+ * settings that the computer stored, and a pick at the desk then changes only that chat. The hook
+ * reads the state again while phone control is on, because not each layout has the chat header.
  *
  * Args:
  *   sessions: The open chats, by local key.
@@ -31,6 +31,7 @@ export function usePhoneChats(
   onPlan: (key: string, plan: boolean) => void,
 ) {
   const { data } = useCachedResource<RemoteControlState | null>(REMOTE_CONTROL_KEY, readState);
+  useRemoteControlUpdates(data?.enabled === true);
   const stored = data?.chat_settings;
   const [chats, setChats] = React.useState<ReadonlyMap<string, PhoneChatSettings>>(new Map());
   const chatsRef = React.useRef(chats);

@@ -1,7 +1,7 @@
 /* The phone control part of the chat header on a mounted page, with a fake backend and a fake desktop app. phone-control-status.render.test.ts runs it. */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -84,6 +84,8 @@ const LIMITS: RemoteControlState = {
 };
 let limits: RemoteControlState | null = LIMITS;
 let calls: string[] = [];
+/** The reads of the state. */
+let reads = 0;
 let confirmed: string[] = [];
 /** How the person ends the native dialog. */
 let dialogResult = "confirmed";
@@ -98,6 +100,7 @@ const json = (body: unknown, status = 200) =>
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input)).pathname.replace("/local/remote-control", "");
   const call = `${init?.method ?? "GET"} ${path}`;
+  if (call === "GET ") reads += 1;
   if (call === "GET ") return limits ? json(limits) : json({ detail: "Not Found" }, 404);
   calls.push(init?.body ? `${call} ${String(init.body)}` : call);
   if (routes[call]) return json(await routes[call]());
@@ -110,6 +113,7 @@ const { forgetResource, prefetchResource } = await import("@/shared/hooks/use-ca
 const { getRemoteTerminals } = await import("@/shared/lib/api");
 const { msg } = await import("@/shared/lib/messages");
 const { PhoneControlStatus } = await import("./PhoneControlStatus");
+const { usePhoneChats } = await import("../hooks/use-phone-chats");
 
 const settle = (ms = 0) => React.act(() => new Promise<void>((r) => setTimeout(r, ms)));
 const click = async (element: Element | null | undefined) => {
@@ -321,4 +325,79 @@ void test("the line keeps the direction of the name in a Hebrew page", async () 
   // No class with a fixed side, so the row turns with the page.
   assert.doesNotMatch(line.innerHTML + line.className, /\b(?:left|right|ml|mr|pl|pr)-/);
   assert.match(line.querySelector("button")!.textContent, /^[\u05d0-\u05ea]+$/);
+});
+
+const OPEN_CHATS = new Map([["k", { conversationId: "c1" }]]);
+const ignorePlan = () => {};
+/** The part of the chat panel that follows the phones, with the header only in some layouts. */
+function Panel({ header }: { header: boolean }) {
+  const { chats } = usePhoneChats(OPEN_CHATS, ignorePlan);
+  return (
+    <TooltipProvider>
+      <output>{chats.get("k")?.model}</output>
+      {header && <PhoneControlStatus conversationId="c1" />}
+    </TooltipProvider>
+  );
+}
+const settingsOf = (change: number, model: string) => ({
+  c1: { change, model, effort: null, fast: false, ultrafast: false, mode: "supervised" as const, plan: false },
+});
+
+void test("the panel follows the phones in each layout, with one read in a period", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = async (header: boolean) => {
+    await React.act(async () => root.render(<Panel header={header} />));
+    await settle();
+  };
+  const period = async () => {
+    reads = 0;
+    await React.act(async () => mock.timers.tick(5_000));
+    await settle();
+    return reads;
+  };
+  const model = () => container.querySelector("output")?.textContent;
+  try {
+    limits = { ...LIMITS, chat_settings: settingsOf(1, "codex-cli/a") };
+    await show(false);
+    assert.equal(model(), "codex-cli/a");
+    limits = { ...LIMITS, chat_settings: settingsOf(2, "codex-cli/b") };
+    assert.equal(await period(), 1);
+    assert.equal(model(), "codex-cli/b");
+
+    await show(true);
+    assert.equal(await period(), 1);
+    // The header goes away, and the panel still reads.
+    await show(false);
+    assert.equal(await period(), 1);
+
+    limits = { ...LIMITS, enabled: false };
+    await period();
+    assert.equal(await period(), 0);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+    mock.timers.reset();
+  }
+});
+
+void test("the panel reads nothing on the web", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  const env = page.__APP_ENV__;
+  page.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", localMode: false };
+  const root = createRoot(document.createElement("div"));
+  try {
+    reads = 0;
+    await React.act(async () => root.render(<Panel header={false} />));
+    await settle();
+    await React.act(async () => mock.timers.tick(15_000));
+    await settle();
+    assert.equal(reads, 0);
+  } finally {
+    await React.act(async () => root.unmount());
+    page.__APP_ENV__ = env;
+    mock.timers.reset();
+  }
 });

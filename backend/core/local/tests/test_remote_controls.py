@@ -257,6 +257,22 @@ def test_a_window_that_did_not_see_a_phone_change_does_not_undo_it(controls: Ses
     assert controls.settings("chat") == changed
 
 
+def test_an_unseen_model_of_the_same_provider_runs_on_the_account_of_the_window(controls: SessionControls) -> None:
+    """The person has a newer account pick at the desk, and the phone changed only the model of the same CLI.
+
+    Args:
+        controls: The controls.
+    """
+    small = ModelChoice("codex-cli/small", efforts=("low",))
+    controls.desk_message("chat", _desk(cli_account="personal"))
+    controls.change("chat", {"model": small.value}, models=(*_MODELS, small), limits=_WIDEST)
+    message = _desk(cli_account="work")
+    turn = controls.desk_request("chat", message)
+    assert (turn.model, turn.cli_account) == (small.value, "work")
+    controls.desk_message("chat", message)
+    assert controls.settings("chat").account == "work"
+
+
 @pytest.mark.parametrize(
     ("phone", "desk", "expected"),
     [

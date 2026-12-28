@@ -44,7 +44,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedWeb !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
-  "@/shared/hooks/use-remote-control": "export const REMOTE_CONTROL_KEY = 'remote';",
+  "@/shared/hooks/use-remote-control": "export const REMOTE_CONTROL_KEY = 'remote'; export const useRemoteControlUpdates = () => {};",
   "@/shared/hooks/use-cached-resource":
     "export const useCachedResource = (key, read) => { globalThis.readRemote = read; return { data: globalThis.remoteState ?? null }; };",
   "@/shared/lib/api":

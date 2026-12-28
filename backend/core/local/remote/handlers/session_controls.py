@@ -277,8 +277,8 @@ class SessionControls:
         if not kept.phone_change or kept.phone_change == request.seen_phone_change:
             return request
         fields = kept.request_fields()
-        if kept.model == request.model:
-            # No phone picks an account, so the one of the window is not old.
+        if (kept.model or "").partition("/")[0] == (request.model or "").partition("/")[0]:
+            # No phone picks an account, so the one of the window is not old. It is only valid for its own CLI.
             fields["cli_account"] = request.cli_account
         fields["trust_mode"] = min(kept.mode, ChatMode(request.trust_mode), key=_MODES.index).value
         if request.interaction_mode == "plan":
