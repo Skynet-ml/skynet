@@ -69,6 +69,10 @@ final class FakeGitRelay: ComputerRelay {
         git = try #require(panels.entry(.git) as? ComputerGitEntry).git
     }
 
+    private var problems: [ComputerGitProblem?] {
+        git.steps.map { if case .failed(let problem) = $0.state { problem } else { nil } }
+    }
+
     private func body(_ type: RemoteCommandType) -> NSDictionary? { relay.sent.last { $0.command.type == type }?.body }
 
     private static let seen: [String: Any] = [
@@ -130,7 +134,7 @@ final class FakeGitRelay: ComputerRelay {
         #expect(body(.gitCommit) == write(["message": "Fix login", "files": files]))
         #expect(body(.gitPush) == write([:]))
         #expect(relay.sent.first { $0.command.type == .gitCommit }?.timeout == .seconds(600))
-        #expect(git.steps.map(\.problem) == [nil, nil])
+        #expect(problems == [nil, nil])
     }
 
     @Test func eachActionHasItsCommand() throws {
@@ -164,7 +168,7 @@ final class FakeGitRelay: ComputerRelay {
         relay.failures[.gitCommit] = .refused(code: "failed", reason: "hook_failed")
         git.askToCommit(andPush: false)
         await git.confirm()
-        #expect(git.steps.map(\.problem) == [.hook] && relay.types.last == .gitReadPullRequest)
+        #expect(problems == [.hook] && relay.types.last == .gitReadPullRequest)
         #expect(relay.types.count { $0 == .gitStatus } == 2)
     }
 
@@ -174,7 +178,7 @@ final class FakeGitRelay: ComputerRelay {
         relay.failures[.gitCommit] = .answerLost
         git.askToCommit(andPush: true)
         await git.confirm()
-        #expect(git.steps.first?.problem == .answerLost && relay.types.count { $0 == .gitCommit } == 1)
+        #expect(problems.first == .answerLost && relay.types.count { $0 == .gitCommit } == 1)
         #expect(!relay.types.contains(.gitPush) && relay.types.count { $0 == .gitStatus } == 2)
     }
 
