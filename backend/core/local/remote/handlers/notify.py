@@ -104,7 +104,7 @@ class PushSignals:
         """Read what the last start of the backend sent.
 
         Args:
-            path: The file with the ids of the sent events, in the local state folder.
+            path: The file with the ids of the sent events and the ends that are not out, in the local state folder.
             send: Signs and sends one signal.
             allowed: Tells whether a phone can see a chat now. It raises when nobody can tell, so the signal waits.
             at_desk: Tells whether the person uses the desktop window now, see :func:`window_in_use`.
@@ -175,7 +175,7 @@ class PushSignals:
         Args:
             chat_id: The opaque id of the chat.
             event_id: The id of the event.
-            end: ``done``, ``failed``, or ``None`` when the person stopped the turn and so knows it.
+            end: ``done``, ``failed``, or ``None`` for a turn that was stopped or cut off, so no answer is ready.
         """
         self._close(chat_id, None)
         if end is not None and not self._is_known(event_id):
@@ -297,6 +297,23 @@ class PushSignals:
             return
         for event_id, chat_id in waited.items():
             self._add(Signal(SignalType.ANSWERED, chat_id, event_id))
+        try:
+            ends = [
+                (Signal(SignalType(kind), str(chat_id), str(event_id)), float(end))
+                # An older version wrote no ends.
+                for kind, chat_id, event_id, end in stored.get("ends", [])
+            ]
+        except (ValueError, TypeError):
+            return
+        for signal, end in ends:
+            if self._is_known(signal.event_id):
+                continue
+            if self._at_desk():
+                self._note(signal.event_id)
+            else:
+                # The hold starts again, but the age counts from the end of the turn.
+                due = self._now() + (DONE_SECONDS if signal.type is SignalType.DONE else 0.0)
+                self._queue.append(_Waiting(signal, due, end))
 
     def _save(self) -> None:
         """Replace the file in one step. A full disk must not stop a turn or a push."""
@@ -305,7 +322,12 @@ class PushSignals:
             # The phone can show the push of these too: its removal is not out, or no answer came.
             if item.signal.type is SignalType.ANSWERED or (item.signal.type is SignalType.NEEDS_YOU and item.tried):
                 opened[item.signal.event_id] = item.signal.chat_id
-        stored = {"seen": list(self._seen), "open": opened}
+        ends = [
+            (item.signal.type, item.signal.chat_id, item.signal.event_id, item.end)
+            for item in self._queue
+            if item.signal.type in (SignalType.DONE, SignalType.FAILED)
+        ]
+        stored = {"seen": list(self._seen), "open": opened, "ends": ends}
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             handle, name = tempfile.mkstemp(dir=self._path.parent, prefix=f"{self._path.name}.", suffix=".tmp")

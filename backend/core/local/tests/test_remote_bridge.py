@@ -373,6 +373,20 @@ async def finish_turn(_config: SessionConfig, _provider: _FakeProvider) -> Async
     yield TurnCompleted(resume_id="s", stop_reason="end_turn")
 
 
+async def working(world: World) -> Any:
+    """Wait for a turn whose CLI works. A stop before that can come too early for the turn.
+
+    Args:
+        world: The app and its phones.
+
+    Returns:
+        The turn.
+    """
+    turn = await world.turn()
+    await until(lambda: any("working" in text for text in list(turn.texts)))
+    return turn
+
+
 def holding(release: asyncio.Event) -> Any:
     """Build a CLI turn that waits for the test.
 
@@ -1479,22 +1493,21 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
         assert (await phone.ask("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id))["code"] == "ok"
         await remove()
     else:
-        posted = asyncio.Event()
         real = asyncio.to_thread
+        removed = asyncio.Event()
 
         async def slow(call: Any, *args: Any, **named: Any) -> Any:
             """Remove the phone after the post, before the handler knows the id."""
             found = await real(call, *args, **named)
             if getattr(call, "__name__", "") == "post" and turn.steer_device(MARKER):
                 monkeypatch.setattr(asyncio, "to_thread", real)
-                posted.set()
                 await remove()
+                removed.set()
             return found
 
         monkeypatch.setattr(asyncio, "to_thread", slow)
         phone.command("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id)
-        # A poll can miss the text, because the removal takes it away at once.
-        await asyncio.wait_for(posted.wait(), 10)
+        await asyncio.wait_for(removed.wait(), 10)
     await until(lambda: turn.steer_device(MARKER) is None)
     left, _ = store.withdraw(USER, turn.steer_key, None)
     assert left == list(turn.steer_ids)
@@ -3479,8 +3492,13 @@ async def test_a_chat_that_goes_after_the_store_gets_the_true_answer(
 
 
 async def test_a_removal_after_the_store_takes_the_message_back(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The text of a removed phone does not run, and its message goes away."""
+    """The text of a removed phone does not run, its message goes away, and no phone gets a push."""
     phone = await world.phone()
+    ends: list[Any] = []
+    listener: Any = SimpleNamespace(
+        started=lambda *_: None, answered=lambda *_: None, ended=lambda *found: ends.append(found[-1])
+    )
+    world.bridge.push = listener
     after_the_commit(world, monkeypatch, lambda: policy.remove_phone(world.engine, USER, phone.id))
     phone.command("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
     [row] = await until(lambda: [row for row in world.rows(RemoteControlCommandModel) if row.finished_at])
@@ -3489,6 +3507,7 @@ async def test_a_removal_after_the_store_takes_the_message_back(world: World, mo
     assert (world.messages(), world.calls) == ([], [])
     chat = next(row for row in world.rows(AgentConversationModel) if row.id == CHAT)
     assert not chat_turns.may_run(chat)
+    assert ends == [None]
 
 
 @pytest.mark.parametrize("moment", ["before the handler", "in the handler", "before the answer"])
@@ -4196,7 +4215,7 @@ async def test_the_push_listener_learns_each_change(world: World) -> None:
     seen.clear()
     world.script = holding(asyncio.Event())
     world.desk()
-    (await world.turn()).stop()
+    (await working(world)).stop()
     await until(lambda: len(seen) > 1)
     assert seen[1][3] is None
     opened = (await phone.ask("chats.open", chat=CHAT))["body"]
@@ -4210,6 +4229,68 @@ async def test_the_push_listener_learns_each_change(world: World) -> None:
     await until(lambda: world.bridge._phones[phone.id].sessions["relay"].lost_at is not None)
     await world.bridge.send_signal("needs_you", CHAT, waiting[3])
     assert world.relay.signals[-1].get("skip_phone_ids", []) == []
+
+
+@pytest.mark.parametrize(
+    ("cause", "is_answered", "end"),
+    [
+        ("app_closed", False, None),
+        ("connection_lost", False, None),
+        ("app_closed", True, "done"),
+        ("connection_lost", True, "done"),
+        ("stopped", True, None),
+    ],
+)
+async def test_a_turn_that_was_cut_off_gives_no_push(
+    world: World, cause: Any, is_answered: bool, end: str | None
+) -> None:
+    """No push says that an incomplete answer is ready. An answer that came before the app closed gives its push."""
+    ends: list[Any] = []
+    listener: Any = SimpleNamespace(
+        started=lambda *_: None, answered=lambda *_: None, ended=lambda *found: ends.append(found[-1])
+    )
+    world.bridge.push = listener
+    world.script = holding(asyncio.Event())
+    world.desk()
+    turn = await working(world)
+    if is_answered:
+        turn.add({"event": "done", "data": {}})
+        turn.add({"event": "thinking_summary", "data": {}})
+    turn.end.record(cause)
+    turn.stop()
+    await until(lambda: ends)
+    assert (turn.end.cause, ends) == (cause, [end])
+
+
+@pytest.mark.parametrize(
+    ("output", "end"),
+    [([], None), ([TextDelta("The tests pass.")], "done"), ([RuntimeError("broken")], "failed")],
+)
+async def test_a_turn_that_the_cli_started_gives_a_push_only_for_news(
+    world: World, output: list[Any], end: str | None
+) -> None:
+    """A turn with no reply gives no push, and no such turn takes back the push of the answer before it."""
+    seen: list[Any] = []
+    listener: Any = SimpleNamespace(
+        started=lambda *_: seen.append("started"),
+        answered=lambda *_: None,
+        ended=lambda *found: seen.append(found[-1]),
+    )
+    world.bridge.push = listener
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[Any]:
+        """Send the output and end."""
+        for event in output:
+            if isinstance(event, Exception):
+                raise event
+            yield event
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    world.script = script
+    world.desk(text=WAKE_MARK)
+    await until(lambda: seen)
+    assert seen == [end]
+    assert live_turns.outcome(CHAT) == (end or "done")
 
 
 async def test_a_request_and_its_answer_reach_the_server(world: World) -> None:
