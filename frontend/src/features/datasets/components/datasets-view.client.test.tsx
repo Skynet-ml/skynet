@@ -68,6 +68,9 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { DatasetsView } = await import("./DatasetsView");
 const { DatasetPickerDialog } = await import("./DatasetPickerDialog");
+const { DatasetRowsView } = await import("./DatasetRowsView");
+const { DatasetUsageButton } = await import("./DatasetUsageButton");
+const { rememberLayout } = await import("@/shared/lib/layout-hint");
 const { msg } = await import("@/shared/lib/messages");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
@@ -239,6 +242,77 @@ void test("a picker closed before its list lands teaches no time and shows no em
     const closing = document.querySelector('[role="dialog"][data-state="closed"]');
     assert.ok(closing, "the dialog still fades out");
     assert.equal(closing.textContent?.includes(msg("submit.dataset.library_empty")), false);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+void test("the loading rows take this dataset's own counts, not the ones of the last dataset", async () => {
+  rememberLayout("dataset-rows:columns", 6);
+  rememberLayout("dataset-rows:rows", 7);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = (bones?: { columns: number; rows: number }) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <TooltipProvider>
+            <DatasetRowsView
+              rows={null}
+              bones={bones}
+              readerIndex={null}
+              setReaderIndex={() => {}}
+            />
+          </TooltipProvider>
+        </LocaleProvider>,
+      ),
+    );
+  const size = () => [
+    container.querySelectorAll("thead th").length,
+    container.querySelectorAll("tbody tr").length,
+  ];
+  try {
+    await show();
+    const [lastColumns, lastRows] = size();
+    await show({ columns: 2, rows: 3 });
+    const [columns, rows] = size();
+    assert.equal(lastColumns! - columns!, 4);
+    assert.deepEqual([lastRows, rows], [7, 3]);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+void test("a slow list of a dataset's runs shows a progress line and teaches no time", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const learned = expectedWait("dataset-usage");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = (optimizations: [] | null) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <DatasetUsageButton optimizations={optimizations} />
+        </LocaleProvider>,
+      ),
+    );
+  const progress = () => document.querySelectorAll('[role="progressbar"]').length;
+  try {
+    await show(null);
+    await React.act(async () => container.querySelector("button")!.click());
+    assert.equal(progress(), 0);
+    await React.act(async () => {
+      now += 1500;
+      t.mock.timers.tick(1500);
+    });
+    assert.equal(progress(), 1);
+    await show([]);
+    assert.equal(progress(), 0);
+    assert.equal(expectedWait("dataset-usage"), learned);
   } finally {
     await React.act(async () => root.unmount());
   }

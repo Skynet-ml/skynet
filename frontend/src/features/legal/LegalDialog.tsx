@@ -6,6 +6,8 @@
  */
 
 import * as React from "react";
+import { useWait } from "@/shared/hooks/use-wait";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone, Skeleton } from "@/shared/ui/skeleton";
@@ -133,6 +135,13 @@ export function LegalDialog({
     };
   }, [kind, ready]);
 
+  const wait = useWait({
+    key: "legal-messages",
+    active: kind !== null && !ready && !failed,
+    // A popup that closes first ends the wait too.
+    failed: failed || kind === null,
+  });
+
   const document = kind === "privacy" ? PRIVACY_POLICY : TERMS_OF_SERVICE;
   return (
     <Dialog open={kind !== null} onOpenChange={(open) => !open && onClose()}>
@@ -153,7 +162,9 @@ export function LegalDialog({
               {msg("legal.load_failed")}
             </p>
           ) : kind ? (
-            <LegalSkeleton />
+            <LoadingArea wait={wait}>
+              <LegalSkeleton />
+            </LoadingArea>
           ) : null}
         </div>
       </DialogContent>

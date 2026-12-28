@@ -715,11 +715,16 @@ export function ChatImage({
   const [natural, setNatural] = React.useState<{ width: number; height: number } | null>(null);
   const [revealed, setRevealed] = React.useState(false);
   const large = size === "large";
-  const wait = useWait({
-    key: "chat-image-create",
-    active: creating,
-    failed: state === "error" || media.status === "failed",
+  const failed = state === "error" || media.status === "failed";
+  const createWait = useWait({ key: "chat-image-create", active: creating, failed });
+  // A tile has no room for a progress line, so only a large image follows its load.
+  const loadWait = useWait({
+    key: "chat-image-load",
+    active: large && !creating && !failed && state === "loading",
+    subject: media.id,
+    failed: failed || creating,
   });
+  const wait = creating ? createWait : loadWait;
   if (state === "error" || (large && media.status === "failed"))
     return (
       <FailedTile
@@ -745,8 +750,8 @@ export function ChatImage({
       ) : (
         loading && (
           <span
-            role="progressbar"
-            aria-label={waitLabel}
+            role={wait ? undefined : "progressbar"}
+            aria-label={wait ? undefined : waitLabel}
             className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"
           >
             <Spinner size="md" />

@@ -365,6 +365,66 @@ void describe("HardenMetricScreen", () => {
       for (const clock of clocks) clock.mock.restore();
     }
   });
+
+  void it("shows the wait of the first read, and learns only a good read that stayed in view", async () => {
+    const dom = new JSDOM("<div id='root'></div>", { url: "https://app.test" });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      localStorage: dom.window.localStorage,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const { expectedWait } = await import("@/shared/lib/wait-estimate");
+    let now = 100_000;
+    const clock = mock.method(performance, "now", () => now);
+    mock.timers.enable({ apis: ["setInterval"] });
+    const { job: _, ...idle } = state(job({}));
+    try {
+      for (const [end, learned] of [
+        [{ loadFailed: true, active: true }, null],
+        [{ loadFailed: false, active: false }, null],
+        [{ loadFailed: false, active: true }, 3000],
+      ] as const) {
+        const root = createRoot(document.getElementById("root")!);
+        const show = (loading: boolean, active: boolean, loadFailed: boolean) =>
+          React.act(async () =>
+            root.render(
+              <HardenMetricScreen
+                active={active}
+                guided={false}
+                onBack={() => {}}
+                hardening={{ ...idle, job: null, loading, loadFailed }}
+                reflectionModel={null}
+              />,
+            ),
+          );
+        await show(true, true, false);
+        assert.equal(document.querySelector('[role="progressbar"]'), null);
+        now += 3000;
+        await React.act(async () => mock.timers.tick(500));
+        const line = document.querySelector('[role="progressbar"]');
+        assert.ok(line, "the settings bones show no wait line");
+        assert.equal(line.closest('[role="status"]'), null);
+        // The settings form needs the whole wizard, so the screen ends on a job.
+        await React.act(async () =>
+          root.render(
+            <HardenMetricScreen
+              active={end.active}
+              guided={false}
+              onBack={() => {}}
+              hardening={{ ...state(job({ status: "done" })), loadFailed: end.loadFailed }}
+              reflectionModel={null}
+            />,
+          ),
+        );
+        assert.equal(expectedWait("harden-load"), learned, JSON.stringify(end));
+        await React.act(async () => root.unmount());
+      }
+    } finally {
+      mock.timers.reset();
+      clock.mock.restore();
+    }
+  });
 });
 
 void describe("node helpers", () => {

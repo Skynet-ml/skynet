@@ -2,8 +2,7 @@
 
 import * as React from "react";
 import { useSession } from "next-auth/react";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
+import { useLayoutHint, useRememberedCount } from "@/shared/lib/layout-hint";
 import { toast } from "react-toastify";
 
 import {
@@ -108,7 +107,7 @@ import {
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
-import { SlackConnectionSection } from "./SlackConnectionSection";
+import { SlackConnectionSection, SlackConnectionSkeleton } from "./SlackConnectionSection";
 
 const MIN_HOLD = 0;
 const MAX_HOLD = 1440;
@@ -375,6 +374,7 @@ interface NotificationsRead {
 }
 
 const NOTIFICATIONS_KEY = "settings:notifications";
+// 0: this server has no Slack, 1: not connected, 2: connected.
 const SLACK_LAYOUT_KEY = "settings-slack";
 // A signed-out tab reads nothing, under its own key.
 const SIGNED_OUT_KEY = "settings:notifications:signed-out";
@@ -424,8 +424,11 @@ export function NotificationsTab() {
   // While the grid waits for a new read, the kept answer can be another account's.
   const slack = prefs ? (read?.slack ?? null) : null;
   // Only some servers offer Slack, so its row keeps a place when the last answer had it.
-  useRememberedCount(SLACK_LAYOUT_KEY, slack ? Number(slack.configured) : null);
-  const slackExpected = useSkeletonRows(SLACK_LAYOUT_KEY, 56, 0) > 0;
+  useRememberedCount(
+    SLACK_LAYOUT_KEY,
+    slack ? (slack.configured ? (slack.connected ? 2 : 1) : 0) : null,
+  );
+  const slackLayout = useLayoutHint<number>(SLACK_LAYOUT_KEY) ?? 0;
   const [slackConnecting, setSlackConnecting] = React.useState(false);
   // Native macOS delivery stays local; account channels use the hosted service.
   const [local, setLocal] = useLocalNotificationChannels(!signedOut);
@@ -786,9 +789,9 @@ export function NotificationsTab() {
         )}
       </section>
 
-      {prefs === null && !loadError && !signedOut && slackExpected && (
+      {prefs === null && !loadError && !signedOut && slackLayout > 0 && (
         <section className="border-t border-border/40 pt-2">
-          <SettingsRowsSkeleton rows={1} />
+          <SlackConnectionSkeleton connected={slackLayout === 2} />
         </section>
       )}
       {slack?.configured && (

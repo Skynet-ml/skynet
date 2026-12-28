@@ -2,7 +2,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
-import type { Wait } from "@/shared/hooks/use-wait";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { IconSwap } from "@/shared/ui/icon-swap";
@@ -611,7 +611,8 @@ export function ReviewPane({
   const deletedRows = deletedMatching.map((path) => deletedRow(path, false));
 
   const body = (f: RepoFile) => {
-    if (f.loading || f.issue) return <FileNotice file={f} />;
+    if (f.loading || f.issue)
+      return <FileNotice file={f} wait={f.path === waitPath ? listWait : null} />;
     if (rich && isMarkdown(f.path) && f.after !== "" && statusOf(f) === "added")
       return <RichPreview file={f} />;
     return (
@@ -661,6 +662,14 @@ export function ReviewPane({
   // In large mode the shown file is the current one while it still changes, else the first.
   const largePath = changed.some((f) => f.path === current) ? current : changed[0]?.path;
   const shownChanges = large ? changed.filter((f) => f.path === largePath) : changed;
+  // The files load together, so one progress line stands for all, on the first open one.
+  const listWait = useWait({
+    key: "repo-diff-texts",
+    active: shownChanges.some((f) => f.loading),
+    subject: large ? largePath : undefined,
+    failed: shownChanges.some((f) => f.issue === "unreadable"),
+  });
+  const waitPath = shownChanges.find((f) => f.loading && !collapsed.has(f.path))?.path;
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col bg-card">

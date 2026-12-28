@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -101,6 +101,8 @@ let cards: unknown[] = [];
 let hostedWalletStatus = 200;
 /** Holds the web wallet's answer until it resolves. */
 let holdHosted: Promise<void> | null = null;
+/** Holds the answer of a path until it resolves. */
+const holds = new Map<string, Promise<void>>();
 let checkoutStatus = 200;
 let checkoutCode = "billing.not_configured";
 const savedKey = {
@@ -129,6 +131,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://example.test").pathname;
   const method = init?.method ?? "GET";
   calls.push({ path, method, body: JSON.parse(String(init?.body ?? "null")) });
+  await holds.get(path);
   switch (path) {
     case "/billing/wallet":
       return json(wallet(1_000_000));
@@ -274,6 +277,30 @@ void test("the first wallet read shows bones, and no buy form after an unlinked 
     } finally {
       release();
       holdHosted = null;
+      await view.cleanup();
+    }
+  }
+});
+
+void test("each first read of the wallet tab shows its own progress when it is slow", async () => {
+  for (const path of ["wallet", "profile", "transactions"]) {
+    let release = () => {};
+    holds.set(`/local/hosted/billing/${path}`, new Promise((resolve) => (release = resolve)));
+    const view = await renderTab();
+    const lines = () => view.container.querySelectorAll("[role=progressbar]").length;
+    try {
+      await settle();
+      assert.equal(lines(), 0, `${path}: no line at first`);
+      const realNow = performance.now.bind(performance);
+      mock.method(performance, "now", () => realNow() + 2000);
+      await React.act(() => new Promise((done) => setTimeout(done, 600)));
+      assert.equal(lines(), 1, `${path}: one line`);
+      release();
+      await waitFor(() => lines() === 0, `the end of the ${path} line`);
+    } finally {
+      mock.restoreAll();
+      release();
+      holds.clear();
       await view.cleanup();
     }
   }

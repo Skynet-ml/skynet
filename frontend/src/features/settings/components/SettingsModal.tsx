@@ -130,6 +130,7 @@ import { prefetchAccountSkills } from "../lib/account-skills-resource";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { prefetchMods } from "../lib/mods-resource";
 import { LoadingArea } from "@/shared/ui/loading-area";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { ModsTab } from "./ModsTab";
 import { InstalledPlugins, prefetchPlugins } from "./InstalledPlugins";
 import { LocalSkills, prefetchInstalledSkills } from "./InstalledSkills";
@@ -146,7 +147,7 @@ import {
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
-import { Bone, TextBone } from "@/shared/ui/skeleton";
+import { IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -321,6 +322,13 @@ function UsernameCombobox({
 }) {
   const [results, setResults] = React.useState<DirectoryUserMatch[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const wait = useWait({
+    key: "admin-user-search",
+    active: loading,
+    subject: value.trim(),
+    failed,
+  });
   const [open, setOpen] = React.useState(false);
   const [pos, setPos] = React.useState<{
     top: number;
@@ -339,14 +347,26 @@ function UsernameCombobox({
       return;
     }
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    // The answer for an older text must not replace the newer one or end its wait.
+    let current = true;
     setLoading(true);
+    setFailed(false);
     debounceRef.current = setTimeout(() => {
       searchAdminUsers(trimmed, 10)
-        .then((data) => setResults(data.matches))
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false));
+        .then((data) => {
+          if (current) setResults(data.matches);
+        })
+        .catch(() => {
+          if (!current) return;
+          setResults([]);
+          setFailed(true);
+        })
+        .finally(() => {
+          if (current) setLoading(false);
+        });
     }, 250);
     return () => {
+      current = false;
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, [value]);
@@ -421,7 +441,12 @@ function UsernameCombobox({
               maxHeight: Math.min(192, pos.maxH),
             }}
           >
-            {loading && results.length === 0 ? (
+            <WaitProgress
+              wait={wait}
+              label={msg("settings.admin.storage.searching")}
+              className="px-3 py-2"
+            />
+            {wait && results.length === 0 ? null : loading && results.length === 0 ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">
                 {msg("settings.admin.storage.searching")}
               </div>
@@ -1155,7 +1180,7 @@ function ApiTab() {
       <LoadingArea wait={wait}>
         <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
           {!loaded && (
-            <Bone className="size-[44px] rounded-lg sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]" />
+            <IconButtonBone className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]" />
           )}
           {loaded &&
             !revealed &&

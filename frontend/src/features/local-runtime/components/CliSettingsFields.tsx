@@ -7,6 +7,7 @@
 
 import * as React from "react";
 import { cancelSetup, loadLoginFolders } from "@/features/local-usage";
+import { useWait } from "@/shared/hooks/use-wait";
 import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -33,6 +34,7 @@ import {
 import { FieldMessage } from "@/shared/ui/field-error";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { NumberInput } from "@/shared/ui/number-input";
 import { usePathPicker, type PathKind } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
@@ -1135,12 +1137,20 @@ export function SignInFields({
     const own = settings.fields.filter((each) => TYPE_FIELDS[type]?.includes(each.key));
     rememberLayout(signInFieldsKey(provider.id), own.map(fieldShape));
   }, [settings, type, provider.id]);
+  const wait = useWait({
+    key: "cli-settings",
+    active: !settings && !failed,
+    subject: provider.id,
+    failed,
+  });
   if (failed && !settings) return <SettingsLoadError onRetry={reload} />;
   if (!settings)
     return (
-      <SkeletonStatus>
-        <SignInFieldsSkeleton id={provider.id} />
-      </SkeletonStatus>
+      <LoadingArea wait={wait}>
+        <SkeletonStatus>
+          <SignInFieldsSkeleton id={provider.id} />
+        </SkeletonStatus>
+      </LoadingArea>
     );
   const saveSignIn: SaveSettings = async (change, changed) => {
     const failure = await save(change, changed);

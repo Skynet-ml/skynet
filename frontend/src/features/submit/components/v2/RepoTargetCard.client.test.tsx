@@ -1638,3 +1638,48 @@ void test("the commit list shows its wait outside the status, and only a good re
     globalThis.fetch = plain;
   }
 });
+
+void test("the accounts wait shows its line outside the status, and only a good read teaches its time", async () => {
+  const plain = globalThis.fetch;
+  let answer = (_status: number) => {};
+  globalThis.fetch = (() =>
+    new Promise<Response>((resolve) => {
+      answer = (status) =>
+        resolve(
+          new Response(JSON.stringify({ connectors: [] }), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+    })) as typeof fetch;
+  let now = 0;
+  const clock = mock.method(performance, "now", () => now);
+  dom.window.localStorage.clear();
+  try {
+    for (const [status, learned] of [
+      [500, null],
+      [200, 3000],
+    ] as const) {
+      const { container, unmount } = await mount({ ...repo, repository: "" });
+      try {
+        now += 3000;
+        // A tick of the wait shows its line.
+        await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
+        const line = container.querySelector('[role="progressbar"]');
+        assert.ok(line, "the card shows no wait line");
+        assert.equal(line.closest('[role="status"]'), null);
+        await React.act(async () => {
+          answer(status);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        assert.equal(container.querySelector('[role="progressbar"]'), null);
+        assert.equal(expectedWait("submit-accounts"), learned, `status ${status}`);
+      } finally {
+        await unmount();
+      }
+    }
+  } finally {
+    clock.mock.restore();
+    globalThis.fetch = plain;
+  }
+});

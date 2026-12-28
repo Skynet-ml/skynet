@@ -100,6 +100,8 @@ export interface HardeningState {
   timed: boolean;
   /** The first read of the draft's newest job is still out. */
   loading: boolean;
+  /** That first read failed, so its time teaches nothing. */
+  loadFailed?: boolean;
   /** A user action is out; its buttons hold still. */
   busy: boolean;
   /** The setup has a scorer, so a job can start; without one the runner cannot score. */
@@ -302,6 +304,7 @@ export function useHardening(active: boolean): HardeningState {
     );
   }, []);
   const [loaded, setLoaded] = React.useState(false);
+  const [loadFailed, setLoadFailed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const draft = React.useRef<string | null>(null);
   const { state, ensureBudget, patchWorkspace, runSource } = useWizardV2();
@@ -325,7 +328,9 @@ export function useHardening(active: boolean): HardeningState {
     draft.current ??= draftId();
     getLatestHardeningJob(draft.current, ctrl.signal)
       .then((latest) => setJob(latest, false))
-      .catch(() => {})
+      .catch(() => {
+        if (!ctrl.signal.aborted) setLoadFailed(true);
+      })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoaded(true);
       });
@@ -432,6 +437,7 @@ export function useHardening(active: boolean): HardeningState {
     since,
     timed,
     loading: active && !loaded,
+    loadFailed,
     busy,
     hasScorer: scorer !== null,
     cli,

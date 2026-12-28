@@ -95,6 +95,8 @@ const backend = {
   antigravityGate: undefined as Promise<void> | undefined,
   /** Holds back the read of the CLI list. */
   listGate: undefined as Promise<void> | undefined,
+  /** Holds back the read of a CLI's settings. */
+  settingsGate: undefined as Promise<void> | undefined,
 };
 
 globalThis.fetch = async (input, init) => {
@@ -110,6 +112,7 @@ globalThis.fetch = async (input, init) => {
     backend.folders[cli] = "signed_out";
     return json({ status: "signed_out" });
   }
+  if (path.endsWith("/settings")) await backend.settingsGate;
   if (path.endsWith("/settings")) return json({ program: null, found_program: null, env: [], fields: [] });
   if (path.includes("/registry")) return json({ agents: [] });
   if (path === "/local/host-cli/providers" || init?.method === "PUT") {
@@ -259,4 +262,20 @@ void test("only an agent that the dialog added becomes the picked one", async ()
   await tab.click(/^(Add|Done|Save)/, dialog);
   assert.ok(!document.querySelector('[role="dialog"]'), "the dialog closed");
   assert.match(tab.picker().textContent ?? "", /Codex/, "the added agent was in the list before");
+});
+
+void test("a slow read of a CLI's settings shows its progress", async () => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  const settings = Promise.withResolvers<void>();
+  backend.settingsGate = settings.promise;
+  const tab = await mount();
+  const progress = () => tab.host.querySelectorAll('[role="progressbar"]').length;
+  assert.equal(progress(), 0);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1700)));
+  assert.equal(progress(), 1);
+  backend.settingsGate = undefined;
+  await act(async () => settings.resolve());
+  await flush();
+  assert.equal(progress(), 0);
+  assert.ok((expectedWait("cli-settings") ?? 0) >= 1000);
 });

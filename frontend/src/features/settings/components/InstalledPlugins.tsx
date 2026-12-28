@@ -55,7 +55,8 @@ import { CliLogos, ProviderLogo } from "@/shared/ui/provider-logo";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone, IconBone, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -911,7 +912,18 @@ export function InstalledPlugins() {
         {!data && !failed && (
           <LoadingArea wait={loadWait}>
             <div className="flex flex-col gap-2.5">
-              {bones > 0 && !sync.failed && <SettingsRowsSkeleton rows={1} inline />}
+              {bones > 0 && !sync.failed && (
+                <SkeletonStatus>
+                  <SettingsRow
+                    inline
+                    icon={IconBone}
+                    label={<TextBone>{msg("settings.plugins.sync.label")}</TextBone>}
+                    description={<TextBone>{msg("settings.plugins.sync.description")}</TextBone>}
+                  >
+                    <Bone className="h-5 w-9 rounded-full" />
+                  </SettingsRow>
+                </SkeletonStatus>
+              )}
               <LocalRowsSkeleton rows={bones} empty={msg("settings.plugins.empty")} />
             </div>
           </LoadingArea>

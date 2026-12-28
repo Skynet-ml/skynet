@@ -288,16 +288,21 @@ export function ModelPicker({
   const showRetention = loadsCatalog && dataPolicy !== null;
 
   // If cache wasn't ready at mount time, await it; each open tries again after a failure.
+  const failedRef = React.useRef(false);
   React.useEffect(() => {
-    if (catalog || !loadsCatalog) return;
+    // A close must not send a request or clear the failure text.
+    if (catalog || !loadsCatalog || (failedRef.current && !open)) return;
     let cancelled = false;
+    failedRef.current = false;
     setCatalogFailed(false);
     getModelCatalog()
       .then((c) => {
         if (!cancelled) setCatalog(c);
       })
       .catch(() => {
-        if (!cancelled) setCatalogFailed(true);
+        if (cancelled) return;
+        failedRef.current = true;
+        setCatalogFailed(true);
       });
     return () => {
       cancelled = true;

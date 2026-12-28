@@ -257,3 +257,16 @@ void it("the config tab shows bones, not an empty config, until its payload come
   await release();
   assert.match(text(), /the ConfigTab/);
 });
+
+void it("a return to a run before the next one loads reads it again", async () => {
+  id = "run-9";
+  await show();
+  hold = (at) => at === "";
+  id = "run-10";
+  await show();
+  id = "run-9";
+  await show();
+  await release();
+  // The bones may know the name too, so look for the page itself.
+  assert.match(text(), /the OverviewTab/);
+});

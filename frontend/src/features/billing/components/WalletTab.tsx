@@ -64,11 +64,13 @@ import {
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { useWait } from "@/shared/hooks/use-wait";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { LinkAccountPrompt } from "./LinkAccountPrompt";
 import { EmbeddedCheckoutDialog, type EmbeddedCheckoutSession } from "./EmbeddedCheckoutDialog";
-import { LINK_NEEDED_KEY, useBalance } from "../providers/balance-provider";
+import { BALANCE_KEY, LINK_NEEDED_KEY, useBalance } from "../providers/balance-provider";
 import {
   TOP_UP_PACKS,
   CUSTOM_CENTS_MAX,
@@ -324,6 +326,10 @@ function formatTransactionAmount(amount: number, currency: string, locale: strin
 
 const TRANSACTIONS_KEY = "billing:transactions";
 const PAYMENT_METHODS_KEY = "billing:payment-methods";
+const PROFILE_KEY = "billing:profile";
+
+const readTransactions = timedRead(TRANSACTIONS_KEY, () => getBillingTransactions());
+const readProfile = timedRead(PROFILE_KEY, () => getBillingProfile());
 
 // One row of either list: two text lines, or the icon button beside them, and the padding.
 const LIST_ROW_PX = 62;
@@ -387,12 +393,13 @@ function TransactionHistory() {
   const [failed, setFailed] = React.useState(false);
   const requestId = React.useRef(0);
   useRememberedCount(TRANSACTIONS_KEY, data && !failed ? data.entries.length : null);
+  const wait = useFirstLoadWait(TRANSACTIONS_KEY, data === null && !failed, failed);
 
   const load = React.useCallback(() => {
     const id = ++requestId.current;
     setLoading(true);
     setFailed(false);
-    getBillingTransactions()
+    readTransactions()
       .then((result) => { if (id === requestId.current) setData(result); })
       .catch(() => { if (id === requestId.current) setFailed(true); })
       .finally(() => { if (id === requestId.current) setLoading(false); });
@@ -433,7 +440,9 @@ function TransactionHistory() {
           <RetryIconButton label={msg("billing.wallet.retry")} onClick={load} />
         </div>
       ) : data == null ? (
-        <TransactionsSkeleton />
+        <LoadingArea wait={wait}>
+          <TransactionsSkeleton />
+        </LoadingArea>
       ) : data.entries.length === 0 ? (
         <EmptyState
           variant="list"
@@ -836,6 +845,7 @@ function BillingDetails() {
   const [profile, setProfile] = React.useState<BillingProfileResponse | null>(null);
   useRememberedCount(PAYMENT_METHODS_KEY, profile ? profile.payment_methods.length : null);
   const [loadError, setLoadError] = React.useState(false);
+  const wait = useFirstLoadWait(PROFILE_KEY, profile === null && !loadError, loadError);
   const [portalFlow, setPortalFlow] = React.useState<"manage" | "payment_method" | null>(null);
   const [editing, setEditing] = React.useState<PaymentMethod | null>(null);
   const [removing, setRemoving] = React.useState<PaymentMethod | null>(null);
@@ -844,7 +854,7 @@ function BillingDetails() {
   const loadProfile = React.useCallback(() => {
     const id = ++requestId.current;
     setLoadError(false);
-    getBillingProfile()
+    readProfile()
       .then((result) => { if (id === requestId.current) setProfile(result); })
       .catch(() => { if (id === requestId.current) setLoadError(true); });
   }, []);
@@ -887,7 +897,11 @@ function BillingDetails() {
   }
 
   if (profile == null) {
-    return <BillingDetailsSkeleton />;
+    return (
+      <LoadingArea wait={wait}>
+        <BillingDetailsSkeleton />
+      </LoadingArea>
+    );
   }
 
   const address = formatAddress(profile.address);
@@ -1053,6 +1067,7 @@ export function WalletTab() {
     startedAt: syncStartedAt,
     failed: !syncLanded,
   });
+  const balanceWait = useFirstLoadWait(BALANCE_KEY, shown.loading && !available, !available);
 
   return (
     <div className="flex flex-col gap-5">
@@ -1069,46 +1084,48 @@ export function WalletTab() {
           }
         />
       )}
-      <section data-setup="wallet" className="flex flex-col gap-5">
-        <div className="flex flex-col gap-2">
-          <div
-            className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
-            aria-busy={syncing || shown.loading || undefined}
-          >
-            <span className="flex min-w-0 items-center gap-3">
-              <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
-              <span className={SETTINGS_TITLE_CLASS}>{msg("billing.popover.title")}</span>
-            </span>
-            {/* Keep the prior balance visible until the checkout webhook arrives. */}
-            <span
-              className={cn(
-                "text-sm font-medium text-foreground tabular-nums",
-                syncing && "animate-pulse text-muted-foreground",
-              )}
+      <LoadingArea wait={balanceWait}>
+        <section data-setup="wallet" className="flex flex-col gap-5">
+          <div className="flex flex-col gap-2">
+            <div
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
+              aria-busy={syncing || shown.loading || undefined}
             >
-              {available ? (
-                <AnimatedNumber
-                  value={totalCents}
-                  format={(value) => formatCentsUsd(value, locale)}
-                />
-              ) : shown.loading ? (
-                <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
-              ) : (
-                "—"
-              )}
-            </span>
+              <span className="flex min-w-0 items-center gap-3">
+                <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
+                <span className={SETTINGS_TITLE_CLASS}>{msg("billing.popover.title")}</span>
+              </span>
+              {/* Keep the prior balance visible until the checkout webhook arrives. */}
+              <span
+                className={cn(
+                  "text-sm font-medium text-foreground tabular-nums",
+                  syncing && "animate-pulse text-muted-foreground",
+                )}
+              >
+                {available ? (
+                  <AnimatedNumber
+                    value={totalCents}
+                    format={(value) => formatCentsUsd(value, locale)}
+                  />
+                ) : shown.loading ? (
+                  <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
+                ) : (
+                  "—"
+                )}
+              </span>
+            </div>
+            <WaitProgress wait={wait} label={msg("billing.wallet.syncing")} />
+            {linkNeeded && <LinkAccountPrompt />}
+            {available && status === "low" && (
+              <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
+            )}
           </div>
-          <WaitProgress wait={wait} label={msg("billing.wallet.syncing")} />
-          {linkNeeded && <LinkAccountPrompt />}
-          {available && status === "low" && (
-            <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
-          )}
-        </div>
 
-        <div>
-          <AddFundsControls />
-        </div>
-      </section>
+          <div>
+            <AddFundsControls />
+          </div>
+        </section>
+      </LoadingArea>
 
       <BillingDetails />
       <TransactionHistory />

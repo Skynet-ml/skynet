@@ -94,7 +94,11 @@ export function ConnectedAccounts({
 
   React.useEffect(() => {
     getProviders()
-      .then((providers) => setAvailable(PROVIDER_ORDER.filter((p) => !!providers?.[p])))
+      .then((providers) => {
+        // next-auth gives null, not an error, when the request fails.
+        if (!providers) throw new Error("no sign-in providers");
+        setAvailable(PROVIDER_ORDER.filter((p) => !!providers[p]));
+      })
       .catch(() => {
         setProvidersFailed(true);
         setAvailable([]);

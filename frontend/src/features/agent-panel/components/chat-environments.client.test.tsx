@@ -575,6 +575,28 @@ void test("the step at work shows its progress, and a step that ends teaches the
   container.remove();
 });
 
+void test("a setup that saves its copy teaches the next setup", async (t) => {
+  const pass = clock(t);
+  const startedAt = Date.now();
+  const setup = (state: "active" | "done") => (
+    <StartSteps
+      streaming
+      steps={[{ id: "setup", state, startedAt, ...(state === "done" ? { savedCopy: true } : {}) }]}
+    />
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  await React.act(async () => root.render(setup("active")));
+  await pass(20_000);
+  assert.doesNotMatch(container.textContent ?? "", /%/);
+  await React.act(async () => root.render(setup("done")));
+  await React.act(async () => root.render(setup("active")));
+  await pass(6000);
+  assert.match(container.textContent ?? "", /about 15 sec left/);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
 void test("the environment list keeps its New button while it loads and after it fails", async () => {
   let fail: () => void = () => {};
   globalThis.fetch = (() =>

@@ -82,7 +82,7 @@ registerHooks({
 });
 const { createRoot } = await import("react-dom/client");
 const { msg } = await import("@/shared/lib/messages");
-const { rememberLayout } = await import("@/shared/lib/layout-hint");
+const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SecurityTab } = await import("./SecurityTab");
 after(() => dom.window.close());
@@ -133,5 +133,42 @@ void test("the skeleton holds every section, and the status keeps the reads of t
     assert.equal(linkBones(), 2, "the status is here, so its links count, not the last ones");
   } finally {
     await React.act(async () => root.unmount());
+  }
+});
+
+void test("a failed read of the sign-in providers hides them and keeps the last layout", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const label = msg("settings.security.connected.label");
+  const last = [{ provider: "google", linked: true }];
+  rememberLayout("settings:connected-providers", last);
+  try {
+    await React.act(async () =>
+      root.render(
+        <TooltipProvider>
+          <SecurityTab />
+        </TooltipProvider>,
+      ),
+    );
+    await settle();
+    await React.act(async () =>
+      held["security"]!({
+        totp_enabled: false,
+        recovery_codes_remaining: 0,
+        passkeys: [],
+        identities: [],
+      }),
+    );
+    await settle();
+    assert.ok(page().includes(label));
+    // next-auth answers null when its request fails.
+    await React.act(async () => held["providers"]!(null));
+    await settle();
+    assert.ok(!page().includes(label));
+    assert.equal(JSON.stringify(layoutHint("settings:connected-providers")), JSON.stringify(last));
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
   }
 });

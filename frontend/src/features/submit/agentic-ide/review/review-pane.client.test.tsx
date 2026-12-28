@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, mock } from "node:test";
 import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { SessionProvider } from "next-auth/react";
@@ -79,6 +79,8 @@ const { createRoot } = await import("react-dom/client");
 const { AgenticIde } = await import("../AgenticIde");
 const { ReviewPane } = await import("./review-pane");
 const { OpenFilePicker } = await import("./open-file-picker");
+const { FileBody } = await import("./file-view");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
 after(() => dom.window.close());
 afterEach(() => {
@@ -362,4 +364,60 @@ void test("the Open file picker says that the repository loads, not that nothing
   assert.match(text(), /No matching files/);
   assert.doesNotMatch(text(), /Loading the repository files/);
   await view.unmount();
+});
+
+void test("files that load show one wait line, and only a good read teaches its time", async () => {
+  type Files = React.ComponentProps<typeof ReviewPane>["files"];
+  const loading: Files = ["a.py", "b.py"].map((path) => ({
+    path,
+    before: "",
+    after: "x = 1\n",
+    loading: true,
+  }));
+  const good: Files = loading.map((f) => ({ ...f, loading: false }));
+  const bad: Files = good.map((f) => ({ ...f, issue: "unreadable" as const }));
+  const list = (files: Files) => (
+    <ReviewPane
+      files={files}
+      request={null}
+      readOnly={false}
+      onEdit={noop}
+      onOpenFile={noop}
+      comments={[]}
+    />
+  );
+  const one = (files: Files) => (
+    <FileBody file={files[0]!} target={null} rich={false}>
+      <br />
+    </FileBody>
+  );
+  let now = 0;
+  const clock = mock.method(performance, "now", () => now);
+  dom.window.localStorage.clear();
+  try {
+    for (const [key, node] of [
+      ["repo-diff-texts", list],
+      ["repo-file-text", one],
+    ] as const) {
+      for (const [files, learned] of [
+        [bad, null],
+        [good, 3000],
+      ] as const) {
+        const view = await mount(node(loading));
+        const lines = () => view.container.querySelectorAll('[role="progressbar"]');
+        assert.equal(lines().length, 0, "a short wait shows no line");
+        now += 3000;
+        // A tick of the wait shows its line.
+        await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
+        assert.equal(lines().length, 1, key);
+        assert.equal(lines()[0]!.closest('[role="status"]'), null);
+        await view.render(node(files));
+        assert.equal(lines().length, 0);
+        assert.equal(expectedWait(key), learned, key);
+        await view.unmount();
+      }
+    }
+  } finally {
+    clock.mock.restore();
+  }
 });

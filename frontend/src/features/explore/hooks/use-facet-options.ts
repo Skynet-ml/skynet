@@ -7,6 +7,7 @@ import {
   type FacetDimension,
   type FacetOption,
 } from "@/shared/lib/api";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { FACET_LIMIT } from "../lib/facet-options";
 import type { ExploreCorpus } from "./use-semantic-search";
 
@@ -26,9 +27,13 @@ export interface FacetOptions {
   /** Distinct values available for the dimension in the current context. */
   total: number;
   loading: boolean;
+  /** The progress of a slow load. */
+  wait: Wait | null;
 }
 
-const EMPTY: FacetOptions = { options: [], total: 0, loading: false };
+type FacetState = Omit<FacetOptions, "wait"> & { failed: boolean };
+
+const EMPTY: FacetState = { options: [], total: 0, loading: false, failed: false };
 
 /**
  * The values the open filter picker lists for the active corpus tab: the
@@ -53,7 +58,7 @@ export function useFacetOptions(
   query = "",
   limit: number = FACET_LIMIT,
 ): FacetOptions {
-  const [state, setState] = useState<FacetOptions>(EMPTY);
+  const [state, setState] = useState<FacetState>(EMPTY);
   // One primitive dependency for the arrays and dates together: the URL-state
   // hook hands back fresh arrays on unrelated updates, and a serialized key
   // only changes when a filter value actually does.
@@ -92,7 +97,7 @@ export function useFacetOptions(
       date_to: dateTo ?? undefined,
     };
 
-    setState((prev) => ({ ...prev, loading: true }));
+    setState((prev) => ({ ...prev, loading: true, failed: false }));
     // Only typing is debounced; opening a picker and filter changes go out
     // immediately so the list follows a tick without lag.
     const timer = setTimeout(
@@ -105,10 +110,14 @@ export function useFacetOptions(
               dimension,
             });
             if (!cancelled) {
-              setState({ options: data[dimension], total: data.totals[dimension], loading: false });
+              setState({
+                ...EMPTY,
+                options: data[dimension],
+                total: data.totals[dimension],
+              });
             }
           } catch {
-            if (!cancelled) setState(EMPTY);
+            if (!cancelled) setState({ ...EMPTY, failed: true });
           }
         })();
       },
@@ -121,5 +130,12 @@ export function useFacetOptions(
     };
   }, [corpus, sessionUser, filterKey, dimension, trimmedQuery, limit]);
 
-  return state;
+  const wait = useWait({
+    key: "explore-facets",
+    active: state.loading && dimension !== null,
+    subject: JSON.stringify([corpus, sessionUser, filterKey, dimension, trimmedQuery, limit]),
+    failed: state.failed,
+  });
+
+  return { options: state.options, total: state.total, loading: state.loading, wait };
 }

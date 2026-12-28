@@ -50,13 +50,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Bone, Skeleton } from "@/shared/ui/skeleton";
+import { useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { useByokKeys, type ByokKey } from "../providers/byok-provider";
+import { BYOK_KEYS_KEY, useByokKeys, type ByokKey } from "../providers/byok-provider";
 import {
   BYOK_PROVIDERS,
   CUSTOM_PROVIDER_SLUG,
@@ -813,6 +816,13 @@ export function ByokKeysSection() {
   const finishingOpenRouter = useOpenRouterFinishFragment();
   const routing = useByokRoutingState();
   const { loading, failed, reload, keys } = useByokKeys();
+  const keysWait = useFirstLoadWait(BYOK_KEYS_KEY, loading, failed);
+  const routingWait = useWait({
+    key: "byok-routing",
+    active: !loading && keys.length > 0 && routing.loading && routing.routing === null,
+    subject: keys.map((key) => key.id).join(),
+    failed: routing.routing === null,
+  });
   const [retrying, setRetrying] = React.useState(false);
   const retry = () => {
     setRetrying(true);
@@ -846,30 +856,32 @@ export function ByokKeysSection() {
           />
         )}
 
-        <div className="flex flex-col" aria-busy={loading || undefined}>
-          {loading && (
-            <span role="status" className="sr-only">
-              {msg("share.loading")}
-            </span>
-          )}
-          {BYOK_PROVIDERS.map((p) => (
-            <ProviderKeyRow
-              key={p.slug}
-              provider={p}
-              finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
-            />
-          ))}
-          {showCustom && (
-            <ProviderKeyRow
-              provider={{
-                slug: CUSTOM_PROVIDER_SLUG,
-                label: msg("settings.keys.custom_provider"),
-                keyPrefix: "sk-",
-                baseUrl: isLocalMode() ? "http://localhost:11434/v1" : "https://api.example.com/v1",
-              }}
-            />
-          )}
-        </div>
+        <LoadingArea wait={keysWait ?? routingWait}>
+          <div className="flex flex-col" aria-busy={loading || undefined}>
+            {loading && (
+              <span role="status" className="sr-only">
+                {msg("share.loading")}
+              </span>
+            )}
+            {BYOK_PROVIDERS.map((p) => (
+              <ProviderKeyRow
+                key={p.slug}
+                provider={p}
+                finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
+              />
+            ))}
+            {showCustom && (
+              <ProviderKeyRow
+                provider={{
+                  slug: CUSTOM_PROVIDER_SLUG,
+                  label: msg("settings.keys.custom_provider"),
+                  keyPrefix: "sk-",
+                  baseUrl: isLocalMode() ? "http://localhost:11434/v1" : "https://api.example.com/v1",
+                }}
+              />
+            )}
+          </div>
+        </LoadingArea>
 
         <ByokJsonImport />
       </div>

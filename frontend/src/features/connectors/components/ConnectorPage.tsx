@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import type { Wait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { ArrowLeft } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -13,6 +14,7 @@ import {
 } from "@/shared/ui/primitives/dialog";
 import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { RowAction } from "./RowAction";
 
 /** The page of one connector: what it is, its state, and the next step for it. */
@@ -22,6 +24,7 @@ export function ConnectorPage({
   name,
   detail,
   status,
+  wait,
   category,
   action,
   onClose,
@@ -34,6 +37,8 @@ export function ConnectorPage({
   detail: string;
   /** Null while the lists load: bones then hold the place of the state and the action. */
   status: React.ReactNode;
+  /** The wait for the state, from `useWait`. */
+  wait: Wait | null;
   category?: string;
   action?: { label: string; busy?: boolean; disabled?: boolean; run: () => void };
   onClose: () => void;
@@ -94,6 +99,13 @@ export function ConnectorPage({
             </Button>
           )}
         </div>
+        {status === null && (
+          <WaitProgress
+            wait={wait}
+            label={msg("share.loading")}
+            className="max-w-none px-5 pb-4"
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

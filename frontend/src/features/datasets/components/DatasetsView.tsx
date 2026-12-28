@@ -272,7 +272,7 @@ export function DatasetsView({
   if (renderState && datasets.length === 0) {
     if (loading)
       return (
-        <div className="relative" aria-busy="true">
+        <div className="relative flex flex-1 flex-col" aria-busy="true">
           {renderState({ kind: "loading" })}
           <WaitProgress wait={wait} label={msg("datasets.detail.loading")} floating />
         </div>

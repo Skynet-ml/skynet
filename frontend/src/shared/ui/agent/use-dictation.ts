@@ -331,13 +331,17 @@ export function useDictation({
     (take: number, notice?: string) => {
       if (take !== takeRef.current) return;
       const stream = liveRef.current;
+      // Without a full live transcript the wait is not a live one, so it must not teach that time.
+      const streamFailed = () => setTaken((t) => (t.live ? { ...t, live: false } : t));
       if (!stream) {
+        streamFailed();
         sendTake(take, notice);
         return;
       }
       void stream.finish().then((text) => {
         if (take !== takeRef.current) return;
         liveRef.current = null;
+        if (text === null) streamFailed();
         const { final, partial } = wordsRef.current;
         const words = (text ?? final + partial).trim();
         if (words && text === null) deliver(words, msg("agent.composer.stopped_connection"), true);

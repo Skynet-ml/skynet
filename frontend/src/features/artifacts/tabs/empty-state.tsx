@@ -16,7 +16,7 @@ import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
-import { Bone, Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Ghost, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 /**
@@ -54,6 +54,25 @@ export function EmptyState({
           </Button>
         )}
       </SharedEmptyState>
+    </div>
+  );
+}
+
+/**
+ * Show the bones of `EmptyState`, for a list that was empty the last time.
+ *
+ * Args:
+ *   text: The line of the empty state.
+ */
+export function EmptyBones({ text }: { text: string }) {
+  return (
+    <div aria-hidden="true" className="flex flex-1 items-center justify-center p-6">
+      <div className="flex max-w-xs flex-col items-center gap-3 text-center text-balance">
+        <Bone className="size-12 rounded-2xl" />
+        <p className="text-base font-medium">
+          <TextBone>{text}</TextBone>
+        </p>
+      </div>
     </div>
   );
 }
@@ -126,7 +145,7 @@ function RowBones({ variant, short }: { variant: LoadingVariant; short: boolean 
             </Badge>
           </Ghost>
         )}
-        <span className="flex size-7 shrink-0 items-center justify-center">
+        <span className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
           <Bone className="size-3.5 rounded-sm" />
         </span>
       </div>
@@ -148,28 +167,33 @@ function RowBones({ variant, short }: { variant: LoadingVariant; short: boolean 
  *   variant: `titles` for one-line rows (Artifacts), `tasks` for the Tasks tab's sort button and
  *     rows with a menu and a small second line, `runs` for the same with no second line
  *     (Optimizations), and `background` for the plain rows of the Background tasks tab.
+ *   empty: The line of the tab's empty state, whose bones show when `rows` is 0.
  *   wait: The read's progress, from `useTabWait`.
  */
 export function TabLoading({
   rows,
   variant,
+  empty,
   wait,
 }: {
   rows: number;
   variant: LoadingVariant;
+  empty: string;
   wait: Wait | null;
 }) {
   const plain = variant === "background";
   return (
-    <div className="relative min-h-24">
-      <div role="status">
+    <div className="relative flex min-h-24 flex-1 flex-col">
+      <div role="status" className="flex flex-1 flex-col">
         <span data-loading className="sr-only">
           {msg("artifacts.loading")}
         </span>
-        {rows > 0 && (
+        {rows === 0 ? (
+          <EmptyBones text={empty} />
+        ) : (
           <div aria-hidden="true" className="space-y-3 p-3">
             {(variant === "tasks" || variant === "runs") && (
-              <div className="flex h-7 items-center justify-end gap-1 px-2">
+              <div className="flex h-7 items-center justify-end gap-1 px-2 any-pointer-coarse:h-[44px]">
                 <Bone className="size-3 rounded-sm" />
                 <Skeleton width={56} height={12} containerClassName="leading-none" />
               </div>

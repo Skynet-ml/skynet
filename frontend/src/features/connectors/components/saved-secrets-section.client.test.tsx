@@ -76,7 +76,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const { createRoot } = await import("react-dom/client");
 const { ToastContainer, toast } = await import("react-toastify");
-const { prefetchResource } = await import("@/shared/hooks/use-cached-resource");
+const { forgetResource, prefetchResource } = await import("@/shared/hooks/use-cached-resource");
+const { rememberLayout, resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { listSavedSecrets } = await import("@/shared/lib/api");
 const { cancelHeldDeletes } = await import("@/shared/ui/undo-delete");
 const { prefetchSavedSecrets, SavedSecretsSection } = await import("./SavedSecretsSection");
@@ -153,6 +154,34 @@ void test("a slow first list shows its progress, counted from the prefetch", asy
     mock.restoreAll();
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("a list that was empty waits in the shape of its empty state", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const emptyPlace = () => container.querySelector('[aria-hidden="true"].invisible');
+  const adds = () =>
+    [...container.querySelectorAll("button")].filter((el) => el.textContent === "Add secret");
+  let answer: () => void = () => {};
+  listWait = new Promise((done) => (answer = done));
+  try {
+    for (const rows of [0, 2]) {
+      forgetResource("settings:secrets");
+      rememberLayout("settings:secrets", rows);
+      // A new key makes a new mount, as an open of the tab does.
+      await React.act(async () => root.render(<SavedSecretsSection key={rows} />));
+      assert.equal(emptyPlace() !== null, rows === 0);
+      assert.equal(adds().length, 1);
+      assert.equal(adds()[0]!.closest(".invisible") !== null, rows === 0);
+    }
+  } finally {
+    answer();
+    listWait = null;
+    await React.act(async () => root.unmount());
+    container.remove();
+    resetLayoutHintsForTests();
+    forgetResource("settings:secrets");
   }
 });
 

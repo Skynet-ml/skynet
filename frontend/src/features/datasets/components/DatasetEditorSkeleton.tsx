@@ -135,7 +135,12 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
 
         {layout?.viewer ? (
           <div className="flex min-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-border/40 bg-card/60">
-            <DatasetRowsView rows={null} readerIndex={null} setReaderIndex={noop} />
+            <DatasetRowsView
+              rows={null}
+              bones={layout && { columns: COLUMNS, rows: ROWS }}
+              readerIndex={null}
+              setReaderIndex={noop}
+            />
           </div>
         ) : (
           <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">

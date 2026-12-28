@@ -264,3 +264,52 @@ void test("no matches shows only after the chats answer, and a failed answer say
     window.close();
   }
 });
+
+void test("typing during a slow chat list keeps the wait of the list", async (t) => {
+  const { window } = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+  });
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollTo = () => {};
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  search = () => new Promise(() => {});
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const pass = (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+  const progress = () => container.querySelectorAll('[role="progressbar"]').length;
+  try {
+    await React.act(async () => root.render(React.createElement(GlobalSearch)));
+    await React.act(async () => container.querySelector("button")!.click());
+    await pass(1500);
+    assert.equal(progress(), 1);
+    await React.act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "zzz",
+      );
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    assert.equal(progress(), 1, "the wait of the list goes on");
+  } finally {
+    await React.act(async () => root.unmount());
+    window.close();
+  }
+});

@@ -15,7 +15,7 @@ import type { DatasetsViewState } from "@/features/datasets";
 
 import { titleDir } from "../components/ArtifactHeader";
 
-import { CodeLoading, EmptyState, TabLoadError, useCodeWait } from "./empty-state";
+import { CodeLoading, EmptyBones, EmptyState, TabLoadError, useCodeWait } from "./empty-state";
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
 // Loaded on first render: the datasets feature pulls in the connectors and their
@@ -248,14 +248,20 @@ const DATASETS_LAYOUT_KEY = "datasets-count";
 function DatasetsLoading() {
   const rows = useSkeletonRows(DATASETS_LAYOUT_KEY, 62, 3);
   return (
-    <div role="status">
+    <div role="status" className="flex flex-1 flex-col">
       <span data-loading className="sr-only">
         {msg("artifacts.loading")}
       </span>
-      {rows > 0 && (
+      {rows === 0 ? (
+        <EmptyBones text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.data_tab") })} />
+      ) : (
         <div aria-hidden="true" className="p-3">
-          <div className="flex h-7 items-center gap-2">
-            <Skeleton height={28} borderRadius={6} containerClassName="flex-1 leading-none" />
+          <div className="flex h-7 items-center gap-2 any-pointer-coarse:h-[44px]">
+            <Skeleton
+              height="100%"
+              borderRadius={6}
+              containerClassName="block h-full flex-1 leading-none"
+            />
             <Skeleton width={72} height={12} containerClassName="px-2 leading-none" />
             <Skeleton width={56} height={12} containerClassName="px-2 leading-none" />
           </div>
@@ -285,7 +291,7 @@ function DatasetsLoading() {
 function DatasetsCodeLoading() {
   const wait = useCodeWait();
   return (
-    <div className="relative">
+    <div className="relative flex flex-1 flex-col">
       <DatasetsLoading />
       <WaitProgress floating wait={wait} label={msg("artifacts.loading")} />
     </div>

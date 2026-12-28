@@ -12,6 +12,7 @@ import {
   WALLET_CHANGED_EVENT,
   type BillingWalletResponse,
 } from "@/shared/lib/api";
+import { timedRead } from "@/shared/hooks/use-first-load-wait";
 import { rememberLayout } from "@/shared/lib/layout-hint";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import {
@@ -101,6 +102,11 @@ function applyWalletResponse(prev: WalletBalance, r: BillingWalletResponse): Wal
 /** The layout hint that is true when the Mac app last had no linked account. */
 export const LINK_NEEDED_KEY = "billing:link-needed";
 
+/** The read of the balance that this app shows, for its loading progress. */
+export const BALANCE_KEY = "billing:balance";
+
+const readWebWallet = timedRead(BALANCE_KEY, () => getWallet());
+
 const BalanceContext = React.createContext<BalanceContextValue | null>(null);
 
 /** Read the wallet and its mutators from the nearest BalanceProvider. */
@@ -154,13 +160,14 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
 
   const [readHosted] = React.useState(() =>
     hostedBalanceReader(
-      () =>
+      timedRead(BALANCE_KEY, () =>
         loadHostedBalance({
           linked: () => getLocalHostedLinkStatus().then((s) => s.linked),
           wallet: () => getLocalHostedWallet().then((r) => applyWalletResponse(EMPTY_WALLET, r)),
           total: totalCents,
           status: walletStatus,
         }),
+      ),
       setHosted,
     ),
   );
@@ -184,7 +191,8 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
     if (local) void readHosted(true);
     setLoading(true);
     setLoadError(false);
-    getWallet()
+    // The Mac app shows the linked wallet, so its own wallet is not the read to time.
+    (local ? getWallet() : readWebWallet())
       .then((r) => {
         setWallet((prev) => applyWalletResponse(prev, r));
         setAvailable(true);

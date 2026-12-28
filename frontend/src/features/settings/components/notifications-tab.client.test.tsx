@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -82,6 +82,7 @@ const SLACK_ON = {
 };
 let slack: object = { configured: false };
 let nextSession: object | null = null;
+const searches: Array<ReturnType<typeof deferred>> = [];
 const gets: Array<ReturnType<typeof deferred>> = [];
 const saves: Array<ReturnType<typeof deferred>> = [];
 const patches: Array<Partial<NotificationPreferences>> = [];
@@ -99,6 +100,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "DELETE") slack = { configured: true, connected: false };
     return json(slack);
   }
+  if (path === "/admin/users/search") {
+    const answer = deferred();
+    searches.push(answer);
+    return answer.promise;
+  }
+  if (path === "/admin/storage-quotas") return json({ default_bytes: 1024, overrides: [] });
+  // The dashboard cards of the Admin tab keep loading.
+  if (path.startsWith("/admin/")) return new Promise<Response>(() => {});
   if (path === "/api/auth/csrf") return json({ csrfToken: "fixture" });
   if (path === "/api/auth/session") return json(nextSession);
   throw new Error(`unexpected request ${path}`);
@@ -112,6 +121,8 @@ const { createRoot } = await import("react-dom/client");
 const { SessionProvider, useSession } = await import("next-auth/react");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
+const { msg } = await import("@/shared/lib/messages");
+const { layoutHint } = await import("@/shared/lib/layout-hint");
 const { NotificationsTab } = await import("./NotificationsTab");
 const { SettingsModal } = await import("./SettingsModal");
 const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
@@ -427,21 +438,123 @@ void test("the settings search lists matches, opens the first with Enter, and Es
 
 void test("the Slack row keeps a place only when the last answer had it", async () => {
   const rows = () => document.querySelectorAll("[role=dialog] section").length;
-  for (const answer of [SLACK_ON, { configured: false }]) {
+  const answers = {
+    on: SLACK_ON,
+    add: { configured: true, connected: false },
+    none: { configured: false },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
     slack = answer;
-    const first = await mountSettings(`slack-${"team_name" in answer}@example.test`);
+    // The former round leaves a read that never ends; this round must not join it.
+    forgetResource("settings:notifications");
+    const first = await mountSettings(`slack-${name}@example.test`);
     await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
     await tick();
     const loaded = rows();
+    assert.equal(document.body.textContent!.includes(msg("notifications.slack.add")), name === "add");
+    assert.equal(/Fixture team/.test(document.body.textContent!), name === "on");
     await first.unmount();
     // After a page reload nothing is cached: only the shape is known.
     forgetResource("settings:notifications");
-    const next = await mountSettings(`next-${"team_name" in answer}@example.test`);
+    const next = await mountSettings(`next-${name}@example.test`);
     try {
       assert.equal(rows(), loaded);
       assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+      assert.equal(
+        document.body.textContent!.includes(msg("notifications.slack.add")),
+        name === "add",
+        "only an account with no Slack yet waits with the place of the Add button",
+      );
     } finally {
       await next.unmount();
     }
+  }
+});
+
+void test("the admin user search shows a long wait, and an older answer never replaces it", async () => {
+  env.localMode = false;
+  window.history.replaceState(null, "", "/?settings=admin");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const session = {
+    user: { email: "admin@example.test", role: "admin" },
+    backendAccessToken: "fixture",
+    expires: "2099-01-01",
+  };
+  const until = async (check: () => unknown) => {
+    for (let i = 0; i < 200 && !check(); i++) await tick(10);
+    assert.ok(check());
+  };
+  const field = () =>
+    document.querySelector<HTMLInputElement>('[name="storage-quota-username-search"]');
+  const type = (text: string) =>
+    React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        field(),
+        text,
+      );
+      field()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  const searching = msg("settings.admin.storage.searching");
+  const line = () => document.querySelector(`[role=progressbar][aria-label="${searching}"]`);
+  const found = (username: string) => ({ matches: [{ username, source: "directory" }] });
+  try {
+    await React.act(async () =>
+      root.render(
+        <SessionProvider session={session} refetchOnWindowFocus={false}>
+          <TooltipProvider>
+            <LocaleProvider initialLocale="en">
+              <ThemeProvider>
+                <SettingsModalProvider>
+                  <SettingsModal />
+                </SettingsModalProvider>
+              </ThemeProvider>
+            </LocaleProvider>
+          </TooltipProvider>
+        </SessionProvider>,
+      ),
+    );
+    const open = () =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) =>
+          button.textContent!.includes(msg("settings.admin.storage.view_list")) && !button.disabled,
+      );
+    await until(open);
+    await React.act(async () => open()!.click());
+    await until(field);
+    await type("old");
+    await until(() => searches.length === 1);
+    await type("new");
+    await until(() => searches.length === 2);
+    await React.act(async () => searches[0]!.resolve(found("old-user")));
+    assert.doesNotMatch(document.body.textContent!, /old-user/);
+    assert.ok(!line());
+    const realNow = performance.now.bind(performance);
+    let skipped = 2000;
+    mock.method(performance, "now", () => realNow() + skipped);
+    await tick(600);
+    assert.ok(line(), "the wait for the newer text goes on");
+    await React.act(async () => searches[1]!.resolve(found("new-user")));
+    await until(() => document.body.textContent!.includes("new-user"));
+    assert.ok(!line());
+    const learned = () => layoutHint<number[]>("wait:admin-user-search")?.length;
+    assert.equal(learned(), 1);
+
+    await type("bad");
+    await until(() => searches.length === 3);
+    skipped += 9000;
+    await tick(600);
+    assert.ok(line());
+    await React.act(async () => searches[2]!.resolve({ detail: "down" }, 400));
+    await until(() =>
+      document.body.textContent!.includes(msg("settings.admin.storage.no_suggestions")),
+    );
+    assert.equal(learned(), 1, "a failed search teaches no time");
+  } finally {
+    mock.restoreAll();
+    await React.act(async () => root.unmount());
+    container.remove();
+    env.localMode = true;
   }
 });

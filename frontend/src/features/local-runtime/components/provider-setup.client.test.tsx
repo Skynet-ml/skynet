@@ -186,7 +186,11 @@ void test("the add-provider dialog preloads its lists and opens complete, with n
 
     await render(true);
     assert.equal(fetches, 1, "an open during the preload shares it");
-    assert.equal(dialog(), null, "the dialog waits for the list instead of showing a loading state");
+    assert.equal(
+      dialog(),
+      null,
+      "the dialog waits for the list instead of showing a loading state",
+    );
     await release();
     assert.ok(dialog());
     assert.ok(radio(), "the dialog opens with the list");
@@ -494,6 +498,60 @@ void test("a failed registry search says so below the CLIs of this Mac", async (
     assert.match(host.textContent!, /Kiro/);
     assert.ok(host.querySelector('[role="alert"]'), "the failure shows with the local row");
     assert.equal(host.querySelector('[role="status"]') === null, true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+void test("a slow registry search shows its progress, and a failed one teaches no time", async (t) => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  let now = 0;
+  // Real timers: jsdom stops its own frame interval here, and a mocked clearInterval would leak it.
+  t.mock.method(performance, "now", () => now);
+  const held: Array<(response: Response) => void> = [];
+  globalThis.fetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  const host = document.body.appendChild(document.createElement("div"));
+  const progress = () => host.querySelectorAll('[role="progressbar"]').length;
+  const root = createRoot(host);
+  /** Search, let the answer take 3 seconds, and give it. */
+  const search = async (query: string, response: Response) => {
+    await act(async () => {
+      const input = host.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        query,
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    assert.equal(progress(), 0, "a short wait shows no progress");
+    await act(async () => {
+      now += 3000;
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    assert.equal(progress(), 1);
+    await act(async () => {
+      for (const answer of held.splice(0)) answer(response.clone());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(progress(), 0);
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <AddProviderWizard
+          providers={[row("claude-code", "Claude")]}
+          save={async () => {}}
+          onDone={() => {}}
+          onCancel={() => {}}
+        />,
+      ),
+    );
+    await search("slow-a", new Response("{}", { status: 500 }));
+    assert.equal(expectedWait("registry-search"), null, "a failed search");
+    await search("slow-b", Response.json({ agents: [] }));
+    assert.equal(expectedWait("registry-search"), 3000);
   } finally {
     await act(async () => root.unmount());
     host.remove();

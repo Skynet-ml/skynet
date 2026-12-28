@@ -599,6 +599,12 @@ export function HardenMetricScreen({
     openedNode.current = drawerNode;
   }, [drawerNode, active]);
 
+  // A screen that leaves view stops the read, so that wait has no result.
+  const loadWait = useWait({
+    key: "harden-load",
+    active: h.loading,
+    failed: h.loadFailed || !active,
+  });
   const preflight = job?.status === "preflight";
   const jobId = job?.id ?? null;
   const preflightWait = useWait({
@@ -621,7 +627,10 @@ export function HardenMetricScreen({
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
         {h.loading ? (
-          <SettingsFormSkeleton onCli={!!h.cli} t={t} />
+          <div className="relative">
+            <SettingsFormSkeleton onCli={!!h.cli} t={t} />
+            <WaitProgress floating wait={loadWait} label={msg("share.loading")} />
+          </div>
         ) : (
           <SettingsForm
             reflectionModel={reflectionModel}

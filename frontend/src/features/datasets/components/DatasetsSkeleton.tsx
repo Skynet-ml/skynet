@@ -41,8 +41,18 @@ export function DatasetsSkeleton() {
               <TextBone>{msg("datasets.empty.body")}</TextBone>
             </p>
           </div>
-          <Skeleton width={110} height={32} borderRadius={8} containerClassName="leading-none" />
-          <Skeleton width={110} height={32} borderRadius={8} containerClassName="leading-none" />
+          <Ghost>
+            <Button variant="outline" size="sm" tabIndex={-1}>
+              {msg("datasets.upload")}
+            </Button>
+          </Ghost>
+          <Ghost>
+            <Button variant="ghost" size="sm" tabIndex={-1}>
+              <CloudArrowDown className="size-4" />
+              {msg("connector_import.button")}
+              <CaretDown className="size-3" />
+            </Button>
+          </Ghost>
         </div>
       </AppSkeletonTheme>
     );

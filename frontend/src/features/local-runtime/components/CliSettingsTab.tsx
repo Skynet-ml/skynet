@@ -23,6 +23,7 @@ import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
 import { SignIn, SignOut, Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { Button } from "@/shared/ui/primitives/button";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
@@ -329,13 +330,22 @@ function CliDetails({
     if (folder === "signed_in" || folder === "signed_out")
       rememberLayout(signedOutKey(provider.id), folder === "signed_out");
   }, [folder, provider.id]);
+  const checkWait = useWait({
+    key: "cli-sign-in-check",
+    active: unchecked === null,
+    subject: provider.id,
+    startedAt: cli && setups[cli].startedAt,
+    failed: folder !== "signed_in" && folder !== "signed_out",
+  });
   let signIn: React.ReactNode = null;
   if (cli && unchecked === null) {
     // Signed out shows the sign-in terminal. Signed in, only Antigravity shows fields here.
     signIn = (wasSignedOut || provider.id === "antigravity") && (
-      <SkeletonStatus>
-        <SignInSkeleton id={provider.id} signedOut={wasSignedOut} />
-      </SkeletonStatus>
+      <LoadingArea wait={checkWait}>
+        <SkeletonStatus>
+          <SignInSkeleton id={provider.id} signedOut={wasSignedOut} />
+        </SkeletonStatus>
+      </LoadingArea>
     );
   } else if (cli && unchecked === "error") {
     signIn = (
@@ -418,6 +428,12 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
   const id = React.useId();
   const { settings, failed, reload, save } = useCliSettings(provider.id);
   const [open, setOpen] = React.useState(false);
+  const wait = useWait({
+    key: "cli-settings",
+    active: !settings && !failed,
+    subject: provider.id,
+    failed,
+  });
   // An agent names its own sign-in methods, and the Sign-in method dropdown shows them.
   const fields = settings?.fields.filter((field) => field.group === "settings") ?? [];
   const main = fields.filter((field) => !ADVANCED.has(field.key));
@@ -439,9 +455,11 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
       )}
       {failed && !settings && <SettingsLoadError onRetry={reload} />}
       {!failed && !settings && (
-        <SkeletonStatus>
-          <CliSettingsRowsSkeleton id={provider.id} />
-        </SkeletonStatus>
+        <LoadingArea wait={wait}>
+          <SkeletonStatus>
+            <CliSettingsRowsSkeleton id={provider.id} />
+          </SkeletonStatus>
+        </LoadingArea>
       )}
       {settings && (
         // Wider by the focus ring, which the closed state's clipping would cut; the rows still line up.

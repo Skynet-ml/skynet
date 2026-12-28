@@ -690,7 +690,12 @@ function BackgroundList({
     return error ? (
       <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={refresh} />
     ) : (
-      <TabLoading rows={skeletonRows} variant="background" wait={wait} />
+      <TabLoading
+        rows={skeletonRows}
+        variant="background"
+        empty={formatMsg("artifacts.tab_empty", { tab: msg("agent.background.tab") })}
+        wait={wait}
+      />
     );
   if (!rows.length) return <BackgroundEmpty />;
   const format = source?.formatElapsed ?? formatElapsedFallback;

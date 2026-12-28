@@ -91,7 +91,7 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   ],
   "settings/components/ConnectedAccounts.tsx": [[]],
   "settings/components/CustomThemeNote.tsx": [["settings.account.custom_theme.title"]],
-  "settings/components/InstalledPlugins.tsx": [[]],
+  "settings/components/InstalledPlugins.tsx": [[], ["settings.plugins.sync.label"]],
   "settings/components/InstalledSkills.tsx": [[]],
   "settings/components/LinkedMacsSection.tsx": [[]],
   "settings/components/NotificationsTab.tsx": [EVENTS.map((name) => `notifications.event.${name}`)],
@@ -102,6 +102,7 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
     ["legal.terms_link", "legal.privacy_link", "legal.source_link"],
     [],
   ],
+  "settings/components/SlackConnectionSection.tsx": [["notifications.channel.slack"]],
 };
 
 /** The title of each settings row and section in a source file: its message key, or null when computed. */

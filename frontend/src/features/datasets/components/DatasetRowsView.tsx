@@ -3,7 +3,7 @@ import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { screenRows, useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { toast } from "react-toastify";
@@ -42,6 +42,7 @@ export function DatasetRowsView({
   toolbarLeading,
   toolbarActions,
   emptyTitle,
+  bones,
 }: {
   rows: Pick<ParsedDataset, "columns" | "rows"> | null;
   filename?: string;
@@ -50,6 +51,8 @@ export function DatasetRowsView({
   toolbarActions?: React.ReactNode;
   /** Replaces the generic "no rows" message when the dataset itself is empty. */
   emptyTitle?: string;
+  /** This dataset's own counts for the loading table, when known; else the last shown table's. */
+  bones?: { columns: number; rows: number } | null;
   readerIndex: number | null;
   setReaderIndex: React.Dispatch<React.SetStateAction<number | null>>;
 }) {
@@ -135,8 +138,10 @@ export function DatasetRowsView({
   );
   React.useEffect(() => cancelPendingCopy, [cancelPendingCopy]);
 
-  const boneColumns = Math.min(useSkeletonRows("dataset-rows:columns", 1, 4), 8);
-  const boneRows = useSkeletonRows("dataset-rows:rows", 37, 8);
+  const lastColumns = useSkeletonRows("dataset-rows:columns", 1, 4);
+  const lastRows = useSkeletonRows("dataset-rows:rows", 37, 8);
+  const boneColumns = Math.min(bones?.columns ?? lastColumns, 8);
+  const boneRows = bones ? Math.min(bones.rows, screenRows(37)) : lastRows;
   useRememberedCount("dataset-rows:columns", columns.length > 0 ? columns.length : null);
   useRememberedCount("dataset-rows:rows", allRows.length > 0 ? allRows.length : null);
 

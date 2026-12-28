@@ -42,6 +42,7 @@ import {
   type ShareRole,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { useWait } from "@/shared/hooks/use-wait";
 import { linkState, useLinkedAccountLoad } from "@/shared/hooks/use-linked-account";
 import {
   rememberLayout,
@@ -64,6 +65,7 @@ import {
   SelectBone,
   VisibilityRowBone,
 } from "@/shared/ui/local-share-notice";
+import { waitText, WaitProgress } from "@/shared/ui/wait-progress";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
@@ -298,10 +300,15 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   // Set when the load fails. Clearing it (the retry button, or closing the
   // dialog) runs the load effect again.
   const [loadFailed, setLoadFailed] = useState(false);
+  // A close while it loads leaves that load running, so the next open can get its answer early.
+  const [interrupted, setInterrupted] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (!open) setLoadFailed(false);
+    if (!open) {
+      setLoadFailed(false);
+      setInterrupted(state === null && !loadFailed);
+    }
   }
   const [savingAccess, setSavingAccess] = useState(false);
   const [transferTarget, setTransferTarget] = useState<string | null>(null);
@@ -320,6 +327,11 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   const isOwner = !!state?.owner && state.owner.toLowerCase() === me;
 
   const plan = shareDialogPlan(target.kind, isLocalMode(), hostedItem);
+  const wait = useWait({
+    key: "sharing-state",
+    active: open && state === null && !loadFailed && plan.loadSharing,
+    failed: loadFailed || interrupted || !open,
+  });
   const linkRoles = target.linkRoles ?? LINK_ROLE_OPTIONS;
 
   const linkPath = state?.token ? target.linkPath(state.token) : null;
@@ -469,7 +481,8 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
             {plan.showLocalNotice ? (
               plan.showExploreVisibility ? (
                 // An item that is only on this Mac cannot be shared, so a run keeps only its Explore row.
-                <div className="shrink-0 px-4 py-4 sm:px-6">
+                <div className="relative shrink-0 px-4 py-4 sm:px-6">
+                  <WaitProgress floating wait={wait} label={msg("share.loading")} />
                   {extra || (
                     <LocalVisibilityStatus failed={loadFailed} onRetry={() => setLoadFailed(false)} />
                   )}
@@ -485,11 +498,14 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 </Button>
               </div>
             ) : state === null ? (
-              <ShareSkeleton
-                kind={target.kind}
-                visibilityRow={plan.showExploreVisibility}
-                linkRoleSelect={linkRoles.length > 1}
-              />
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <ShareSkeleton
+                  kind={target.kind}
+                  visibilityRow={plan.showExploreVisibility}
+                  linkRoleSelect={linkRoles.length > 1}
+                />
+                <WaitProgress floating wait={wait} label={msg("share.loading")} />
+              </div>
             ) : (
               <div className={SHARE_BODY_CLASS}>
                 <div className="shrink-0 border-b border-border/40 px-4 py-4 sm:px-6">
@@ -758,6 +774,16 @@ function InvitePeople({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchedFor, setSearchedFor] = useState("");
+  // The last search failed or was given up, so its time says nothing.
+  const [searchLost, setSearchLost] = useState(false);
+  const searchWait = useWait({
+    key: "user-search",
+    active: searching,
+    subject: searchedFor,
+    failed: searchLost,
+  });
+  const searchProgress = searchWait && waitText(searchWait);
   const [role, setRole] = useState<MemberRole | typeof TRANSFER_VALUE>("viewer");
   const [inviting, setInviting] = useState(false);
   const { message, messageId, refuse, report, clear, begin, field } = useFieldError();
@@ -773,16 +799,21 @@ function InvitePeople({
       if (prefix.trim().length === 0) {
         setResults([]);
         setSearching(false);
+        setSearchLost(true);
         return;
       }
       setSearching(true);
+      setSearchedFor(prefix);
+      setSearchLost(false);
       searchUsers(prefix, source)
         .then((res) => {
           if (lastQuery.current !== prefix) return;
           setResults(res.usernames);
         })
         .catch(() => {
-          if (lastQuery.current === prefix) setResults([]);
+          if (lastQuery.current !== prefix) return;
+          setResults([]);
+          setSearchLost(true);
         })
         .finally(() => {
           if (lastQuery.current === prefix) setSearching(false);
@@ -949,6 +980,18 @@ function InvitePeople({
               <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
                 <Spinner className="size-3.5" />
                 {msg("share.searching")}
+                {searchProgress && (
+                  <span
+                    role="progressbar"
+                    aria-label={msg("share.searching")}
+                    aria-valuetext={[searchProgress.percent, searchProgress.time]
+                      .filter(Boolean)
+                      .join(", ")}
+                    className="ms-auto shrink-0 tabular-nums"
+                  >
+                    {searchProgress.percent} {searchProgress.time}
+                  </span>
+                )}
               </div>
             ) : results.length === 0 ? (
               <EmptyState

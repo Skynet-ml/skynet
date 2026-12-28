@@ -163,7 +163,7 @@ void test("the bones of a run row leave out the columns that the level hides", a
 
 void test("the pager keeps the focus while its page loads, and starts no second load", async () => {
   const offsets: unknown[] = [];
-  const tab = (pageLoading: boolean) => (
+  const tab = (pageLoading: boolean, pageOffset = 20) => (
     <JobsTab
       data={{ items: [], total: 100_000 } as never}
       loading={false}
@@ -190,7 +190,7 @@ void test("the pager keeps the focus while its page loads, and starts no second 
       pageAllSelected={false}
       pageSomeSelected={false}
       togglePageSelection={() => {}}
-      pageOffset={20}
+      pageOffset={pageOffset}
       setPageOffset={(value) => void offsets.push(value)}
       onOpenJob={() => {}}
     />
@@ -209,5 +209,23 @@ void test("the pager keeps the focus while its page loads, and starts no second 
     assert.deepEqual(offsets, []);
   } finally {
     await unmount();
+  }
+
+  // The click that opens the first page turns its own button off: the focus stays there too.
+  const first = await mount(tab(false, 0));
+  try {
+    const button = (key: Parameters<typeof msg>[0]) =>
+      first.container.querySelector<HTMLButtonElement>(`button[aria-label="${msg(key)}"]`)!;
+    const prev = button("auto.features.dashboard.components.jobstab.11");
+    const next = button("auto.features.dashboard.components.jobstab.12");
+    assert.equal(prev.disabled, false);
+    assert.equal(prev.getAttribute("aria-disabled"), "true");
+    assert.equal(next.getAttribute("aria-disabled"), null);
+    await React.act(async () => prev.click());
+    assert.deepEqual(offsets, []);
+    await React.act(async () => next.click());
+    assert.equal(offsets.length, 1);
+  } finally {
+    await first.unmount();
   }
 });

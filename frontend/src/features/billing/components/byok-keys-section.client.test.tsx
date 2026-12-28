@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -103,6 +103,8 @@ let stored: SavedKey[] = [];
 let refusals: Record<string, string> = {};
 /** The server answers a new key only after this settles. */
 let gate: Promise<void> = Promise.resolve();
+/** The server lists the keys only after this settles. */
+let keysGate: Promise<void> = Promise.resolve();
 /** Answers the routing read of the keys. */
 let routingAnswer = async () => json({ keys: [] });
 const added: Array<Record<string, unknown>> = [];
@@ -115,7 +117,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       ? routingAnswer()
       : json({ detail: "not found" }, 404);
   }
-  if ((init?.method ?? "GET") === "GET") return json({ keys: stored });
+  if ((init?.method ?? "GET") === "GET") {
+    await keysGate;
+    return json({ keys: stored });
+  }
   const body = JSON.parse(String(init!.body)) as Record<string, string | null>;
   added.push(body);
   await gate;
@@ -140,6 +145,7 @@ const { ToastContainer } = await import("react-toastify");
 const { LocaleProvider } = await import("@/shared/providers");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 const { ByokKeysProvider } = await import("../providers/byok-provider");
 const { ByokKeysSection } = await import("./ByokKeysSection");
 
@@ -155,8 +161,15 @@ async function waitFor(check: () => boolean, what: string, ms = 4000) {
   }
 }
 
+/** Move the clock of the progress lines by 2 s, and let them see it. */
+async function skipTwoSeconds() {
+  const realNow = performance.now.bind(performance);
+  mock.method(performance, "now", () => realNow() + 2000);
+  await React.act(() => new Promise((done) => setTimeout(done, 600)));
+}
+
 /** Render the key section with the given saved keys, in the desktop app or the hosted app. */
-async function renderKeys(keys: SavedKey[], localMode = true) {
+async function renderKeys(keys: SavedKey[], localMode = true, shown = keys.length) {
   appEnv.localMode = localMode;
   stored = [...keys];
   refusals = {};
@@ -182,7 +195,7 @@ async function renderKeys(keys: SavedKey[], localMode = true) {
     ),
   );
   await waitFor(
-    () => container.querySelectorAll("li[data-key-id]").length === keys.length,
+    () => container.querySelectorAll("li[data-key-id]").length === shown,
     "the saved keys",
   );
   return {
@@ -512,11 +525,38 @@ void test("a key card keeps the place of its routing until the routing loads or 
   const view = await renderKeys([savedKey({})]);
   try {
     const bone = () => view.card("key-1").querySelector(".h-7.w-20");
+    const line = () => view.container.querySelector("[role=progressbar]");
     assert.ok(bone(), "a bone while the routing loads");
+    assert.ok(!line());
+    await skipTwoSeconds();
+    assert.ok(line(), "a long routing read shows its progress");
     await React.act(async () => fail());
     await waitFor(() => bone() === null, "the bone to go");
+    assert.ok(!line());
+    assert.equal(expectedWait("byok-routing"), null, "a failed read teaches no time");
   } finally {
+    mock.restoreAll();
     routingAnswer = before;
+    await view.cleanup();
+  }
+});
+
+void test("a long first read of the keys shows its progress until the keys come", async () => {
+  let open = () => {};
+  keysGate = new Promise((resolve) => (open = resolve));
+  const view = await renderKeys([savedKey({})], true, 0);
+  const line = () => view.container.querySelector("[role=progressbar]");
+  try {
+    assert.ok(!line());
+    await skipTwoSeconds();
+    assert.ok(line());
+    await React.act(async () => open());
+    await waitFor(() => view.card("key-1") !== null, "the saved key");
+    assert.ok(!line(), "no progress next to the keys");
+  } finally {
+    mock.restoreAll();
+    open();
+    keysGate = Promise.resolve();
     await view.cleanup();
   }
 });

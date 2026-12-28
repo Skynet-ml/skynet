@@ -4,9 +4,7 @@ import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { askSession } from "@/shared/lib/ask-session";
 import { isEndingSession } from "@/shared/lib/end-session";
-import { msg } from "@/shared/lib/messages";
-import { LoadingState } from "@/shared/ui/loading-state";
-import { WaitProgress } from "@/shared/ui/wait-progress";
+import { PageLoading } from "@/shared/ui/page-loading";
 
 /**
  * Stands in for the app while this page holds no session.
@@ -33,12 +31,5 @@ export function SessionGate() {
   // The page goes when the server answers, so no time is learned: the line shows the time so far.
   const wait = useWait({ key: "session-check", active: true });
 
-  return (
-    <div className="relative">
-      <LoadingState fullPage className="min-h-dvh" />
-      <div className="absolute inset-x-0 top-1/2 mt-12 flex justify-center px-4">
-        <WaitProgress wait={wait} label={msg("share.loading")} />
-      </div>
-    </div>
-  );
+  return <PageLoading wait={wait} />;
 }

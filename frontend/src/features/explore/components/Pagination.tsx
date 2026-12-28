@@ -10,7 +10,7 @@ interface PaginationProps {
   size: number;
   total: number;
   onPageChange: (next: number) => void;
-  /** The next page is on its way: no second click until it lands. The buttons keep the focus. */
+  /** The next page is on its way: no second click until it lands. */
   busy?: boolean;
 }
 
@@ -154,14 +154,15 @@ function PageNavButton({
   onClick: () => void;
   aria: "prev" | "next";
 }) {
+  // A `disabled` button loses the focus, also when its own click opened the last page.
+  const off = disabled || busy;
   return (
     <button
       type="button"
-      onClick={busy ? undefined : onClick}
-      disabled={disabled}
-      aria-disabled={busy || undefined}
+      onClick={off ? undefined : onClick}
+      aria-disabled={off || undefined}
       aria-label={msg(aria === "prev" ? "explore.page.prev" : "explore.page.next")}
-      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 motion-safe:enabled:not-aria-disabled:active:scale-95 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-foreground/65 enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-foreground/65 lg:h-8"
+      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 cursor-pointer motion-safe:not-aria-disabled:active:scale-95 not-aria-disabled:hover:bg-accent not-aria-disabled:hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-40 lg:h-8"
     >
       {children}
     </button>

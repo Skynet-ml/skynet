@@ -11,6 +11,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import type { CliProvider } from "@/features/billing";
+import { useWait } from "@/shared/hooks/use-wait";
 import {
   CliTerminal,
   cancelSetup,
@@ -41,6 +42,7 @@ import {
   Trash,
 } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
@@ -50,6 +52,7 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { Spinner } from "@/shared/ui/spinner";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
 import {
   cachedRegistryAgents,
@@ -57,6 +60,7 @@ import {
   preloadRegistryAgents,
   searchRegistryAgents,
   useHostCliProviders,
+  useProvidersWait,
   type LoginMethod,
 } from "../hooks/use-host-cli-providers";
 import { SignInFields, SignInMethodSkeleton } from "./CliSettingsFields";
@@ -481,6 +485,7 @@ export function SignInStep({
 function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onReady: () => void }) {
   const cli = TERMINAL_CLIS[provider.id];
   const [offer, setOffer] = React.useState<LoginMethods | null>(null);
+  const [failed, setFailed] = React.useState(false);
   const [picked, setPicked] = React.useState<string | null>(null);
   const layoutKey = `cli-sign-in-methods:${provider.id}`;
   const hadMethods = useLayoutHint<boolean>(layoutKey) === true;
@@ -493,12 +498,22 @@ function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onRead
         rememberLayout(layoutKey, next.methods.length > 1);
       },
       // With no answer the provider signs in with its own default, as with one method.
-      () => active && setOffer({ methods: [], default: null }),
+      () => {
+        if (!active) return;
+        setFailed(true);
+        setOffer({ methods: [], default: null });
+      },
     );
     return () => {
       active = false;
     };
   }, [provider.id, layoutKey]);
+  const wait = useWait({
+    key: "cli-sign-in-methods",
+    active: !offer,
+    subject: provider.id,
+    failed,
+  });
   const methods = offer && offer.methods.length > 1 ? offer.methods : null;
   const method =
     methods?.find((each) => each.id === (picked ?? offer?.default)) ?? methods?.[0] ?? null;
@@ -506,9 +521,11 @@ function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onRead
   return (
     <div className="flex flex-col gap-3">
       {!offer && hadMethods && (
-        <SkeletonStatus>
-          <SignInMethodSkeleton />
-        </SkeletonStatus>
+        <LoadingArea wait={wait}>
+          <SkeletonStatus>
+            <SignInMethodSkeleton />
+          </SkeletonStatus>
+        </LoadingArea>
       )}
       {methods && method && (
         <SignInMethodSelect
@@ -549,12 +566,19 @@ function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onRead
  */
 export function ProviderSignIn({ id, onReady }: { id: string; onReady: () => void }) {
   const { providers, error, reload } = useHostCliProviders();
+  const wait = useProvidersWait(!providers && !error, error);
   const provider = providers?.find((each) => each.id === id);
   if (!provider) {
     return error ? (
       <InlineErrorRow message={msg("local_providers.load_failed")} />
     ) : (
-      <Spinner size="sm" />
+      <div className="flex items-center gap-3">
+        <span role="status" className="shrink-0">
+          <Spinner size="sm" />
+          <span className="sr-only">{msg("local_providers.loading")}</span>
+        </span>
+        <WaitProgress wait={wait} label={msg("local_providers.loading")} />
+      </div>
     );
   }
   if (providerState(provider) === "install") {
@@ -651,6 +675,12 @@ function RegistrySearch({
       clearTimeout(timer);
     };
   }, [query, tries]);
+  const wait = useWait({
+    key: query.trim() ? "registry-search" : "registry-list",
+    active: stale,
+    subject: `${tries}:${query}`,
+    failed,
+  });
   const clis = searchOnlyProviders(providers, query);
   // A listed agent's own row keeps the label the user saved.
   const rows: HostCliProvider[] = [
@@ -679,7 +709,7 @@ function RegistrySearch({
         onChange={(event) => setQuery(event.target.value)}
       />
       {/* A fixed height: the box keeps its size while it searches, so the dialog does not jump. */}
-      <div className="flex h-56 flex-col">
+      <div className="relative flex h-56 flex-col">
         {rows.length > 0 ? (
           <ul
             className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto"
@@ -762,6 +792,7 @@ function RegistrySearch({
             </p>
           </div>
         )}
+        <WaitProgress floating wait={wait} label={msg("local_providers.registry.searching")} />
       </div>
     </div>
   );
@@ -874,6 +905,7 @@ function ProviderBody({
   reload: () => void;
   children: (providers: HostCliProvider[]) => React.ReactNode;
 }) {
+  const wait = useProvidersWait(!providers && !error, error);
   // A failed load must not take the last list, or a wizard that is open on it, away.
   return (
     <>
@@ -885,7 +917,13 @@ function ProviderBody({
           </Button>
         </div>
       )}
-      {providers ? children(providers) : !error && <ProviderListSkeleton />}
+      {providers
+        ? children(providers)
+        : !error && (
+            <LoadingArea wait={wait}>
+              <ProviderListSkeleton />
+            </LoadingArea>
+          )}
     </>
   );
 }

@@ -117,6 +117,7 @@ const page = (over: Partial<React.ComponentProps<typeof ConnectorPage>> = {}) =>
     logo={null}
     name="Notion"
     detail="mcp.notion.com"
+    wait={null}
     status="Not connected"
     category="Knowledge"
     onClose={() => {}}
@@ -237,4 +238,13 @@ void test("the logo band moves the same way while it loads and after", async () 
   await render(<LogoMarquee items={items} />);
   assert.match(host.textContent!, /27/);
   assert.deepEqual(motion(), loading);
+});
+
+void test("the page shows the wait for its state, and no wait after the state is here", async () => {
+  const wait = { elapsedMs: 4000, fraction: null, secondsLeft: null, late: false };
+  const { render } = await mount(page({ status: null, wait }));
+  const lines = () => document.querySelectorAll("[role=dialog] [role=progressbar]").length;
+  assert.equal(lines(), 1);
+  await render(page({ wait }));
+  assert.equal(lines(), 0);
 });

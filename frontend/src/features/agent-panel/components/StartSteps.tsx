@@ -61,7 +61,8 @@ function StepMark({ state }: { state: StartStepState | "stopped" }) {
 
 /** A setup script or a cold sandbox can take minutes, so the step at work shows its time. */
 function StepWait({ step, state }: { step: StartStep; state: StartStepState | "stopped" }) {
-  const variant = step.savedCopy ? ":saved" : step.fresh ? ":fresh" : "";
+  // `savedCopy` comes only with the end of the step, so a key with it never gets an estimate.
+  const variant = step.fresh ? ":fresh" : "";
   const wait = useWait({
     key: `chat-start:${step.id}${variant}`,
     active: state === "active",

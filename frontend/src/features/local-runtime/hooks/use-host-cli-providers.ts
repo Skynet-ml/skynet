@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { HostCliProvider, RegistryAgent } from "../lib/add-provider";
@@ -67,6 +68,12 @@ function loadProviders(): Promise<HostCliProvider[]> {
     });
   providersLoad = load;
   return load;
+}
+
+/** The wait of a view for the provider list. A load that another view began teaches it no time. */
+export function useProvidersWait(loading: boolean, failed: boolean): Wait | null {
+  const [joined] = React.useState(providersLoading);
+  return useWait({ key: "cli-settings-list", active: loading, failed: failed || joined });
 }
 
 /**

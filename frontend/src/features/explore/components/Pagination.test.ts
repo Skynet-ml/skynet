@@ -24,11 +24,15 @@ void test("a narrow screen shows at most three page numbers of a long list, with
 function offButtons(page: number, busy: boolean) {
   const props = { page, size: 10, total: 40, busy, onPageChange() {} };
   const html = renderToStaticMarkup(React.createElement(Pagination, props));
+  const off = [...html.matchAll(/<button[^>]*>/g)]
+    .filter(([tag]) => tag.includes('aria-disabled="true"'))
+    .map(([tag]) => /aria-label="([^"]*)"/.exec(tag)?.[1]);
   const count = (re: RegExp) => html.match(re)?.length ?? 0;
   return {
     buttons: count(/<button/g),
     disabled: count(/<button[^>]*\sdisabled=""/g),
-    busy: count(/<button[^>]*\saria-disabled="true"/g),
+    busy: off.length,
+    off,
   };
 }
 
@@ -40,7 +44,11 @@ void test("while a page loads, each button is off but keeps the focus", () => {
   assert.equal(loading.disabled, 0);
 });
 
-void test("the first and the last page have no button past the end", () => {
-  assert.equal(offButtons(1, false).disabled, 1);
-  assert.equal(offButtons(4, false).disabled, 1);
+void test("the button past the first or the last page is off but keeps the focus", () => {
+  const first = offButtons(1, false);
+  const last = offButtons(4, false);
+  assert.deepEqual([first.disabled, last.disabled], [0, 0]);
+  assert.deepEqual([first.busy, last.busy], [1, 1]);
+  assert.ok(first.off[0]);
+  assert.notEqual(first.off[0], last.off[0], "the first page turns off back, the last one next");
 });

@@ -156,6 +156,7 @@ const { PaneHost } = await import("./PaneHost");
 const { openPaneTab } = await import("../tabs/registry");
 const { JobsTab, jobReasonLabel } = await import("./JobsTab");
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { rememberLayout } = await import("@/shared/lib/layout-hint");
 const {
   endedSince,
   filterTasks,
@@ -518,6 +519,18 @@ void it("shows a loading line, not the empty line, while the first read of a cha
   assert.equal(view.host.querySelector("[data-empty]"), null);
   assert.equal(view.host.querySelector("[data-loading]")?.textContent, msg("artifacts.loading"));
   assert.equal(view.host.querySelectorAll("button").length, 0);
+  await view.unmount();
+});
+
+void it("draws the bones of the empty state while a list that was empty loads", async () => {
+  rememberLayout("artifacts-tab:jobs", 0);
+  const view = await mount(
+    <JobsTab only="jobs" jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded={false} error={false} />,
+  );
+  assert.equal(view.host.querySelector("[data-empty]"), null, "it does not say that the chat is empty");
+  const bones = view.host.querySelector('[role="status"] > [aria-hidden="true"]');
+  assert.ok(bones, "the area is not blank");
+  assert.equal(bones.querySelector("p")?.textContent, formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") }));
   await view.unmount();
 });
 

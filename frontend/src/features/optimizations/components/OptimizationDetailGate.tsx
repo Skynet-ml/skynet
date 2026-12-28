@@ -69,6 +69,8 @@ export function OptimizationDetailGate() {
     // owner's getJob could 401 and wrongly fall through to the public view.
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     if (resolvedIdRef.current === runRef) return;
+    // The view of the last run goes now, so a return to that run must probe it again.
+    resolvedIdRef.current = null;
     let cancelled = false;
     setState({ mode: "loading" });
     const probe = async () => {

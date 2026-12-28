@@ -24,8 +24,9 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { ChatText, Hash, SlackLogo, Trash } from "@/shared/ui/icons";
 import { ReconnectIcon } from "@/shared/ui/reconnect-icon";
 import { Spinner } from "@/shared/ui/spinner";
-import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { RowsSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { Bone, Ghost, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { StatusDot } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -48,6 +49,37 @@ interface SlackConnectionSectionProps {
   onConnect: () => void;
   connecting: boolean;
   onChange: (next: SlackConnection) => void;
+}
+
+/** The Slack row while its state loads, in the shape of the state it last had. */
+export function SlackConnectionSkeleton({ connected }: { connected: boolean }) {
+  const name = msg("notifications.channel.slack");
+  return (
+    <SkeletonStatus>
+      <SettingsRow
+        icon={IconBone}
+        label={<TextBone>{name}</TextBone>}
+        // A connected row shows the short name of the workspace.
+        description={
+          <TextBone>{connected ? name : msg("notifications.slack.description")}</TextBone>
+        }
+      >
+        {connected ? (
+          <>
+            <Bone className={`${TOUCH_FIELD_SM} w-56`} />
+            <IconButtonBone />
+          </>
+        ) : (
+          <Ghost>
+            <Button type="button" variant="outline" size="sm" tabIndex={-1} className="gap-2">
+              <SlackLogo className="size-4" />
+              {msg("notifications.slack.add")}
+            </Button>
+          </Ghost>
+        )}
+      </SettingsRow>
+    </SkeletonStatus>
+  );
 }
 
 /**

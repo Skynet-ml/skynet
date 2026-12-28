@@ -22,10 +22,11 @@ import { useSettingsActions } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
-import { useWait } from "@/shared/hooks/use-wait";
+import { cn } from "@/shared/lib/utils";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
-import { WaitProgress } from "@/shared/ui/wait-progress";
+import { WaitProgress, waitText } from "@/shared/ui/wait-progress";
 
 import { slideVariants } from "../../constants";
 import { ExecutionBudgetProvider } from "../../hooks/use-execution-budget";
@@ -115,23 +116,49 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(ARROW_OWNERS) !== null;
 }
 
+const DRAFT_LINE =
+  "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
+
+/** A wait in the slim line. The time stays outside the status, so a screen reader does not hear each tick. */
+function DraftWaitLine({
+  wait,
+  text,
+  className,
+}: {
+  wait: Wait | null;
+  text: string;
+  className?: string;
+}) {
+  const shown = wait && waitText(wait);
+  return (
+    <div className={cn(DRAFT_LINE, className)}>
+      <p role="status" className="flex min-w-0 flex-1 items-center gap-3">
+        <Spinner size="sm" />
+        {text}
+      </p>
+      {shown && (
+        <span className="flex shrink-0 gap-2 text-xs tabular-nums text-muted-foreground">
+          {shown.percent && <span>{shown.percent}</span>}
+          <span>{shown.time}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
 /**
  * The slim line above a chat's setup: the agent writes, another tab edits
  * (with Take over), a newer draft waits (with Reload), the draft still
  * loads, or the run starts.
  */
-function SetupDraftBar() {
+export function SetupDraftBar({ startWait }: { startWait: Wait | null }) {
   const w = useWizardV2Shell();
   const { lock, agentWriting, conflict, syncing, saveFailed, reload, takeOver } = w.draft;
-  const line =
-    "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
+  // The first answer of the draft gives the lock, so a wait with no lock ended without the draft.
+  const draftWait = useWait({ key: "submit-draft", active: syncing, failed: lock === null });
+  const line = DRAFT_LINE;
   if (w.submitPhase === "sending")
-    return (
-      <p role="status" className={line}>
-        <Spinner size="sm" />
-        {msg("submit.setup_tab.starting")}
-      </p>
-    );
+    return <DraftWaitLine wait={startWait} text={msg("submit.setup_tab.starting")} />;
   if (conflict)
     return (
       <div role="alert" className={line}>
@@ -159,10 +186,11 @@ function SetupDraftBar() {
     );
   if (syncing)
     return (
-      <p role="status" className={`${line} text-muted-foreground`}>
-        <Spinner size="sm" />
-        {msg("submit.setup_tab.loading")}
-      </p>
+      <DraftWaitLine
+        wait={draftWait}
+        text={msg("submit.setup_tab.loading")}
+        className="text-muted-foreground"
+      />
     );
   if (saveFailed)
     return (
@@ -668,7 +696,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
             }`
       }
     >
-      {pane && <SetupDraftBar />}
+      {pane && <SetupDraftBar startWait={startWait} />}
       <div className="shrink-0" inert={readOnly || w.cloneLoading}>
         <SubmitStepper w={stepper} />
       </div>
@@ -680,7 +708,12 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         data-tutorial="submit-wizard"
         inert={readOnly || w.cloneLoading}
       >
-        <WaitProgress floating wait={startWait} label={msg("submit.setup_tab.starting")} />
+        {/* A pane shows this wait in its slim line. */}
+        <WaitProgress
+          floating
+          wait={pane ? null : startWait}
+          label={msg("submit.setup_tab.starting")}
+        />
         {/* The copied run fills the steps, so no step shows before its values arrive. */}
         {w.cloneLoading && (
           <div className="flex flex-col items-center">

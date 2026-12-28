@@ -4,6 +4,7 @@ import * as React from "react";
 import { signIn, useSession } from "next-auth/react";
 
 import { ApiError, authorizeDesktopLink, setApiAuthToken } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { AppMark } from "@/shared/ui/app-mark";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -18,6 +19,7 @@ import {
   parseLinkRequest,
 } from "../lib/consent";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 type LinkError = { key: string };
 
@@ -38,6 +40,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
   const [error, setError] = React.useState<LinkError | null>(null);
   const started = React.useRef(false);
   const [allowed, setAllowed] = React.useState(false);
+  const [returned, setReturned] = React.useState(false);
   const asks = parsed.ok && needsApproval(parsed.request) && !allowed;
   const token = session?.backendAccessToken;
   const image = session?.user?.image ?? undefined;
@@ -70,6 +73,8 @@ export function DesktopLinkConsent({ query }: { query: string }) {
           setError({ key: "desktop_link.error.invalid_redirect" });
           return;
         }
+        // The page stays open after the Mac app takes the code.
+        setReturned(true);
         window.location.assign(url);
       })
       .catch((err: unknown) => {
@@ -79,6 +84,11 @@ export function DesktopLinkConsent({ query }: { query: string }) {
   }, [parsed, token, query, image, asks]);
 
   const problem = !parsed.ok ? { key: errorMessageKey(parsed.problem) } : error;
+  const wait = useWait({
+    key: "desktop-link",
+    active: !problem && !asks && !returned,
+    failed: problem !== null,
+  });
   return (
     <div className="flex min-h-dvh items-center justify-center px-4 py-10">
       <div className="flex w-full max-w-sm flex-col gap-5 animate-in fade-in-0 zoom-in-95 rounded-2xl border border-border/50 bg-card p-6 text-card-foreground shadow-sm duration-200 ease-out motion-reduce:animate-none">
@@ -110,10 +120,13 @@ export function DesktopLinkConsent({ query }: { query: string }) {
             </Button>
           </>
         ) : (
-          <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Spinner className="size-4" />
-            {msg("desktop_link.returning")}
-          </p>
+          <>
+            <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Spinner className="size-4" />
+              {msg("desktop_link.returning")}
+            </p>
+            <WaitProgress wait={wait} label={msg("desktop_link.returning")} />
+          </>
         )}
       </div>
     </div>

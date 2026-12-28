@@ -327,13 +327,21 @@ export function GlobalSearch() {
       setSearchLoading(false);
     };
   }, [chatQuery]);
-  const chatsWait = useWait({
-    key: chatQuery ? "chat-search" : "chat-list",
-    active: chatsLoading,
+  // Apart, because typing while the list loads must not restart the wait of the list.
+  const listWait = useWait({
+    key: "chat-list",
+    active: listLoading,
+    failed: !open || chatsFailed,
+    typicalMs: 2000,
+  });
+  const searchWait = useWait({
+    key: "chat-search",
+    active: searchLoading,
     subject: chatQuery,
     failed: !open || chatsFailed,
     typicalMs: 2000,
   });
+  const chatsWait = searchWait ?? listWait;
   const chatsProgress = chatsWait && waitText(chatsWait);
 
   React.useEffect(() => {

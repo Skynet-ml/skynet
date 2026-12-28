@@ -1044,10 +1044,24 @@ export function ConnectionsSkeleton() {
               <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
               <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
             </div>
-            <Skeleton width={32} height={18} borderRadius={9} />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <IconButtonBone />
+              <Bone className="mx-1 h-5 w-9 rounded-full" />
+              <IconButtonBone />
+            </div>
           </li>
         ))}
       </ul>
+      {rows === 0 && (
+        <div aria-hidden="true" className="invisible">
+          <EmptyState
+            variant="list"
+            icon={Plug}
+            title={msg("connectors.mcp.empty")}
+            description={msg("connectors.mcp.empty_description")}
+          />
+        </div>
+      )}
       <Bone className="h-9 w-full" />
     </div>
   );
@@ -1907,6 +1921,7 @@ export function McpConnectionsList({
           name={page.name}
           detail={page.detail}
           status={page.kind && <StatusBadge kind={page.kind} />}
+          wait={listWait ?? directoryWait}
           category={page.category}
           action={page.action && { ...page.action, run: () => runPageAction(page.action!) }}
           onClose={() => setPageOpen(false)}

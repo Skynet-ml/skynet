@@ -69,6 +69,7 @@ const mac = (id: string, name: string, phones: Array<ReturnType<typeof phone>>) 
 let computers: Computer[] = [];
 let duringDelete = () => {};
 let listAnswer: Promise<void> | null = null;
+let linkAnswer: Promise<void> | null = null;
 const calls: Array<{ call: string; body: unknown }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const call = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
@@ -89,6 +90,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(null, { status: 204 });
   }
   // The approval stops here, so the page never opens the app URL.
+  if (call === "POST /desktop/link/authorize") await linkAnswer;
   if (call === "POST /desktop/link/authorize") return json({ code: "desktop.invalid_scope" }, 400);
   throw new Error(`unexpected request ${call}`);
 }) as typeof fetch;
@@ -320,3 +322,28 @@ for (const [state, computer, [removed, phoneSignedOut], line, note, buttons] of 
     });
   });
 }
+
+void test("a slow sign-in approval shows its progress, and a refusal teaches no time", async (t) => {
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  let answer = () => {};
+  linkAnswer = new Promise((resolve) => (answer = resolve));
+  try {
+    await mounted(<DesktopLinkConsent query={query("identity sync")} />, async (box) => {
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      await React.act(async () => {
+        now += 3000;
+        t.mock.timers.tick(3000);
+      });
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 1);
+      await React.act(async () => answer());
+      await settle();
+      assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
+      assert.equal(expectedWait("desktop-link"), null);
+    });
+  } finally {
+    linkAnswer = null;
+  }
+});

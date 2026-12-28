@@ -412,7 +412,13 @@ export function RepoTargetCard({
   localFolders?: boolean;
 }) {
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
-  const { byProvider, loading } = useConnectors();
+  const { byProvider, loading, error, request } = useConnectors();
+  const accountsWait = useWait({
+    key: "submit-accounts",
+    active: loading,
+    subject: request,
+    failed: error,
+  });
   const isLinked = (target: RepoHost) => {
     const account = byProvider(target);
     return account?.connected === true && account.status !== "invalid";
@@ -928,7 +934,10 @@ export function RepoTargetCard({
 
           {/* Until the accounts load, nothing says whether this host is linked. */}
           {hostPicked !== null && loading && !(source === "new" ? linked : listed) && (
-            <LoadingState />
+            <div className="flex flex-col items-center">
+              <LoadingState />
+              <WaitProgress wait={accountsWait} label={msg("share.loading")} />
+            </div>
           )}
           {source === "new"
             ? linked && (

@@ -212,6 +212,7 @@ export function ExploreView() {
     options: facetOptions.options,
     total: facetOptions.total,
     loading: facetOptions.loading,
+    wait: facetOptions.wait,
     canShowMore,
     onShowMore,
     selectedModels: query.models,

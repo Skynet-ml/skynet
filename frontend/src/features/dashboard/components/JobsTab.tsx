@@ -168,8 +168,10 @@ type JobsTabProps = {
 
 const MotionTableRow = motion.create(TableRow);
 
-// A pager button that waits for its page keeps the focus, so it is not `disabled`.
-const BUSY_PAGER_CLASS = "aria-disabled:cursor-default aria-disabled:opacity-50";
+// A pager button that waits for its page or has no page to open keeps the focus, so it is
+// `aria-disabled`, not `disabled`.
+const PAGER_CLASS =
+  "aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-background aria-disabled:hover:text-inherit";
 
 export function JobsTab({
   data,
@@ -204,6 +206,8 @@ export function JobsTab({
   const rtl = getActiveDir() === "rtl";
   const isPhone = useIsPhone();
   const pagerBusy = loading || pageLoading;
+  const prevOff = pagerBusy || pageOffset === 0;
+  const nextOff = pagerBusy || pageOffset + FETCH_PAGE_SIZE >= (data?.total ?? 0);
   // Guided keeps Name, Status, Created and Score; the skeleton reads the same gate.
   const showCol = jobsColumnGate(useExperienceLevel());
   const PrevIcon = rtl ? CaretRight : CaretLeft;
@@ -660,13 +664,10 @@ export function JobsTab({
             <Button
               variant="outline"
               size="icon-sm"
-              className={BUSY_PAGER_CLASS}
-              disabled={pageOffset === 0}
-              aria-disabled={pagerBusy || undefined}
+              className={PAGER_CLASS}
+              aria-disabled={prevOff || undefined}
               onClick={
-                pagerBusy
-                  ? undefined
-                  : () => setPageOffset(Math.max(0, pageOffset - FETCH_PAGE_SIZE))
+                prevOff ? undefined : () => setPageOffset(Math.max(0, pageOffset - FETCH_PAGE_SIZE))
               }
               aria-label={msg("auto.features.dashboard.components.jobstab.11")}
             >
@@ -679,10 +680,9 @@ export function JobsTab({
             <Button
               variant="outline"
               size="icon-sm"
-              className={BUSY_PAGER_CLASS}
-              disabled={pageOffset + FETCH_PAGE_SIZE >= data.total}
-              aria-disabled={pagerBusy || undefined}
-              onClick={pagerBusy ? undefined : () => setPageOffset(pageOffset + FETCH_PAGE_SIZE)}
+              className={PAGER_CLASS}
+              aria-disabled={nextOff || undefined}
+              onClick={nextOff ? undefined : () => setPageOffset(pageOffset + FETCH_PAGE_SIZE)}
               aria-label={msg("auto.features.dashboard.components.jobstab.12")}
             >
               <NextIcon className="size-4" />

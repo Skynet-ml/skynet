@@ -675,6 +675,11 @@ export function JobsTab({
   useRememberedCount(layoutKey, loaded ? all.length : null);
   const wait = useTabWait(layoutKey, all.length === 0 && !loaded && !error, error);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
+  const empty = formatMsg("artifacts.tab_empty", {
+    tab: msg(
+      only === "optimizations" ? "artifacts.optimizations_tab.label" : "artifacts.jobs_tab.label",
+    ),
+  });
   // Empty lists before a good read are unknown, not empty.
   if (all.length === 0 && !loaded)
     return error ? (
@@ -690,22 +695,14 @@ export function JobsTab({
       <TabLoading
         rows={skeletonRows}
         variant={only === "optimizations" ? "runs" : "tasks"}
+        empty={empty}
         wait={wait}
       />
     );
   if (all.length === 0)
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <EmptyState
-          icon={only === "optimizations" ? ChartLineUp : Pulse}
-          text={formatMsg("artifacts.tab_empty", {
-            tab: msg(
-              only === "optimizations"
-                ? "artifacts.optimizations_tab.label"
-                : "artifacts.jobs_tab.label",
-            ),
-          })}
-        />
+        <EmptyState icon={only === "optimizations" ? ChartLineUp : Pulse} text={empty} />
       </div>
     );
   if (detail)

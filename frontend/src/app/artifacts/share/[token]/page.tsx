@@ -7,9 +7,10 @@ import { useSession } from "next-auth/react";
 
 import { claimSharedArtifact, libraryHref } from "@/features/artifacts";
 import { setApiAuthToken } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { PageLoading } from "@/shared/ui/page-loading";
 
 /**
  * Artifact share-link redeemer, the same flow as the dataset one. The route is
@@ -22,6 +23,8 @@ export default function ArtifactSharePage() {
   const router = useRouter();
   const { data: session, status } = useSession();
   const [failed, setFailed] = useState(false);
+  const [claimed, setClaimed] = useState(false);
+  const wait = useWait({ key: "share-claim", active: !failed && !claimed, failed });
 
   useEffect(() => {
     // The root bridge may not have synced the token yet, so the claim sets it first.
@@ -30,7 +33,9 @@ export default function ArtifactSharePage() {
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     claimSharedArtifact(token)
       .then(() => {
-        if (!cancelled) router.replace(libraryHref());
+        if (cancelled) return;
+        setClaimed(true);
+        router.replace(libraryHref());
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -55,5 +60,5 @@ export default function ArtifactSharePage() {
     );
   }
 
-  return <LoadingState fullPage className="min-h-dvh" />;
+  return <PageLoading wait={wait} />;
 }
