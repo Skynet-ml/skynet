@@ -1632,6 +1632,12 @@ class RelayStream(Response):
         Args:
             tasks: The parts of the stream.
         """
+        waiting = set(tasks)
+        while waiting:
+            _, waiting = await asyncio.wait(waiting, timeout=1)
+            # A Redis call that ends at the moment of the cancel can lose it, and then the task goes on.
+            for task in waiting:
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         with contextlib.suppress(DomainError, TimeoutError):
             await asyncio.wait_for(self._store.detach(self._box, self._reader), 2)
@@ -2391,7 +2397,8 @@ def _save_audit(
 ) -> None:
     """Store the result of each command in its one row. It never has a body.
 
-    A row that says ``ok`` stays, whatever a repeat of the command gets.
+    A row that says ``ok`` stays, whatever a repeat of the command gets. Nothing is stored for a phone whose account
+    is deleted.
 
     Args:
         session: Open session; committed here.
@@ -2404,6 +2411,17 @@ def _save_audit(
     now = datetime.now(UTC)
     names = {_audit_id(phone, computer, command): command.command for command in commands}
     if not names:
+        return
+    # A deletion of the account deletes the phones first and the audit last. The lock waits for an open one, and a
+    # deletion that starts later waits for this row and deletes it too. A removed phone keeps its row.
+    if (
+        session.scalar(
+            select(RemotePhoneModel.id)
+            .where(RemotePhoneModel.id == phone.pairing_id)
+            .with_for_update(read=True, key_share=True)
+        )
+        is None
+    ):
         return
     insert = postgresql_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     session.execute(

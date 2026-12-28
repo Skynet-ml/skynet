@@ -144,6 +144,8 @@ class CommandContext:
     commit: Commit = field(repr=False)
     # Runs a function on the event loop after the result went to the phone.
     then: Callable[[Callable[[], None]], None] = field(repr=False)
+    # Lets the next command of the group begin before this one ends. For long work that no later command must wait for.
+    leave_lane: Callable[[], None] = field(repr=False)
     # The open session of the phone, a :class:`PhoneStream`. ``chats`` also uses its other methods.
     session: Any = field(repr=False)
     # What the row of the local log keeps for the person, such as ``mode``, ``folder`` and ``branch``. Never a text of the chat.
