@@ -150,8 +150,16 @@ void test("a long download shows its progress until it ends", async () => {
   await React.act(async () => button.click());
   await settle();
   await pass(3000);
-  assert.deepEqual(bars(), [button.getAttribute("aria-label")]);
+  const label = button.getAttribute("aria-label");
+  assert.deepEqual(bars(), [label]);
+  await React.act(async () =>
+    button.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),
+  );
+  assert.notEqual(button.getAttribute("aria-label"), label, "another version is on screen");
+  assert.ok(bars().includes(label), "the line still names the version that downloads");
   await fail("archive");
+  // The other version read its own files.
+  await fail("tree");
   assert.deepEqual(bars(), []);
   assert.equal(button.disabled, false);
 });

@@ -255,6 +255,10 @@ void test("no matches shows only after the chats answer, and a failed answer say
     await React.act(async () => failSearch(new Error("offline")));
     assert.ok(container.textContent!.includes(failed));
     assert.ok(!container.textContent!.includes(none));
+    // Without a text only the list counts, and the list did answer.
+    await type("");
+    assert.ok(!container.textContent!.includes(failed));
+    assert.ok(container.textContent!.includes(none));
     await type("zzzz");
     await pause();
     await React.act(async () => settleSearch([]));

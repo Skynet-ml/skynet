@@ -113,8 +113,9 @@ export function GlobalSearch() {
   const [listLoading, setListLoading] = React.useState(false);
   const [searchLoading, setSearchLoading] = React.useState(false);
   const chatsLoading = listLoading || searchLoading;
-  // The last answer about the chats was an error, so "no matches" is not known.
-  const [chatsFailed, setChatsFailed] = React.useState(false);
+  // The last answer was an error, so "no matches" is not known.
+  const [listFailed, setListFailed] = React.useState(false);
+  const [searchFailed, setSearchFailed] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   // Read the Mac app's link again each time the palette opens.
   const account = useLinkedAccount(open);
@@ -283,10 +284,10 @@ export function GlobalSearch() {
       .then((rows) => {
         if (controller.signal.aborted) return;
         if (rows) setChats(rows);
-        setChatsFailed(false);
+        setListFailed(false);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setChatsFailed(true);
+        if (!controller.signal.aborted) setListFailed(true);
       })
       .finally(() => {
         if (!controller.signal.aborted) setListLoading(false);
@@ -302,6 +303,7 @@ export function GlobalSearch() {
   const chatQuery = open && searchesChats ? query.trim() : "";
   React.useEffect(() => {
     setServerChats([]);
+    setSearchFailed(false);
     if (!chatQuery) return;
     const controller = new AbortController();
     // The pause before the request is part of the wait: no answer is known yet.
@@ -311,10 +313,9 @@ export function GlobalSearch() {
         .then((rows) => {
           if (controller.signal.aborted) return;
           if (rows) setServerChats(rows);
-          setChatsFailed(false);
         })
         .catch(() => {
-          if (!controller.signal.aborted) setChatsFailed(true);
+          if (!controller.signal.aborted) setSearchFailed(true);
         })
         .finally(() => {
           if (!controller.signal.aborted) setSearchLoading(false);
@@ -331,16 +332,18 @@ export function GlobalSearch() {
   const listWait = useWait({
     key: "chat-list",
     active: listLoading,
-    failed: !open || chatsFailed,
+    failed: !open || listFailed,
     typicalMs: 2000,
   });
   const searchWait = useWait({
     key: "chat-search",
     active: searchLoading,
     subject: chatQuery,
-    failed: !open || chatsFailed,
+    failed: !open || searchFailed,
     typicalMs: 2000,
   });
+  // The text search also covers the titles in the list, so with a text only its answer counts.
+  const chatsFailed = chatQuery ? searchFailed : listFailed;
   const chatsWait = searchWait ?? listWait;
   const chatsProgress = chatsWait && waitText(chatsWait);
 
