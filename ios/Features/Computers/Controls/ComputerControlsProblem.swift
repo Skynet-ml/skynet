@@ -34,6 +34,7 @@ enum ComputerControlsProblem: String, CaseIterable, Equatable {
             self =
                 switch code {
                 case "not_allowed": .notAllowed
+                case "no_consent": .noConsent
                 case "mode_above_limit": .modeAboveLimit
                 case "full_access_off": .fullAccessOff
                 case "effort_not_supported", "fast_not_supported", "mode_not_supported", "plan_not_supported":
@@ -44,6 +45,7 @@ enum ComputerControlsProblem: String, CaseIterable, Equatable {
                 case "session_off": .sessionOff
                 case "not_offered": .notOffered
                 case "not_waiting": .notWaiting
+                case "request_changed": .changed
                 case "not_saved": .notSaved
                 default: .other
                 }

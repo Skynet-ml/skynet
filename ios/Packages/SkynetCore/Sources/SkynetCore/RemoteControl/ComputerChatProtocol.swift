@@ -253,6 +253,7 @@ extension ComputerChatApproval {
             tool: request.tool, command: request.canBeShown ? request.arguments : nil, folder: request.folderID,
             folderName: request.folderName, title: request.title, detail: request.detail, reason: request.reason,
             choices: request.choices, sessionWarning: request.sessionWarning,
+            sessionReach: request.sessionReach.flatMap(Reach.init),
             subagent: request.subagent.map { $0.name.isEmpty ? $0.id : $0.name }, request: request)
     }
 }

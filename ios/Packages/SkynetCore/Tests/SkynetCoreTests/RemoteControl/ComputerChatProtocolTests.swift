@@ -227,6 +227,17 @@ struct ComputerChatProtocolTests {
         #expect(try encoder.command(for: .deny(approval)).type == .chatsDeny)
     }
 
+    @Test(arguments: [nil, ComputerChatApproval.Reach.action, .kind])
+    func anApprovalNamesTheReachOfTheSession(reach: ComputerChatApproval.Reach?) throws {
+        let extra = reach.map { #","session_reach":"\#($0.rawValue)""# } ?? ""
+        let request = try JSONDecoder().decode(
+            RemoteApproval.self, from: Data(Self.approval("a1", extra: extra).utf8))
+        #expect(ComputerChatApproval(request).sessionReach == reach)
+        // The reach does not change the hash, so an older computer and phone still agree.
+        let plain = try JSONDecoder().decode(RemoteApproval.self, from: Data(Self.approval("a1").utf8))
+        #expect(request.hash == plain.hash)
+    }
+
     /// The computer sends an empty name when it knows only the id.
     @Test(arguments: [("", "s1"), ("Helper", "Helper")])
     func anApprovalNamesTheSubagentThatAsks(_ name: String, _ shown: String) throws {

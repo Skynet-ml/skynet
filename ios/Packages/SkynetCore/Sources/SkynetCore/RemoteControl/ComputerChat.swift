@@ -70,6 +70,14 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         case mcpTool = "mcp_tool"
     }
 
+    /// What "Allow for this session" covers.
+    public enum Reach: String, Sendable {
+        /// Only the same action again.
+        case action
+        /// Every action of the same kind.
+        case kind
+    }
+
     /// The call id.
     public let id: String
     public let turnID: String
@@ -86,6 +94,8 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
     public let choices: [String]
     /// What an approval for the whole session would allow. It can be empty.
     public let sessionWarning: String
+    /// Nothing when the request does not offer an approval for the session.
+    public let sessionReach: Reach?
     /// The name of the subagent that asks, or its id when the computer knows no name.
     public let subagent: String?
     /// The request of the computer. An approval covers its hash.
@@ -94,7 +104,8 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
     public init(
         id: String, turnID: String, kind: Kind, tool: String, command: String?, folder: String,
         folderName: String = "", title: String = "", detail: String = "", reason: String = "",
-        choices: [String] = [], sessionWarning: String = "", subagent: String? = nil, request: RemoteApproval? = nil
+        choices: [String] = [], sessionWarning: String = "", sessionReach: Reach? = nil, subagent: String? = nil,
+        request: RemoteApproval? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -108,6 +119,7 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         self.reason = reason
         self.choices = choices
         self.sessionWarning = sessionWarning
+        self.sessionReach = sessionReach
         self.subagent = subagent
         self.request = request
     }

@@ -133,6 +133,43 @@ extension ComputerControlsState {
 
 extension ComputerChatApproval {
     static func sample(_ id: String = "c1", text: String? = "make test", reach: Reach? = .kind) -> Self {
-        Self(id: id, turnID: "t1", kind: .command, tool: "bash", command: text, folder: "f1", sessionReach: reach)
+        Self(
+            id: id, turnID: "t1", kind: .command, tool: "bash", command: text, folder: "f1", sessionReach: reach,
+            request: .sample(id, text: text ?? ""))
+    }
+}
+
+extension RemoteApproval {
+    static func sample(_ id: String, text: String) -> Self {
+        let fields: [String: Any] = [
+            "turn_id": "t1", "call_id": id, "kind": "command", "tool": "bash", "title": "Run", "detail": "",
+            "reason": "", "arguments": text, "folder_id": "f1", "folder_name": "web",
+            "choices": ["accept", "accept_for_session", "decline"], "session_warning": "", "complete": true,
+        ]
+        // swiftlint:disable:next force_try
+        return try! JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+}
+
+/// Keeps the commands and gives the answers of the computer.
+@MainActor
+final class ControlsRelay: ComputerRelay {
+    private(set) var sent: [RemoteCommand] = []
+    var error: RelayFailure?
+    var controls = """
+        {"permission_mode":"supervised","plan_mode":true,"fast":false,"model":"big","effort":"high",
+        "models":[{"model":"big","label":"Big","efforts":["low","high"],"fast":true,
+        "permission_modes":["supervised","auto","mode_of_a_new_version"],"plan_mode":true}],
+        "plan":{"turn_id":"t9","plan_id":"p9","text":"# Plan"}}
+        """
+
+    func send(_ command: RemoteCommand, timeout: Duration) async throws -> Data {
+        sent.append(command)
+        if let error { throw error }
+        return Data((command.type == .controlsRead ? controls : "{}").utf8)
+    }
+
+    func follow(_ name: String, command: @escaping RelayClient.FollowCommand) async -> RelayClient.Updates {
+        RelayClient.Updates { $0.finish() }
     }
 }

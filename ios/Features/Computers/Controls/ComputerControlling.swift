@@ -26,6 +26,8 @@ struct ComputerControlModel: Identifiable, Equatable, Sendable {
 struct ComputerProposedPlan: Identifiable, Equatable, Sendable {
     /// It names the message and its text, so the computer refuses an answer for an older plan.
     let id: String
+    /// The computer names the plan with it too.
+    var turnID = ""
     let markdown: String
 }
 
