@@ -52,6 +52,7 @@ extension ChatComposer.Notice {
     public var phrase: ChatPhrase {
         switch self {
         case .notConfirmed: ChatPhrase("\(prefix)notice.not_confirmed")
+        case .notSent: ChatPhrase("\(prefix)notice.not_sent")
         case .emptyBalance: ChatPhrase(MoneyNotice.balanceTooLow.rawValue)
         case .newerMessages: ChatPhrase("\(prefix)notice.newer")
         case .refused(.refused(_, "user.storage.quota_exceeded")): ChatPhrase("\(prefix)file.storage_full")
