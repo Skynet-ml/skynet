@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -21,6 +21,7 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
@@ -60,6 +61,47 @@ void test("a PDF opens its blob URL in a frame the browser's PDF viewer can use"
   assert.ok(frame, "the PDF has a frame");
   assert.equal(frame.getAttribute("src"), "blob:https://example.test/pdf");
   assert.ok(!frame.hasAttribute("sandbox"));
+  await view.unmount();
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+void test("a slow original shows its time, and only one that opens teaches the next", async (t) => {
+  const pass = clock(t);
+  const answers: Array<{ open: (url: string) => void; fail: () => void }> = [];
+  const pdf = (id: string) => ({
+    name: "brief.pdf",
+    original: original(id, "brief.pdf"),
+    resolve: () =>
+      new Promise<string>((open, reject) =>
+        answers.push({ open, fail: () => reject(new Error("offline")) }),
+      ),
+    fallback,
+  });
+  const view = await mount(pdf("slow-1"));
+  const text = () => view.container.textContent ?? "";
+  await pass(8000);
+  assert.match(text(), /0:08/);
+  await React.act(async () => answers.at(-1)!.fail());
+  assert.ok(view.container.querySelector("[data-fallback]"));
+  await view.rerender(pdf("slow-2"));
+  await pass(20_000);
+  assert.match(text(), /0:20/, "the failed one gives no estimate");
+  await React.act(async () => answers.at(-1)!.open("blob:https://example.test/pdf"));
+  assert.ok(view.container.querySelector("iframe"));
+  await view.rerender(pdf("slow-3"));
+  await pass(5000);
+  assert.match(text(), /about 15 sec left/);
   await view.unmount();
 });
 

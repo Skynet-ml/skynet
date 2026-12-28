@@ -10,6 +10,7 @@ import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import { loadLoginFolders, useCliSignOut } from "@/features/local-usage";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { DotsSixVertical, Plus, SignIn, SignOut, UserCircle } from "@/shared/ui/icons";
@@ -19,6 +20,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { MovableRow, RowPresence } from "@/shared/ui/list-motion";
 import {
   accountLogin,
@@ -29,7 +31,7 @@ import {
   signOutCliAccount,
   useCliAccounts,
 } from "../hooks/use-cli-accounts";
-import { useHostCliProviders } from "../hooks/use-host-cli-providers";
+import { providersLoading, useHostCliProviders } from "../hooks/use-host-cli-providers";
 import type { HostCliProvider } from "../lib/add-provider";
 import {
   ACCOUNTS_CHANGED_EVENT,
@@ -209,11 +211,19 @@ function AccountRow({
               className="flex min-h-4 items-center gap-1.5 text-xs text-muted-foreground"
               role="status"
             >
-              {signedIn !== undefined && <SignInState signedIn={signedIn} />}
+              {signedIn !== undefined ? (
+                <SignInState signedIn={signedIn} />
+              ) : (
+                <>
+                  <Bone className="size-1.5 rounded-full" />
+                  <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
+                </>
+              )}
               {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
               {account.limited && <span>· {msg("chat_schedule.outcome.usage_limit")}</span>}
             </div>
           </div>
+          {mode === "view" && signedIn === undefined && <IconButtonBone />}
           {mode === "view" && (signedIn === false || signedIn === null) && (
             <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
               <Button
@@ -411,12 +421,13 @@ const accountsKey = (id: string) => `cli-accounts:${id}`;
 const ONE_ACCOUNT: AccountShape[] = [{ named: true }];
 
 /** The bones of a CLI's accounts, as many as it last had; nothing for a CLI that shows none. */
-export function CliAccountsSkeleton({ id }: { id: string }) {
+export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wait | null }) {
   const known = useLayoutHint<AccountShape[]>(accountsKey(id));
   const accounts = known ?? (ACCOUNT_CLIS.some((cli) => cli === id) ? ONE_ACCOUNT : []);
   if (!accounts.length) return null;
   return (
-    <div className="flex flex-col">
+    <div className="relative flex flex-col">
+      <WaitProgress floating wait={wait} label={msg("share.loading")} />
       <div className="flex items-center gap-2.5">
         <div className="min-w-0 flex-1">
           <SettingsHeading icon={IconBone}>
@@ -429,7 +440,7 @@ export function CliAccountsSkeleton({ id }: { id: string }) {
         {accounts.map((account, index) => (
           <div key={index} className="flex min-w-0 items-center gap-2.5 py-2">
             {accounts.length > 1 && (
-              <span className="flex h-7 w-4 shrink-0 items-center justify-center">
+              <span className="flex h-7 w-4 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
                 <IconBone className="size-3.5" />
               </span>
             )}
@@ -451,6 +462,13 @@ export function CliAccountsSkeleton({ id }: { id: string }) {
           </div>
         ))}
       </div>
+      {id === "opencode" && accounts.length > 1 && (
+        <p className="ps-7 text-xs">
+          <TextBone>
+            {msg("cli_accounts.opencode_first", { name: msg("cli_accounts.number", { n: 1 }) })}
+          </TextBone>
+        </p>
+      )}
     </div>
   );
 }
@@ -476,10 +494,17 @@ export function CliAccountsSection({ providerId }: { providerId: string }) {
     );
     rememberLayout(accountsKey(providerId), shapes);
   }, [loaded, shown, providerId]);
+  // The time of a provider list that another view began to load says nothing about this wait.
+  const [joined] = React.useState(providersLoading);
+  const wait = useWait({
+    key: "cli-accounts",
+    active: !loaded && !error,
+    failed: error || joined,
+  });
   if (!loaded && !error)
     return (
       <SkeletonStatus>
-        <CliAccountsSkeleton id={providerId} />
+        <CliAccountsSkeleton id={providerId} wait={wait} />
       </SkeletonStatus>
     );
   if (!groups.length && !error) return null;

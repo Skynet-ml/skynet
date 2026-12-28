@@ -41,3 +41,7 @@ void it("ServerLogo client tests pass", () => {
 void it("ConnectorPage client tests pass", () => {
   runClientTest("src/features/connectors/components/connector-page.client.test.tsx");
 });
+
+void it("import dialogs client tests pass", () => {
+  runClientTest("src/features/connectors/components/import-dialogs.client.test.tsx");
+});

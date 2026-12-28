@@ -24,6 +24,7 @@ import {
   type PaneTabs,
   type PaneTabsSnapshot,
 } from "@/features/artifacts";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { readDevicePrefs } from "@/shared/lib/device-prefs";
@@ -377,6 +378,13 @@ export function AgenticIde({
   }, [basePaths, opened, lineComments, texts]);
   const { reads, retry } = useRepoReads(repo, readPaths);
   const { files: treePaths, settled: treeSettled, failed: treeFailed } = useRepoTree(repo);
+  const treeLoading = repo !== null && !treeSettled;
+  const treeWait = useWait({
+    key: "submit-repo-tree",
+    active: treeLoading,
+    subject: repo && JSON.stringify(repo.origin ?? repo.folder),
+    failed: treeFailed,
+  });
   // The base the draft changes: "" for a file the repository cannot give as text.
   // A failed or unreadable ascent.toml read maps to undefined: the repository
   // may have the file, so the Metric screen must not hold on it (SKY-693).
@@ -833,6 +841,8 @@ export function AgenticIde({
   const review = (
     <ReviewPane
       files={paneFiles}
+      treeLoading={treeLoading}
+      treeWait={treeWait}
       request={focus}
       readOnly={locked}
       onEdit={editFile}
@@ -851,8 +861,10 @@ export function AgenticIde({
     />
   );
   const renderPicker = React.useCallback(
-    (props: FilePickerProps) => <OpenFilePicker files={paneFiles} {...props} />,
-    [paneFiles],
+    (props: FilePickerProps) => (
+      <OpenFilePicker files={paneFiles} treeLoading={treeLoading} treeWait={treeWait} {...props} />
+    ),
+    [paneFiles, treeLoading, treeWait],
   );
   const pane = (
     <PaneHost

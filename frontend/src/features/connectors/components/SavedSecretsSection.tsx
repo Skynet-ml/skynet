@@ -11,6 +11,7 @@ import {
   type SavedSecret,
 } from "@/shared/lib/api";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
@@ -23,9 +24,10 @@ import {
 } from "@/shared/ui/undo-delete";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { FieldMessage } from "@/shared/ui/field-error";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
@@ -40,13 +42,13 @@ import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/se
 
 // The list holds names and approved hosts only; a saved value never comes back from the server.
 const SECRETS_KEY = "settings:secrets";
+const readSecrets = timedRead(SECRETS_KEY, () => listSavedSecrets());
 
 /** A secret saved again keeps its id, so the time of the save tells the two apart. */
 const heldId = (secret: SavedSecret) => `secret:${secret.id}:${secret.updated_at}`;
 
 /** The list while it loads: bones in the shape of a row. */
-function SecretsSkeleton() {
-  const rows = useSkeletonRows(SECRETS_KEY, 50, 2);
+function SecretsSkeleton({ rows }: { rows: number }) {
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
@@ -60,7 +62,10 @@ function SecretsSkeleton() {
               <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
               <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
             </div>
-            <Skeleton width={32} height={18} borderRadius={9} />
+            <div className="flex shrink-0 items-center">
+              <IconButtonBone />
+              <IconButtonBone />
+            </div>
           </li>
         ))}
       </ul>
@@ -70,7 +75,7 @@ function SecretsSkeleton() {
 
 /** Start the saved secrets read before the tab opens, so the tab shows the list at once. */
 export function prefetchSavedSecrets(): void {
-  void prefetchResource(SECRETS_KEY, listSavedSecrets).catch(() => undefined);
+  void prefetchResource(SECRETS_KEY, readSecrets).catch(() => undefined);
 }
 
 /**
@@ -87,10 +92,13 @@ export function SavedSecretsSection() {
     failed: loadFailed,
     loading,
     reload: load,
-  } = useCachedResource(SECRETS_KEY, listSavedSecrets);
+  } = useCachedResource(SECRETS_KEY, readSecrets);
   const held = useHeldDeletes();
   const secrets = data?.secrets.filter((secret) => !held.has(heldId(secret))) ?? null;
   useRememberedCount(SECRETS_KEY, secrets && !loadFailed ? secrets.length : null);
+  const firstLoad = secrets === null && !loadFailed;
+  const wait = useFirstLoadWait(SECRETS_KEY, firstLoad, loadFailed);
+  const bones = useSkeletonRows(SECRETS_KEY, 50, 2);
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
   const [host, setHost] = React.useState("");
@@ -232,7 +240,7 @@ export function SavedSecretsSection() {
         // Saved again meanwhile, for example from a chat: the new value stays.
         if (now && heldId(now) !== heldId(secret)) cancelDelete(heldId(secret));
         else if (now) await deleteSavedSecret(secret.id);
-        await prefetchResource(SECRETS_KEY, listSavedSecrets, true).catch(() => undefined);
+        await prefetchResource(SECRETS_KEY, readSecrets, true).catch(() => undefined);
       },
       event,
       focusAfter: () => {
@@ -247,6 +255,16 @@ export function SavedSecretsSection() {
     });
   };
 
+  const emptyState = (
+    <EmptyState
+      icon={Key}
+      iconWrap="tile"
+      title={msg("settings.secrets.empty")}
+      description={msg("settings.secrets.empty_description")}
+      action={{ label: msg("settings.secrets.add"), onClick: add, icon: Plus }}
+    />
+  );
+
   return (
     <section ref={sectionRef} data-setup="saved-secrets" className="flex flex-col gap-2.5">
       <SettingsHeading icon={Key}>{msg("settings.secrets.title")}</SettingsHeading>
@@ -255,20 +273,22 @@ export function SavedSecretsSection() {
         <InlineErrorRow
           message={msg("settings.secrets.load_failed")}
           className="items-center py-2"
-          action={<RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />}
+          action={
+            <RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />
+          }
         />
       ) : secrets === null ? (
-        <SecretsSkeleton />
+        <LoadingArea wait={wait}>
+          <SecretsSkeleton rows={bones} />
+          {/* The last list was empty: hold the place of the empty state. */}
+          {bones === 0 && !formOpen && (
+            <div aria-hidden="true" className="invisible">
+              {emptyState}
+            </div>
+          )}
+        </LoadingArea>
       ) : secrets.length === 0 ? (
-        formOpen ? null : (
-          <EmptyState
-            icon={Key}
-            iconWrap="tile"
-            title={msg("settings.secrets.empty")}
-            description={msg("settings.secrets.empty_description")}
-            action={{ label: msg("settings.secrets.add"), onClick: add, icon: Plus }}
-          />
-        )
+        formOpen ? null : emptyState
       ) : (
         <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {secrets.map((secret) => (
@@ -329,7 +349,7 @@ export function SavedSecretsSection() {
       )}
 
       {/* The empty state has its own Add button, but the error text replaces it. */}
-      {!formOpen && (loadFailed || secrets?.length !== 0) && (
+      {!formOpen && (loadFailed || (secrets ? secrets.length : bones) !== 0) && (
         <Button type="button" variant="outline" onClick={add} className="w-full">
           <Plus aria-hidden="true" />
           {msg("settings.secrets.add")}
@@ -444,7 +464,10 @@ export function SavedSecretsSection() {
               className="font-mono"
             />
             {showHostReason ? (
-              <FieldMessage id="saved-secret-host-hint" message={msg("settings.secrets.host_hint")} />
+              <FieldMessage
+                id="saved-secret-host-hint"
+                message={msg("settings.secrets.host_hint")}
+              />
             ) : (
               <span id="saved-secret-host-hint" className="sr-only">
                 {msg("settings.secrets.host_hint")}

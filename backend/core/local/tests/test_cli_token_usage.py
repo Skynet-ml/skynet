@@ -1479,3 +1479,75 @@ def test_antigravity_without_conversations_is_missing(tmp_path: Path) -> None:
     """No Antigravity folder reports the source as missing, so the panel shows its empty state."""
     [source] = [source for source in _report(tmp_path)["sources"] if source["provider"] == "antigravity"]
     assert source["status"] == "missing"
+
+
+def test_a_watched_read_reports_its_real_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The progress counts the bytes that must be read, grows to the total, and ends with the read."""
+    folder = tmp_path / ".claude" / "projects" / "p"
+    sizes = {}
+    for index in range(3):
+        path = folder / f"s{index}.jsonl"
+        _write_jsonl(path, [_claude_line(f"m{index}-{line}", 5) for line in range(10)])
+        os.utime(path, (_NOW / 1000, _NOW / 1000))
+        sizes[path.name] = path.stat().st_size
+    size = sum(sizes.values())
+    monkeypatch.setattr(usage, "_PROGRESS_STEP", 5)
+    seen: list[dict[str, int]] = []
+
+    def look() -> None:
+        """Keep the progress of the read as a page sees it."""
+        step = usage.read_progress("page")
+        assert step is not None
+        seen.append(step)
+
+    real_read, real_price = usage._read_jsonl, pricing.price_record
+    monkeypatch.setattr(usage, "_read_jsonl", lambda *args: (look(), real_read(*args))[1])
+    monkeypatch.setattr(pricing, "price_record", lambda *args, **kwargs: (look(), real_price(*args, **kwargs))[1])
+
+    def read(read_id: str | None) -> dict[str, Any]:
+        """Read the usage of the test home.
+
+        Args:
+            read_id: The id of the read.
+
+        Returns:
+            The report.
+        """
+        return usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id=read_id)
+
+    report = read("page")
+    done = [step["done"] for step in seen]
+    assert {step["total"] for step in seen} == {int(size * (1 + usage._SUM_SHARE))}
+    # Before the first file nothing is done, and before the last one the other two are.
+    assert done[0] == 0
+    assert done[2] in {size - one for one in sizes.values()}
+    assert done == sorted(done)
+    assert size < done[-1] < seen[-1]["total"]
+    assert usage.read_progress("page") is None
+
+    # Only a transcript that grew is read again, so only its new bytes count.
+    seen.clear()
+    grown = folder / "s0.jsonl"
+    with grown.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(_claude_line("m-new", 5)) + "\n")
+    os.utime(grown, (_NOW / 1000 + 1, _NOW / 1000 + 1))
+    new = grown.stat().st_size - sizes[grown.name]
+    read("page")
+    assert seen[0]["total"] == int(new + (size + new) * usage._SUM_SHARE)
+
+    # Watching a read changes nothing in its report.
+    usage.reset_cache()
+    monkeypatch.setattr(usage, "_read_jsonl", real_read)
+    monkeypatch.setattr(pricing, "price_record", real_price)
+    grown.write_text("".join(line for line in grown.read_text("utf-8").splitlines(True)[:-1]), "utf-8")
+    os.utime(grown, (_NOW / 1000, _NOW / 1000))
+    assert read(None) == report
+
+
+def test_a_failed_read_leaves_no_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that raises is not watched any more, and the next read is not counted as its plan."""
+    monkeypatch.setattr(usage, "_aggregate_once", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no")))
+    with pytest.raises(RuntimeError):
+        usage.read_token_usage(7, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path, read_id="page")
+    assert usage.read_progress("page") is None
+    assert usage._reading is None

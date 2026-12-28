@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -56,7 +56,8 @@ dom.window.HTMLMediaElement.prototype.load = () => {};
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
-const { MediaTiles, MediaUrlContext, TileRow } = await import("./media-attachments");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+const { ChatImage, MediaTiles, MediaUrlContext, TileRow } = await import("./media-attachments");
 const { utils, write } = await import("xlsx");
 const { SentAttachments } = await import("./sent-attachments");
 const { DraftAttachments } = await import("./file-tiles");
@@ -898,5 +899,77 @@ void test("a workbook shows one tab per sheet, and a tab switches the grid", asy
   await click(tabs()[1]);
   assert.equal(tabs()[1]?.getAttribute("aria-selected"), "true");
   assert.deepEqual(cells(), ["c"]);
+  await unmount();
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+void test("an image that an agent makes shows the time from the images before it", async (t) => {
+  const pass = clock(t);
+  const picture = (creating: boolean) => (
+    <ChatImage
+      media={{ ...image(1), url: creating ? "" : image(1).url }}
+      size="large"
+      creating={creating}
+    />
+  );
+  const { container, rerender, unmount } = await mount(picture(true));
+  await pass(20_000);
+  assert.match(container.textContent ?? "", /0:20/);
+  await rerender(picture(false));
+  assert.doesNotMatch(container.textContent ?? "", /0:/);
+  await rerender(picture(true));
+  await pass(5000);
+  assert.match(container.textContent ?? "", /about 15 sec left/);
+  await unmount();
+});
+
+void test("a large image that loads slowly shows its time, and a tile does not", async (t) => {
+  const pass = clock(t);
+  const { container, rerender, unmount } = await mount(<ChatImage media={image(1)} size="large" />);
+  const text = () => container.textContent ?? "";
+  const bars = () => container.querySelectorAll('[role="progressbar"]').length;
+  assert.equal(bars(), 1);
+  await pass(20_000);
+  assert.match(text(), /0:20/);
+  assert.equal(bars(), 1, "the spinner and the line are one progress bar");
+  await React.act(async () =>
+    container.querySelector("img")!.dispatchEvent(new dom.window.Event("load")),
+  );
+  assert.equal(bars(), 0);
+  await rerender(<ChatImage key="next" media={image(2)} size="large" />);
+  await pass(5000);
+  assert.match(text(), /about 15 sec left/);
+  await rerender(<ChatImage key="tile" media={image(3)} />);
+  await pass(5000);
+  assert.equal(text(), "");
+  assert.equal(bars(), 1);
+  await unmount();
+});
+
+void test("an image that an agent could not make teaches no time", async (t) => {
+  const pass = clock(t);
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+  const picture = (status?: "failed") => (
+    <ChatImage media={{ ...image(1), url: "", status }} size="large" creating={!status} />
+  );
+  const { container, rerender, unmount } = await mount(picture());
+  await pass(20_000);
+  await rerender(picture("failed"));
+  await rerender(picture());
+  await pass(5000);
+  assert.match(container.textContent ?? "", /0:05/);
+  assert.doesNotMatch(container.textContent ?? "", /left/);
   await unmount();
 });

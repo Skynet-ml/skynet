@@ -4,6 +4,8 @@ import * as React from "react";
 import { Button } from "@/shared/ui/primitives/button";
 import { Database, XCircle, Check } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
 import { getDatasetRows, type DatasetSummary } from "@/shared/lib/api";
@@ -46,6 +48,12 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
   const [phase, setPhase] = React.useState<Phase>(alreadyConfirmed ? "done" : "idle");
   const [pickedName, setPickedName] = React.useState<string | null>(null);
   const [pickedId, setPickedId] = React.useState<string | null>(null);
+  const wait = useWait({
+    key: "library-dataset",
+    active: phase === "loading",
+    subject: pickedId,
+    failed: phase === "error",
+  });
 
   const args = (call.payload?.arguments ?? {}) as Record<string, unknown>;
   const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
@@ -141,6 +149,7 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
           )}
           {msg("auto.features.agent.panel.components.librarydatasetcard.pick")}
         </Button>
+        <WaitProgress wait={wait} label={msg("share.loading")} />
       </div>
 
       <DatasetPickerDialog open={open} onOpenChange={setOpen} onPick={handlePick} />

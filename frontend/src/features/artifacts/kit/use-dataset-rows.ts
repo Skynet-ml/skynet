@@ -57,6 +57,8 @@ export interface DatasetRows {
   columns: readonly string[];
   /** The dataset's row count; more than `rows.length` when the view shows the first rows only. */
   total: number;
+  /** The rows the first read has so far and the rows it will read; null before its first page. */
+  progress: { done: number; total: number } | null;
   saves: Readonly<Record<number, RowSave>>;
   save: (rowId: number, values: Record<string, unknown>) => void;
   /** Send the row's unsaved values again; after a conflict, they write over the other change. */
@@ -80,6 +82,7 @@ interface Snapshot {
   rows: DatasetRow[];
   columns: string[];
   total: number;
+  progress: DatasetRows["progress"];
   saves: Record<number, RowSave>;
 }
 
@@ -113,7 +116,7 @@ interface Store {
 // One map for each bridge, so a test's fake bridge never shares a store with another.
 const STORES = new WeakMap<DataApi, Map<string, Store>>();
 
-const EMPTY: Snapshot = { rows: [], columns: [], total: 0, saves: {} };
+const EMPTY: Snapshot = { rows: [], columns: [], total: 0, progress: null, saves: {} };
 
 /**
  * Find or make the store of an artifact.
@@ -199,11 +202,16 @@ function showSave(store: Store, rowId: number): void {
  * Args:
  *   api: The bridge routes.
  *   artifactId: The artifact.
+ *   onPage: Gets the rows read so far and the rows to read, after each page.
  *
  * Returns:
  *   The rows, the columns and the dataset's row count.
  */
-async function readAll(api: DataApi, artifactId: string): Promise<{ rows: DatasetRow[]; columns: string[]; total: number }> {
+async function readAll(
+  api: DataApi,
+  artifactId: string,
+  onPage: (done: number, total: number) => void,
+): Promise<{ rows: DatasetRow[]; columns: string[]; total: number }> {
   const rows: DatasetRow[] = [];
   let columns: string[] = [];
   let total = 0;
@@ -212,6 +220,7 @@ async function readAll(api: DataApi, artifactId: string): Promise<{ rows: Datase
     if (rows.length === 0) columns = page.columns;
     total = page.total;
     rows.push(...page.rows);
+    onPage(rows.length, Math.min(total, MAX_ROWS));
     if (page.rows.length === 0) break;
   } while (rows.length < total && rows.length < MAX_ROWS);
   return { rows: rows.slice(0, MAX_ROWS), columns, total };
@@ -348,8 +357,12 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
   const writesBefore = store.writes;
   let result: Awaited<ReturnType<typeof readAll>>;
   try {
-    result = await readAll(api, store.key);
+    result = await readAll(api, store.key, (done, total) => {
+      // A later read keeps the rows on screen, so only the first one shows its progress.
+      if (id === store.reads && !store.loaded) emit(store, { progress: { done, total } });
+    });
   } catch (error) {
+    if (id === store.reads && store.snapshot.progress) emit(store, { progress: null });
     return id === store.reads ? { error } : "stale";
   }
   if (id !== store.reads) return "stale";
@@ -378,7 +391,7 @@ async function refresh(api: DataApi, store: Store): Promise<"ready" | "stale" | 
     store.writeRevs.delete(rowId);
   }
   store.loaded = true;
-  emit(store, { ...result, rows, saves });
+  emit(store, { ...result, rows, saves, progress: null });
   return "ready";
 }
 
@@ -599,6 +612,7 @@ export function useDatasetRows(artifactId: string | null, api: DataApi = bridgeA
     rows: snapshot.rows,
     columns: snapshot.columns,
     total: snapshot.total,
+    progress: snapshot.progress,
     saves: snapshot.saves,
     save,
     retry,

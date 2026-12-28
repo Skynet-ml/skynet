@@ -33,7 +33,7 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -42,6 +42,7 @@ import {
   type ShareRole,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { useWait } from "@/shared/hooks/use-wait";
 import { linkState, useLinkedAccountLoad } from "@/shared/hooks/use-linked-account";
 import {
   rememberLayout,
@@ -58,7 +59,13 @@ import { Label } from "@/shared/ui/primitives/label";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl, shareLinkUrl } from "@/shared/lib/share-link";
 import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog-plan";
-import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
+import {
+  LocalShareNotice,
+  LocalVisibilityStatus,
+  SelectBone,
+  VisibilityRowBone,
+} from "@/shared/ui/local-share-notice";
+import { waitText, WaitProgress } from "@/shared/ui/wait-progress";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
@@ -138,15 +145,6 @@ const SHARE_BODY_CLASS = "flex min-h-0 flex-1 flex-col short-dialog:overflow-y-a
 const PEOPLE_LIST_CLASS =
   "min-h-0 flex-1 overflow-y-auto px-4 short-dialog:flex-none short-dialog:overflow-visible sm:px-6";
 
-/** The placeholder of a closed select in an access row. */
-function SelectBone({ width }: { width: number }) {
-  return (
-    <div className={TOUCH_FIELD_SM} style={{ width }}>
-      <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
-    </div>
-  );
-}
-
 /** The dialog's body while the sharing state loads: the invite field, the people and the access row. */
 function ShareSkeleton({
   kind,
@@ -166,10 +164,17 @@ function ShareSkeleton({
         className="shrink-0 space-y-2 border-b border-border/40 px-4 py-4 sm:px-6"
       >
         <Label>{msg("share.invite_label")}</Label>
-        <div className="rounded-xl border border-input/90 bg-background/75 px-3">
-          <div className={cn("flex items-center", TOUCH_FIELD_SM)}>
+        <div className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1">
+          <div
+            className={cn("flex min-w-0 flex-1 items-center", TOUCH_FIELD_SM)}
+          >
             <Skeleton width={140} height={12} containerClassName="leading-none" />
           </div>
+          <div className="h-5 w-px shrink-0 bg-border/70" />
+          <span className="px-2">
+            <Skeleton width={64} height={12} containerClassName="flex leading-none" />
+          </span>
+          <IconButtonBone className="size-7" />
         </div>
       </div>
       <div aria-hidden="true" className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
@@ -193,7 +198,10 @@ function ShareSkeleton({
                   <Skeleton width={44} />
                 </span>
               ) : (
-                <SelectBone width={120} />
+                <>
+                  <SelectBone width={120} />
+                  <IconButtonBone />
+                </>
               )}
             </SettingsRow>
           ))}
@@ -203,19 +211,7 @@ function ShareSkeleton({
         aria-hidden="true"
         className="shrink-0 space-y-3 border-t border-border/40 px-4 py-4 sm:px-6"
       >
-        {visibilityRow && (
-          <SettingsRow
-            icon={Lock}
-            label={msg("share.visibility.label")}
-            description={
-              <Ghost>
-                <span className="rounded-md box-decoration-clone">{msg("share.visibility.private_desc")}</span>
-              </Ghost>
-            }
-          >
-            <SelectBone width={120} />
-          </SettingsRow>
-        )}
+        {visibilityRow && <VisibilityRowBone />}
         <SettingsRow
           wide
           icon={hasLink ? Globe : Lock}
@@ -228,14 +224,21 @@ function ShareSkeleton({
             )
           }
         >
-          <SelectBone width={140} />
-          {hasLink && linkRoleSelect && <SelectBone width={104} />}
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+            <SelectBone width={140} />
+            {hasLink && linkRoleSelect && <SelectBone width={104} />}
+          </div>
         </SettingsRow>
         {hasLink && (
-          <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3 any-pointer-coarse:min-h-[46px]">
-            <span className="py-2 font-mono text-[0.6875rem]">
+          <div
+            dir="ltr"
+            className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1"
+          >
+            <span className="min-w-0 flex-1 py-2 font-mono text-[0.6875rem]">
               <Skeleton width={180} />
             </span>
+            <div className="h-5 w-px shrink-0 bg-border/70" />
+            <IconButtonBone className="size-7" />
           </div>
         )}
       </div>
@@ -312,10 +315,15 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   // Set when the load fails. Clearing it (the retry button, or closing the
   // dialog) runs the load effect again.
   const [loadFailed, setLoadFailed] = useState(false);
+  // A close while it loads leaves that load running, so the next open can get its answer early.
+  const [interrupted, setInterrupted] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (!open) setLoadFailed(false);
+    if (!open) {
+      setLoadFailed(false);
+      setInterrupted(state === null && !loadFailed);
+    }
   }
   const [savingAccess, setSavingAccess] = useState(false);
   const [transferTarget, setTransferTarget] = useState<string | null>(null);
@@ -334,6 +342,11 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   const isOwner = !!state?.owner && state.owner.toLowerCase() === me;
 
   const plan = shareDialogPlan(target.kind, isLocalMode(), hostedItem);
+  const wait = useWait({
+    key: "sharing-state",
+    active: open && state === null && !loadFailed && plan.loadSharing,
+    failed: loadFailed || interrupted || !open,
+  });
   const linkRoles = target.linkRoles ?? LINK_ROLE_OPTIONS;
 
   const linkPath = state?.token ? target.linkPath(state.token) : null;
@@ -483,7 +496,8 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
             {plan.showLocalNotice ? (
               plan.showExploreVisibility ? (
                 // An item that is only on this Mac cannot be shared, so a run keeps only its Explore row.
-                <div className="shrink-0 px-4 py-4 sm:px-6">
+                <div className="relative shrink-0 px-4 py-4 sm:px-6">
+                  <WaitProgress floating wait={wait} label={msg("share.loading")} />
                   {extra || (
                     <LocalVisibilityStatus failed={loadFailed} onRetry={() => setLoadFailed(false)} />
                   )}
@@ -499,11 +513,14 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 </Button>
               </div>
             ) : state === null ? (
-              <ShareSkeleton
-                kind={target.kind}
-                visibilityRow={plan.showExploreVisibility}
-                linkRoleSelect={linkRoles.length > 1}
-              />
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <ShareSkeleton
+                  kind={target.kind}
+                  visibilityRow={plan.showExploreVisibility}
+                  linkRoleSelect={linkRoles.length > 1}
+                />
+                <WaitProgress floating wait={wait} label={msg("share.loading")} />
+              </div>
             ) : (
               <div className={SHARE_BODY_CLASS}>
                 <div className="shrink-0 border-b border-border/40 px-4 py-4 sm:px-6">
@@ -772,6 +789,16 @@ function InvitePeople({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchedFor, setSearchedFor] = useState("");
+  // The last search failed or was given up, so its time says nothing.
+  const [searchLost, setSearchLost] = useState(false);
+  const searchWait = useWait({
+    key: "user-search",
+    active: searching,
+    subject: searchedFor,
+    failed: searchLost,
+  });
+  const searchProgress = searchWait && waitText(searchWait);
   const [role, setRole] = useState<MemberRole | typeof TRANSFER_VALUE>("viewer");
   const [inviting, setInviting] = useState(false);
   const { message, messageId, refuse, report, clear, begin, field } = useFieldError();
@@ -787,16 +814,21 @@ function InvitePeople({
       if (prefix.trim().length === 0) {
         setResults([]);
         setSearching(false);
+        setSearchLost(true);
         return;
       }
       setSearching(true);
+      setSearchedFor(prefix);
+      setSearchLost(false);
       searchUsers(prefix, source)
         .then((res) => {
           if (lastQuery.current !== prefix) return;
           setResults(res.usernames);
         })
         .catch(() => {
-          if (lastQuery.current === prefix) setResults([]);
+          if (lastQuery.current !== prefix) return;
+          setResults([]);
+          setSearchLost(true);
         })
         .finally(() => {
           if (lastQuery.current === prefix) setSearching(false);
@@ -963,6 +995,18 @@ function InvitePeople({
               <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
                 <Spinner className="size-3.5" />
                 {msg("share.searching")}
+                {searchProgress && (
+                  <span
+                    role="progressbar"
+                    aria-label={msg("share.searching")}
+                    aria-valuetext={[searchProgress.percent, searchProgress.time]
+                      .filter(Boolean)
+                      .join(", ")}
+                    className="ms-auto shrink-0 tabular-nums"
+                  >
+                    {searchProgress.percent} {searchProgress.time}
+                  </span>
+                )}
               </div>
             ) : results.length === 0 ? (
               <EmptyState

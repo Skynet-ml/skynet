@@ -1,14 +1,19 @@
 "use client";
 
 import type { LinkState } from "@/shared/hooks/use-linked-account";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import type { ShareDialogKind } from "@/shared/lib/share-dialog-plan";
 import { hostedSignInUrl } from "@/shared/lib/share-link";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { Desktop, SignIn } from "@/shared/ui/icons";
+import { Desktop, Lock, SignIn } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { SettingsRow } from "@/shared/ui/settings-row";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
+import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 /**
  * Share-dialog body in the Mac app. Its UI and single-user backend live on
@@ -18,12 +23,25 @@ import { Button } from "@/shared/ui/primitives/button";
  * is not linked gets a sign-in link to the hosted app. A linked Mac is already
  * signed in, so it only learns that a local item cannot share. Only a chat gets
  * the advice to use Web mode, because an artifact has no Web version. While the
- * link loads it shows nothing, so a linked Mac never sees "sign in" flash.
+ * link loads it shows a spinner, so a linked Mac never sees "sign in" flash.
  * A failed load gets the linked copy: it is true either way and claims no
  * sign-in state.
  */
 export function LocalShareNotice({ kind, link }: { kind: ShareDialogKind; link: LinkState }) {
-  if (link === "loading") return null;
+  const wait = useWait({
+    key: "linked-account",
+    active: link === "loading",
+    failed: link === "failed",
+  });
+  if (link === "loading") {
+    return (
+      // As tall as the linked notice, so the dialog keeps its height.
+      <div className="relative">
+        <LoadingState className="min-h-[14.5rem]" />
+        <WaitProgress floating wait={wait} label={msg("share.loading")} />
+      </div>
+    );
+  }
   const linked = link !== "unlinked";
   const linkedBody = kind === "chat" ? "share.local.linked_body" : "share.local.linked_body_no_web";
   const signInUrl = linked ? null : hostedSignInUrl();
@@ -44,6 +62,34 @@ export function LocalShareNotice({ kind, link }: { kind: ShareDialogKind; link: 
         </Button>
       )}
     </EmptyState>
+  );
+}
+
+/** The placeholder of a closed select in an access row. */
+export function SelectBone({ width }: { width: number }) {
+  return (
+    <div className={TOUCH_FIELD_SM} style={{ width }}>
+      <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
+    </div>
+  );
+}
+
+/** The bones of a run's public-visibility row. */
+export function VisibilityRowBone() {
+  return (
+    <SettingsRow
+      icon={Lock}
+      label={msg("share.visibility.label")}
+      description={
+        <Ghost>
+          <span className="rounded-md box-decoration-clone">
+            {msg("share.visibility.private_desc")}
+          </span>
+        </Ghost>
+      }
+    >
+      <SelectBone width={120} />
+    </SettingsRow>
   );
 }
 
@@ -71,8 +117,8 @@ export function LocalVisibilityStatus({
     );
   }
   return (
-    <SkeletonStatus className="text-sm">
-      <Skeleton width="50%" />
+    <SkeletonStatus>
+      <VisibilityRowBone />
     </SkeletonStatus>
   );
 }

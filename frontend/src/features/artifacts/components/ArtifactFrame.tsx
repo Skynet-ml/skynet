@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { apiUrl, listDatasetEntries } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -27,9 +28,16 @@ import {
   type JobStartRequest,
 } from "../lib/bridge-host";
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
-import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
+import {
+  appDocument,
+  frameDocument,
+  isFrameLeft,
+  isFrameReady,
+  parseFrameError,
+} from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 function newToken(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -142,7 +150,9 @@ export function ArtifactFrame({
   } | null>(null);
   if (!frame) return null;
   const under =
-    last && last.token !== token && last.artifactId === artifactId && last.api === api ? last : null;
+    last && last.token !== token && last.artifactId === artifactId && last.api === api
+      ? last
+      : null;
   // A new document gets a new iframe, so its sandbox and its counts start fresh.
   // The old frame comes first in the list: a frame that moves in the DOM loads again.
   return (
@@ -336,10 +346,13 @@ function LiveFrame({
 /** A loading cover the size of the preview, so the layout does not move. */
 export function FrameLoading({
   label,
+  wait = null,
   leaving = false,
 }: {
   /** What takes the time, such as a build. A plain load shows the ring alone. */
   label?: string;
+  /** The progress of a long wait. It takes the caption's place, with the same words. */
+  wait?: Wait | null;
   /** The page is ready under the cover, so the cover fades out. */
   leaving?: boolean;
 }) {
@@ -347,10 +360,20 @@ export function FrameLoading({
     <div
       className={cn(
         "absolute inset-0 bg-background",
-        leaving && "pointer-events-none opacity-0 transition-opacity delay-100 duration-200 ease-out",
+        leaving &&
+          "pointer-events-none opacity-0 transition-opacity delay-100 duration-200 ease-out",
       )}
     >
-      {!leaving && <LoadingState label={label} srLabel={msg("artifacts.loading")} className="h-full py-0" />}
+      {!leaving && (
+        <div className="flex h-full flex-col items-center justify-center gap-4 px-4">
+          <LoadingState
+            label={wait ? undefined : label}
+            srLabel={label ?? msg("artifacts.loading")}
+            className="py-0"
+          />
+          <WaitProgress wait={wait} label={label ?? msg("artifacts.loading")} />
+        </div>
+      )}
     </div>
   );
 }
@@ -361,9 +384,14 @@ const RUNTIME_POLL_MS = 2000;
 const RAISE_CENTS = 500;
 
 type AppView =
-  | { kind: "wait"; label: MessageKey }
+  | { kind: "wait"; label: MessageKey; build?: { content: string; startedAt: number } }
   | { kind: "frame"; doc: string; token: string }
   | { kind: "error"; text: string; action: { label: string; run: () => Promise<unknown> } | null };
+
+// When this page first saw each running build. It outlives the pane, so a pane that comes back
+// in the middle of a build shows the whole time.
+const buildStarts = new Map<string, number>();
+const BUILD_FORGET_MS = 2 * 60 * 60_000;
 
 /**
  * The hex SHA-256 of a version's content, so the routes pick the version the pane shows.
@@ -410,6 +438,17 @@ export function AppFrame({
     label: "artifacts.loading",
   });
   const [attempt, setAttempt] = React.useState(0);
+  // The build of another version still shows until the new version's first answer.
+  const build = view.kind === "wait" && view.build?.content === content ? view.build : null;
+  // This pane joined a build that another pane saw start, and may have missed its end.
+  const [joined, setJoined] = React.useState(false);
+  const wait = useWait({
+    key: "artifact-build",
+    active: build !== null,
+    startedAt: build?.startedAt,
+    // Only a page on screen ends a build; an error or a new open says nothing about its time.
+    failed: view.kind !== "frame" || joined,
+  });
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
     onErrorRef.current = onError;
@@ -466,6 +505,8 @@ export function AppFrame({
       if (code === "artifacts.runtime.invalid_manifest") onErrorRef.current(text);
     };
     const show = (sha: string, fromStatus: boolean) => (state: ArtifactRuntimeState) => {
+      const key = `${artifactId}:${sha}`;
+      if (state.state !== "building") buildStarts.delete(key);
       if (!live) return;
       if (state.frame_path && state.entry_html !== null) {
         // The page's relative URLs resolve against the bundle's frame route.
@@ -477,7 +518,18 @@ export function AppFrame({
         return;
       }
       if (state.state === "building") {
-        setView({ kind: "wait", label: "artifacts.runtime.building" });
+        if (!fromStatus) {
+          // By default the server ends a build before this limit, so an older start is of an earlier build.
+          if (Date.now() - (buildStarts.get(key) ?? 0) > BUILD_FORGET_MS) buildStarts.delete(key);
+          setJoined(buildStarts.has(key));
+        }
+        const startedAt = buildStarts.get(key) ?? Date.now();
+        buildStarts.set(key, startedAt);
+        setView({
+          kind: "wait",
+          label: "artifacts.runtime.building",
+          build: { content, startedAt },
+        });
         timer = setTimeout(
           () => void artifactRuntimeStatus(artifactId, sha).then(show(sha, true), fail),
           RUNTIME_POLL_MS,
@@ -545,7 +597,7 @@ export function AppFrame({
   if (view.kind === "wait") {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <FrameLoading label={msg(view.label)} />
+        <FrameLoading label={msg(view.label)} wait={wait} />
       </div>
     );
   }

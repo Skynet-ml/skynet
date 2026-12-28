@@ -399,7 +399,7 @@ export function PipelineStagesBone({ stages }: { stages: readonly StageShape[] }
                   <Skeleton
                     width={32}
                     height="100%"
-                    borderRadius={999}
+                    borderRadius={6}
                     containerClassName="leading-none"
                   />
                 </span>

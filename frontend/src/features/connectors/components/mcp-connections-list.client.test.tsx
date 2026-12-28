@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -213,6 +213,8 @@ const { McpConnectionsList } = await import("./McpConnectionsList");
 const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
 const { mergeMacConnections } = await import("../hooks/use-connectors");
 const { setClientLocale } = await import("@/shared/lib/runtime-locale");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 
 after(() => dom.window.close());
 
@@ -293,6 +295,16 @@ function row(id: string): HTMLElement {
   const el = document.querySelector<HTMLElement>(`[data-mcp-connection="${id}"]`);
   assert.ok(el, `no row ${id}`);
   return el;
+}
+
+/**
+ * Let a wait look 2 s longer, up to its next real tick. A mocked setInterval would
+ * also catch the frame timer of jsdom, which then never stops, and the file hangs.
+ */
+async function skipTwoSeconds() {
+  const realNow = performance.now.bind(performance);
+  mock.method(performance, "now", () => realNow() + 2000);
+  await React.act(() => new Promise((done) => setTimeout(done, 600)));
 }
 
 void test("each status shows its badge, the host and the last error", async () => {
@@ -754,6 +766,39 @@ void test("a mode the slider does not know still leaves one tab stop", async () 
   );
 });
 
+void test("a slow tool list shows bones and a progress line until the server answers", async () => {
+  try {
+    connections = [connection()];
+    let answer: () => void = () => {};
+    const wait = new Promise<void>((done) => (answer = done));
+    extra = (call) =>
+      call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`
+        ? {
+            body: { tools: [{ name: "search_issues", description: "Search", approval: "auto" }] },
+            wait,
+          }
+        : undefined;
+    await mount();
+    await click(byLabel("Tools of Linear"));
+    const progress = () => row(LINEAR_ID).querySelector("[role=progressbar]");
+    assert.ok(row(LINEAR_ID).querySelector("[role=status]"), "the bones show");
+    assert.ok(!progress(), "a short read shows no progress line");
+    await skipTwoSeconds();
+    assert.equal(progress()?.getAttribute("aria-label"), "Loading…");
+    assert.ok(!row(LINEAR_ID).querySelector("[role=status] [role=progressbar]"));
+    answer();
+    await React.act(flush);
+    assert.ok(!progress());
+    assert.ok(expectedWait("connectors:tools"), "the next list has an estimate");
+    const times = Object.keys({ ...dom.window.localStorage }).filter((k) => k.includes("wait:"));
+    assert.ok(times.length > 0);
+    assert.ok(!times.some((k) => k.includes(LINEAR_ID)), "no id in the store of times");
+    assert.match(row(LINEAR_ID).textContent ?? "", /Search issues/);
+  } finally {
+    mock.restoreAll();
+  }
+});
+
 void test("screen readers read the tool totals of each mode", async () => {
   connections = [connection()];
   extra = (call) => {
@@ -847,6 +892,33 @@ void test("web callback: the handle is read from the fragment, cleared, and sent
   for (const call of calls) assert.ok(!call.url.includes(handle), `handle in ${call.url}`);
   for (const line of logged) assert.ok(!line.includes(handle), "handle in a log");
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+void test("web callback: the row is busy and the wait shows until the finish answers", async () => {
+  try {
+    dom.reconfigure({
+      url: `https://example.test/?settings=connectors&mcp=authorized&connection=${LINEAR_ID}#handle=h`,
+    });
+    connections = [connection({ status: "pending" })];
+    let answer: () => void = () => {};
+    const wait = new Promise<void>((done) => (answer = done));
+    extra = (call) => (call.path.endsWith("/finish") ? { body: connection(), wait } : undefined);
+    await mount();
+    const busyButtons = () =>
+      [...row(LINEAR_ID).querySelectorAll("button")].filter((b) => b.disabled).length;
+    assert.ok(busyButtons() > 0, "the row does not start a second sign-in");
+    await skipTwoSeconds();
+    const line = document.querySelector("[role=progressbar]");
+    assert.equal(line?.getAttribute("aria-label"), "Signing in…");
+    connections = [connection()];
+    answer();
+    await React.act(flush);
+    assert.ok(!document.querySelector("[role=progressbar]"));
+    assert.equal(busyButtons(), 0);
+    assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+  } finally {
+    mock.restoreAll();
+  }
 });
 
 void test("web callback: a decline shows the error on its row, which stays not connected", async () => {
@@ -1872,6 +1944,69 @@ void test("the directory groups servers by category and the search filters them"
   assert.deepEqual(directoryIds(), ["newer", "linear", "neon", "langfuse"]);
 });
 
+void test("the directory bones keep the groups of the last visit", async () => {
+  connections = [];
+  presets = DIRECTORY;
+  await mount();
+  unmount?.();
+  unmount = null;
+  extra = (call) =>
+    call.path === "/mcp/connections" || call.path === "/mcp/connections/directory"
+      ? { body: {}, wait: new Promise(() => {}) }
+      : undefined;
+  const page = await mount();
+  const bones = [...page.querySelectorAll('[aria-hidden="true"] ul.grid')];
+  assert.deepEqual(
+    bones.map((list) => list.children.length),
+    [1, 1, 1, 1],
+  );
+  // The server of an unknown category shows with no heading.
+  assert.deepEqual(
+    bones.map((list) => list.parentElement!.children.length),
+    [1, 2, 2, 2],
+  );
+});
+
+void test("a first load shows one progress line at a time, and an error teaches no time", async () => {
+  for (const status of [200, 500]) {
+    dom.window.localStorage.clear();
+    resetLayoutHintsForTests();
+    try {
+      connections = [connection()];
+      presets = DIRECTORY;
+      let answerList: () => void = () => {};
+      let answerDirectory: () => void = () => {};
+      const list = new Promise<void>((done) => (answerList = done));
+      const directory = new Promise<void>((done) => (answerDirectory = done));
+      extra = (call) => {
+        if (call.path === "/mcp/connections") return { body: { connections }, wait: list };
+        if (call.path === "/mcp/connections/directory")
+          return { status, body: { presets }, wait: directory };
+        return undefined;
+      };
+      const page = await mount();
+      const lines = () => [...page.querySelectorAll("[role=progressbar]")];
+      assert.equal(lines().length, 0);
+      await skipTwoSeconds();
+      assert.equal(lines().length, 1);
+      assert.ok(!lines()[0]!.closest("[role=status]"));
+      answerList();
+      await React.act(flush);
+      assert.ok(row(LINEAR_ID));
+      assert.equal(lines().length, 1, "now the directory shows its own");
+      assert.ok(expectedWait("connectors:list"));
+      answerDirectory();
+      await React.act(flush);
+      assert.equal(lines().length, 0);
+      assert.equal(expectedWait("connectors:directory") !== null, status === 200);
+    } finally {
+      mock.restoreAll();
+      unmount?.();
+      unmount = null;
+    }
+  }
+});
+
 void test("with nothing connected the list says so and still offers the directory", async () => {
   connections = [];
   presets = DIRECTORY;
@@ -2081,10 +2216,16 @@ void test("mac: the first load waits for the Mac's list, so its rows push nothin
       : undefined,
   );
   connections = [connection()];
+  presets = [
+    { name: "sentry", title: "Sentry", url: "https://mcp.sentry.dev/mcp", connected: false },
+  ];
   await mount();
   assert.ok(!document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`));
+  // The servers to add have their own bones, so their cards wait with the list.
+  assert.doesNotMatch(document.body.textContent ?? "", /Sentry/);
   answer();
   await React.act(flush);
+  assert.match(document.body.textContent ?? "", /Sentry/);
   assert.ok(row(LINEAR_ID));
   assert.ok(macRow());
 });

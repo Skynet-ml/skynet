@@ -6,13 +6,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import {
-  ChatsCircle,
-  MagnifyingGlass,
-  AgentRobot,
-  SignOut,
-  Sparkle,
-} from "@/shared/ui/icons";
+import { ChatsCircle, MagnifyingGlass, AgentRobot, SignOut, Sparkle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 
 import {
@@ -20,16 +14,18 @@ import {
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
-import {
-  SETTINGS_TABS,
-  settingsSearchEntries,
-  useSettingsModal,
-} from "@/features/settings";
+import { SETTINGS_TABS, settingsSearchEntries, useSettingsModal } from "@/features/settings";
 import { useIsMac } from "@/shared/hooks/use-is-mac";
+import { useWait } from "@/shared/hooks/use-wait";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
-import { APP_PAGE_ICONS, appPageDescription, appPageKeywords, appPageLabel } from "@/shared/lib/app-pages-ui";
+import {
+  APP_PAGE_ICONS,
+  appPageDescription,
+  appPageKeywords,
+  appPageLabel,
+} from "@/shared/lib/app-pages-ui";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -40,6 +36,7 @@ import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Spinner } from "@/shared/ui/spinner";
+import { waitText } from "@/shared/ui/wait-progress";
 import { SlidingRow } from "@/shared/ui/sliding-row";
 import {
   Dialog,
@@ -71,7 +68,13 @@ const SCOPED_LIMIT = 20;
 // 400ms matches the chat list search, so the server sees one request per typing pause.
 const CHAT_SEARCH_DEBOUNCE_MS = 400;
 
-type ChatRow = { id: string; title: string; pinned: boolean; updatedAt: string; preview: string | null };
+type ChatRow = {
+  id: string;
+  title: string;
+  pinned: boolean;
+  updatedAt: string;
+  preview: string | null;
+};
 
 /**
  * Add the server's search hits to the loaded chats, so each chat shows once.
@@ -106,7 +109,13 @@ export function GlobalSearch() {
   const [chats, setChats] = React.useState<ChatRow[]>([]);
   // The server also matches message text, which the loaded titles and previews do not hold.
   const [serverChats, setServerChats] = React.useState<ChatRow[]>([]);
-  const [chatsLoading, setChatsLoading] = React.useState(false);
+  // The list and the text search run side by side, so the end of one does not end the other.
+  const [listLoading, setListLoading] = React.useState(false);
+  const [searchLoading, setSearchLoading] = React.useState(false);
+  const chatsLoading = listLoading || searchLoading;
+  // The last answer was an error, so "no matches" is not known.
+  const [listFailed, setListFailed] = React.useState(false);
+  const [searchFailed, setSearchFailed] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   // Read the Mac app's link again each time the palette opens.
   const account = useLinkedAccount(open);
@@ -181,7 +190,18 @@ export function GlobalSearch() {
         run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, hostedAvailable, openTo, router, locale, linkState, web, chats, serverChats]);
+  }, [
+    agentPanel,
+    isAdmin,
+    hostedAvailable,
+    openTo,
+    router,
+    locale,
+    linkState,
+    web,
+    chats,
+    serverChats,
+  ]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
@@ -259,46 +279,68 @@ export function GlobalSearch() {
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     // The chats load again each time the palette opens, so new chats show.
     const controller = new AbortController();
-    setChatsLoading(true);
+    setListLoading(true);
     void listConversations(undefined, controller.signal)
       .then((rows) => {
-        if (rows && !controller.signal.aborted) setChats(rows);
+        if (controller.signal.aborted) return;
+        if (rows) setChats(rows);
+        setListFailed(!rows);
       })
-      .catch(() => {})
       .finally(() => {
-        if (!controller.signal.aborted) setChatsLoading(false);
+        if (!controller.signal.aborted) setListLoading(false);
       });
     return () => {
       cancelAnimationFrame(frame);
       controller.abort();
+      setListLoading(false);
     };
   }, [open]);
 
-  const chatQuery = open && (scope === "all" || scope === "chats") ? query.trim() : "";
+  const searchesChats = scope === "all" || scope === "chats";
+  const chatQuery = open && searchesChats ? query.trim() : "";
   React.useEffect(() => {
     setServerChats([]);
+    setSearchFailed(false);
     if (!chatQuery) return;
     const controller = new AbortController();
-    let started = false;
+    // The pause before the request is part of the wait: no answer is known yet.
+    setSearchLoading(true);
     const timer = window.setTimeout(() => {
-      started = true;
-      setChatsLoading(true);
       void listConversations({ q: chatQuery }, controller.signal)
         .then((rows) => {
-          if (rows && !controller.signal.aborted) setServerChats(rows);
+          if (controller.signal.aborted) return;
+          if (rows) setServerChats(rows);
+          setSearchFailed(!rows);
         })
-        .catch(() => {})
         .finally(() => {
-          if (!controller.signal.aborted) setChatsLoading(false);
+          if (!controller.signal.aborted) setSearchLoading(false);
         });
     }, CHAT_SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
       // An aborted search skips its own finally, so the spinner stops here.
-      if (started) setChatsLoading(false);
+      setSearchLoading(false);
     };
   }, [chatQuery]);
+  // Apart, because typing while the list loads must not restart the wait of the list.
+  const listWait = useWait({
+    key: "chat-list",
+    active: listLoading,
+    failed: !open || listFailed,
+    typicalMs: 2000,
+  });
+  const searchWait = useWait({
+    key: "chat-search",
+    active: searchLoading,
+    subject: chatQuery,
+    failed: !open || searchFailed,
+    typicalMs: 2000,
+  });
+  // The text search also covers the titles in the list, so with a text only its answer counts.
+  const chatsFailed = chatQuery ? searchFailed : listFailed;
+  const chatsWait = searchWait ?? listWait;
+  const chatsProgress = chatsWait && waitText(chatsWait);
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -436,6 +478,18 @@ export function GlobalSearch() {
               dir={dir}
               className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground"
             />
+            {chatsProgress && (
+              <span
+                role="progressbar"
+                aria-label={msg("sidebar.chats.loading")}
+                aria-valuetext={[chatsProgress.percent, chatsProgress.time]
+                  .filter(Boolean)
+                  .join(", ")}
+                className="shrink-0 text-xs tabular-nums text-muted-foreground"
+              >
+                {chatsProgress.percent} {chatsProgress.time}
+              </span>
+            )}
             {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
 
@@ -508,7 +562,11 @@ export function GlobalSearch() {
               })
             ) : (
               <p className="flex h-full items-center justify-center text-[0.8125rem] text-muted-foreground">
-                {chatsLoading && scope === "chats" ? "" : msg("app.shell.search.no_matches")}
+                {!searchesChats || !(chatsLoading || chatsFailed)
+                  ? msg("app.shell.search.no_matches")
+                  : chatsLoading
+                    ? ""
+                    : msg("sidebar.chats.load_failed")}
               </p>
             )}
           </div>

@@ -28,7 +28,9 @@ import {
   TabsTrigger,
 } from "@/shared/ui/primitives/tabs";
 import { RenderedText } from "@/shared/ui/rendered-text";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import {
   AGENT_RUN_PHASE_BASELINE,
   AGENT_RUN_PHASE_FINAL,
@@ -168,6 +170,7 @@ function RunBody({
     };
   }, [optimizationId, run.run_id, source]);
 
+  const wait = useWait({ key: "agent-run", active: record === null && !failed, failed });
   const outcome: RunOutcome = record ?? run;
   const succeeded = agentRunSucceeded(outcome);
   const running = outcome.status === AGENT_RUN_STATUS_RUNNING;
@@ -237,9 +240,10 @@ function RunBody({
               ))}
             </TabsList>
             {record === null ? (
-              <div className="space-y-2" aria-busy="true" aria-label={msg("agent_run.loading")}>
-                <Skeleton height={16} width="33%" />
-                <Skeleton height={96} />
+              // An answer, a transcript or a check: the body's shape is not known.
+              <div className="flex flex-col items-center gap-4 py-10" aria-busy="true">
+                <LoadingState srLabel={msg("agent_run.loading")} className="py-0" />
+                <WaitProgress wait={wait} label={msg("agent_run.loading")} />
               </div>
             ) : (
               <>

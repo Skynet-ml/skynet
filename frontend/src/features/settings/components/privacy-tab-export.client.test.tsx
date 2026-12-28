@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -118,6 +118,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { msg } = await import("@/shared/lib/messages");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { PrivacyTab } = await import("./PrivacyTab");
 after(() => dom.window.close());
@@ -228,4 +229,46 @@ void test("a page that opens during a build follows it to a failure, and starts 
     assert.ok(page().includes(msg("settings.privacy.export.building")));
   });
   assert.equal(polls.length, 0, "a closed page asks no more");
+});
+
+void test("a long build shows its time", async () => {
+  let now = 0;
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  try {
+    await withTab(building, async () => {
+      assert.equal(document.querySelector('[role="progressbar"]'), null);
+      now = 5000;
+      await React.act(async () => mock.timers.tick(5000));
+      assert.ok(document.querySelector('[role="progressbar"]'));
+      assert.ok(page().includes(msg("settings.privacy.export.progress")));
+    });
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+  }
+});
+
+void test("only a build that began here teaches how long a build takes", async () => {
+  let now = 0;
+  mock.method(performance, "now", () => now);
+  try {
+    await withTab(building, async () => {
+      now += 5000;
+      server = ready;
+      await poll();
+      assert.ok(button(msg("shared.file.download")));
+    });
+    assert.equal(expectedWait("account-export"), null, "the start of a joined build is not known");
+
+    await withTab(none, async () => {
+      await startCsv();
+      now += 9000;
+      server = ready;
+      await poll();
+    });
+    assert.equal(expectedWait("account-export"), 9000);
+  } finally {
+    mock.restoreAll();
+  }
 });

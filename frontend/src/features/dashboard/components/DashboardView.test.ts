@@ -48,3 +48,12 @@ void it("bulk Stop and its button use stoppableJobIds (SKY-827)", () => {
   assert.match(source, /if \(stoppableSelectedIds\.length === 0 \|\| selectionAction\) return;/);
   assert.match(source, /canStop=\{stoppableSelectedIds\.length > 0\}/);
 });
+
+void it("a strip without the counts does not set the cells of the next one (SKY-1760)", () => {
+  // Without the counts the strip knows only the runs of this page.
+  const source = readFileSync(new URL("./DashboardView.tsx", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /<DashboardHeader stats=\{stats\} opens=\{activeTab === "jobs" && counts !== null\} \/>/,
+  );
+});

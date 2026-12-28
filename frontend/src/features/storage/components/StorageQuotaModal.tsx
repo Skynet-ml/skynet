@@ -9,9 +9,11 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import type { StorageUsageResponse } from "@/shared/lib/api";
 import { cn } from "@/shared/lib/utils";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { categoryLabel, categoryMeta } from "../lib/categories";
 import { StackedUsageBar } from "./StackedUsageBar";
@@ -42,6 +44,12 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
       .sort((a, b) => b.bytes - a.bytes);
   }, [usage]);
   const boneRows = useSkeletonRows("storage-breakdown", 28, 4);
+  const wait = useWait({
+    key: "storage-quota",
+    active: open && loading,
+    // The first figures have no breakdown, and a failed read adds none.
+    failed: !open || rows.length === 0,
+  });
   useRememberedCount("storage-breakdown", rows.length > 0 ? rows.length : null);
 
   return (
@@ -67,7 +75,7 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
         </div>
 
         {(loading || rows.length > 0) && (
-          <div>
+          <div className="relative">
             <h3 className="mb-2 text-sm! font-medium! text-foreground">
               {msg("storage.quota.breakdown_title")}
             </h3>
@@ -104,6 +112,7 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
                 ))}
               </ul>
             )}
+            <WaitProgress wait={wait} label={msg("storage.quota.loading")} floating />
           </div>
         )}
 

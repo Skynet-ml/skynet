@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useSession } from "next-auth/react";
+import { useLayoutHint, useRememberedCount } from "@/shared/lib/layout-hint";
 import { toast } from "react-toastify";
 
 import {
@@ -103,8 +104,10 @@ import {
   TableRow,
 } from "@/shared/ui/primitives/table";
 
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
-import { SlackConnectionSection } from "./SlackConnectionSection";
+import { SlackConnectionSection, SlackConnectionSkeleton } from "./SlackConnectionSection";
 
 const MIN_HOLD = 0;
 const MAX_HOLD = 1440;
@@ -350,7 +353,7 @@ function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
                 {columns.map((channel) =>
                   cellExists(event, channel) ? (
                     <Ghost key={channel}>
-                      <span className="size-11 rounded-lg" />
+                      <span className="size-11 rounded-lg any-pointer-coarse:size-[44px]" />
                     </Ghost>
                   ) : (
                     <span key={channel} className="size-11" />
@@ -371,17 +374,19 @@ interface NotificationsRead {
 }
 
 const NOTIFICATIONS_KEY = "settings:notifications";
+// 0: this server has no Slack, 1: not connected, 2: connected.
+const SLACK_LAYOUT_KEY = "settings-slack";
 // A signed-out tab reads nothing, under its own key.
 const SIGNED_OUT_KEY = "settings:notifications:signed-out";
 
 /** Read the notification preferences and the Slack connection; a failed Slack read shows none. */
-async function readNotifications(): Promise<NotificationsRead> {
+const readNotifications = timedRead(NOTIFICATIONS_KEY, async (): Promise<NotificationsRead> => {
   const [prefs, slack] = await Promise.all([
     getNotificationPreferences(),
     getSlackConnection().catch(() => null),
   ]);
   return { prefs, slack };
-}
+});
 
 const readNothing = () => Promise.resolve(null);
 
@@ -409,6 +414,7 @@ export function NotificationsTab() {
     stale,
   } = useCachedResource<NotificationsRead | null>(key, signedOut ? readNothing : readNotifications);
   const [prefs, setPrefs] = React.useState<NotificationPreferences | null>(read?.prefs ?? null);
+  const wait = useFirstLoadWait(key, !signedOut && prefs === null && !loadError, loadError);
   const [hold, setHold] = React.useState<number | "">(read?.prefs.hold_minutes ?? "");
   const holdTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Whether this browser holds a push subscription; Chrome cells need one to deliver here.
@@ -417,6 +423,12 @@ export function NotificationsTab() {
   const [subscribing, setSubscribing] = React.useState(false);
   // While the grid waits for a new read, the kept answer can be another account's.
   const slack = prefs ? (read?.slack ?? null) : null;
+  // Only some servers offer Slack, so its row keeps a place when the last answer had it.
+  useRememberedCount(
+    SLACK_LAYOUT_KEY,
+    slack ? (slack.configured ? (slack.connected ? 2 : 1) : 0) : null,
+  );
+  const slackLayout = useLayoutHint<number>(SLACK_LAYOUT_KEY) ?? 0;
   const [slackConnecting, setSlackConnecting] = React.useState(false);
   // Native macOS delivery stays local; account channels use the hosted service.
   const [local, setLocal] = useLocalNotificationChannels(!signedOut);
@@ -694,7 +706,9 @@ export function NotificationsTab() {
 
       <section data-setup="notification-grid" className="space-y-2">
         {prefs === null && !loadError ? (
-          <GridSkeleton columns={columns} />
+          <LoadingArea wait={wait}>
+            <GridSkeleton columns={columns} />
+          </LoadingArea>
         ) : (
           <>
             <div className={GRID_FRAME}>
@@ -775,6 +789,11 @@ export function NotificationsTab() {
         )}
       </section>
 
+      {prefs === null && !loadError && !signedOut && slackLayout > 0 && (
+        <section className="border-t border-border/40 pt-2">
+          <SlackConnectionSkeleton connected={slackLayout === 2} />
+        </section>
+      )}
       {slack?.configured && (
         <section className="border-t border-border/40 pt-2">
           <SlackConnectionSection

@@ -156,7 +156,9 @@ def test_token_usage_route_passes_period_and_zone(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None: calls.append((days, tz, span)) or {"days": days},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: (
+            calls.append((days, tz, span)) or {"days": days}
+        ),
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?days=30&tz=Asia/Jerusalem").json() == {"days": 30}
@@ -171,7 +173,7 @@ def test_token_usage_route_passes_a_picked_range(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None: spans.append(span) or {},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: spans.append(span) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10").status_code == 200
@@ -188,7 +190,7 @@ def test_token_usage_route_passes_one_account(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         local_cli_usage_router,
         "read_token_usage",
-        lambda days, tz, *, state_dir, span=None, account=None: asked.append(account) or {},
+        lambda days, tz, *, state_dir, span=None, account=None, read_id=None: asked.append(account) or {},
     )
     client = _client()
     assert client.get("/local/cli-usage/tokens?cli=codex&account=first").status_code == 200
@@ -197,6 +199,39 @@ def test_token_usage_route_passes_one_account(monkeypatch: pytest.MonkeyPatch) -
         assert client.get(f"/local/cli-usage/tokens?cli={cli}&account=first").status_code == 200
     assert asked == [("codex", "first"), None, ("pi", "first"), ("opencode", "first")]
     assert client.get("/local/cli-usage/tokens?cli=fx&account=first").status_code == 422
+
+
+def test_token_progress_route_follows_the_read_of_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page names its read, asks how far that read is, and gets nothing once it ends."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    client = _client()
+    step = {"done": 1, "total": 4, "elapsed_ms": 900}
+    monkeypatch.setattr(local_cli_usage_router, "read_progress", {"r1": step}.get)
+    seen: list[object] = []
+
+    def read(_days: int, _tz: str, *, read_id: str, **_rest: object) -> dict[str, object]:
+        """Record the id of the read.
+
+        Args:
+            _days: Unused.
+            _tz: Unused.
+            read_id: The page's id.
+            **_rest: Unused.
+
+        Returns:
+            An empty report.
+        """
+        seen.append(read_id)
+        return {}
+
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", read)
+    assert client.get("/local/cli-usage/tokens?read=r1").status_code == 200
+    assert client.get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10&read=r2").status_code == 200
+    assert seen == ["r1", "r2"]
+    assert client.get("/local/cli-usage/tokens/progress?read=r1").json() == step
+    assert client.get("/local/cli-usage/tokens/progress?read=gone").json() is None
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.get("/local/cli-usage/tokens/progress?read=r1").status_code == 404
 
 
 def test_token_usage_route_is_404_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:

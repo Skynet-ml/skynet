@@ -71,7 +71,7 @@ const MOBILE_MODEL_CHIP_CLASS =
 const REFLECTION_SAME = "same";
 const REFLECTION_BYOK = "byok";
 // The optimizer's own calls take the agent's CLI or an API model, never another CLI.
-const NO_OTHER_CLIS: RunClis = { status: "off", rows: [], reload: () => {} };
+const NO_OTHER_CLIS: RunClis = { status: "off", rows: [], reload: () => {}, wait: null };
 
 type Editing = {
   config: ModelConfig;
@@ -548,7 +548,7 @@ export function SandboxProviderField({
             ))}
           </SelectContent>
         </Select>
-        {!catalog && (
+        {sandboxProviders.status === "failed" && (
           <p className="text-xs text-muted-foreground">
             {t("submit.v2.optimizer.sandbox.load_failed")}
           </p>

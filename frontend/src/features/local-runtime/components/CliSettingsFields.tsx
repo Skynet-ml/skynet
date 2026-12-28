@@ -7,6 +7,7 @@
 
 import * as React from "react";
 import { cancelSetup, loadLoginFolders } from "@/features/local-usage";
+import { useWait } from "@/shared/hooks/use-wait";
 import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -33,6 +34,7 @@ import {
 import { FieldMessage } from "@/shared/ui/field-error";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { LoadingArea } from "@/shared/ui/loading-area";
 import { NumberInput } from "@/shared/ui/number-input";
 import { usePathPicker, type PathKind } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
@@ -745,7 +747,7 @@ export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
   const hint = shape.missing ? "cli_settings.chrome.missing" : text.hint;
   const label = <TextBone>{msg(text.title)}</TextBone>;
   const description = hint && <TextBone>{msg(hint)}</TextBone>;
-  const input = <Bone className={cn(TOUCH_FIELD_SM, "min-w-0 flex-1 shrink")} />;
+  const input = <Bone className={cn(TOUCH_FIELD_SM, "min-w-0 flex-1 shrink rounded-xl")} />;
   if (shape.kind === "flags") {
     return (
       <WideSetting icon={IconBone} label={label} description={description}>
@@ -765,7 +767,7 @@ export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
             <IconButtonBone />
           </div>
         ))}
-        <Bone className="h-8 w-28 self-start sm:self-end" />
+        <Bone className="h-8 w-28 self-start any-pointer-coarse:h-[44px] sm:self-end" />
       </div>
     );
   } else {
@@ -792,7 +794,7 @@ export function SignInMethodSkeleton() {
       <span className="text-sm font-medium">
         <TextBone>{msg("cli_settings.signInMethod.title")}</TextBone>
       </span>
-      <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
+      <Bone className={cn(TOUCH_FIELD_SM, "w-full rounded-xl")} />
     </div>
   );
 }
@@ -800,7 +802,14 @@ export function SignInMethodSkeleton() {
 const signInFieldsKey = (id: string) => `cli-sign-in-fields:${id}`;
 
 /** The bones of `SignInFields`, with the fields that its method last had. */
-export function SignInFieldsSkeleton({ id }: { id: string }) {
+export function SignInFieldsSkeleton({
+  id,
+  children,
+}: {
+  id: string;
+  /** The bone of the browser sign-in; a method with a key shows none. */
+  children?: React.ReactNode;
+}) {
   const shapes = useLayoutHint<FieldShape[]>(signInFieldsKey(id)) ?? [];
   return (
     <div className="flex flex-col gap-3">
@@ -812,6 +821,7 @@ export function SignInFieldsSkeleton({ id }: { id: string }) {
           ))}
         </div>
       )}
+      {!shapes.some((shape) => shape.key === "apiKey") && children}
     </div>
   );
 }
@@ -1135,12 +1145,20 @@ export function SignInFields({
     const own = settings.fields.filter((each) => TYPE_FIELDS[type]?.includes(each.key));
     rememberLayout(signInFieldsKey(provider.id), own.map(fieldShape));
   }, [settings, type, provider.id]);
+  const wait = useWait({
+    key: "cli-settings",
+    active: !settings && !failed,
+    subject: provider.id,
+    failed,
+  });
   if (failed && !settings) return <SettingsLoadError onRetry={reload} />;
   if (!settings)
     return (
-      <SkeletonStatus>
-        <SignInFieldsSkeleton id={provider.id} />
-      </SkeletonStatus>
+      <LoadingArea wait={wait}>
+        <SkeletonStatus>
+          <SignInFieldsSkeleton id={provider.id} />
+        </SkeletonStatus>
+      </LoadingArea>
     );
   const saveSignIn: SaveSettings = async (change, changed) => {
     const failure = await save(change, changed);

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -9,6 +10,7 @@ import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { DownloadSimple, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { waitText } from "@/shared/ui/wait-progress";
 import { formatPercent } from "../lib/cli-usage";
 import {
   formatMegabytes,
@@ -17,7 +19,13 @@ import {
   type CliUpdate,
   type CliUpdateProgress,
 } from "../lib/cli-update";
-import { clearUpdateResult, readUpdates, runUpdate, subscribeUpdates } from "../lib/update-store";
+import {
+  clearUpdateResult,
+  readUpdates,
+  runUpdate,
+  subscribeUpdates,
+  updateStartedAt,
+} from "../lib/update-store";
 
 // The check mark stays, then fades out in the last 300 ms.
 const DONE_MS = 2_000;
@@ -65,12 +73,15 @@ export function CliUpdateButton({
   name,
   update,
   progress,
+  wait,
   onUpdate,
   buttonRef,
 }: {
   name: string;
   update: CliUpdate | undefined;
   progress: CliUpdateProgress | undefined;
+  /** The time of an update that takes long. */
+  wait?: Wait | null;
   onUpdate: () => void;
   buttonRef?: RefObject<HTMLButtonElement | null>;
 }) {
@@ -92,7 +103,9 @@ export function CliUpdateButton({
             percent: formatPercent(fraction * 100, locale),
           });
   }
-  return (
+  const percent = fraction === null ? null : formatPercent(fraction * 100, locale);
+  const time = running && wait ? waitText(wait).time : null;
+  const button = (
     <Tooltip>
       <TooltipTrigger asChild>
         {/* Not `disabled` while it runs: a disabled button gets no hover, so the progress would not show. */}
@@ -125,6 +138,24 @@ export function CliUpdateButton({
         {label}
       </TooltipContent>
     </Tooltip>
+  );
+  return (
+    <>
+      {/* In the button's row, so the settings under it do not move. */}
+      {running && (percent || time) && (
+        <span
+          role="progressbar"
+          aria-label={msg("localUsage.updating", { cli: name })}
+          aria-valuenow={fraction === null ? undefined : Math.round(fraction * 100)}
+          aria-valuetext={[percent, time].filter(Boolean).join(", ")}
+          className="flex gap-2 text-xs tabular-nums text-muted-foreground"
+        >
+          {percent && <span>{percent}</span>}
+          {time && <span>{time}</span>}
+        </span>
+      )}
+      {button}
+    </>
   );
 }
 
@@ -217,6 +248,19 @@ export function useCliUpdate(
   const update = state.updates.find((item) => item.id === id);
   const progress = state.progress[id];
   const done = progress?.status === "updated";
+  const running = progress?.status === "running";
+  const startedAt = updateStartedAt(id);
+  const wait = useWait({
+    key: `cli-update:${id}`,
+    active: running,
+    startedAt,
+    failed: !done || startedAt === null,
+    // Without the start, the bytes give no rate.
+    measured:
+      startedAt !== null && progress && progress.bytes !== null && progress.total
+        ? { done: progress.bytes, total: progress.total }
+        : null,
+  });
   useEffect(() => {
     if (!done) return;
     const timer = setTimeout(() => {
@@ -237,6 +281,7 @@ export function useCliUpdate(
         name={name}
         update={update}
         progress={progress}
+        wait={wait}
         onUpdate={() => void runUpdate(id)}
         buttonRef={buttonRef}
       />

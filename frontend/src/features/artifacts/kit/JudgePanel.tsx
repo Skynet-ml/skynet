@@ -10,7 +10,9 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 
@@ -20,6 +22,7 @@ import type { KitState } from "./ComponentView";
 import { coerce, readSuggestion, type JudgeNode, type LabelControl } from "./schema";
 import type { DatasetRow } from "./use-dataset-rows";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const MAX_TOKENS = 256;
 
@@ -119,6 +122,12 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
   };
 
   const running = test.state === "running";
+  const wait = useWait({
+    key: "artifact-judge",
+    active: running,
+    failed: test.state !== "done",
+    measured: running ? test : null,
+  });
   const blocked = running || !control || labeled.length === 0 || !prompt.trim();
   return (
     <section aria-label={msg("artifacts.kit.judge.title")} className="flex flex-col gap-2 rounded-lg border p-3">
@@ -151,9 +160,16 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
         {/* "Run on all rows" comes with background jobs (SKY-1053). */}
       </div>
       {labeled.length === 0 && <p className="text-xs text-muted-foreground">{msg("artifacts.kit.judge.need_labels")}</p>}
+      {test.state === "running" && (
+        <WaitProgress
+          wait={wait}
+          label={formatMsg("artifacts.kit.judge.running", { done: test.done, total: test.total })}
+        />
+      )}
       <div aria-live="polite" className="text-xs tabular-nums">
         {test.state === "running" && (
-          <p className="text-muted-foreground">
+          // The progress line shows the same words, so then only screen readers get this one.
+          <p className={cn("text-muted-foreground", wait && "sr-only")}>
             {formatMsg("artifacts.kit.judge.running", { done: test.done, total: test.total })}
           </p>
         )}

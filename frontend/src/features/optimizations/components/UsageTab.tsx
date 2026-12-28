@@ -8,6 +8,8 @@ import { HelpTip } from "@/shared/ui/help-tip";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { useWait } from "@/shared/hooks/use-wait";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import {
   Table,
@@ -350,6 +352,7 @@ export function UsageTabSkeleton({
                     className={cn(
                       ((total && s.rows > 0) || (i === s.notModelAt && i > 0)) &&
                         "border-t border-border",
+                      total && "bg-muted/30",
                     )}
                   >
                     <TableCell className="max-w-[18rem] ps-4">
@@ -438,6 +441,12 @@ export function UsageTabBone({ optimizationId }: { optimizationId: string }) {
  */
 export function UsageTab({ job, source }: { job: OptimizationStatusResponse; source?: ApiSource }) {
   const { usage, error } = useRunUsage(job);
+  const wait = useWait({
+    key: "run-usage",
+    active: !usage && !error,
+    subject: job.optimization_id,
+    failed: error,
+  });
   const locale = getActiveIntlLocale();
   const running = ACTIVE_STATUSES.has(job.status);
 
@@ -504,12 +513,15 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     return error ? (
       <EmptyState icon={Coins} title={msg("usage_tab.load_error")} />
     ) : (
-      <UsageTabSkeleton
-        budgeted={budgeted}
-        noLimit={noLimit}
-        shape={shapeHint}
-        summary={running}
-      />
+      <div className="relative">
+        <UsageTabSkeleton
+          budgeted={budgeted}
+          noLimit={noLimit}
+          shape={shapeHint}
+          summary={running}
+        />
+        <WaitProgress floating wait={wait} label={msg("share.loading")} />
+      </div>
     );
   }
 
@@ -531,7 +543,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     g.cacheSavingsCents == null ? empty : formatCentsUsd(g.cacheSavingsCents, locale);
 
   return (
-    <FadeIn>
+    <FadeIn direction="none">
       <div className="space-y-4">
         {/* The money strip is live feedback; a finished run's table holds the same totals. */}
         {running && (

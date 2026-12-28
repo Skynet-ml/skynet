@@ -12,6 +12,7 @@
  */
 
 import * as React from "react";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
@@ -20,6 +21,7 @@ import { Square, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TerminalFrame, XtermView, type ShellIo } from "@/shared/ui/xterm-view";
 import {
   cancelHostLogin,
@@ -240,6 +242,13 @@ export function HostLoginTerminal({
   const failureKey =
     (kind === "install" ? INSTALL_ERROR_KEYS : ERROR_KEYS)[failure ?? ""] ?? text.failed;
   const ready = noSignIn || login?.status === "done";
+  // Only an install works by itself: a sign-in waits for the user, so it has no time left.
+  const installing = useWait({
+    key: `cli-install:${provider.id}`,
+    active: kind === "install" && (view.kind === "starting" || running),
+    // A stop, an error and a refusal all end it with no install.
+    failed: login?.status !== "done",
+  });
   // Callers pass a new arrow each render; firing on that change would loop once
   // onReady sets state. Fire only when the session becomes ready.
   const onReadyRef = React.useRef(onReady);
@@ -293,6 +302,16 @@ export function HostLoginTerminal({
         </Line>
 
         {view.kind === "starting" && <Line tone="run">{msg(text.starting)}</Line>}
+
+        {/* The frame is left to right in every language; the label is not. */}
+        {installing && (
+          <div dir="auto">
+            <WaitProgress
+              wait={installing}
+              label={msg("local_providers.install.running", { name })}
+            />
+          </div>
+        )}
 
         {login?.mode === "terminal" && (
           <ShellView

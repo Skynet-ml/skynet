@@ -15,6 +15,7 @@ import {
   type SkillsSyncTarget,
 } from "@/shared/lib/api";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { useWait } from "@/shared/hooks/use-wait";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -26,7 +27,10 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { addServersToAccount, compareWithAccount } from "../lib/plugin-server-sync";
 
 const POLL_MS = 3000;
@@ -130,13 +134,16 @@ function VersionReview({
   onAdd: () => void;
 }) {
   const { id, name, digest, source, replaces } = version;
+  const key = `local:skills-sync:${versionKey(version)}`;
   const { data, failed, loading, reload } = useCachedResource(
-    `local:skills-sync:${versionKey(version)}`,
-    () => getLocalSkillVersionFiles(id, digest),
+    key,
+    timedRead(key, () => getLocalSkillVersionFiles(id, digest)),
   );
   // The folder changed between the two reads, so these files are not the difference that the row names.
   const moved = data !== undefined && data.replaces !== replaces;
   const files = moved ? undefined : data?.files;
+  const reading = !files && !failed && (!moved || loading);
+  const wait = useFirstLoadWait(key, reading, failed || moved, "skills-sync-version-files");
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <div className="flex items-start justify-between gap-3">
@@ -167,6 +174,8 @@ function VersionReview({
           }
         />
       )}
+      {reading && <Spinner size="sm" />}
+      <WaitProgress wait={wait} label={msg("share.loading")} />
       {files && files.length > 0 && (
         <ul className="flex flex-col gap-1">
           {files.map(({ path, change, text, cut, runs }) => {
@@ -352,6 +361,19 @@ export function useSkillsSync() {
   // The dialog keeps its last content while it closes.
   const [asked, setAsked] = React.useState<Asked | null>(null);
   const [asking, setAsking] = React.useState(false);
+  // What `ask` reads now. It asks the account over the network, so it can take a while.
+  const [comparing, setComparing] = React.useState<{ target: SkillsSyncTarget | null } | null>(
+    null,
+  );
+  const [compareFailed, setCompareFailed] = React.useState(false);
+  // One skill takes less time than all of them, so each kind learns apart. It stays after the
+  // read, because the wait learns when `comparing` is null again.
+  const [compared, setCompared] = React.useState<string>("review");
+  const wait = useWait({
+    key: `skills-sync-compare:${compared}`,
+    active: !!comparing,
+    failed: compareFailed,
+  });
 
   React.useEffect(() => {
     if (!on || busy) return;
@@ -375,10 +397,19 @@ export function useSkillsSync() {
   /** Show what goes when `target` goes on, or without it the new versions that wait. */
   const ask = (target: SkillsSyncTarget | null) =>
     run(async () => {
-      const preview = await previewLocalSkillsSync(target ?? undefined);
-      const found = preview.plugins.flatMap(({ servers }) => servers);
-      setAsked({ target, preview, ...(await compareWithAccount(found)) });
-      setAsking(true);
+      setCompared(target?.kind ?? "review");
+      setComparing({ target });
+      let failure = true;
+      try {
+        const preview = await previewLocalSkillsSync(target ?? undefined);
+        const found = preview.plugins.flatMap(({ servers }) => servers);
+        setAsked({ target, preview, ...(await compareWithAccount(found)) });
+        setAsking(true);
+        failure = false;
+      } finally {
+        setCompareFailed(failure);
+        setComparing(null);
+      }
     });
   const confirm = ({ target, preview, servers }: Asked) =>
     run(async () => {
@@ -419,6 +450,12 @@ export function useSkillsSync() {
     loading,
     reload,
     busy,
+    /** How long the read before the question takes so far. */
+    wait,
+    /** Whether that read runs for this switch or button. */
+    isComparing: (kind: SkillsSyncTarget["kind"], name?: string) =>
+      comparing?.target?.kind === kind &&
+      ("name" in comparing.target ? comparing.target.name : undefined) === name,
     change,
     /** Take one waiting version, on this Mac or in the account. */
     approve: (approval: { name: string; digest: string; side: "mac" | "web" }) =>
@@ -528,8 +565,21 @@ function SecretRow({ name, busy, onSend }: { name: string; busy: boolean; onSend
  * the same on this Mac and in the web chat (SKY-1407), and the plugins with them.
  */
 export function SkillsSync({ control }: { control: SkillsSyncControl }) {
-  const { data, sync, failed, loading, reload, busy, change, approve, toggle, review, dialog } =
-    control;
+  const {
+    data,
+    sync,
+    failed,
+    loading,
+    reload,
+    busy,
+    wait,
+    isComparing,
+    change,
+    approve,
+    toggle,
+    review,
+    dialog,
+  } = control;
   // `SyncStatus` shows the plugins that wait.
   const waiting = sync?.waiting.filter((row) => row.side === "web" || !row.plugin);
 
@@ -541,6 +591,7 @@ export function SkillsSync({ control }: { control: SkillsSyncControl }) {
         label={msg("settings.skills.sync.label")}
         description={msg("settings.skills.sync.description")}
       >
+        {isComparing("all") && <Spinner size="sm" />}
         <Switch
           checked={!!sync?.choice.all}
           disabled={busy || !data}
@@ -548,6 +599,7 @@ export function SkillsSync({ control }: { control: SkillsSyncControl }) {
           aria-label={msg("settings.skills.sync.label")}
         />
       </SettingsRow>
+      <WaitProgress wait={wait} label={msg("settings.skills.sync.comparing")} />
       {failed && (
         <InlineErrorRow
           message={msg("settings.skills.sync.load_failed")}
