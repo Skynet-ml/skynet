@@ -408,10 +408,10 @@ def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> 
         harness: The test client and its engine.
     """
     empty = {"limits": None, "folders": [], "chats": [], "phones": [], "commands": [], "queues": []}
-    assert harness.client.get("/account/export").json()["phone_control"] == empty
+    assert download_export(harness.client).json()["phone_control"] == empty
     for username in (_EMAIL, _OTHER):
         _seed_phone_control(harness.engine, username)
-    body = harness.client.get("/account/export")
+    body = download_export(harness.client)
     control = body.json()["phone_control"]
     assert (control["limits"]["enabled"], control["limits"]["max_mode"]) == (True, "supervised")
     assert control["folders"] == [{"path": f"/code/{_EMAIL}", "kind": "folder"}]
@@ -424,7 +424,7 @@ def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> 
     for hidden in ("public_key", "key-bytes", "content-hash", f"Phone of {_OTHER}"):
         assert hidden not in body.text
     for export_format in EXPORT_FORMATS:
-        assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
+        assert download_export(harness.client, export_format).status_code == 200
 
 
 def test_delete_turns_phone_control_off_and_removes_the_phones(
