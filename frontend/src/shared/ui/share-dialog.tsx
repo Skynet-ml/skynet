@@ -166,11 +166,7 @@ function ShareSkeleton({
         <Label>{msg("share.invite_label")}</Label>
         <div className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1">
           <div
-            className={cn(
-              "flex min-w-0 flex-1 items-center",
-              TOUCH_FIELD_SM,
-              "any-pointer-coarse:h-[44px]",
-            )}
+            className={cn("flex min-w-0 flex-1 items-center", TOUCH_FIELD_SM)}
           >
             <Skeleton width={140} height={12} containerClassName="leading-none" />
           </div>

@@ -279,6 +279,10 @@ void test("the loading rows take this dataset's own counts, not the ones of the 
     const [columns, rows] = size();
     assert.equal(lastColumns! - columns!, 4);
     assert.deepEqual([lastRows, rows], [7, 3]);
+    // An empty dataset opens on its message, with no table around it.
+    await show({ columns: 2, rows: 0 });
+    assert.equal(container.querySelector("table"), null);
+    assert.ok(container.textContent!.includes(msg("datasets.detail.rows_empty")));
   } finally {
     await React.act(async () => root.unmount());
   }

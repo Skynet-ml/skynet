@@ -3,7 +3,8 @@
 import { useParams } from "next/navigation";
 import { ChartLineUp } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { AppSkeletonTheme, Skeleton } from "@/shared/ui/skeleton";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { AppSkeletonTheme, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -152,12 +153,17 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
                   </TableHead>
                   {Array.from({ length: COLUMNS }).map((_, i) => (
                     <TableHead key={i} className="h-auto min-w-[10rem] px-1 py-1">
-                      <div className={`flex h-[26px] items-center px-2 ${COARSE_44}`}>
-                        <Skeleton
-                          height={10}
-                          width="55%"
-                          containerClassName="flex-1 leading-none"
-                        />
+                      <div className="flex items-center gap-1">
+                        <div className={`flex h-[26px] flex-1 items-center px-2 ${COARSE_44}`}>
+                          <Skeleton
+                            height={10}
+                            width="55%"
+                            containerClassName="flex-1 leading-none"
+                          />
+                        </div>
+                        <span className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
+                          <Skeleton width={14} height={14} containerClassName="flex leading-none" />
+                        </span>
                       </div>
                     </TableHead>
                   ))}
@@ -194,6 +200,16 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
                     <TableCell />
                   </TableRow>
                 ))}
+                {ROWS === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={COLUMNS + 2} className="p-0 whitespace-normal">
+                      <EmptyState
+                        variant="list"
+                        title={<TextBone>{msg("datasets.editor.empty")}</TextBone>}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
               <tfoot>
                 <TableRow className="border-t">

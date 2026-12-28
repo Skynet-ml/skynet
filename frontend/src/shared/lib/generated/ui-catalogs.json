@@ -94127,7 +94127,7 @@
     "replay.kind.model": "模型回應",
     "replay.load_failed": "載入唔到步驟。",
     "replay.loading": "載入緊步驟…",
-    "replay.loading_count": "載入緊步驟:已載入 {count} 個",
+    "replay.loading_count": "載入緊步驟：已載入 {count} 個",
     "replay.no_body": "呢一步嘅內容唔可以用。",
     "replay.output": "輸出",
     "replay.pause": "暫停",

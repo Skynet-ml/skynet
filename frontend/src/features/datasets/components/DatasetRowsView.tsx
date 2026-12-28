@@ -2,7 +2,7 @@
 import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { IconBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { screenRows, useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
@@ -171,7 +171,15 @@ export function DatasetRowsView({
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-6">
-          {rows === null ? (
+          {rows === null && (boneColumns === 0 || boneRows === 0) ? (
+            <SkeletonStatus label={msg("datasets.detail.loading")} className="py-8">
+              <EmptyState
+                variant="list"
+                icon={IconBone}
+                title={<TextBone>{emptyTitle ?? msg("datasets.detail.rows_empty")}</TextBone>}
+              />
+            </SkeletonStatus>
+          ) : rows === null ? (
             <SkeletonStatus
               label={msg("datasets.detail.loading")}
               className="min-h-0 flex-1 overflow-hidden"
