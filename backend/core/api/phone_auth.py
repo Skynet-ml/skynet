@@ -119,7 +119,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/agent/environments"),
         # Phone control (SKY-1736): the computers of the account and their removal, and the end of the phone's own pairing.
         ("GET", "/remote-control/computers"),
-        ("DELETE", "/remote-control/phones/{phone_id}"),
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
     }
 )

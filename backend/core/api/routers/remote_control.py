@@ -150,7 +150,9 @@ class PhoneComputer(BaseModel):
     id: str | None = None
     pairing_id: str | None = Field(default=None, description="Id of the pairing of this phone.")
     platform: str | None = Field(default=None, description="`mac` or `windows`.")
-    enabled: bool | None = Field(default=None, description="Whether phone control is on.")
+    enabled: bool | None = Field(
+        default=None, description="Whether phone control is on. False for a computer that signed out."
+    )
     last_seen_at: datetime | None = None
 
 
@@ -170,8 +172,8 @@ class ComputerWithPhones(BaseModel):
     enabled: bool = Field(description="Whether phone control is on. False for a computer that signed out.")
     signed_out: bool = Field(description="True when the sign-in of the computer ended.")
     removed: bool = Field(
-        description="True when the computer was removed, or has a new key. It comes only with phones that it did not "
-        "delete yet, for 24 hours at most, and nobody can remove it again."
+        description="True when the computer was removed, or has a new key. It comes only with phones whose "
+        "removal it did not confirm, for 24 hours at most, and nobody can remove it again."
     )
     last_seen_at: datetime
     phones: list[PairedPhone]
@@ -344,21 +346,21 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             )
 
     @router.post(
-        "/computers/{computer_id}/phones/{phone_id}/removed",
+        "/computers/{computer_id}/phones/{pairing_id}/removed",
         status_code=204,
         summary="Confirm that this computer deleted a phone",
     )
-    def confirm_removal(computer_id: str, phone_id: str, computer: ComputerDep) -> None:
+    def confirm_removal(computer_id: str, pairing_id: str, computer: ComputerDep) -> None:
         """Store the removal as confirmed. A removal can also start here.
 
         Args:
             computer_id: The computer.
-            phone_id: The pairing.
+            pairing_id: The ``id`` of the pairing (``rp_...``), not the ``phone_id``.
             computer: Desktop principal with the ``remote`` scope.
         """
         with Session(job_store.engine) as session:
             registry.confirm_removal(
-                session, computer.username, computer_id, computer.link_id, phone_id, datetime.now(UTC)
+                session, computer.username, computer_id, computer.link_id, pairing_id, datetime.now(UTC)
             )
 
     @router.get("/computers", response_model=list[PhoneComputer], summary="List the computers that this phone can see")
@@ -372,12 +374,14 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             The full row of a paired computer, and only the name of each other one.
 
         Raises:
-            DomainError: 403 ``remote.phone_required`` for each other caller.
+            DomainError: 403 ``auth.phone_session_required`` for each other caller.
         """
         if not user.phone or user.link_id is None:
-            raise DomainError("remote.phone_required", status=403)
+            raise DomainError("auth.phone_session_required", status=403)
+        now = datetime.now(UTC)
         with Session(job_store.engine) as session:
-            rows = registry.phone_computers(session, user.username, user.link_id, datetime.now(UTC))
+            signed_out = registry.signed_out_computers(session, user.username, now)
+            rows = registry.phone_computers(session, user.username, user.link_id, now)
             return [
                 PhoneComputer(name=row.name, removal_id=row.removal_id, paired=False)
                 if pairing is None
@@ -388,7 +392,7 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                     id=row.id,
                     pairing_id=pairing,
                     platform=row.platform,
-                    enabled=row.enabled,
+                    enabled=row.enabled and row.id not in signed_out,
                     last_seen_at=as_utc(row.last_seen_at),
                 )
                 for row, pairing in rows
@@ -433,12 +437,12 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                 for computer, phones in registry.account_devices(session, user.username, now)
             ]
 
-    @router.delete("/phones/{phone_id}", status_code=204, summary="Remove a paired phone")
-    def remove_phone(phone_id: str, request: Request, user: UserDep) -> None:
+    @router.delete("/phones/{pairing_id}", status_code=204, summary="Remove a paired phone")
+    def remove_phone(pairing_id: str, request: Request, user: UserDep) -> None:
         """End a pairing: each one of the account from the web, only its own from a phone.
 
         Args:
-            phone_id: The pairing.
+            pairing_id: The ``id`` of the pairing (``rp_...``), not the ``phone_id``.
             request: Incoming request; it says how the caller signed in.
             user: The caller; a browser session or a phone.
         """
@@ -448,7 +452,7 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             registry.remove_phone(
                 session,
                 user.username,
-                phone_id,
+                pairing_id,
                 datetime.now(UTC),
                 # A phone always has a link; an empty one matches no pairing, so it can never act as the web.
                 phone_link_id=(user.link_id or "") if user.phone else None,
