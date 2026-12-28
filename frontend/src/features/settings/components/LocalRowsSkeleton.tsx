@@ -1,7 +1,9 @@
 "use client";
 
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { cn } from "@/shared/lib/utils";
 import { Bone, IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
+import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 /**
  * The search field and the rows of this Mac's plugins or skills, while the first read runs.
@@ -16,7 +18,7 @@ export function LocalRowsSkeleton({ rows, empty }: { rows: number; empty: string
         </p>
       ) : (
         <div className="flex flex-col gap-2.5">
-          <Bone className="h-8 w-full rounded-lg" />
+          <Bone className={cn(TOUCH_FIELD_SM, "w-full rounded-lg")} />
           <ul className="flex flex-col gap-2">
             {Array.from({ length: rows }, (_, row) => (
               <li

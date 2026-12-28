@@ -28,7 +28,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -434,7 +434,7 @@ function SettingsFormSkeleton({ onCli, t }: { onCli: boolean; t: T }) {
           {fields.map((field) => (
             <div key={field} className="space-y-1 text-sm">
               <span className="text-muted-foreground">{t(`submit.v2.harden.${field}`)}</span>
-              <Skeleton height={36} borderRadius={12} containerClassName="block leading-none" />
+              <Bone className="h-9 rounded-xl any-pointer-coarse:h-[44px]" />
             </div>
           ))}
           <div className="space-y-1 text-sm sm:col-span-2">

@@ -641,7 +641,7 @@ function SavedKeyCard({
           {keyRouting ? (
             <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
           ) : (
-            <Bone className="h-7 w-20" />
+            <Bone className="h-7 w-20 any-pointer-coarse:h-[44px]" />
           )}
         </KeyDetail>
       )}

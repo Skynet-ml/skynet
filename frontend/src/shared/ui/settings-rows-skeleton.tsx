@@ -2,7 +2,7 @@
 
 import { msg } from "@/shared/lib/messages";
 import { settingsRowClass } from "@/shared/ui/settings-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
 
 /**
  * The first-read placeholder of a settings tab: rows in the exact frame of
@@ -31,7 +31,9 @@ export function SettingsRowsSkeleton({ rows, inline = false }: { rows: number; i
                 <Skeleton width="60%" height={12} />
               </div>
             </div>
-            <Skeleton width={32} height={32} containerClassName={inline ? undefined : "ps-7 sm:ps-0"} />
+            <div className={inline ? undefined : "ps-7 sm:ps-0"}>
+              <Bone className="size-8 any-pointer-coarse:size-[44px]" />
+            </div>
           </div>
         ))}
       </div>

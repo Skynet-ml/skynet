@@ -84,7 +84,7 @@ export function ConnectorPage({
             )}
             {category && <span>{category}</span>}
           </div>
-          {status === null && <Bone className="h-8 w-24" />}
+          {status === null && <Bone className="h-8 w-24 any-pointer-coarse:h-[44px]" />}
           {action && (
             <Button
               type="button"

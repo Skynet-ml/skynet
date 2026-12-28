@@ -767,7 +767,7 @@ export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
             <IconButtonBone />
           </div>
         ))}
-        <Bone className="h-8 w-28 self-start sm:self-end" />
+        <Bone className="h-8 w-28 self-start any-pointer-coarse:h-[44px] sm:self-end" />
       </div>
     );
   } else {

@@ -2,7 +2,7 @@
 
 import { EmptyState } from "@/shared/ui/empty-state";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
 import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
@@ -506,7 +506,7 @@ export function ConnectorImportDialog({
             <div className="mb-3 flex h-8 items-center ps-2 text-xs" aria-hidden="true">
               <Skeleton width={110} containerClassName="leading-none" />
             </div>
-            <Skeleton height={36} borderRadius={10} containerClassName="block leading-none" />
+            <Bone className={cn(TOUCH_FIELD, "rounded-[10px]")} />
             <div className="relative mt-3 flex min-h-0 flex-col">
               <WaitProgress floating wait={browseWait} label={msg("share.loading")} />
               <div className="max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>

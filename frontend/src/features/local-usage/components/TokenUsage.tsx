@@ -515,8 +515,8 @@ export function TokenUsageSkeleton({ label, models = 3 }: { label: string; model
           ))}
         </div>
         <div className="flex flex-col gap-3">
-          {/* The height of the Cost and Tokens switch: a touch target below lg. */}
-          <div className="flex h-12 items-center justify-between gap-4 lg:h-7">
+          {/* The height of the Cost and Tokens switch: a touch target below lg and on touch screens. */}
+          <div className="flex h-12 items-center justify-between gap-4 lg:h-7 any-pointer-coarse:h-12">
             <Skeleton width={112} height={14} />
             <Skeleton width={144} height={28} />
           </div>

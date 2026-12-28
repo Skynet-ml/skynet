@@ -206,7 +206,7 @@ function ToolsSkeleton({ layoutKey, wait }: { layoutKey: string; wait: Wait | nu
                 <Skeleton width="35%" height={12} containerClassName="flex h-5 items-center" />
                 <Skeleton width="70%" height={10} containerClassName="flex h-5 items-center" />
               </div>
-              <Bone className="h-8 w-26 rounded-lg" />
+              <Bone className="h-8 w-26 rounded-lg any-pointer-coarse:h-[48px] any-pointer-coarse:w-[140px]" />
             </li>
           ))}
         </ul>

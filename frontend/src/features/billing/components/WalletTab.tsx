@@ -334,7 +334,7 @@ const readProfile = timedRead(PROFILE_KEY, () => getBillingProfile());
 // One row of either list: two text lines, or the icon button beside them, and the padding.
 const LIST_ROW_PX = 62;
 
-/** The bone of an icon button, in the button's box. */
+/** `IconButtonBone` of shared/ui/skeleton, which this file cannot import (see the import above). */
 function IconButtonSpace() {
   return (
     <span className="flex size-8 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">

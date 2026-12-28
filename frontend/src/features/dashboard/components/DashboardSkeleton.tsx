@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useSyncExternalStore, type ReactNode } from "react";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Ghost, Skeleton } from "@/shared/ui/skeleton";
 import {
   Table,
   TableCell,
@@ -291,9 +291,9 @@ export function JobsTabSkeleton() {
         )}
         {layout.pager && (
           <div className="mt-4 flex items-center justify-center gap-2 border-t border-border/50 pt-5">
-            <Skeleton width={32} height={32} borderRadius={8} />
+            <Bone className="size-8 rounded-lg any-pointer-coarse:size-[44px]" />
             <TextBone className="text-xs" width={32} />
-            <Skeleton width={32} height={32} borderRadius={8} />
+            <Bone className="size-8 rounded-lg any-pointer-coarse:size-[44px]" />
           </div>
         )}
       </CardContent>

@@ -1062,7 +1062,7 @@ export function ConnectionsSkeleton() {
           />
         </div>
       )}
-      <Bone className="h-9 w-full" />
+      <Bone className="h-9 w-full any-pointer-coarse:h-[44px]" />
     </div>
   );
 }
