@@ -230,7 +230,8 @@ private actor FakeRelay: ComputerRelay {
         world.key.during = { allow([.tasks]) }
         await changes.changes.load()
         #expect(changes.changes.listFailure == .notAllowed)
-        #expect(await relay.sent.isEmpty)
+        // The tasks panel is still allowed, and it can read its count with the open key.
+        #expect(await relay.sent.allSatisfy { $0 == .tasksList })
     }
 
     @Test func aFileOfADiffOpensInTheFilesPanel() throws {
