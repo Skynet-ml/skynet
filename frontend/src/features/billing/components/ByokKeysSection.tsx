@@ -21,6 +21,7 @@ import {
   type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { StatusPill } from "@/shared/ui/status-badge";
 import { toast } from "react-toastify";
 import {
   finishOAuth,
@@ -508,16 +509,9 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
 
   return (
     <div className="flex min-h-7 items-center justify-between gap-3">
-      <span
-        className={cn(
-          "rounded-sm px-1.5 py-0.5 font-medium",
-          invalid
-            ? "bg-destructive/[0.04] text-destructive ring-1 ring-inset ring-destructive/20"
-            : "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-        )}
-      >
+      <StatusPill tone={checking ? "running" : invalid ? "failed" : "paused"}>
         {msg(invalid ? "settings.keys.invalid" : "settings.keys.unverified")}
-      </span>
+      </StatusPill>
       <Button
         variant="ghost"
         size="xs"

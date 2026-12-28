@@ -30,6 +30,7 @@ export function PrefSelect<T extends string>({
   options,
   onChange,
   onOpenChange,
+  className,
 }: {
   icon: Icon;
   label: string;
@@ -38,6 +39,7 @@ export function PrefSelect<T extends string>({
   options: Array<PrefOption<T>>;
   onChange: (next: T) => void;
   onOpenChange?: (open: boolean) => void;
+  className?: string;
 }) {
   return (
     <SettingsRow icon={icon} label={label} description={description}>
@@ -45,7 +47,9 @@ export function PrefSelect<T extends string>({
         <SelectTrigger
           size="sm"
           aria-label={label}
-          className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS)}
+          className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, className)}
+          // Two devices can have the same name.
+          widthFor={[...new Set(options.map((option) => option.label))]}
         >
           <SelectValue />
         </SelectTrigger>

@@ -67,7 +67,7 @@ After the copy you can remove the old data with `docker volume rm skynet-local-p
 
 ## Build from source
 
-You need Node 22 and git. From the repository root:
+You need Node 22, git and Xcode 26 or later, which compiles the app icon. From the repository root:
 
 ```sh
 cd desktop

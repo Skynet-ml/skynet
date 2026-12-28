@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "Harfle başlayan, 1-40 küçük harf, rakam, '-' veya '_' kullanın.",
   "connectors.mcp.url_invalid": "Sorgu içermeyen bir HTTPS URL'si girin, örneğin https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "Bağla",
+  "connectors.mcp.show_row": "Listede göster",
   "connectors.mcp.cancel": "İptal",
   "connectors.mcp.connect": "{name} bağla",
   "connectors.mcp.reconnect": "{name} yeniden bağla",

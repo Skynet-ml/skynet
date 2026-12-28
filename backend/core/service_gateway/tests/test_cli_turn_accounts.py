@@ -45,6 +45,8 @@ _HISTORY = [{"role": "user", "content": "earlier text"}]
 def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Use an empty state folder, a Skynet Claude token for the first account only, and signed-in accounts.
 
+    Claude in Chrome is off, so that a test does not depend on the browsers of the computer that runs it.
+
     Args:
         tmp_path: A temp folder.
         monkeypatch: The patcher.
@@ -52,6 +54,7 @@ def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: "skynet-token")
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: True)
+    monkeypatch.setattr(cli_turn, "chrome_on", lambda: False)
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, provider: str, script: Any = _OK) -> _FakeFactory:

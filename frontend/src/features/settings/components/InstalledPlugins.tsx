@@ -108,7 +108,27 @@ function switched(plugin: InstalledPlugin, value: boolean, copy?: string): Insta
 }
 
 // The directory holds hundreds of plugins; the moving band shows this many.
-const BAND_SIZE = 30;
+const BAND_SIZE = 48;
+// The CLI makers publish most of their plugins for a task ("Build Web Apps"). The band shows
+// products that a user knows, so it takes only these from them.
+const CLI_MAKERS = new Set(["openai", "anthropic"]);
+const PRODUCTS = new Set([
+  "github",
+  "gmail",
+  "google calendar",
+  "google drive",
+  "linear",
+  "outlook calendar",
+  "outlook email",
+  "sentry",
+  "sharepoint",
+  "teams",
+  "zotero",
+]);
+
+const isProduct = ({ name, author, has_logo }: InstalledPlugin | PluginDirectoryEntry) =>
+  has_logo &&
+  (PRODUCTS.has(name.toLowerCase()) || !!(author && !CLI_MAKERS.has(author.toLowerCase())));
 
 function pluginMatches(plugin: InstalledPlugin, needle: string): boolean {
   return [
@@ -564,19 +584,24 @@ export function InstalledPlugins() {
     () => directoryGroups(directory ?? [], directoryNeedle),
     [directory, directoryNeedle],
   );
-  const band = React.useMemo(
-    () =>
-      // A plugin with no logo of its own shows its CLI's, so those come last.
-      [...(directory ?? [])]
-        .sort((a, b) => Number(b.has_logo) - Number(a.has_logo))
-        .slice(0, BAND_SIZE)
-        .map((entry) => ({
-          id: entry.id,
-          name: entry.name,
-          logo: <PluginLogo plugin={entry} directory size={20} />,
-        })),
-    [directory],
-  );
+  const band = React.useMemo(() => {
+    const own = (data ?? []).filter(isProduct).map((plugin) => ({
+      id: plugin.id,
+      name: plugin.name,
+      logo: <PluginLogo plugin={plugin} size={20} />,
+      view: { kind: "installed", plugin } as View,
+    }));
+    const ids = new Set(own.map(({ id }) => id));
+    const others = (directory ?? [])
+      .filter((entry) => isProduct(entry) && !ids.has(entry.id))
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        logo: <PluginLogo plugin={entry} directory size={20} />,
+        view: { kind: "directory", entry } as View,
+      }));
+    return directory ? [...own, ...others].slice(0, BAND_SIZE) : [];
+  }, [data, directory]);
 
   const put = (id: string, plugin: InstalledPlugin | null) => {
     if (!latest.current.plugins) {
@@ -733,7 +758,7 @@ export function InstalledPlugins() {
             <h3 id="installed-plugins-heading" className="sr-only">
               {msg("settings.plugins.title")}
             </h3>
-            <LogoMarquee items={band} />
+            <LogoMarquee items={band} onOpen={(item, from) => show(item.view, from)} />
           </>
         ) : (
           <SettingsHeading icon={Package} id="installed-plugins-heading">
