@@ -88,6 +88,19 @@ import Testing
         #expect(kept == nil)
     }
 
+    @Test func onlyThePagesOfAComputerCloseWithIt() {
+        var path = ChatPath()
+        path.showComputer()
+        #expect(path.pages.count == 1)
+        path.pages.append("a chat of the computer")
+        path.computerClosed()
+        #expect(path.pages.isEmpty)
+        path.showComputer()
+        path.show(pages.newChat())
+        path.computerClosed()
+        #expect(path.pages.count == 1)
+    }
+
     @Test func anOpenChatWithNoWorkIsLoadedAgain() {
         let first = pages.chat("c-1")
         #expect(first.id == "c-1")
