@@ -110,6 +110,16 @@ final class FakeGitRelay: ComputerRelay {
         #expect(git.status?.branch == nil && git.writeProblem == .noBranch)
     }
 
+    @Test func aBranchWithNoCommitAsksForTheFirstCommit() async {
+        relay.answers[.gitStatus] = """
+            {"folder_id": "f1", "folder_name": "web", "branch": "main", "on_default_branch": true, "remote_key": "",
+             "on_github": false, "agent_works": false, "truncated": false, "files": [], "problem": "unborn_branch"}
+            """
+        await git.load()
+        #expect(git.status?.branch == "main")
+        #expect(git.writeProblem?.textKey == "mobile.computer_git.problem.no_commit")
+    }
+
     @Test func readsThePullRequestAndItsChecks() async {
         relay.answers[.gitReadPullRequest] = """
             {"pull_request": {"number": 7, "url": "https://github.com/me/web/pull/7", "draft": false,
@@ -206,7 +216,7 @@ final class FakeGitRelay: ComputerRelay {
         for (failure, problem) in failures { #expect(ComputerGitProblem(ComputerGitError(failure)) == problem) }
     }
 
-    @Test(arguments: ["error", "cancelled", "timed_out"])
+    @Test(arguments: ["error", "cancelled", "timed_out", "pull_request_failed"])
     func aReadThatStopsInTheMiddleSaysThatItDidNotWork(reason: String) async {
         relay.failures[.gitStatus] = .refused(code: "failed", reason: reason)
         await git.load()

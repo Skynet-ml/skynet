@@ -447,7 +447,7 @@ final class ComputerGit {
                 try finish(action, result, &seen)
                 steps[index].state = .done
             } catch {
-                fail(index, ComputerGitProblem(error))
+                fail(index, ComputerGitProblem(error, after: action))
                 if case ComputerGitError.refused(.notAllowed) = error { limitsChanged(isAllowed: false) }
                 break
             }

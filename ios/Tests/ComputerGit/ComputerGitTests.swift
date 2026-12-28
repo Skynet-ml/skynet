@@ -507,6 +507,23 @@ import Testing
         #expect(problems == [.conflicts] && git.status?.branch == "fix/login" && git.status?.files.count == 3)
     }
 
+    @Test func aCommitWithUnsolvedConflictsDoesNotAskForACommit() async {
+        await git.load()
+        git.message = "Fix"
+        computer.writeErrors[0] = ComputerGitError(.refused(code: "failed", reason: "conflicts"))
+        git.askToCommit(andPush: false)
+        await git.confirm()
+        #expect(problems.map { $0?.textKey } == ["mobile.computer_git.problem.unsolved_conflicts"])
+    }
+
+    @Test func aPullOverLocalChangesDoesNotSpeakOfAnotherBranch() async {
+        await git.load()
+        computer.writeErrors[0] = ComputerGitError(.refused(code: "failed", reason: "conflicts"))
+        git.askToPull()
+        await git.confirm()
+        #expect(problems.map { $0?.textKey } == ["mobile.computer_git.problem.pull_conflicts"])
+    }
+
     @Test func branchesThatDoNotLoadKeepTheOldList() async {
         await git.load()
         await git.loadBranches()
@@ -578,6 +595,16 @@ import Testing
             ])
         #expect(git.pullRequest?.link?.absoluteString == "https://github.com/me/app/pull/7")
         #expect(git.pullRequestDraft == .init() && !git.canOpenPullRequest)
+    }
+
+    @Test func aPullRequestThatGitHubRefusesSaysSo() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        computer.writeErrors[0] = ComputerGitError(.refused(code: "failed", reason: "pull_request_failed"))
+        git.askToOpenPullRequest()
+        await git.confirm()
+        #expect(problems.map { $0?.textKey } == ["mobile.computer_git.problem.pull_request_refused"])
+        #expect(git.pullRequestDraft.title == "Fix login")
     }
 
     @Test func aLostAnswerFindsThePullRequestThatIsThere() async {

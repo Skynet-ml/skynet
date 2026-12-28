@@ -9,7 +9,12 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
     case defaultBranch
     case agentWorks
     case noSignIn
+    /// A switch would overwrite changes that have no commit.
     case conflicts
+    /// A pull would overwrite changes that have no commit.
+    case pullConflicts
+    /// The folder has files with conflicts, so it cannot make a commit.
+    case unsolvedConflicts
     case notOnGitHub
     case privateFile
     case branchExists
@@ -29,11 +34,15 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
     case unfinished
     case fork
     case noDrafts
+    /// GitHub did not accept the pull request.
+    case pullRequestRefused
     case noRepository
     case other
     /// The last status did not load, so the phone does not know what the person would change.
     case oldStatus
     case noBranch
+    /// The branch is new and has no commit.
+    case noCommit
     case noRemote
     case notPushed
     case nothingToPush
@@ -60,6 +69,17 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
             case .locked(.cancelled): .notConfirmed
             case .locked(.noPasscode): .noPasscode
             case .refused(let problem): problem
+            }
+    }
+
+    /// The computer has one reason for all conflicts, so the action tells which files they are.
+    init(_ error: any Error, after action: ComputerGitAction) {
+        let problem = Self(error)
+        self =
+            switch (problem, action) {
+            case (.conflicts, .commit): .unsolvedConflicts
+            case (.conflicts, .pull): .pullConflicts
+            default: problem
             }
     }
 
@@ -96,8 +116,10 @@ enum ComputerGitProblem: CaseIterable, Equatable, Sendable {
             case "merge_in_progress", "rebase_in_progress": .unfinished
             case "fork_not_supported": .fork
             case "drafts_not_supported": .noDrafts
+            case "pull_request_failed": .pullRequestRefused
             case "not_repository", "not_repository_root", "unsupported_repository": .noRepository
-            case "detached", "detached_head", "unborn_branch": .noBranch
+            case "detached", "detached_head": .noBranch
+            case "unborn_branch": .noCommit
             case "no_remote": .noRemote
             case "not_pushed", "no_remote_branch": .notPushed
             default: .other
