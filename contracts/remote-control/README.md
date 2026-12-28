@@ -10,6 +10,7 @@ screen code, and it does not know which route carries a message.
 | Phone | `ios/Packages/SkynetCore/Sources/SkynetCore/RemoteControl/`, keys in `ios/App/RemoteKey/` |
 | Shapes | `pairing.schema.json`, `protocol.schema.json` (made from the table in `protocol.py`) |
 | Test vectors | `vectors/pairing.json`, `vectors/protocol.json` (made by Python), `vectors/pairing-swift.json`, `vectors/protocol-swift.json` (made by Swift) |
+| Direct connection | `backend/core/local/remote/local_listener.py`, `network_addresses.py`, `vectors/direct.json` |
 
 ## Threats and controls
 
@@ -71,6 +72,7 @@ start with `skynet-remote/`. In the table, *roles* means the two text fields `co
 | `session/signature` | role that signs, transcript | ECDSA |
 | `session/traffic-key` | role that sends | HKDF info. Input: the ECDH result. Salt: SHA-256 of the transcript. 32 bytes. |
 | `session/message` | role that sends, chosen version, versions of the sender, computer id, phone id, session id, counter, type, size | Authenticated data of the cipher |
+| `direct/answer` | challenge, computer id, phone id, TLS key hash | ECDSA |
 | `server/register` | server challenge, computer id, desktop link id | ECDSA of the computer key. The computer proves its key to the server, not to a phone: `backend/core/remote_control/registry.py`. |
 
 ## Strict JSON
@@ -168,6 +170,119 @@ phone:     start --answer--> waiting --correct finish--> open --close / 24 hours
 error names the side whose newest version is older. The offer and the hello must keep their form in later versions, or
 an old app cannot name the older side.
 
+## Direct connection
+
+A paired phone can connect straight to the computer over a private network. The computer opens one TLS WebSocket port.
+This step only proves who is there. After it, the session above runs in the same way as through the server: the
+computer sends `session.hello` as the next message.
+
+The phone gets the addresses, the port and the TLS key hash (`certificate_pin`) from the computer through an open
+session, with the command `route.addresses`. So the first pairing needs the server. The answer is `failed` with the
+reason `no_address` while no port is open.
+
+| # | Step | From | The receiver checks |
+| --- | --- | --- | --- |
+| 1 | TLS 1.3 | both | The phone makes SHA-256 of the SubjectPublicKeyInfo (DER) in the certificate and compares it with the stored hash. It ignores all other parts of the certificate. If the hash is different, it ends the connection and signs nothing. |
+| 2 | WebSocket request | phone | The computer checks the form below |
+| 3 | `direct.challenge` | computer | 32 random bytes, new for each connection |
+| 4 | `direct.answer` | phone | paired phone, signature of the device key |
+
+```text
+{"kind":"direct.challenge","challenge":"<32 bytes>"}
+{"kind":"direct.answer","phone_id":"<phone id>","signature":"<64 bytes>"}
+```
+
+The phone signs `direct/answer`. The *TLS key hash* in it is the hash that the phone calculated in step 1. The
+challenge makes an old answer useless. The computer id and the TLS key hash make an answer useless on another computer
+or through a caller in the middle. The phone sends nothing after the answer until `session.hello` comes: before that, the
+small message limit can still apply.
+
+**WebSocket request.** `GET /direct HTTP/1.1` with `Host: <address>:<port>`, exactly the address and port that the phone
+connects to. No `Origin` header, no header twice, at most 20 headers and 4 KB. The answer has no compression and no
+subprotocol. All messages are text.
+
+**Refusal.** Each refusal looks the same: the connection ends with no HTTP answer, close frame or reason. An unknown
+phone costs the same signature check as a paired one. So the phone cannot know why it was refused. It uses the server
+route then.
+
+| Limit | Value |
+| --- | --- |
+| TLS, request and answer together | 5 seconds |
+| Connections that did not answer yet | 10 |
+| Tries for each address | 5 a minute. A correct answer does not count. |
+| Message before the answer is correct | 4 KB |
+| Message after it | 256 KB (262,144 bytes) of text, which is a body of 190 KB |
+| Silence | a ping after each 10 seconds, the end after 30 seconds, on both sides |
+| Data that a caller does not read before its proof | 16 KB, then the end |
+| Messages that the phone does not read | 20 MB, then the end. The largest answer has 64 parts, which is 16 MB. |
+| Connections of one phone | 1. A new one ends the old one. |
+
+**Silence.** A phone can leave the network with no close frame. So both sides send WebSocket pings and close a
+connection on which nothing came for 30 seconds. Then a phone that is gone does not count as following a chat, and its
+push signals go out again.
+
+* **Computer.** After 10 seconds with nothing from the phone it sends a ping, and again after each 10 seconds. It
+  answers each ping of the phone. Each byte from the phone is a sign of life. After 30 seconds without one it ends the
+  connection with no close frame. The time in which the computer slept counts too.
+* **Phone.** It sends its own ping each 10 seconds while the connection is open, and also answers the pings of the
+  computer. A pong and each message are a sign of life. After 30 seconds without one it closes the connection and
+  connects again, or uses the server route.
+* `URLSessionWebSocketTask` answers a ping by itself, but it does not tell the app that a ping came. So the app cannot
+  use the pings of the computer as a sign of life. It must call `sendPing`, and count the pong that the handler gets.
+  An app in the background sends no ping, so the computer ends the connection after 30 seconds. When the app comes
+  back, it sends a ping at once and does not wait for the 30 seconds.
+
+**Address and port.** Only a private IPv4 address (RFC 1918) of a real Ethernet or Wi-Fi adapter, and an address in
+`100.64.0.0/10` of the Tailscale adapter. Never all addresses at one time. The first port is 28417. If it is taken on one
+address, all addresses use the next free port. The caller must have a private address too, and on the address of
+Tailscale an address of Tailscale: a router can send callers from the internet to a private address. When the addresses
+change, connections on the other addresses stay.
+
+**List of removed phones.** The computer gets the full list from the server at each connection to it. If the last list
+is 24 hours old, or if none came since the app started, the computer runs no command on this route. Each one gets
+`server_needed`, and is not in the log, so the same command id works later or on the other route. This rule comes before
+the log: also a known command id and `command.status` get `server_needed` here. So this code does not say that the
+command never ran. The phone asks again on the server route with the same id. The connection stays
+open for these answers, but it sends no more events. A new session gets the lowest limits and no folder names in
+`remote.ready`. After the next list the computer ends a connection that missed something, and the phone connects again.
+On an open connection the computer reads the list again each hour, and each list starts the 24 hours again.
+
+**AI consent.** Only the server knows the AI consent of the person. So the computer runs no command with the mark
+`consent` (see the message list) on this route. Each one gets `server_needed` with the reason `consent`, also a command
+id that the log knows. It is not in the log, so the phone sends the same command with the same id on the server route,
+and it runs one time. The phone can also send each marked command on the server route at once. All other commands and
+the events stay on the direct route, and the connection stays open. The phone sends one command in one message here, so
+the computer checks each command alone. Without a fresh list of removed phones the reason is empty: then all commands
+need the server.
+
+**Two routes.** The log of command ids is the same for both routes. One command id runs one time.
+
+**Key and certificate.** P-256. The private key is in the encrypted vault. The certificate has the name `localhost`,
+fixed dates and serial number 1 on each computer.
+
+| Threat | Control | Test in `backend/core/local/tests/test_remote_local_listener.py` |
+| --- | --- | --- |
+| Someone in the network finds the port | No name, version or reason. Only a paired device key passes. | `test_wrong_callers_all_see_the_same`, `test_plain_requests_get_nothing` |
+| Someone records an answer or stands in the middle | Challenge, computer id and TLS key hash are signed | `test_old_answer_does_not_work_again`, `test_invalid_vector` |
+| A web page or a changed DNS name uses the port | `Origin` and another `Host` are refused | `test_other_request_is_refused` |
+| A caller tries to use up the computer | The limits above | `test_slow_caller_is_closed`, `test_ten_unknown_callers_at_most`, `test_sixth_try_in_a_minute_is_dropped` |
+| Someone has a lost phone | A removal closes the connection in 1 second, and waiting messages are not read | `test_removal_closes_the_socket_within_a_second`, `test_message_that_waits_is_lost_after_a_removal` |
+| A phone that was removed on the web while the computer had no internet | After 24 hours the computer runs no command on this route | `test_old_list_of_removed_phones_stops_the_direct_route` |
+| A phone sends new content to a model without the AI consent | The computer refuses each command with the mark `consent` on this route | `test_command_that_needs_the_consent_runs_only_through_the_server` |
+| The port is open in a wrong network | The choice of adapters is an allow list. A caller with a public address is dropped before TLS. | `test_only_private_addresses_of_real_adapters`, `test_only_private_callers`, `test_caller_from_outside_is_dropped_before_tls` |
+| A phone is gone with no close frame | The silence limit on both sides | `test_silent_phone_gets_pings_then_the_end`, `test_phone_that_walked_away_does_not_follow` |
+
+What these controls do not stop:
+
+* A router that sends callers from the internet to the port and gives them its own private address. Such a caller still
+  needs the key of a paired phone.
+* A phone that was removed on the web can use the direct route until the computer gets the list, for 24 hours at most.
+  A removal on the computer works at once.
+* The port is open on each private network that the computer joins, also in a hotel or a café.
+* A caller who knows this contract can see that the port is this listener. The TLS key stays the same, so such a caller
+  can also recognize the same computer in another network.
+* Someone in the same network can use up the 10 places or the tries. Then the phone uses the server route.
+
 ## Limits
 
 | Limit | Value |
@@ -195,7 +310,7 @@ test compares the Swift list with it.
 | `group` | The limit on the computer that holds for the command. A group that is off gives `not_allowed`. A group that is not built gives `not_supported`. `command.status` has an empty group: no limit holds for it. |
 | `key` | `device` signs with no question. `command` needs Face ID or the passcode. The computer refuses the other key with `wrong_key`, in both directions. |
 | `work` | The command starts or continues work, so the mode limit holds for it. |
-| `consent` | The command sends new content to a model, so the server first checks the AI consent. |
+| `consent` | The command sends new content to a model, so the server first checks the AI consent. The computer refuses it on the direct route with `server_needed` and the reason `consent`. |
 | `rate` | How the relay counts the command. `parts` is for `attachments.part`, `files.read` and `terminal.input`, which come many at a time. All others are `commands`. |
 
 **Form.** The plaintext in a session message is a head line in JSON, one line feed, and the body in JSON. The type is in
@@ -473,8 +588,10 @@ random numbers in a signature, so a new run changes the signatures in the two Sw
 ```bash
 cd backend
 PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_vectors.py
+PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_direct_vectors.py
 PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_protocol_vectors.py
 uv run --extra dev pytest core/remote_control -q
+uv run --extra dev pytest core/local/tests/test_remote_local_listener.py -q
 
 cd ../ios/Packages/SkynetCore
 WRITE_SWIFT_VECTORS=1 swift test    # writes the two Swift files; run the Python tests after it

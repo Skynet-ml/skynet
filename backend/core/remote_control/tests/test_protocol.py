@@ -293,10 +293,12 @@ def test_every_code_of_the_two_other_modules_is_in_the_list() -> None:
 
 def test_no_label_starts_with_another_one() -> None:
     """Bytes for one purpose are never bytes for another one."""
-    source = "".join(path.read_text(encoding="utf-8") for path in Path(protocol.__file__).parent.glob("*.py"))
+    package = Path(protocol.__file__).parent
+    paths = [*package.glob("*.py"), package.parent / "local" / "remote" / "local_listener.py"]
+    source = "".join(path.read_text(encoding="utf-8") for path in paths)
     labels = sorted(set(re.findall(r'"skynet-remote/([^"]+)"', source)))
-    # The 18 labels between a phone and the computer, and the one that registers the computer key at the server.
-    assert len(labels) == 19
+    # The 19 labels between a phone and the computer, and the one that registers the computer key at the server.
+    assert len(labels) == 20
     assert not any(b.startswith(a) for a in labels for b in labels if a != b)
 
 

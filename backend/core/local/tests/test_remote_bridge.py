@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -101,7 +101,7 @@ from ..remote import turns as turns_module
 from ..remote.approve import approve
 from ..remote.bridge import Bridge
 from ..remote.feed import Feed
-from ..remote.handlers import chats
+from ..remote.handlers import chats, route
 from ..remote.handlers.base import FixedText, GroupHandler
 from ..remote.relay import (
     MAX_ALL_UNSENT_BYTES,
@@ -394,10 +394,13 @@ async def asks(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator
 
 
 @pytest.fixture
-async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+async def world(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[World]:
     """Build a computer with phone control on, one approved folder and three chats.
 
     Args:
+        request: Its ``param`` makes the direct port. Without it, the group ``route`` is not built.
         tmp_path: The folder of the test.
         monkeypatch: Pytest monkeypatch.
 
@@ -442,9 +445,12 @@ async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
     key = base.COMPUTER_KEY.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
     computer_key._store(engine, USER, computer_key._SIGNING, key)
     dialog_proof.drop_all(USER)
-    monkeypatch.setattr(bridge_module, "_MODULES", (chats, *map(stub_module, UNBUILT)))
+    make_listener = getattr(request, "param", None)
+    built = {"route": route} if make_listener is not None else {}
+    modules = (chats, *(built.get(name) or stub_module(name) for name in UNBUILT))
+    monkeypatch.setattr(bridge_module, "_MODULES", modules)
     store, relay = SimpleNamespace(engine=engine), FakeRelay()
-    bridge = Bridge(engine, store, relay, first_delay=0.01)
+    bridge = Bridge(engine, store, relay, first_delay=0.01, make_listener=make_listener)
     app = FastAPI()
     app.include_router(agent_mod.create_generalist_agent_router(job_store=store, phone_bridge=bridge))
     app.include_router(create_agent_history_router(job_store=store))
@@ -2974,7 +2980,7 @@ async def test_a_repeat_does_not_run_again_after_a_restart(world: World, monkeyp
     # A restart of the backend: another process id in the log, a new bridge, a new session.
     await world.bridge.stop()
     monkeypatch.setattr(command_log, "_RUN_ID", "after-the-restart")
-    second = Bridge(world.engine, world.store, world.relay, first_delay=0.01)
+    second = Bridge(world.engine, world.store, world.relay, first_delay=0.01, make_listener=None)
     second.attach_agent(world.bridge._agent_routes())
     await second.start()
     world.bridge = second
@@ -4511,6 +4517,10 @@ class FakeConnection:
         self.is_closed = True
         self.incoming.put_nowait(None)
 
+    def unsent_bytes(self) -> int:
+        """Say that nothing waits."""
+        return 0
+
     async def receive(self) -> str | None:
         """Wait for a text of the phone."""
         return await self.incoming.get()
@@ -4528,7 +4538,7 @@ async def direct(world: World, phone: FakePhone) -> tuple[FakeConnection, Awaita
     """
     connection = FakeConnection(phone)
     replace_part(phone, "push", connection.incoming.put_nowait)
-    serving = asyncio.create_task(world.bridge.serve(connection))
+    serving = asyncio.create_task(world.bridge.serve(cast(Any, connection)))
     handshake = base.PhoneHandshake(ec.generate_private_key(ec.SECP256R1()))
     phone.push(handshake.answer(await phone.text()))
     phone.session = handshake.finish(await phone.text())
@@ -4540,21 +4550,19 @@ async def direct(world: World, phone: FakePhone) -> tuple[FakeConnection, Awaita
 async def test_one_command_id_over_both_routes_runs_one_time(world: World) -> None:
     """The direct connection uses the same session, limits and log, and a removal closes its socket."""
     phone = await world.phone()
-    body, command_id = {"client_turn_id": "t", "text": "one"}, b"d" * 16
-    first = await phone.ask("chats.send", body, command_id=command_id, chat=CHAT)
-    await until(lambda: world.calls)
-    fresh, world.bridge.relay.list_at = world.bridge.relay.list_at, None
+    first = await phone.ask("limits.read", command_id=b"d" * 16)
+    fresh, world.bridge._list_deadline = world.bridge._list_deadline, None
     connection, serving = await direct(world, phone)
     # With an old list of removed phones, not even the names of the folders go out on this route.
     assert phone.ready["limits"]["folders"] == []
-    world.bridge.relay.list_at = fresh
-    again = await phone.ask("chats.send", body, command_id=command_id, chat=CHAT)
-    assert (again["repeated"], again["body"], len(world.calls)) == (True, first["body"], 1)
+    world.bridge._list_deadline = fresh
+    again = await phone.ask("limits.read", command_id=b"d" * 16)
+    assert (first["repeated"], again["code"], again["repeated"]) == (False, "ok", True)
     # No command runs then either.
-    world.bridge.relay.list_at = None
+    world.bridge._list_deadline = None
     old = await phone.ask("limits.read", command_id=b"e" * 16)
     assert old["code"] == "server_needed"
-    world.bridge.relay.list_at = fresh
+    world.bridge._list_deadline = fresh
     assert (await phone.ask("limits.read", command_id=b"e" * 16))["code"] == "ok"
     await on_thread(policy.remove_phone, world.engine, USER, phone.id)
     await on_thread(world.bridge.limits_changed)
@@ -4562,16 +4570,16 @@ async def test_one_command_id_over_both_routes_runs_one_time(world: World) -> No
     await asyncio.wait_for(serving, 10)
 
 
-async def test_when_a_direct_connection_may_exist(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """It needs the switch, a phone, a sign-in and a fresh list of removed phones."""
+async def test_when_a_direct_connection_may_exist(world: World) -> None:
+    """It needs the switch, a phone and a sign-in. An old list of removed phones does not end it."""
     phone = await world.phone()
     assert not world.bridge.is_allowed()
     await world.change(route=True)
     assert world.bridge.is_allowed()
     assert [paired.phone_id for paired in world.bridge.paired_phones()] == [phone.id]
     assert world.bridge.computer_id() == phone.session._values.computer_id
-    monkeypatch.setattr(bridge_module, "REMOVED_LIST_SECONDS", 0)
-    assert not world.bridge.is_allowed()
+    world.bridge._list_deadline = None
+    assert world.bridge.is_allowed()
     assert world.bridge.load_tls_key() is None
     world.bridge.store_tls_key(b"test key")
     assert world.bridge.load_tls_key() == b"test key"

@@ -1,7 +1,8 @@
 """Answer the paired phones of this computer, inside the limits that the person set (SKY-1706).
 
-The bridge opens no port. It connects to the relay only while phone control is on, and the direct connection calls it
-through the ``DirectHost`` methods. For each command the order is: decrypt, protocol check, log, limits, handler, log.
+It connects to the relay only while phone control is on. The direct connection has its own listener, which runs only
+while :meth:`Bridge.is_allowed` says so and calls the ``DirectHost`` methods. For each command the order is: decrypt,
+protocol check, log, limits, handler, log.
 
 **A change of a limit wins.** The first effect of a command runs in :meth:`Bridge._commit`: under one lock, after a new
 check of the limits. A route that changes a limit writes the database first and then calls :meth:`Bridge.limits_changed`,
@@ -34,8 +35,9 @@ from ...api.errors import DomainError
 from ...api.local_model_menu import key_and_managed_models
 from ...api.routers.local_hosted_link import _mac_name
 from ...config import app_env, settings
-from ...remote_control.pairing import PairedPhone, RemoteControlError, computer_id_for, public_key_bytes
+from ...remote_control.pairing import Deadline, PairedPhone, RemoteControlError, computer_id_for, public_key_bytes
 from ...remote_control.protocol import (
+    COMMANDS,
     STATUS,
     Code,
     Command,
@@ -64,6 +66,7 @@ from .handlers.base import (
     Services,
     failed,
 )
+from .local_listener import DirectConnection, DirectHost, LocalListener
 from .pairings import Pairings
 from .phone_session import PhoneLink, PhoneSession, Route
 from .policy import SWITCHED_GROUPS, ChatMissingError, LimitError, Limits, chat_folders
@@ -172,11 +175,11 @@ class DirectLink:
 
     route: Route = "direct"
 
-    def __init__(self, connection: Any) -> None:
+    def __init__(self, connection: DirectConnection) -> None:
         """Wrap a connection.
 
         Args:
-            connection: The ``DirectConnection`` of the listener.
+            connection: The connection of the listener.
         """
         self._connection = connection
 
@@ -190,10 +193,8 @@ class DirectLink:
             self._connection.send(text)
 
     async def has_room(self) -> None:
-        """Wait until the phone read most of what was sent. The listener ends a connection above 4 MB."""
-        # A connection that cannot tell its size never waits.
-        unsent = getattr(self._connection, "unsent_bytes", None)
-        while unsent is not None and unsent() > DIRECT_ROOM_BYTES:  # noqa: ASYNC110 - the socket is in another loop
+        """Wait until the phone read most of what was sent. The listener ends a connection above its own limit."""
+        while self._connection.unsent_bytes() > DIRECT_ROOM_BYTES:  # noqa: ASYNC110 - the socket is in another loop
             await asyncio.sleep(0.05)
 
     def close(self) -> None:
@@ -212,6 +213,7 @@ class Bridge:
         *,
         turns: LiveTurns = live_turns,
         first_delay: float = 1.0,
+        make_listener: Callable[[DirectHost], LocalListener] | None = LocalListener,
     ) -> None:
         """Prepare the bridge. Nothing connects before :meth:`start`, and only while phone control is on.
 
@@ -221,6 +223,7 @@ class Bridge:
             transport: The relay.
             turns: The running turns.
             first_delay: The first wait after an error of the relay. Tests make it short.
+            make_listener: Makes the port for the direct connection. ``None`` leaves the group ``route`` out.
         """
         self.username = settings.local_user_email.strip().lower()
         self._engine = engine
@@ -249,9 +252,12 @@ class Bridge:
         self._agent: AgentRoutes | None = None
         self.relay: RelayConnection
         self.pairings: Pairings
-        # Called after each change of what :class:`DirectHost` answers, on the event loop. The direct connection
-        # sets it: a removed phone must lose its socket at once.
-        self.on_change: Callable[[], None] = lambda: None
+        self._make_listener = make_listener
+        self._listener: LocalListener | None = None
+        # The end of the last list of removed phones. It is not stored, so after a start the first list must come.
+        self._list_deadline: Deadline | None = None
+        # Direct sessions that missed events or the real limits while the list was too old.
+        self._cut: set[PhoneSession] = set()
         self._topics = Topics(engine, job_store, self._user, turns)
         services = Services(
             engine=engine,
@@ -275,6 +281,9 @@ class Bridge:
         for module in _MODULES:
             handler = module.Handler(services)
             self.handlers[handler.group] = handler
+        route_handler = self.handlers["route"]
+        if make_listener is not None and isinstance(route_handler, route.Handler):
+            route_handler.route = lambda: self._listener.route if self._listener is not None else None
         self._chats = self.handlers["chats"]
         assert isinstance(self._chats, chats.Handler)
         self._chats.topics = self._topics
@@ -444,6 +453,24 @@ class Bridge:
                     if not self._is_paired_id(phone_id):
                         for session in list(phone.sessions.values()):
                             session.end_now()
+                self._refresh_listener()
+
+    def _refresh_listener(self) -> None:
+        """Let the direct port see a change of the phones or the limits at once, from any thread."""
+        listener = self._listener
+        if listener is not None:
+            listener.refresh()
+
+    async def _run_listener(self) -> None:
+        """Open the direct port when it is allowed, and close it when it is not."""
+        if self._make_listener is None:
+            return
+        if self.is_allowed() and self._listener is None:
+            self._listener = self._make_listener(self)
+            self._listener.start()
+        elif not self.is_allowed() and self._listener is not None:
+            listener, self._listener = self._listener, None
+            await asyncio.to_thread(listener.stop)
 
     async def _apply(self) -> None:
         """Bring the connections, sessions and commands in line with the limits."""
@@ -491,7 +518,7 @@ class Bridge:
                 await self._show_limits(limits)
                 if self.relay.state == "online":
                     self._run(self._tell_phones())
-            self.on_change()
+            await self._run_listener()
 
     def _tell_change(self, limits: Limits | None) -> None:
         """Tell the handlers what changed, also about phones with no session. It runs in a worker thread.
@@ -570,8 +597,7 @@ class Bridge:
         for session in sessions:
             if session.chat_id is not None and session.chat_id not in allowed:
                 session.lose_chat()
-            if session.link.route == "relay" or self._has_fresh_list():
-                session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
+            session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
         self._topics.refresh_list()
 
     def _allowed_chats(self, limits: Limits, chat_ids: set[str]) -> set[str]:
@@ -724,7 +750,10 @@ class Bridge:
             {
                 session.phone.phone_id
                 for session in self._sessions()
-                if session.chat_id == chat_id and session.is_open and session.lost_at is None
+                if session.chat_id == chat_id
+                and session.is_open
+                and session.lost_at is None
+                and not self._is_held(session)
             }
         )
         await self._transport.signal(push_signal(signal_type, chat_id, event_id, following))
@@ -763,7 +792,10 @@ class Bridge:
         rows: list[dict[str, Any]] = []
         for phone in list(self._phones.values()):
             sessions = [session for session in list(phone.sessions.values()) if session.is_open]
-            chats_followed = {session.chat_id for session in sessions if session.chat_id is not None}
+            # A held session gets no events, so the person must not read that the phone sees the chat.
+            chats_followed = {
+                session.chat_id for session in sessions if session.chat_id is not None and not self._is_held(session)
+            }
             for chat_id in sorted(chats_followed) or ([None] if sessions else []):
                 session = next((item for item in sessions if item.chat_id == chat_id), sessions[0])
                 rows.append(
@@ -978,10 +1010,14 @@ class Bridge:
             if command is None:
                 # A route brought the same text two times.
                 return
-            if route_name == "direct" and not self._has_fresh_list():
-                # Not in the log, so the same command works after the next list.
-                session.send_result(command.command_id, command.type, Result(Code.SERVER_NEEDED))
-                return
+            if route_name == "direct":
+                is_fresh = self._has_fresh_list()
+                if not is_fresh or COMMANDS[command.type].consent:
+                    # Only the server can check the AI consent. Not in the log, so the same command works there, and
+                    # after the next list.
+                    reason = "consent" if is_fresh else ""
+                    session.send_result(command.command_id, command.type, Result(Code.SERVER_NEEDED, reason=reason))
+                    return
             self._take_command(phone, session, command)
 
     def _finish_handshake(self, phone_id: str, phone: _Phone, route_name: Route, text: str) -> None:
@@ -1022,6 +1058,7 @@ class Bridge:
             self._limits_or_refuse,
             max(seen, default=time.monotonic()),
             self._visible,
+            self._is_cut,
         )
         phone.sessions[route_name] = session
         if old is not None:
@@ -1030,11 +1067,18 @@ class Bridge:
                 # The phone cannot read the texts of the old session any more.
                 self.relay.forget("phone", phone_id)
         link.send([finish])
-        shown = self._shown_limits(limits)
-        if route_name == "direct" and not self._has_fresh_list():
-            # The phone can be one that the person removed on the web.
-            shown["folders"] = []
-        session.send_ready(shown, APP_VERSION)
+        if self._is_cut(session):
+            # The phone can be one that the person removed on the web, so it gets the lowest limits and no folder name.
+            limits = replace(
+                limits,
+                all_chats=False,
+                max_mode=ChatMode.SUPERVISED,
+                full_access=False,
+                groups=frozenset(),
+                session_approval=False,
+                folders=(),
+            )
+        session.send_ready(self._shown_limits(limits), APP_VERSION)
 
     def _limits_or_refuse(self) -> Limits:
         """Return the limits from memory.
@@ -1052,6 +1096,7 @@ class Bridge:
         Args:
             session: The session.
         """
+        self._cut.discard(session)
         phone = self._phones.get(session.phone.phone_id)
         if phone is None:
             return
@@ -1481,7 +1526,10 @@ class Bridge:
             await asyncio.to_thread(self._read_state)
             # In its own task: it can end the connection that calls this.
             self._run(self._apply())
-        self.on_change()
+        self._list_deadline = Deadline(REMOVED_LIST_SECONDS)
+        # The phone must see that it missed something, so it connects again.
+        for session in tuple(self._cut):
+            session.end()
 
     def paired_ids(self) -> list[str]:
         """Return the ids of all paired phones.
@@ -1610,19 +1658,43 @@ class Bridge:
         """Tell if a direct connection may exist now. It answers from memory.
 
         Returns:
-            True only while phone control and the group ``route`` are on, a phone is paired, the computer is signed
-            in, and the last list of removed phones is younger than 24 hours. After a start of the app, the first list
-            must come before any direct connection.
+            True only while phone control and the group ``route`` are on, a phone is paired and the computer is signed
+            in. Without a fresh list of removed phones the connection stays, because the phone must get the answer
+            ``server_needed``.
         """
         limits = self._limits
         if self._loop is None or limits is None or not limits.enabled or "route" not in limits.groups:
             return False
-        return self._has_fresh_list() and bool(limits.phones) and bool(self._account)
+        return bool(limits.phones) and bool(self._account)
 
     def _has_fresh_list(self) -> bool:
         """Tell whether the last list of removed phones is younger than 24 hours."""
-        listed = self.relay.list_at
-        return listed is not None and time.monotonic() - listed < REMOVED_LIST_SECONDS
+        return self._list_deadline is not None and not self._list_deadline.passed()
+
+    def _is_held(self, session: PhoneSession) -> bool:
+        """Tell whether a session gets no events and no limits now.
+
+        Args:
+            session: The session.
+
+        Returns:
+            True on the direct route without a fresh list: a phone that a person removed on the web must not read on.
+        """
+        return session.link.route == "direct" and not self._has_fresh_list()
+
+    def _is_cut(self, session: PhoneSession) -> bool:
+        """Tell whether a session is held, and remember that it missed something.
+
+        Args:
+            session: The session.
+
+        Returns:
+            As :meth:`_is_held`.
+        """
+        if self._is_held(session):
+            self._cut.add(session)
+            return True
+        return False
 
     def paired_phones(self) -> list[PairedPhone]:
         """Return the phones that are paired now. It answers from memory, and is empty while phone control is off."""
@@ -1656,11 +1728,11 @@ class Bridge:
         """
         computer_key.store_tls_key(self._engine, self.username, key)
 
-    async def serve(self, connection: Any) -> None:
+    async def serve(self, connection: DirectConnection) -> None:
         """Talk to a phone that proved its key to the direct listener. It runs in the event loop of the listener.
 
         Args:
-            connection: The ``DirectConnection``.
+            connection: The connection.
         """
         loop, phone_id = self._loop, connection.phone.phone_id
         if loop is None:

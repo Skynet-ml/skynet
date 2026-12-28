@@ -64,6 +64,7 @@ class PhoneSession:
         limits_now: Callable[[], Limits],
         events_from: float,
         visible: Callable[[Any], Awaitable[Any]],
+        is_cut: Callable[[PhoneSession], bool],
     ) -> None:
         """Start a session after a correct handshake.
 
@@ -78,6 +79,7 @@ class PhoneSession:
             limits_now: Returns the limits now.
             events_from: When the phone was paired, on the monotonic clock. It gets no older event.
             visible: Leaves out what the phone may not see at this moment. After it, the send must not wait.
+            is_cut: Tells immediately before each batch of events that this session must not get it.
         """
         self.phone = phone
         self.link = link
@@ -86,6 +88,7 @@ class PhoneSession:
         self._limits_now = limits_now
         self._events_from = events_from
         self._visible = visible
+        self._is_cut = is_cut
         self.chat_id: str | None = None
         # The moment when the relay said that the phone left, on the monotonic clock.
         self.lost_at: float | None = None
@@ -274,7 +277,9 @@ class PhoneSession:
         if not batch:
             return False
         # The one place where events go out, also those of a handler. An event can be older than a limit.
-        if shown := await self._visible(batch):
+        shown = await self._visible(batch)
+        # After the last wait, so that no event goes out late.
+        if shown and not self._is_cut(self):
             self._send(lambda: self._channel.events(shown))
         return True
 

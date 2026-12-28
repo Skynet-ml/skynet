@@ -33,7 +33,8 @@ the computer gives to a pairing offer.
 * **Size.** The server counts the UTF-8 bytes of the texts together: at most 256 KB (262,144 bytes). The JSON around them can
   add 64 KB. So one text of 256 KB is a full batch.
 * **Commands.** The server takes only the types of the message list. Its columns `rate` and `consent` say which limit counts
-  a command and if it needs the AI consent. A command of a newer app needs a newer server first.
+  a command and if it needs the AI consent. The direct route refuses a command that needs it (`server_needed` with the
+  reason `consent`, see `README.md`), so this check always happens. A command of a newer app needs a newer server first.
 * **Repeats.** After a lost answer, send the same texts again. The server knows a session message by its session and counter,
   and each other message by its text. Another field in the body, such as an id of the batch, does nothing.
 
