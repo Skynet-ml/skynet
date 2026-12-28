@@ -1736,6 +1736,64 @@ async def test_two_phones_send_one_queued_message_one_time(world: World, monkeyp
     assert (len(turn.steer_ids), queue_of(world).messages) == (1, ())
 
 
+@pytest.mark.parametrize("command", ["chats.take_back", "chats.edit_queued"])
+@pytest.mark.parametrize("start", ["idle chat", "running turn", "turn ends"])
+async def test_a_message_never_starts_with_the_text_from_before_a_change(
+    world: World, command: str, start: str
+) -> None:
+    """The store of a take-back or an edit is slow. A start in the meantime waits for it."""
+    phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    end = asyncio.Event()
+    world.script = holding(end)
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    turn = await world.turn()
+    named = {"queued_message_id": await put(phone, "two")}
+    if start == "idle chat":
+        await phone.ask("chats.stop", chat=CHAT, turn=turn.id)
+        await until(lambda: not live_turns.running(CHAT) and queue_of(world).held)
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    store, stores, gate = handler.queues._store, [], threading.Semaphore(0)
+
+    def slow(*values: Any) -> None:
+        """Hold each store."""
+        stores.append(values)
+        gate.acquire(timeout=20)
+        store(*values)
+
+    replace_part(handler.queues, "_store", slow)
+    body = {**named, "text": "new"} if command == "chats.edit_queued" else named
+    if start == "turn ends":
+        # The end of the turn waits for this store, and the change waits for the end of the turn.
+        phone.command("chats.queue", {"client_turn_id": "id-2", "text": "three"}, chat=CHAT)
+        await until(lambda: stores)
+        end.set()
+        await until(lambda: not live_turns.running(CHAT))
+        await asyncio.sleep(0.2)
+        changed = second.command(command, body, chat=CHAT)
+        await asyncio.sleep(0.2)
+        gate.release()
+        await until(lambda: len(stores) == 2)
+        await asyncio.sleep(0.2)
+        gate.release(100)
+        await until(lambda: "three" in [row.content for row in world.messages()])
+    else:
+        changed = second.command(command, body, chat=CHAT)
+        await until(lambda: stores)
+        sent = phone.command(
+            "chats.send_queued", named, chat=CHAT, **({"turn": turn.id} if start == "running turn" else {})
+        )
+        await asyncio.sleep(0.2)
+        gate.release(100)
+        assert (await phone.result(sent))["code"] == ("ok" if command == "chats.edit_queued" else "failed")
+    assert (await second.result(changed))["code"] == "ok"
+    texts = [row.content for row in world.messages() if row.role == "user"]
+    texts += [message.text for message in turn.steer_ids.values()]
+    assert "two" not in texts
+    assert texts.count("new") == (command == "chats.edit_queued")
+    end.set()
+
+
 @pytest.mark.parametrize("cause", ["control off", "turn ends"])
 async def test_a_queued_message_that_comes_back_while_it_goes_into_the_turn_stays_one_time(
     world: World, monkeypatch: pytest.MonkeyPatch, cause: str

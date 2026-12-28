@@ -354,15 +354,14 @@ class Handler(GroupHandler):
         """
         chat_id, message_id = context.command.chat_id, context.body["queued_message_id"]
         try:
-            message = self._waiting(self.queues.get(chat_id), message_id)
+            message = await self._claim(chat_id, message_id)
         except _StartedError:
             return _ALREADY_STARTED
         if self._works(chat_id):
             turn = context.turn
-            if turn is None:
-                return _OTHER_TURN
-            self._starting.add(message_id)
             try:
+                if turn is None:
+                    return _OTHER_TURN
                 refused = await self._put_into(turn, context, message)
                 if refused is not None:
                     return refused
@@ -428,6 +427,30 @@ class Handler(GroupHandler):
         if message is None or message_id in self._starting | self._taken:
             raise _StartedError
         return message
+
+    async def _claim(self, chat_id: str, message_id: str) -> QueuedMessage:
+        """Mark a message that starts now. A take-back or an edit that is not stored yet ends first.
+
+        Args:
+            chat_id: The chat.
+            message_id: The message.
+
+        Returns:
+            The message as it is now. The caller removes the mark.
+
+        Raises:
+            _StartedError: It started, or a phone took it back.
+        """
+        found: list[QueuedMessage] = []
+
+        def claim(queue: Queue) -> Queue:
+            """Mark it while no other change runs. The queue stays as it is."""
+            found.append(self._waiting(queue, message_id))
+            self._starting.add(message_id)
+            return queue
+
+        await self.queues.change(chat_id, claim)
+        return found[0]
 
     def _queue_changed(self, chat_id: str) -> None:
         """Show a changed queue.
@@ -561,14 +584,18 @@ class Handler(GroupHandler):
             return
         if any(message.id in self._starting | self._taken for message in queue.messages):
             return
-        message = queue.messages[0]
+        message_id = queue.messages[0].id
         self._busy[chat_id] += 1
 
         async def run() -> None:
             """Start the turn. After a failure nothing starts by itself."""
-            commit = partial(self.services.hold_limits, message.phone_id, chat_id, message.settings.mode.value)
             try:
+                message = await self._claim(chat_id, message_id)
+                commit = partial(self.services.hold_limits, message.phone_id, chat_id, message.settings.mode.value)
                 await self._start_queued(chat_id, message, commit)
+            except _StartedError:
+                # A phone took it back or sent it. The next message can start.
+                pass
             except Exception as error:
                 logger.info("The queue of a chat waits (%s)", type(error).__name__)
                 return
