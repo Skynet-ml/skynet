@@ -1513,6 +1513,139 @@ def test_a_submodule_out_of_the_index_is_no_change(tmp_path: Path) -> None:
     assert _difference(tmp_path, lambda: _git(tmp_path, "rm", "-q", "--cached", "sub")) == {}
 
 
+def _fork(folder: Path, theirs: dict[str, str | None], ours: dict[str, str | None]) -> None:
+    """Commit different content on ``other`` and on ``main``, and stay on ``main``.
+
+    Args:
+        folder: The repository.
+        theirs: The content of each file on ``other``; ``None`` deletes it.
+        ours: The same for ``main``.
+    """
+    _git(folder, "branch", "other")
+    for branch, files in (("other", theirs), ("main", ours)):
+        _git(folder, "switch", "-q", branch)
+        for name, text in files.items():
+            (folder / name).unlink(missing_ok=True)
+            if text is not None:
+                (folder / name).write_text(text)
+        _commit_all(folder)
+
+
+def _conflict(folder: Path, *command: str) -> None:
+    """Run a Git command that stops at a conflict."""
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(folder, *command)
+    assert "\nu " in f"\n{_git(folder, 'status', '--porcelain=v2')}"
+
+
+@pytest.mark.parametrize("command", [("merge", "other"), ("cherry-pick", "other"), ("rebase", "other")])
+def test_a_conflict_is_an_edit_and_hides_no_delete(tmp_path: Path, command: tuple[str, ...]) -> None:
+    """Compare a file in a conflict with its content before the turn."""
+    _repository(tmp_path, edited="old\n", gone="old\n")
+    _fork(tmp_path, {"edited.txt": "theirs\n", "gone.txt": "theirs\n"}, {"edited.txt": "ours\n", "gone.txt": "ours\n"})
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, *command), (tmp_path / "gone.txt").unlink)
+    assert found == {"edited.txt": ("modified", False), "gone.txt": ("deleted", False)}
+
+
+def test_a_conflict_of_a_stash_is_an_edit(tmp_path: Path) -> None:
+    """Compare a file in a conflict of ``git stash pop`` with its content before the turn."""
+    _repository(tmp_path, edited="old\n", gone="old\n")
+    for text in ("theirs\n", "ours\n"):
+        for name in ("edited.txt", "gone.txt"):
+            (tmp_path / name).write_text(text)
+        if text == "theirs\n":
+            _git(tmp_path, "stash", "-q")
+    _commit_all(tmp_path)
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, "stash", "pop"), (tmp_path / "gone.txt").unlink)
+    assert found == {"edited.txt": ("modified", False), "gone.txt": ("deleted", False)}
+
+
+def test_a_conflict_with_one_side_tells_what_is_on_disk(tmp_path: Path) -> None:
+    """Add only a file that was not there, and give no row to one that Git left as it was."""
+    _repository(tmp_path, ours="old\n", theirs="old\n")
+    _git(tmp_path, "config", "core.autocrlf", "true")
+    _fork(tmp_path, {"ours.txt": None, "theirs.txt": "new\n"}, {"ours.txt": "new\r\n", "theirs.txt": None})
+    assert _difference(tmp_path, lambda: _conflict(tmp_path, "merge", "other")) == {"theirs.txt": ("added", False)}
+
+
+def test_a_conflict_at_a_new_name_adds_the_file(tmp_path: Path) -> None:
+    """Do not take the content that Git moved from the old name for an older file."""
+    lines = [f"{number}\n" for number in range(9)]
+    _repository(tmp_path, old="".join(lines))
+    _git(tmp_path, "branch", "other")
+    (tmp_path / "old.txt").write_text("".join(["ours\n", *lines[1:]]))
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "other")
+    _git(tmp_path, "mv", "old.txt", "new.txt")
+    (tmp_path / "new.txt").write_text("".join(["theirs\n", *lines[1:]]))
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "main")
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, "merge", "other"))
+    assert found == {"old.txt": ("deleted", False), "new.txt": ("added", False)}
+
+
+def test_a_conflict_that_makes_a_link_is_an_edit(tmp_path: Path) -> None:
+    """Show a file that a conflict replaced with a link."""
+    _repository(tmp_path, file="old\n")
+    _fork(tmp_path, {"base.txt": "other\n"}, {"file.txt": "ours\n"})
+    _git(tmp_path, "switch", "-q", "other")
+    (tmp_path / "file.txt").unlink()
+    (tmp_path / "file.txt").symlink_to("base.txt")
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "main")
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, "merge", "other"))
+    assert found["file.txt"] == ("modified", True)
+
+
+def test_a_conflict_from_before_the_turn_shows_only_its_solution(tmp_path: Path) -> None:
+    """Compare a file that was already in a conflict with the content that it had there."""
+    _repository(tmp_path, solved="old\n", same="old\n")
+    _fork(tmp_path, {"solved.txt": "theirs\n", "same.txt": "theirs\n"}, {"solved.txt": "ours\n", "same.txt": "ours\n"})
+    _conflict(tmp_path, "merge", "other")
+    found = _difference(tmp_path, lambda: (tmp_path / "solved.txt").write_text("both\n"), lambda: _commit_all(tmp_path))
+    assert found == {"solved.txt": ("modified", False)}
+
+
+@pytest.mark.parametrize("options", [(), ("--sparse-index",)])
+def test_a_file_out_of_a_sparse_checkout_is_no_change(tmp_path: Path, options: tuple[str, ...]) -> None:
+    """Show only what a pull changes on disk, and also a file that comes on disk."""
+    _repository(tmp_path)
+    for name in ("in", "out"):
+        (tmp_path / name).mkdir()
+        for file in ("edited", "gone"):
+            (tmp_path / name / file).write_text("old\n")
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-qc", "other")
+    for name in ("in", "out"):
+        (tmp_path / name / "edited").write_text("new\n")
+        (tmp_path / name / "gone").unlink()
+        (tmp_path / name / "new").write_text("new\n")
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "main")
+    _git(tmp_path, "sparse-checkout", "set", *options, "in")
+    inside = {"in/edited": ("modified", False), "in/gone": ("deleted", False), "in/new": ("added", False)}
+    assert _difference(tmp_path, lambda: _git(tmp_path, "merge", "-q", "--ff-only", "other")) == inside
+    _git(tmp_path, "reset", "-q", "--hard", "HEAD~1")
+    found = _difference(
+        tmp_path,
+        lambda: _git(tmp_path, "sparse-checkout", "disable"),
+        lambda: _git(tmp_path, "merge", "-q", "--ff-only", "other"),
+    )
+    assert found == {**inside, "out/edited": ("added", False), "out/new": ("added", False)}
+
+
+def test_a_file_that_was_only_announced_is_not_deleted(tmp_path: Path) -> None:
+    """Give no row to a file that came with ``git add -N`` and went in the same turn."""
+    _repository(tmp_path)
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "new.txt").write_text("new\n"),
+        lambda: _git(tmp_path, "add", "-N", "new.txt"),
+        (tmp_path / "new.txt").unlink,
+    )
+    assert found == {}
+
+
 def test_a_look_ends_at_its_moment(tmp_path: Path) -> None:
     """Start no Git command after the end, however many a look needs."""
     _repository(tmp_path)

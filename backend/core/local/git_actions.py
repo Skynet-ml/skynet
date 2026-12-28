@@ -410,6 +410,8 @@ class FolderState:
     files: dict[str, FileState]
     # What is there but not in ``files``. A folder ends with a slash and stands for all that is in it.
     unlisted: frozenset[str] = frozenset()
+    # What a sparse checkout keeps off the disk, written in the same way.
+    sparse: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1578,6 +1580,51 @@ def _file_state(repo: _Repo, change: _Change, budget: int) -> tuple[FileState, i
     return FileState(change.kind, ids[0], committed, ids), len(data)
 
 
+def _use_commit(repo: _Repo, changes: Mapping[str, _Change]) -> None:
+    """Correct what the present commit holds where ``git status`` does not say it.
+
+    In a conflict, Git can move the content of another path to a file, so the sides of the conflict do not tell it.
+    A deleted file that was only announced with ``git add -N`` looks like a file of the commit.
+
+    Args:
+        repo: The repository, with a commit.
+        changes: The changes by path. This changes them.
+    """
+    unsure = {
+        path: change
+        for path, change in changes.items()
+        if change.blocked == "conflict" or (change.kind == "deleted" and not change.staged)
+    }
+    if not unsure:
+        return
+    command = ("--literal-pathspecs", "ls-tree", "-z", str(repo.commit), "--", *unsure)
+    committed = {}
+    for entry in _must(_git(repo.root, *command)).out.decode("utf-8", "surrogateescape").split("\0")[:-1]:
+        about, _, path = entry.partition("\t")
+        mode, kind, blob = about.split(" ")
+        if kind == "blob" or (kind == "commit" and unsure[path].blocked != "conflict"):
+            committed[path] = (mode, blob)
+    for path, change in unsure.items():
+        change.head_mode, change.head_id = committed.get(path, ("000000", ""))
+
+
+def _sparse_paths(repo: _Repo) -> frozenset[str]:
+    """List what a sparse checkout keeps off the disk.
+
+    Args:
+        repo: The repository.
+
+    Returns:
+        The files, and with a slash at the end the folders. It is empty without a sparse checkout.
+    """
+    if _git(repo.root, "config", "--type=bool", "--get", "core.sparseCheckout").text != "true":
+        return frozenset()
+    # An index that is too large to read whole must not stop the comparison.
+    done = _must(_git(repo.root, "ls-files", "-t", "-z", "--sparse", cut_at=_MAX_OUTPUT_BYTES))
+    entries = done.out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    return frozenset(entry[2:] for entry in entries if entry.startswith("S "))
+
+
 def read_state(folder: str | os.PathLike[str]) -> FolderState:
     """Read what each changed file holds, to compare it with a later state. It writes nothing.
 
@@ -1598,9 +1645,13 @@ def read_state(folder: str | os.PathLike[str]) -> FolderState:
     changes = _changes(repo, unlisted)
     if len(changes) > MAX_STATUS_FILES:
         raise GitActionError("too_large")
+    _use_commit(repo, changes)
     files = {}
     budget = MAX_TOTAL_BYTES
     for path, change in changes.items():
+        if change.blocked == "conflict":
+            # A conflict does not tell that the file on disk is different: Git can leave the user's file as it is.
+            change.kind = "added"
         if change.blocked in ("partly_staged", "conflict"):
             # Only a commit from the phone has a problem with these. Their content is as readable as any other.
             change.blocked = None
@@ -1609,7 +1660,7 @@ def read_state(folder: str | os.PathLike[str]) -> FolderState:
             raise GitActionError("too_large")
         budget -= size
     unlisted.update(path for path in files if path.endswith("/"))
-    return FolderState(repo.root, repo.commit, files, frozenset(unlisted))
+    return FolderState(repo.root, repo.commit, files, frozenset(unlisted), _sparse_paths(repo))
 
 
 def read_files(root: Path, known: Mapping[str, str | None]) -> dict[str, FileState]:

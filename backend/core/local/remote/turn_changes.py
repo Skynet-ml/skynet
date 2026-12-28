@@ -102,7 +102,7 @@ def _changed_files(before: FolderState, after: FolderState, folder: Path) -> lis
     now = {**after.files, **git_actions.read_files(before.root, known)}
     files = []
     for path in paths:
-        change = _change(path, before, now.get(path), commits.get(path), listed=path in after.files)
+        change = _change(path, before, after, now.get(path), commits.get(path))
         # A submodule that is only out of the index has a second name, with a slash.
         if change is None or (path.endswith("/") and path[:-1] in paths):
             continue
@@ -122,19 +122,18 @@ def _changed_files(before: FolderState, after: FolderState, folder: Path) -> lis
 def _change(
     path: str,
     before: FolderState,
+    after: FolderState,
     last: FileState | None,
     commits: tuple[str | None, str | None] | None,
-    *,
-    listed: bool,
 ) -> str | None:
     """Tell what happened to one file on disk. What Git thinks of the file can change while the file does not.
 
     Args:
         path: The path in the repository.
         before: The first state of the repository.
+        after: The second state.
         last: The file after the turn, or ``None`` for a new file that is only in the second commit.
         commits: The file in the two commits, if it is different there.
-        listed: ``git status`` lists the file after the turn.
 
     Returns:
         The change, or ``None`` when there is none or when nobody can know it.
@@ -142,11 +141,11 @@ def _change(
     if path in before.files and last is not None:
         old, new = before.files[path].content, last.content
         return None if old == new else "added" if old is None else "deleted" if new is None else "modified"
-    old, committed = commits or (last and last.committed, None)
-    if old is None:
+    old, committed = commits or (last.committed if last else None, None)
+    places = {path, f"{path}/", *(f"{folder}/" for folder in PurePosixPath(path).parents)}
+    if old is None or places & before.sparse:
         # An ignored file, or one in a nested repository, can be older than the turn.
-        places = {path, f"{path}/", *(f"{folder}/" for folder in PurePosixPath(path).parents)}
-        gone = last is not None and last.content is None
+        gone = last.content is None if last else bool(places & after.sparse)
         return None if gone or places & before.unlisted else "added"
     if last is None or last.content is None:
         return "deleted"
@@ -154,7 +153,9 @@ def _change(
         return None
     if commits is None and last.change == "modified":
         return "modified"
-    if committed and not listed and (not last.forms or last.content == committed):
+    if committed and path not in after.files and (not last.forms or last.content == committed):
+        return "modified"
+    if last.content.startswith("link") and not old.startswith("120000 "):
         return "modified"
     # The first look did not read this file, so only its form in the commit is known.
     return "modified" if last.forms and old not in last.forms else None
