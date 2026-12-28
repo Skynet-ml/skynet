@@ -29,7 +29,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from fastapi import FastAPI
 from pydantic import SecretStr
-from sqlalchemy import Engine, create_engine, select
+from sqlalchemy import Engine, create_engine, delete, select
+from sqlalchemy import event as db_event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1889,6 +1890,40 @@ async def test_a_broken_store_does_not_start_a_message_again_and_again(
     assert len(starts) == 1
 
 
+@pytest.mark.parametrize("end", ["stopped", "failed"])
+async def test_a_broken_store_still_holds_the_queue(world: World, end: str) -> None:
+    """After a stop or an error nothing starts, also when the queue cannot be stored. The person lets it go on."""
+    phone = await world.phone()
+    release = asyncio.Event()
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[Any]:
+        """Work until the test releases the turn, then fail."""
+        yield TextDelta("working")
+        await release.wait()
+        raise RuntimeError("the CLI broke")
+
+    world.script = script
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    await put(phone, "two")
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    store = handler.queues._store
+    replace_part(handler.queues, "_store", Mock(side_effect=RuntimeError("broken")))
+    [turn] = live_turns.running(CHAT)
+    if end == "stopped":
+        await phone.ask("chats.stop", chat=CHAT, turn=turn.id)
+    else:
+        release.set()
+    await until(lambda: not live_turns.running(CHAT) and not handler.is_starting(CHAT))
+    await asyncio.sleep(0.2)
+    assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
+    assert (queue_of(world).held, [row.text for row in queue_of(world).messages]) == (True, ["two"])
+    replace_part(handler.queues, "_store", store)
+    world.script = finish_turn
+    assert (await phone.ask("chats.resume_queue", chat=CHAT))["code"] == "ok"
+    await until(lambda: [row.content for row in world.messages() if row.role == "user"] == ["one", "two"])
+
+
 @pytest.mark.parametrize("command", ["chats.send", "chats.queue", "chats.resume_queue", "chats.send_queued"])
 async def test_two_phones_start_one_turn(world: World, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
     """The first phone has the chat from its first step, also while the computer still reads its message."""
@@ -2877,6 +2912,32 @@ async def test_a_removed_phone_loses_everything_at_once(world: World) -> None:
     assert world.relay.kept[-1] == []
     assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
     assert world.relay.posted[phone.id].empty()
+
+
+@pytest.mark.parametrize("problem", ["the chat is gone", "the store is broken"])
+async def test_a_queue_that_cannot_be_stored_does_not_stop_a_removal(world: World, problem: str) -> None:
+    """The desk deleted a chat with waiting texts, or the store fails. A removal and "off" still do their work."""
+    db_event.listen(world.engine, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys=ON"))
+    world.engine.dispose()
+    phone, other = await world.phone(), await world.phone(other_phone(world.relay))
+    world.script = holding(asyncio.Event())
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    waiting = tuple(chats.QueuedMessage(one.id, one.name, "waits", TurnSettings(model=MODEL)) for one in (phone, other))
+    await handler.queues.change(OUTSIDE, lambda _queue: chats.Queue(True, waiting))
+    if problem == "the chat is gone":
+        with Session(world.engine) as session, session.begin():
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == OUTSIDE))
+        assert world.rows(RemoteControlQueueModel) == []
+    else:
+        replace_part(handler.queues, "_store", Mock(side_effect=RuntimeError("broken")))
+    status, _body = await desk_answers(world.app, f"/local/remote-control/phones/{phone.id}", method="DELETE")
+    assert status == 200
+    await until(lambda: not live_turns.running(CHAT))
+    assert (OUTSIDE in handler.queues.all()) == (problem == "the store is broken")
+    await world.change(enabled=False)
+    await until(lambda: world.bridge._on == [])
 
 
 async def test_a_stop_before_the_first_step_ends_the_turn(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

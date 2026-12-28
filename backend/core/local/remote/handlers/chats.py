@@ -625,6 +625,7 @@ class Handler(GroupHandler):
             is_held: Whether the queue must wait for the person.
         """
         chat_id = turn.chat_id
+        is_unsure = True
         try:
             async with turn.unread_lock:
                 unread, is_unsure = await self._unread(turn)
@@ -647,6 +648,8 @@ class Handler(GroupHandler):
                 await self._forget_unread(turn, unread)
         except Exception as error:
             logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
+            if is_held or is_unsure:
+                await self.queues.hold(chat_id)
         finally:
             self._release(chat_id)
             self._start_next(chat_id)
@@ -889,7 +892,8 @@ class Handler(GroupHandler):
         """Forget each text of a phone that is not paired any more, and keep the other ones for later.
 
         While phone control is off, no phone can use the chats. The texts that a turn did not read then go to the
-        queue, which waits until a person lets it go on.
+        queue, which waits until a person lets it go on. One chat that fails stops no other work: a message of a
+        removed phone never starts, and the next change of the limits tries again.
         """
 
         def is_removed(message: QueuedMessage) -> bool:
@@ -902,7 +906,11 @@ class Handler(GroupHandler):
 
         for chat_id, queue in self.queues.all().items():
             if any(map(has_removed, queue.messages)):
-                await self.queues.change(chat_id, partial(_without_phones, is_known=self.services.turns.is_known_phone))
+                without_phones = partial(_without_phones, is_known=self.services.turns.is_known_phone)
+                try:
+                    await self.queues.change(chat_id, without_phones)
+                except Exception as error:
+                    logger.warning("A queue kept the texts of a removed phone (%s)", type(error).__name__)
         for turn in self.services.turns.all_running():
             unused = [
                 message_id
@@ -911,12 +919,15 @@ class Handler(GroupHandler):
             ]
             if not unused:
                 continue
-            unread = await self._withdraw(turn, unused)
-            kept = [message for message in unread.values() if not is_removed(message)]
-            if kept:
-                await self.queues.change(turn.chat_id, partial(_put_first, messages=kept))
-                self._taken.difference_update(message.id for message in kept)
-            await self._forget_unread(turn, unread)
+            try:
+                unread = await self._withdraw(turn, unused)
+                kept = [message for message in unread.values() if not is_removed(message)]
+                if kept:
+                    await self.queues.change(turn.chat_id, partial(_put_first, messages=kept))
+                    self._taken.difference_update(message.id for message in kept)
+                await self._forget_unread(turn, unread)
+            except Exception as error:
+                logger.warning("A turn kept the texts of a phone (%s)", type(error).__name__)
 
     async def _withdraw(self, turn: LiveTurn, message_ids: list[str]) -> dict[str, QueuedMessage]:
         """Take texts out of a turn, and forget the ones that the agent has. One that the turn reads now stays.

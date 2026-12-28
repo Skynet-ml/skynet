@@ -17,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import Engine, delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...remote_control.protocol import NAME, QUEUE, WORD
@@ -209,13 +210,31 @@ class ChatQueues:
                 after = Queue()
             if after == before:
                 return before
-            await asyncio.to_thread(self._store, chat_id, after, commit)
+            try:
+                await asyncio.to_thread(self._store, chat_id, after, commit)
+            except IntegrityError:
+                # The desk deleted the chat, and the stored queue went with it.
+                self._queues.pop(chat_id, None)
+                raise
             if after.messages:
                 self._queues[chat_id] = after
             else:
                 self._queues.pop(chat_id, None)
         self._on_change(chat_id)
         return after
+
+    async def hold(self, chat_id: str) -> None:
+        """Hold a queue that cannot be stored. After a restart each queue is held, so the memory is enough.
+
+        Args:
+            chat_id: The chat.
+        """
+        async with self._locks[chat_id]:
+            queue = self.get(chat_id)
+            if queue.held or not queue.messages:
+                return
+            self._queues[chat_id] = replace(queue, held=True)
+        self._on_change(chat_id)
 
     def _store(self, chat_id: str, queue: Queue, commit: Callable[[], AbstractContextManager[None]]) -> None:
         """Write a queue. It runs in a worker thread.
