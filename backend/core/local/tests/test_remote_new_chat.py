@@ -1848,6 +1848,8 @@ async def test_a_limit_can_change_during_the_clone(phoned: PhoneWorld, monkeypat
 
 async def test_who_pays_through_the_bridge(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     """The turn of a CLI has no route of Skynet, credit runs managed, and a key runs on the key after a sync."""
+    # With a key from the `.env` of a developer, the catalog asks OpenRouter for its models.
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     synced: list[int] = []
     monkeypatch.setattr(new_chat.byok_sync, "sync_keys", lambda *_: synced.append(len(phoned.world.calls)))
     monkeypatch.setattr(test_remote_bridge.agent_mod, "enforce_llm_balance", lambda *_a, **_k: None)
