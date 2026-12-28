@@ -164,7 +164,7 @@ extension RemoteApproval {
 @MainActor
 final class ControlsRelay: ComputerRelay {
     /// What the computer sends when its own answer breaks the protocol.
-    static let badAnswer = RelayFailure.refused(code: "failed", reason: "bad_answer")
+    nonisolated static let badAnswer = RelayFailure.refused(code: "failed", reason: "bad_answer")
 
     private(set) var sent: [RemoteCommand] = []
     var error: RelayFailure?
