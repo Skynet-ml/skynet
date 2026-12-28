@@ -25,8 +25,10 @@ struct ComputerNewChatRequest: Equatable, Sendable {
 /// What became of a start with a lost answer.
 enum ComputerNewChatResult: Equatable, Sendable {
     case started(chatID: String)
-    /// The computer did not get it, or refused it. No chat started.
+    /// The computer did not get it. No chat started.
     case notStarted
+    /// The computer refused it, or could not start it, for this reason. No chat started.
+    case refused(code: String)
     /// The computer still works on it, or does not know the result.
     case unknown
 }

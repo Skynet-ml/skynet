@@ -8,6 +8,7 @@ import SwiftUI
 struct ComputerNewChatView<Cloud: View>: View {
     @Bindable var model: ComputerNewChatModel
     let open: (ComputerNewChatModel.Started) -> Void
+    let askConsent: () -> Void
     @ViewBuilder let cloud: (Binding<String>) -> Cloud
     @State private var picker: ComputerNewChatPicker?
     @Environment(\.dismiss) private var dismiss
@@ -50,7 +51,7 @@ struct ComputerNewChatView<Cloud: View>: View {
         switch model.access {
         case .open:
             ScrollView {
-                ComputerNewChatNotices(model: model).padding(.horizontal)
+                ComputerNewChatNotices(model: model, askConsent: askConsent).padding(.horizontal)
             }
             if model.report != nil {
                 ComputerNewChatChips(model: model) { picker = $0 }
@@ -76,10 +77,12 @@ struct ComputerNewChatView<Cloud: View>: View {
             TextField("mobile.computer_chat.composer.placeholder", text: $model.text, axis: .vertical)
                 .lineLimit(1...6)
                 .disabled(!model.canChange)
+                .accessibilityIdentifier("new-chat-text")
             if model.sending == .working || model.sending == .asking { ProgressView() }
             Button("mobile.computer_chat.composer.send") { Task { await model.send() } }
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canSend)
+                .accessibilityIdentifier("new-chat-send")
         }
         .padding()
         .background(.bar)
@@ -89,6 +92,7 @@ struct ComputerNewChatView<Cloud: View>: View {
 /// What the person must know before the start, and after it.
 struct ComputerNewChatNotices: View {
     let model: ComputerNewChatModel
+    let askConsent: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -114,6 +118,7 @@ struct ComputerNewChatNotices: View {
             if let key = model.obstacle?.textKey {
                 Text(Localized.text(key)).foregroundStyle(.secondary)
             }
+            if model.obstacle == .noConsent { Button("mobile.consent.allow", action: askConsent) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -190,6 +195,7 @@ struct ComputerNewChatChips: View {
         ComputerNewChatChip(
             title: LocalizedStringKey(picker.titleKey), value: value ?? Localized.text(picker.titleKey)
         ) { open(picker) }
+            .accessibilityIdentifier("new-chat-\(picker.rawValue)")
     }
 
     private func toggle(_ title: LocalizedStringKey, isOn: Bool, _ set: @escaping (Bool) -> Void) -> some View {

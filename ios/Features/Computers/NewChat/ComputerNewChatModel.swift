@@ -52,7 +52,7 @@ final class ComputerNewChatModel {
     /// The new chat. The app opens it.
     private(set) var started: Started?
 
-    @ObservationIgnored private let connect: (SavedComputer) -> any ComputerNewChatLink
+    @ObservationIgnored private let connect: (SavedComputer) -> (any ComputerNewChatLink)?
     @ObservationIgnored private let language: String
     @ObservationIgnored private let timeZone: String
     @ObservationIgnored private var link: (any ComputerNewChatLink)?
@@ -66,7 +66,7 @@ final class ComputerNewChatModel {
     /// Only the answer to the newest read counts.
     @ObservationIgnored private var read = 0
     @ObservationIgnored private var isAsking = false
-    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private(set) var isClosed = false
     /// The id of the next start on each computer. It changes only after a chat started with it.
     @ObservationIgnored private var turnIDs: [String: String] = [:]
     /// The start with a lost answer on each computer.
@@ -75,7 +75,7 @@ final class ComputerNewChatModel {
     init(
         computers: ComputersModel, hasConsent: Bool, language: String,
         timeZone: String = TimeZone.current.identifier,
-        connect: @escaping (SavedComputer) -> any ComputerNewChatLink
+        connect: @escaping (SavedComputer) -> (any ComputerNewChatLink)?
     ) {
         self.computers = computers
         self.hasConsent = hasConsent
@@ -100,6 +100,16 @@ final class ComputerNewChatModel {
     /// Changes the place. A computer asks for Face ID when its key is not open.
     func select(_ place: Place) async {
         guard place != self.place, canSelect(place) else { return }
+        await show(place)
+    }
+
+    /// Starts on the computer whose page is open. It can be offline, and the list is not here yet.
+    func start(on computerID: String) async {
+        guard place == .cloud, canChange else { return }
+        await show(.computer(computerID))
+    }
+
+    private func show(_ place: Place) async {
         leave()
         self.place = place
         await openComputer()
@@ -171,9 +181,13 @@ final class ComputerNewChatModel {
             let computer = try? computers.services.store.pairings().first(where: { $0.id == id })
         else { return }
         events?.cancel()
-        let link = connect(computer)
-        self.link = link
         self.computer = computer
+        guard let link = connect(computer) else {
+            self.link = nil
+            connection = .stopped(.unreachable)
+            return
+        }
+        self.link = link
         connection = .connecting
         events = Task { [weak self] in
             for await event in await link.events() {
@@ -217,8 +231,7 @@ final class ComputerNewChatModel {
     private func removed() {
         forget()
         // The old connection must not act on a new pairing.
-        guard isPaired, let computer else { return }
-        try? computers.services.store.delete(computer.id)
+        if isPaired, let computer { try? computers.services.store.delete(computer.id) }
         Task { [computers] in await computers.load() }
     }
 
@@ -244,7 +257,11 @@ final class ComputerNewChatModel {
             guard read == self.read else { return }
             let failure = error as? RelayFailure ?? .unreachable
             // An older app on the computer does not have these commands.
-            loadFailure = failure == .refused(code: "not_supported") ? .updateNeeded(.computer) : failure
+            if case .refused("not_supported", _) = failure {
+                loadFailure = .updateNeeded(.computer)
+            } else {
+                loadFailure = failure
+            }
         }
     }
 
@@ -439,6 +456,9 @@ final class ComputerNewChatModel {
             lost[id] = nil
             sending = .no
             problem = .notStarted
+        case .refused(let code):
+            lost[id] = nil
+            await refused(start, code: code)
         case .unknown, nil:
             sending = .unknown
             if case .stopped = connection { giveUpAsking() }
@@ -454,17 +474,21 @@ final class ComputerNewChatModel {
         case .noConsent:
             sending = .no
             hasConsent = false
-        case .refused(let code):
-            sending = .no
-            // The computer keeps this result for the id. No chat can start from it any more.
-            turnIDs[start.computerID] = nil
-            problem = ComputerNewChatProblem(code: code)
-            // The report shows what is gone.
-            await load()
+        case .refused(let code, let reason):
+            await refused(start, code: reason.isEmpty ? code : reason)
         case .some(let failure):
             sending = .no
             problem = .failed(failure)
         }
+    }
+
+    private func refused(_ start: Start, code: String) async {
+        sending = .no
+        // No chat can start from this id any more.
+        turnIDs[start.computerID] = nil
+        problem = ComputerNewChatProblem(code: code)
+        // The report shows what is gone.
+        await load()
     }
 
     private func finish(_ start: Start, chatID: String) {

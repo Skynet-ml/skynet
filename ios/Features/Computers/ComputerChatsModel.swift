@@ -73,6 +73,14 @@ final class ComputerChatsModel {
             hasConsent: hasConsent)
     }
 
+    /// The "New chat" sheet asked for Face ID already. Nothing when the computer is locked or closed.
+    func newChat(_ starts: ComputerNewChatStarts) -> (any ComputerNewChatLink)? {
+        guard !isClosed, services.unlock.isOpen(computer.id) else { return nil }
+        access = .open
+        if link == nil { connect() }
+        return link?.newChat(starts)
+    }
+
     /// Opening a computer from the list asks again when the last answer is too old.
     func lockIfExpired() {
         if !services.unlock.isOpen(computer.id) { access = .locked }

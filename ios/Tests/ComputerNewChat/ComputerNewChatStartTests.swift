@@ -178,6 +178,25 @@ struct ComputerNewChatStartTests {
         #expect(world.memory.saved.isEmpty)
     }
 
+    /// The computer sends the general code, and the words for this case as the reason.
+    @Test func theReasonOfARefusalCounts() async {
+        await world.ready()
+        let send = Task { await model.send() }
+        await link.starts.finish(0, .failure(RelayFailure.refused(code: "failed", reason: "cli_signed_out")))
+        await link.reports.finish(1, .success(.full))
+        await send.value
+        #expect(model.problem == .signedOut && model.text == " Fix it ")
+    }
+
+    @Test func aLostStartThatFailedSaysWhyAndKeepsTheText() async {
+        await world.ready()
+        let send = await loseAnswer()
+        await link.results.finish(0, .success(.refused(code: "start_failed")))
+        await link.reports.finish(1, .success(.full))
+        await send.value
+        #expect(model.problem == .notStarted && model.canSend && model.text == " Fix it ")
+    }
+
     @Test func aSendAfterARefusalHasANewID() async {
         await world.ready()
         for number in 0...1 {

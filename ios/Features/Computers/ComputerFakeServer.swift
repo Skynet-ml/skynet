@@ -18,7 +18,10 @@ enum ComputerFakeServer {
         ) { command, computer in
             switch command.type {
             case "chats.follow_list": return #"{"snapshot":{"chats":[\#(chat)]}}"#
-            case "chats.follow": return #"{"snapshot":\#(snapshot)}"#
+            case "chats.follow":
+                return #"{"snapshot":\#(command.chatID == "new" ? newSnapshot : snapshot)}"#
+            case "new_chat.capabilities": return capabilities
+            case "new_chat.start": return #"{"chat_id":"new","turn_id":"turn"}"#
             case "chats.approve":
                 try? await computer.sendEvents([
                     #"{"type":"chat.answered","chat_id":"chat","event_id":"log:1","call_id":"call","device":"iPhone","#
@@ -32,8 +35,24 @@ enum ComputerFakeServer {
         }
     }
 
+    private static let capabilities = """
+        {"computer":{"computer_id":"computer","name":"Studio","platform":"mac","app_version":"1.0.0","sandbox":"on"},\
+        "clis":[],"models":[{"model":"agent","label":"Agent","paid_by":"skynet_credit","efforts":[],"fast":false,\
+        "permission_modes":["supervised"],"plan_mode":false}],"models_state":"ready","accounts":[],"saved_keys":[],\
+        "repositories":[],"limits":{"all_chats":true,"folders":[{"folder_id":"web","name":"web"}],\
+        "highest_mode":"supervised","groups":[],"session_approval":false},"default_model":"agent"}
+        """
+
     private static let chat = """
         {"chat_id":"chat","title":"Clean the build","state":"needs_you","updated_at":1,"folder_id":"web"}
+        """
+
+    private static let newSnapshot = """
+        {"chat":{"chat_id":"new","title":"Greeting","state":"idle","updated_at":2,"folder_id":"web"},\
+        "log_id":"new-log","messages":[{"message_id":"1",\
+        "data":"{\\"role\\":\\"assistant\\",\\"content\\":\\"Hello from Studio\\"}"}],"has_older":false,"approvals":[],\
+        "questions":[],"queue":{"held":false,"messages":[]},"permission_mode":"supervised","plan_mode":false,\
+        "fast":false,"last_event_id":"new-log:0"}
         """
 
     private static let snapshot = """

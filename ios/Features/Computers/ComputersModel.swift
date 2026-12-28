@@ -27,6 +27,7 @@ final class ComputersModel {
     private(set) var current: ComputerChatsModel?
 
     @ObservationIgnored let services: ComputerServices
+    @ObservationIgnored private let newChatStarts = ComputerNewChatStarts()
     /// Loads can overlap. The number of the newest load that started, and of the one on the screen.
     @ObservationIgnored private var startedLoad = 0
     @ObservationIgnored private var shownLoad = 0
@@ -77,6 +78,14 @@ final class ComputersModel {
         }
         current = ComputerChatsModel(computer: computer, services: services)
         return current
+    }
+
+    /// Without a pairing, a new chat has no place but the cloud.
+    var hasPairing: Bool { (try? services.store.pairings().isEmpty) == false }
+
+    /// The sheet uses the connection of the computer, because a second one would end the first.
+    func newChat(on computer: SavedComputer) -> (any ComputerNewChatLink)? {
+        select(computer.id)?.newChat(newChatStarts)
     }
 
     func makeAddModel(replacing computerID: String? = nil) -> AddComputerModel {

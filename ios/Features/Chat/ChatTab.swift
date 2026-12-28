@@ -19,6 +19,9 @@ struct ChatRoot: View {
     @State private var pages: ChatPages
     @State private var path = NavigationPath()
     @State private var pairing: AddComputerModel?
+    @State private var newChat: NewChat?
+    /// What the sheet opens. It waits for the end of the sheet, because the page of a cloud chat stops there.
+    @State private var next: NavigationPath?
     @Environment(Connectivity.self) private var connectivity
 
     // It has no account: each call brings its own token.
@@ -52,7 +55,7 @@ struct ChatRoot: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         SkynetButton(icon: .notePencil, label: Localized.text("mobile.chat.untitled")) {
-                            open(pages.newChat())
+                            startNewChat()
                         }
                         .accessibilityIdentifier("new-chat")
                     }
@@ -66,6 +69,9 @@ struct ChatRoot: View {
                     if let computer = session.computers.current {
                         ComputerChatsView(model: computer) {
                             pairing = session.computers.makeAddModel(replacing: computer.computer.id)
+                        } newChat: {
+                            newChat = NewChat(
+                                session: session, page: pages.newChat(), computerID: computer.computer.id)
                         }
                     }
                 }
@@ -76,6 +82,15 @@ struct ChatRoot: View {
                 }
                 .sheet(item: $pairing, onDismiss: pairedAgain) { AddComputerView(model: $0) }
                 .closesForNewScreen(Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } }))
+                .sheet(item: $newChat, onDismiss: leftNewChat) { chat in
+                    NewChatSheet(chat: chat, session: session) {
+                        open($0, from: chat)
+                    } openCloud: {
+                        next = NavigationPath([chat.page])
+                        newChat = nil
+                    }
+                }
+                .closesForNewScreen(Binding(get: { newChat != nil }, set: { if !$0 { newChat = nil } }))
         }
         .environment(\.setupConnection, session.setupConnection)
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
@@ -88,6 +103,31 @@ struct ChatRoot: View {
     }
 
     private func open(_ page: ChatPageStore) { path = NavigationPath([page]) }
+
+    private func startNewChat() {
+        if session.computers.hasPairing {
+            newChat = NewChat(session: session, page: pages.newChat())
+        } else {
+            open(pages.newChat())
+        }
+    }
+
+    private func open(_ started: ComputerNewChatModel.Started, from chat: NewChat) {
+        // The computer has the text now.
+        chat.page.composer.setText("")
+        let title = session.computers.current?.chats?.first { $0.id == started.chatID }?.title
+        var path = NavigationPath([ComputerPage()])
+        path.append(
+            ComputerChat(
+                id: started.chatID, title: title ?? Localized.text("mobile.chat.untitled"), mark: nil))
+        next = path
+        newChat = nil
+    }
+
+    private func leftNewChat() {
+        if let next { path = next } else if session.computers.current == nil { path = NavigationPath() }
+        next = nil
+    }
 
     /// The saved pairing closed the old model of the computer.
     private func pairedAgain() {

@@ -99,6 +99,21 @@ final class SmokeTests: XCTestCase {
         tapWhenEnabled("Approve once", in: app)
         XCTAssertTrue(app.element(saying: "The build folder is gone.").waitForExistence(timeout: Self.wait))
         XCTAssertFalse(approve.exists)
+
+        // A new chat from the page of the computer opens after its start.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tapWhenEnabled("new-computer-chat", in: app)
+        tapWhenEnabled("new-chat-folder", in: app)
+        // The name has marks for its direction.
+        let folder = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "web")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: Self.wait))
+        folder.tap()
+        let text = app.descendants(matching: .any).matching(identifier: "new-chat-text").firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: Self.wait))
+        text.tap()
+        text.typeText("Say hello")
+        tapWhenEnabled("new-chat-send", in: app)
+        XCTAssertTrue(app.element(saying: "Hello from Studio").waitForExistence(timeout: Self.wait))
     }
 
     /// The answers come from `Features/RunSetup/RunSetupFakeServer.swift` and from the fake chat server.

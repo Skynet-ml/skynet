@@ -1,4 +1,5 @@
 #if canImport(SwiftUI)
+import PhosphorSwift
 import SkynetCore
 import SkynetUI
 import SwiftUI
@@ -7,6 +8,7 @@ import SwiftUI
 struct ComputerChatsView: View {
     let model: ComputerChatsModel
     let pairAgain: () -> Void
+    let newChat: () -> Void
 
     var body: some View {
         Group {
@@ -17,6 +19,13 @@ struct ComputerChatsView: View {
             }
         }
         .navigationTitle(Text(verbatim: model.computer.name))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SkynetButton(icon: .notePencil, label: Localized.text("mobile.chat.untitled"), action: newChat)
+                    .disabled(model.access != .open || model.needsPairing)
+                    .accessibilityIdentifier("new-computer-chat")
+            }
+        }
         .task { await model.open() }
     }
 

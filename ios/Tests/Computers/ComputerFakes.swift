@@ -134,6 +134,8 @@ final class FakeComputerConnection: ComputerConnection {
     /// The chats that this connection can read.
     var links: [String: any ComputerChatLink<ChatTranscript>] = [:]
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { links[id] }
+    var newChatLink: (any ComputerNewChatLink)?
+    func newChat(_ starts: ComputerNewChatStarts) -> (any ComputerNewChatLink)? { newChatLink }
     func start() async { starts += 1 }
     func stop() async { stops += 1 }
     func returnToFront() async { returns += 1 }

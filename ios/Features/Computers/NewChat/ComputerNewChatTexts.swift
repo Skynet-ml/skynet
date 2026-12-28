@@ -35,6 +35,7 @@ enum ComputerNewChatProblem: Equatable {
             case "key_not_working": .keyNotWorking
             case "mode_above_limit", "full_access_off": .modeAboveLimit
             case "no_credit": .noCredit
+            case "start_failed": .notStarted
             default: .failed(.refused(code: code))
             }
     }

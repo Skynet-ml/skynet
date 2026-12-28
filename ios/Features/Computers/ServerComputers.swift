@@ -162,6 +162,10 @@ final class RelayComputerConnection: ComputerConnection {
 
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { RelayChatLink(client: client, chatID: id) }
 
+    func newChat(_ starts: ComputerNewChatStarts) -> (any ComputerNewChatLink)? {
+        ComputerNewChatRelayLink(client: client, starts: starts)
+    }
+
     func start() async { await client.start() }
     func returnToFront() async { await client.start(isNewNetwork: true) }
     func stop() async { await client.stop() }
@@ -212,6 +216,7 @@ private struct UnreadableConnection: ComputerConnection {
     }
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error> { AsyncThrowingStream { $0.finish() } }
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)? { nil }
+    func newChat(_ starts: ComputerNewChatStarts) -> (any ComputerNewChatLink)? { nil }
     func start() async {}
     func returnToFront() async {}
     func stop() async {}

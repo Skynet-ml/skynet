@@ -58,6 +58,8 @@ protocol ComputerConnection {
     func chats() async -> AsyncThrowingStream<[ComputerChat], any Error>
     /// One chat over this connection. Nothing when the connection cannot read a chat.
     func chat(_ id: String) -> (any ComputerChatLink<ChatTranscript>)?
+    /// The start of a new chat over this connection. Nothing when the saved keys cannot be read.
+    func newChat(_ starts: ComputerNewChatStarts) -> (any ComputerNewChatLink)?
     /// Connects, or tries again at once.
     func start() async
     /// The app is in front again, so the open stream can be dead.

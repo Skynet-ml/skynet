@@ -126,7 +126,7 @@ struct ComputerNewChatModelTests {
         await model.computers.load()
         await model.select(.computer("c1"))
         world.link.emit(.connected)
-        await world.link.reports.finish(0, .failure(RelayFailure.refused(code: "not_supported")))
+        await world.link.reports.finish(0, .failure(RelayFailure.refused(code: "not_supported", reason: "old")))
         await eventually("the failure shows") { model.failure == .updateNeeded(.computer) }
     }
 
