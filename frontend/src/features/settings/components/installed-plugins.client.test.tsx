@@ -3,7 +3,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import type { InstalledPlugin, PluginDirectoryEntry } from "@/shared/lib/api";
@@ -85,7 +85,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = init?.body ? JSON.parse(String(init.body)) : null;
   calls.push({ method, path, body });
   const found = answers[`${method} ${path}`];
-  const answer = typeof found === "function" ? found(body) : found;
+  const answer = typeof found === "function" ? await found(body) : found;
   if (answer instanceof Blob) return new Response(answer);
   return new Response(JSON.stringify(answer ?? { detail: "no" }), {
     status: answer === undefined ? 404 : 200,
@@ -252,6 +252,48 @@ void test("an install names its source and starts only after the user agrees", a
     },
   ]);
   await until("the new plugin", () => button("Uninstall tidy"));
+});
+
+void test("a long install shows its time on the card, and in the dialog when that is open", async () => {
+  let end = (_: unknown) => {};
+  answers["POST /local/plugins/directory/tidy/install"] = () => new Promise((done) => (end = done));
+  await mount(<InstalledPlugins />);
+  await click("Install tidy");
+  const ask = await until("the question", () => dialog("Install tidy?"));
+  await until("the install button", () => button("Install", ask));
+
+  let now = 0;
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  const bars = () => document.querySelectorAll('[role="progressbar"]');
+  try {
+    await React.act(async () => button("Install", ask)!.click());
+    now = 5000;
+    await React.act(async () => mock.timers.tick(5000));
+    assert.equal(bars().length, 1);
+    assert.match(document.body.textContent!, /Installing tidy/);
+
+    const card = [...document.querySelectorAll<HTMLElement>("button")].find((node) =>
+      node.textContent?.includes("What tidy does"),
+    )!;
+    await React.act(async () => card.click());
+    assert.equal(bars().length, 1);
+    assert.match(dialog("Installs in")!.textContent!, /Installing tidy/);
+
+    // A failed install keeps this page open, so no exit animation holds the old line.
+    await React.act(async () => end(undefined));
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+  }
+  await until("the end of the wait", () => bars().length === 0);
+});
+
+void test("the first read draws rows of bones and does not say that the list is empty", async () => {
+  answers["GET /local/plugins"] = () => new Promise(() => {});
+  await mount(<InstalledPlugins />);
+  assert.ok(document.querySelector("[aria-hidden] li"));
+  assert.ok(!document.body.textContent!.includes(msg("settings.plugins.empty")));
 });
 
 void test("the install button of the plugin's own page asks too", async () => {
@@ -514,6 +556,7 @@ void test("the directory groups its plugins, and a search matches a group or a p
     <PluginDirectory
       groups={directoryGroups(entries, "")}
       installing={new Set(["alpha"])}
+      waitOf={() => null}
       onOpen={() => undefined}
       onInstall={({ name }) => asked.push(name)}
     />,

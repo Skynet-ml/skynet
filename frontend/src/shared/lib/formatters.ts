@@ -87,6 +87,15 @@ export function formatDuration(seconds: number | undefined | null): string {
 
 export const formatElapsed = formatDuration;
 
+/** "2 min" or "15 sec": whole minutes from one minute up, else seconds rounded up to five. */
+export function formatTimeLeft(seconds: number, locale: string): string {
+  const [value, unit] =
+    seconds >= 60
+      ? [Math.ceil(seconds / 60), "minute"]
+      : [Math.max(5, Math.ceil(seconds / 5) * 5), "second"];
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(value);
+}
+
 /**
  * Format a raw scorer value for display: integers stay exact, floats round to
  * three decimals so an unrounded 0.7553571428571428 doesn't dominate the line.

@@ -7,7 +7,7 @@ import {
   ListPageSkeleton,
   type ListRowActionSlot,
 } from "@/shared/ui/list-page-skeleton";
-import { Ghost } from "@/shared/ui/skeleton";
+import { AppSkeletonTheme, Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 
@@ -21,11 +21,26 @@ const ACTION_SLOTS: readonly ListRowActionSlot[] = ["icon", "icon", "divider", "
  * Loading silhouette for the dataset library below the Data hub tabs: the
  * search + import + upload toolbar (the buttons are the real ones, ghosted,
  * so they take their labels' widths), then DatasetCard rows. A revisit draws
- * as many rows as the library last held, and nothing when it was empty.
+ * as many rows as the library last held, and the empty state's bones when it was empty.
  */
 export function DatasetsSkeleton() {
   const count = hintedCount(useLayoutHint<number>(DATASETS_LAYOUT_KEY), 5, 12);
-  if (count === 0) return null;
+  if (count === 0) {
+    return (
+      <AppSkeletonTheme>
+        <div
+          className="mt-5 flex flex-col items-center gap-3 border border-transparent py-16"
+          aria-hidden="true"
+        >
+          <Skeleton width={48} height={48} borderRadius={16} containerClassName="leading-none" />
+          <Skeleton width={160} height={16} />
+          <Skeleton width={260} height={14} />
+          <Skeleton width={110} height={32} borderRadius={8} containerClassName="leading-none" />
+          <Skeleton width={110} height={32} borderRadius={8} containerClassName="leading-none" />
+        </div>
+      </AppSkeletonTheme>
+    );
+  }
   return (
     <ListPageSkeleton
       count={count}

@@ -217,3 +217,24 @@ void test("the logo band is decoration until it can open an item", async () => {
     visible.find((el) => el.dataset.marqueeItem === "c"),
   );
 });
+
+void test("the logo band moves the same way while it loads and after", async () => {
+  // 28 logos give each row seven, so a row holds as many buttons as the loading band.
+  const items = Array.from({ length: 28 }, (_, i) => ({ id: `${i}`, name: `${i}`, logo: null }));
+  const { host, render } = await mount(<LogoMarquee items={[]} />);
+  const motion = () =>
+    [...host.querySelectorAll<HTMLElement>("div")]
+      .filter((el) => el.className.includes("animate-[logo-marquee"))
+      .map((row) => ({
+        className: row.className,
+        duration: row.style.animationDuration,
+        direction: row.style.animationDirection,
+      }));
+  const loading = motion();
+  assert.equal(host.querySelectorAll("button").length, 0);
+  assert.equal(loading.length, 4);
+  assert.ok(loading.every((row) => parseFloat(row.duration) > 0));
+  await render(<LogoMarquee items={items} />);
+  assert.match(host.textContent!, /27/);
+  assert.deepEqual(motion(), loading);
+});

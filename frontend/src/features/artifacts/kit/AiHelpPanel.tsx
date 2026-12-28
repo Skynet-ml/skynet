@@ -9,10 +9,12 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { Sparkle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import type { BridgeErrorCode } from "../lib/bridge-protocol";
 import type { KitState } from "./ComponentView";
@@ -143,6 +145,12 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
   // Only the latest question's answer shows; an older one that comes late is dropped.
   const asked = React.useRef(0);
   const row = kit.current;
+  const wait = useWait({
+    key: `artifact-ai-help:${node.model}`,
+    active: help.state === "asking" && help.rowId === row?.id,
+    // An answer ended the wait; an error or another row did not.
+    failed: help.state !== "suggested" && help.state !== "empty",
+  });
   if (!row) return null;
   // A suggestion belongs to its row; another row starts fresh.
   const now: Help = help.state !== "idle" && help.rowId !== row.id ? { state: "idle" } : help;
@@ -181,6 +189,7 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
           {msg("artifacts.kit.ai.suggest")}
         </Button>
       </div>
+      <WaitProgress wait={wait} label={msg("artifacts.kit.ai.asking")} />
       {now.state === "error" && (
         <p role="alert" className="text-xs text-destructive">
           {modelErrorText(now.code)}

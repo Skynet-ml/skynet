@@ -8,7 +8,7 @@
 import * as React from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
@@ -25,6 +25,79 @@ export type LegalDialogKind = "terms" | "privacy";
 
 // Any legal body key tells whether the page catalog already has the legal strings.
 const hasLegalMessages = () => "legal.chrome.sections" in getActiveMessages();
+
+/** A bone on the filled hero card, in a line of the given height. */
+function HeroBone({ line, className }: { line: string; className: string }) {
+  return (
+    <span className={`flex items-center ${line}`}>
+      <Bone className={`bg-primary-foreground/20 ${className}`} />
+    </span>
+  );
+}
+
+/** The compact `LegalDocumentBody`: the hero card with its three facts, then the sections. */
+function LegalSkeleton() {
+  const locale = getActiveLocale();
+  return (
+    <SkeletonStatus>
+      {/* Every language but English starts with the translation notice. */}
+      {locale !== "en" && !locale.startsWith("en-") && (
+        <div className="mb-4 text-sm leading-6">
+          <Skeleton width="70%" />
+        </div>
+      )}
+      <div className="rounded-2xl bg-primary-fill px-6 py-8 sm:px-10 sm:py-10">
+        <div className="grid gap-8 md:grid-cols-[minmax(0,1fr)_14rem] md:items-end">
+          <div className="max-w-4xl">
+            <HeroBone line="h-[clamp(2.2rem,5.9vw,3.43rem)]" className="h-3/4 w-2/3" />
+            <div className="mt-6 max-w-[72ch]">
+              {["w-full", "w-full", "w-full", "w-full", "w-1/2"].map((width, i) => (
+                <HeroBone key={i} line="h-7 sm:h-8" className={`h-4 ${width}`} />
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-x-5 gap-y-6 border-t border-background/15 pt-6 sm:grid-cols-3 md:grid-cols-1 md:border-s md:border-t-0 md:ps-6 md:pt-0">
+            {Array.from({ length: 3 }, (_, i) => (
+              <div key={i} className="flex items-start gap-3">
+                <Bone className="mt-0.5 size-4 rounded-sm bg-primary-foreground/20" />
+                <div>
+                  <HeroBone line="h-4" className="h-3 w-24" />
+                  <HeroBone line="mt-1 h-5" className="h-3.5 w-28" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="max-w-[78ch] py-10">
+        {Array.from({ length: 3 }, (_, section) => (
+          <div
+            key={section}
+            className="border-b border-border/60 py-10 first:pt-0 last:border-b-0 last:pb-0"
+          >
+            <div className="grid grid-cols-[2.75rem_minmax(0,1fr)] items-start gap-4 sm:grid-cols-[3rem_minmax(0,1fr)] sm:gap-5">
+              <span className="grid size-11 place-items-center sm:size-12">
+                <Bone className="size-5 rounded-sm" />
+              </span>
+              <div className="pt-0.5">
+                <div className="text-[0.6875rem]">
+                  <Skeleton width={16} />
+                </div>
+                <div className="mt-1 text-2xl leading-tight sm:text-[1.75rem]">
+                  <Skeleton width="55%" />
+                </div>
+              </div>
+            </div>
+            <div className="mt-6 text-base leading-7 sm:ps-[4.25rem]">
+              <Skeleton count={3} />
+              <Skeleton width="64%" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </SkeletonStatus>
+  );
+}
 
 /** Show one legal document in a large scrollable dialog; `kind: null` closes it. */
 export function LegalDialog({
@@ -80,20 +153,7 @@ export function LegalDialog({
               {msg("legal.load_failed")}
             </p>
           ) : kind ? (
-            <SkeletonStatus>
-              <Skeleton height={260} borderRadius={16} containerClassName="block leading-none" />
-              {Array.from({ length: 3 }, (_, section) => (
-                <div key={section} className="mx-auto max-w-4xl pt-10">
-                  <div className="mb-3 text-lg">
-                    <Skeleton width="38%" />
-                  </div>
-                  <div className="text-base leading-7">
-                    <Skeleton count={3} />
-                    <Skeleton width="64%" />
-                  </div>
-                </div>
-              ))}
-            </SkeletonStatus>
+            <LegalSkeleton />
           ) : null}
         </div>
       </DialogContent>

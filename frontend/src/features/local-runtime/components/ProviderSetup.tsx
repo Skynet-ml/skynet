@@ -23,7 +23,12 @@ import { msg } from "@/shared/lib/messages";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import {
+  rememberLayout,
+  useLayoutHint,
+  useRememberedCount,
+  useSkeletonRows,
+} from "@/shared/lib/layout-hint";
 import {
   ArrowLeft,
   ArrowRight,
@@ -38,7 +43,7 @@ import {
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { SearchInput } from "@/shared/ui/search-input";
@@ -54,7 +59,7 @@ import {
   useHostCliProviders,
   type LoginMethod,
 } from "../hooks/use-host-cli-providers";
-import { SignInFields } from "./CliSettingsFields";
+import { SignInFields, SignInMethodSkeleton } from "./CliSettingsFields";
 import { HostLoginTerminal } from "./HostLoginTerminal";
 import { SignInMethodSelect } from "./SignInMethodSelect";
 import {
@@ -477,23 +482,34 @@ function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onRead
   const cli = TERMINAL_CLIS[provider.id];
   const [offer, setOffer] = React.useState<LoginMethods | null>(null);
   const [picked, setPicked] = React.useState<string | null>(null);
+  const layoutKey = `cli-sign-in-methods:${provider.id}`;
+  const hadMethods = useLayoutHint<boolean>(layoutKey) === true;
   React.useEffect(() => {
     let active = true;
-    // With no answer the provider signs in with its own default, as with one method.
     getLoginMethods(provider.id).then(
-      (next) => active && setOffer(next),
-      () => {},
+      (next) => {
+        if (!active) return;
+        setOffer(next);
+        rememberLayout(layoutKey, next.methods.length > 1);
+      },
+      // With no answer the provider signs in with its own default, as with one method.
+      () => active && setOffer({ methods: [], default: null }),
     );
     return () => {
       active = false;
     };
-  }, [provider.id]);
+  }, [provider.id, layoutKey]);
   const methods = offer && offer.methods.length > 1 ? offer.methods : null;
   const method =
     methods?.find((each) => each.id === (picked ?? offer?.default)) ?? methods?.[0] ?? null;
   const inShell = method ? method.terminal === "host" : !cli;
   return (
     <div className="flex flex-col gap-3">
+      {!offer && hadMethods && (
+        <SkeletonStatus>
+          <SignInMethodSkeleton />
+        </SkeletonStatus>
+      )}
       {methods && method && (
         <SignInMethodSelect
           value={method.id}
@@ -565,6 +581,24 @@ export function ProviderSignIn({ id, onReady }: { id: string; onReady: () => voi
   );
 }
 
+/** The bones of one row of `RegistrySearch`, inside its list item. */
+function RegistryRowSkeleton() {
+  return (
+    <div className="flex items-center gap-2.5 py-2">
+      <Skeleton width={20} height={20} containerClassName="shrink-0 leading-none" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">
+          <Skeleton width={112} />
+        </p>
+        <p className="text-xs">
+          <Skeleton width="70%" />
+        </p>
+      </div>
+      <IconButtonBone />
+    </div>
+  );
+}
+
 /**
  * T3's registry search: debounced, with its loading, empty and error states.
  * The CLIs outside the top list come first, matched by name on this side:
@@ -583,22 +617,31 @@ function RegistrySearch({
   const [agents, setAgents] = React.useState<RegistryAgent[] | null>(() =>
     cachedRegistryAgents(""),
   );
+  // The agents are of an older query until the answer to this one is here.
+  const [stale, setStale] = React.useState(agents === null);
   const [failed, setFailed] = React.useState(false);
   const [tries, setTries] = React.useState(0);
   React.useEffect(() => {
     let active = true;
     const q = query.trim();
-    setAgents(cachedRegistryAgents(q));
+    const cached = cachedRegistryAgents(q);
+    if (cached) setAgents(cached);
+    setStale(!cached);
     setFailed(false);
     // Only typed searches wait for the debounce; the first page loads at once.
     const timer = setTimeout(
       () => {
         searchRegistryAgents(q)
           .then((rows) => {
-            if (active) setAgents(rows);
+            if (!active) return;
+            setAgents(rows);
+            setStale(false);
           })
           .catch(() => {
-            if (active) setFailed(true);
+            if (!active || cached) return;
+            setAgents(null);
+            setStale(false);
+            setFailed(true);
           });
       },
       q ? REGISTRY_SEARCH_DEBOUNCE_MS : 0,
@@ -617,6 +660,14 @@ function RegistrySearch({
       .map((agent) => providers.find((p) => p.id === agent.id) ?? agentProvider(agent)),
   ];
   const added = (row: HostCliProvider) => row.kind === "acp" && row.added;
+  const failure = (
+    <>
+      {msg("local_providers.registry.failed")}
+      <Button variant="ghost" size="xs" onClick={() => setTries((n) => n + 1)}>
+        {msg("local_providers.retry")}
+      </Button>
+    </>
+  );
   return (
     <div className="flex flex-col gap-2">
       <SearchInput
@@ -630,9 +681,19 @@ function RegistrySearch({
       {/* A fixed height: the box keeps its size while it searches, so the dialog does not jump. */}
       <div className="flex h-56 flex-col">
         {rows.length > 0 ? (
-          <ul className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto">
-            {rows.map((row) => (
-              <li key={row.id} className="flex items-center gap-2.5 py-2">
+          <ul
+            className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto"
+            aria-busy={stale}
+          >
+            {rows.map((row, index) => (
+              <li
+                key={row.id}
+                className={cn(
+                  "flex items-center gap-2.5 py-2 transition-opacity duration-150 motion-reduce:transition-none",
+                  // The CLIs of this Mac come first and match the query at once.
+                  stale && index >= clis.length && "opacity-60",
+                )}
+              >
                 <Mark provider={row} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium rtl:text-right" dir="ltr">
@@ -664,23 +725,35 @@ function RegistrySearch({
                 </Button>
               </li>
             ))}
-            {agents === null && !failed && (
-              <li role="status" className="py-2 text-xs text-muted-foreground">
-                {msg("local_providers.registry.searching")}
+            {stale && !agents?.length && (
+              <li>
+                <SkeletonStatus label={msg("local_providers.registry.searching")}>
+                  <RegistryRowSkeleton />
+                </SkeletonStatus>
+              </li>
+            )}
+            {failed && (
+              <li role="alert" className="flex items-center gap-2 py-2 text-xs text-destructive">
+                {failure}
               </li>
             )}
           </ul>
         ) : failed ? (
           <div role="alert" className="m-auto flex items-center gap-2 text-xs text-destructive">
-            {msg("local_providers.registry.failed")}
-            <Button variant="ghost" size="xs" onClick={() => setTries((n) => n + 1)}>
-              {msg("local_providers.retry")}
-            </Button>
+            {failure}
           </div>
-        ) : agents === null ? (
-          <p role="status" className="m-auto text-xs text-muted-foreground">
-            {msg("local_providers.registry.searching")}
-          </p>
+        ) : stale ? (
+          <SkeletonStatus
+            label={msg("local_providers.registry.searching")}
+            className="overflow-hidden"
+          >
+            <div className="flex flex-col divide-y divide-border/60">
+              {/* As many rows as the box can show. */}
+              {Array.from({ length: 4 }, (_, row) => (
+                <RegistryRowSkeleton key={row} />
+              ))}
+            </div>
+          </SkeletonStatus>
         ) : (
           <div role="status" className="m-auto text-center text-sm">
             <p>{msg("local_providers.registry.empty")}</p>
@@ -801,18 +874,20 @@ function ProviderBody({
   reload: () => void;
   children: (providers: HostCliProvider[]) => React.ReactNode;
 }) {
-  if (error) {
-    return (
-      <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-        {msg("local_providers.load_failed")}
-        <Button variant="ghost" size="xs" onClick={reload}>
-          {msg("local_providers.retry")}
-        </Button>
-      </div>
-    );
-  }
-  if (!providers) return <ProviderListSkeleton />;
-  return <>{children(providers)}</>;
+  // A failed load must not take the last list, or a wizard that is open on it, away.
+  return (
+    <>
+      {error && (
+        <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+          {msg("local_providers.load_failed")}
+          <Button variant="ghost" size="xs" onClick={reload}>
+            {msg("local_providers.retry")}
+          </Button>
+        </div>
+      )}
+      {providers ? children(providers) : !error && <ProviderListSkeleton />}
+    </>
+  );
 }
 
 /**
@@ -823,7 +898,7 @@ function ProviderBody({
  */
 export function ProviderSetupList() {
   const { providers, error, reload, save, remove } = useHostCliProviders();
-  const listed = providers && !error ? groupProviders(providers) : null;
+  const listed = providers ? groupProviders(providers) : null;
   useRememberedCount(
     PROVIDERS_LAYOUT_KEY,
     listed ? listed.firstClass.length + listed.found.length : null,

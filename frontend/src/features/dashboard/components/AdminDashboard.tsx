@@ -4,15 +4,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatCentsUsd } from "@/features/billing";
 import { ApiError, getAdminDashboard, type AdminDashboardResponse } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { shareText } from "@/shared/lib/formatters";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { Ghost } from "@/shared/ui/skeleton";
-import { AnimatedNumber, StaggerContainer, StaggerItem } from "@/shared/ui/motion";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
@@ -24,6 +27,7 @@ import {
   runSeries,
   successRate,
   type AdminRange,
+  type FailureRow,
 } from "../lib/admin-dashboard";
 import { DailyLines, StackedTimeline, type DailySeries } from "./AnalyticsCharts";
 import { formatCount, heightWithLegend, KpiCard } from "./AnalyticsParts";
@@ -111,9 +115,114 @@ const KPI_LABELS = [
   "dashboard.admin.kpi.runs",
   "dashboard.admin.kpi.revenue",
 ] as const;
+// The loaded card of these has a second line, so its bone has one too.
+const KPI_WITH_DETAIL = new Set<string>([
+  "dashboard.admin.kpi.runs",
+  "dashboard.admin.kpi.revenue",
+]);
+
+const FAILURES_LAYOUT_KEY = "admin-dashboard:failures";
+const EVENTS_LAYOUT_KEY = "admin-dashboard:events";
+
+function FailuresTable({ rows }: { rows: FailureRow[] }) {
+  return (
+    <SortableTable
+      rows={rows}
+      rowKey={(row) => row.id}
+      exportName="failure-reasons"
+      initialSort="count"
+      initialDir="desc"
+      columns={[
+        {
+          key: "stage",
+          label: msg("dashboard.admin.col.stage"),
+          width: 120,
+          filter: true,
+        },
+        {
+          key: "error",
+          label: msg("dashboard.admin.col.error"),
+          width: 180,
+          dir: "ltr",
+          filter: true,
+          render: (row) => row.error || "—",
+        },
+        {
+          key: "count",
+          label: msg("dashboard.admin.col.failures"),
+          width: 90,
+          render: (row) => formatCount(row.count),
+        },
+        {
+          key: "share",
+          label: msg("dashboard.admin.col.share"),
+          width: 80,
+          render: (row) => `${shareText(row.exactShare)}%`,
+        },
+      ]}
+    />
+  );
+}
+
+type EventRow = { id: string; name: string; count: number; users: number };
+
+function EventsTable({ rows }: { rows: EventRow[] }) {
+  return (
+    <SortableTable
+      rows={rows}
+      rowKey={(row) => row.id}
+      exportName="product-events"
+      initialSort="count"
+      initialDir="desc"
+      columns={[
+        {
+          key: "name",
+          label: msg("dashboard.admin.col.event"),
+          width: 200,
+          dir: "ltr",
+          className: "font-mono text-xs",
+        },
+        {
+          key: "count",
+          label: msg("dashboard.admin.col.events"),
+          width: 90,
+          render: (row) => formatCount(row.count),
+        },
+        {
+          key: "users",
+          label: msg("dashboard.admin.col.users"),
+          width: 90,
+          render: (row) => formatCount(row.users),
+        },
+      ]}
+    />
+  );
+}
+
+function placeholderFailures(count: number): FailureRow[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: String(i),
+    stage: "x",
+    error: "x",
+    count: 0,
+    share: 0,
+    exactShare: 0,
+  }));
+}
+
+function placeholderEvents(count: number): EventRow[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: String(i),
+    name: "x",
+    count: 0,
+    users: 0,
+  }));
+}
 
 /** DashboardBody's own cards and panels with bones for the numbers and charts. */
 function DashboardSkeleton({ compact }: { compact: boolean }) {
+  const failures = useSkeletonRows(FAILURES_LAYOUT_KEY, 40, 3);
+  const events = useSkeletonRows(EVENTS_LAYOUT_KEY, 40, 5);
   const chart = <ChartSkeleton height={heightWithLegend(chartHeight(compact))} />;
   return (
     <SkeletonStatus>
@@ -134,6 +243,7 @@ function DashboardSkeleton({ compact }: { compact: boolean }) {
                   <span className="rounded-sm">00</span>
                 </Ghost>
               }
+              detail={KPI_WITH_DETAIL.has(label) ? <Skeleton width={72} /> : undefined}
               accent="default"
               compact={compact}
             />
@@ -152,12 +262,40 @@ function DashboardSkeleton({ compact }: { compact: boolean }) {
           compact={compact}
         >
           <div className={compact ? "grid gap-4" : "grid gap-6 2xl:grid-cols-2"}>
-            {(["chart.runs", "section.failures"] as const).map((title) => (
-              <div key={title} className="min-w-0">
-                <PanelHeading className="mb-2">{msg(`dashboard.admin.${title}`)}</PanelHeading>
-                {chart}
-              </div>
-            ))}
+            <div className="min-w-0">
+              <PanelIntro
+                title={msg("dashboard.admin.chart.runs")}
+                help={msg("dashboard.admin.kpi.runs_help")}
+                compact={compact}
+              />
+              {chart}
+            </div>
+            <div className="min-w-0">
+              <PanelIntro
+                title={msg("dashboard.admin.section.failures")}
+                help={msg("dashboard.admin.failures_help")}
+                compact={compact}
+              />
+              <Ghost>
+                <FailuresTable rows={placeholderFailures(failures)} />
+              </Ghost>
+            </div>
+          </div>
+        </AnalyticsSection>
+        <AnalyticsSection
+          title={msg("dashboard.admin.section.usage")}
+          className="border-border/60"
+          compact={compact}
+        >
+          <div className="min-w-0">
+            <PanelIntro
+              title={msg("dashboard.admin.section.events")}
+              help={msg("dashboard.admin.events_help")}
+              compact={compact}
+            />
+            <Ghost>
+              <EventsTable rows={placeholderEvents(events)} />
+            </Ghost>
           </div>
         </AnalyticsSection>
       </div>
@@ -176,6 +314,8 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
     () => data.top_events.map((event) => ({ ...event, id: event.name })),
     [data.top_events],
   );
+  useRememberedCount(FAILURES_LAYOUT_KEY, failures.length);
+  useRememberedCount(EVENTS_LAYOUT_KEY, events.length);
 
   const kpis: Array<{
     label: string;
@@ -229,148 +369,85 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
   const splitClass = compact ? "grid gap-4" : "grid gap-6 2xl:grid-cols-2";
 
   return (
-    <StaggerContainer className={compact ? "space-y-3" : "space-y-6"} staggerDelay={0.03}>
-      <StaggerItem>
-        <div
-          className={
-            compact
-              ? "grid auto-rows-fr grid-cols-3 gap-2"
-              : "grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4"
-          }
-        >
-          {kpis.map((kpi) => (
-            <KpiCard
-              key={kpi.label}
-              label={<Defined label={kpi.label} help={kpi.help} />}
-              value={kpi.value}
-              detail={kpi.detail}
-              accent={kpi.accent}
-              compact={compact}
-            />
-          ))}
-        </div>
-      </StaggerItem>
-
-      <StaggerItem>
-        <AnalyticsSection
-          title={msg("dashboard.admin.section.growth")}
-          className="border-border/60"
-          compact={compact}
-        >
-          <DailyLines
-            data={growth}
-            series={growthLines()}
-            yLabel={msg("dashboard.admin.chart.users")}
-            height={chartHeight(compact)}
+    // The skeleton stands in the same place, so this fades in without a move.
+    <div
+      className={cn(
+        "animate-in fade-in duration-200 motion-reduce:animate-none",
+        compact ? "space-y-3" : "space-y-6",
+      )}
+    >
+      <div
+        className={
+          compact
+            ? "grid auto-rows-fr grid-cols-3 gap-2"
+            : "grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4"
+        }
+      >
+        {kpis.map((kpi) => (
+          <KpiCard
+            key={kpi.label}
+            label={<Defined label={kpi.label} help={kpi.help} />}
+            value={kpi.value}
+            detail={kpi.detail}
+            accent={kpi.accent}
+            compact={compact}
           />
-        </AnalyticsSection>
-      </StaggerItem>
+        ))}
+      </div>
 
-      <StaggerItem>
-        <AnalyticsSection
-          title={msg("dashboard.admin.section.runs")}
-          className="border-border/60"
-          compact={compact}
-        >
-          <div className={splitClass}>
-            <div className="min-w-0">
-              <PanelIntro
-                title={msg("dashboard.admin.chart.runs")}
-                help={msg("dashboard.admin.kpi.runs_help")}
-                compact={compact}
-              />
-              <StackedTimeline data={runs} granularity="day" height={chartHeight(compact)} />
-            </div>
-            <div className="min-w-0">
-              <PanelIntro
-                title={msg("dashboard.admin.section.failures")}
-                help={msg("dashboard.admin.failures_help")}
-                compact={compact}
-              />
-              <SortableTable
-                rows={failures}
-                rowKey={(row) => row.id}
-                exportName="failure-reasons"
-                initialSort="count"
-                initialDir="desc"
-                columns={[
-                  {
-                    key: "stage",
-                    label: msg("dashboard.admin.col.stage"),
-                    width: 120,
-                    filter: true,
-                  },
-                  {
-                    key: "error",
-                    label: msg("dashboard.admin.col.error"),
-                    width: 180,
-                    dir: "ltr",
-                    filter: true,
-                    render: (row) => row.error || "—",
-                  },
-                  {
-                    key: "count",
-                    label: msg("dashboard.admin.col.failures"),
-                    width: 90,
-                    render: (row) => formatCount(row.count),
-                  },
-                  {
-                    key: "share",
-                    label: msg("dashboard.admin.col.share"),
-                    width: 80,
-                    render: (row) => `${shareText(row.exactShare)}%`,
-                  },
-                ]}
-              />
-            </div>
-          </div>
-        </AnalyticsSection>
-      </StaggerItem>
+      <AnalyticsSection
+        title={msg("dashboard.admin.section.growth")}
+        className="border-border/60"
+        compact={compact}
+      >
+        <DailyLines
+          data={growth}
+          series={growthLines()}
+          yLabel={msg("dashboard.admin.chart.users")}
+          height={chartHeight(compact)}
+        />
+      </AnalyticsSection>
 
-      <StaggerItem>
-        <AnalyticsSection
-          title={msg("dashboard.admin.section.usage")}
-          className="border-border/60"
-          compact={compact}
-        >
+      <AnalyticsSection
+        title={msg("dashboard.admin.section.runs")}
+        className="border-border/60"
+        compact={compact}
+      >
+        <div className={splitClass}>
           <div className="min-w-0">
             <PanelIntro
-              title={msg("dashboard.admin.section.events")}
-              help={msg("dashboard.admin.events_help")}
+              title={msg("dashboard.admin.chart.runs")}
+              help={msg("dashboard.admin.kpi.runs_help")}
               compact={compact}
             />
-            <SortableTable
-              rows={events}
-              rowKey={(row) => row.id}
-              exportName="product-events"
-              initialSort="count"
-              initialDir="desc"
-              columns={[
-                {
-                  key: "name",
-                  label: msg("dashboard.admin.col.event"),
-                  width: 200,
-                  dir: "ltr",
-                  className: "font-mono text-xs",
-                },
-                {
-                  key: "count",
-                  label: msg("dashboard.admin.col.events"),
-                  width: 90,
-                  render: (row) => formatCount(row.count),
-                },
-                {
-                  key: "users",
-                  label: msg("dashboard.admin.col.users"),
-                  width: 90,
-                  render: (row) => formatCount(row.users),
-                },
-              ]}
-            />
+            <StackedTimeline data={runs} granularity="day" height={chartHeight(compact)} />
           </div>
-        </AnalyticsSection>
-      </StaggerItem>
-    </StaggerContainer>
+          <div className="min-w-0">
+            <PanelIntro
+              title={msg("dashboard.admin.section.failures")}
+              help={msg("dashboard.admin.failures_help")}
+              compact={compact}
+            />
+            <FailuresTable rows={failures} />
+          </div>
+        </div>
+      </AnalyticsSection>
+
+      <AnalyticsSection
+        title={msg("dashboard.admin.section.usage")}
+        className="border-border/60"
+        compact={compact}
+      >
+        <div className="min-w-0">
+          <PanelIntro
+            title={msg("dashboard.admin.section.events")}
+            help={msg("dashboard.admin.events_help")}
+            compact={compact}
+          />
+          <EventsTable rows={events} />
+        </div>
+      </AnalyticsSection>
+    </div>
   );
 }
 
@@ -414,6 +491,12 @@ export function AdminDashboard({
     if (active) void loadDashboard(days);
   }, [active, days, loadDashboard]);
 
+  const wait = useWait({
+    key: `admin-dashboard:${days}`,
+    active: refreshing,
+    failed: dashboard.kind === "error",
+  });
+
   if (dashboard.kind === "forbidden") return null;
 
   return (
@@ -431,29 +514,32 @@ export function AdminDashboard({
         />
       </div>
 
-      {dashboard.kind === "loading" && <DashboardSkeleton compact={compact} />}
-      {dashboard.kind === "error" && (
-        <InlineErrorRow
-          message={msg("dashboard.admin.load_failed")}
-          action={
-            <RetryIconButton
-              label={msg("dashboard.admin.retry")}
-              onClick={() => void loadDashboard(days)}
-            />
-          }
-        />
-      )}
-      {dashboard.kind === "ready" && (
-        <div
-          className={cn(
-            "transition-opacity duration-200 motion-reduce:transition-none",
-            refreshing && "opacity-50",
-          )}
-          aria-busy={refreshing}
-        >
-          <DashboardBody data={dashboard.data} compact={compact} />
-        </div>
-      )}
+      <div className="relative">
+        <WaitProgress wait={wait} label={msg("dashboard.admin.loading")} floating />
+        {dashboard.kind === "loading" && <DashboardSkeleton compact={compact} />}
+        {dashboard.kind === "error" && (
+          <InlineErrorRow
+            message={msg("dashboard.admin.load_failed")}
+            action={
+              <RetryIconButton
+                label={msg("dashboard.admin.retry")}
+                onClick={() => void loadDashboard(days)}
+              />
+            }
+          />
+        )}
+        {dashboard.kind === "ready" && (
+          <div
+            className={cn(
+              "transition-opacity duration-200 motion-reduce:transition-none",
+              refreshing && "opacity-50",
+            )}
+            aria-busy={refreshing}
+          >
+            <DashboardBody data={dashboard.data} compact={compact} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

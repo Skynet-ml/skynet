@@ -6,6 +6,10 @@ import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { RenderedText } from "@/shared/ui/rendered-text";
 import type { FileTreeRowLook } from "@/shared/ui/file-tree";
 import { getRepositoryFile, getRepositoryTree } from "@/shared/lib/api";
@@ -304,6 +308,8 @@ function FileView({
 
   const blocked = [after, before].find((t) => t.state !== "ready" && t.state !== "loading");
   const loading = after.state === "loading" || before.state === "loading";
+  const waiting = !movedTo && !blocked && (loading || !rows);
+  const wait = useWait({ key: "repo-file", active: waiting, failed: blocked != null });
   let body: ReactNode;
   if (movedTo) {
     body = (
@@ -345,7 +351,14 @@ function FileView({
         : "optimization.blackbox.repo.browser.apply_failed";
     body = <Notice action={patchAction}>{msg(key)}</Notice>;
   } else if (loading || !rows || after.state !== "ready") {
-    body = <Skeleton height={240} borderRadius={8} />;
+    body = (
+      <div className="relative">
+        <SkeletonStatus label={msg("submit.agentic_ide.loading_file")}>
+          <Skeleton height={240} borderRadius={8} />
+        </SkeletonStatus>
+        <WaitProgress floating wait={wait} label={msg("submit.agentic_ide.loading_file")} />
+      </div>
+    );
   } else if (!change && renderable && mode === "rendered") {
     body = <RenderedText text={after.text} kind={kind} title={path} />;
   } else if (!change) {
@@ -447,7 +460,31 @@ export function RepoVersionBrowser({
     if (selected == null) onOpenFile(null);
   }, [selected, onOpenFile]);
 
-  const toggle = <TreeToggle open={treeOpen} onToggle={toggleTree} />;
+  const treeLoading = tree?.status === "loading";
+  const treeWait = useWait({
+    key: "repo-tree",
+    active: treeLoading,
+    failed: tree?.status === "error",
+  });
+  // Until the full listing comes, the explorer holds only the changed files; say so beside it.
+  const toggle = (
+    <div className="flex items-center gap-2">
+      {treeLoading &&
+        (treeWait ? (
+          <WaitProgress
+            wait={treeWait}
+            label={msg("submit.blackbox.agent.reading_repo")}
+            className="w-48"
+          />
+        ) : (
+          <span role="status">
+            <Spinner size="xs" className="text-muted-foreground" />
+            <span className="sr-only">{msg("submit.blackbox.agent.reading_repo")}</span>
+          </span>
+        ))}
+      <TreeToggle open={treeOpen} onToggle={toggleTree} />
+    </div>
+  );
   return (
     <FileExplorer
       root={root}

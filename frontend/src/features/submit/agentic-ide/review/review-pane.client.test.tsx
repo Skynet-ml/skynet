@@ -78,6 +78,7 @@ dom.window.Range.prototype.getBoundingClientRect = emptyRect as never;
 const { createRoot } = await import("react-dom/client");
 const { AgenticIde } = await import("../AgenticIde");
 const { ReviewPane } = await import("./review-pane");
+const { OpenFilePicker } = await import("./open-file-picker");
 
 after(() => dom.window.close());
 afterEach(() => {
@@ -346,5 +347,19 @@ void test("a draft that only deletes files shows the deletes in the diffs, not t
   assert.ok(panel().textContent?.includes("src/old.py"));
   await click(byLabel(panel(), "Restore src/old.py")[0]!);
   assert.deepEqual(restored, ["src/old.py"]);
+  await view.unmount();
+});
+
+void test("the Open file picker says that the repository loads, not that nothing matches", async () => {
+  const picker = (treeLoading: boolean) => (
+    <OpenFilePicker files={[]} open onOpenChange={noop} onPick={noop} treeLoading={treeLoading} />
+  );
+  const view = await mount(picker(true));
+  const text = () => document.body.textContent ?? "";
+  assert.match(text(), /Loading the repository files/);
+  assert.doesNotMatch(text(), /No matching files/);
+  await view.render(picker(false));
+  assert.match(text(), /No matching files/);
+  assert.doesNotMatch(text(), /Loading the repository files/);
   await view.unmount();
 });

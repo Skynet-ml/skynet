@@ -65,11 +65,14 @@ let byokCatalog: { providers: string[]; models: CatalogModel[] } = { providers: 
 const requested: string[] = [];
 // A test sets this to hold the saved-keys request open.
 let keysPending = false;
+// A test sets this to answer the key-model request in its own way.
+let byokModelsReply: (() => Promise<Response>) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   requested.push(url);
   if (keysPending && url.endsWith("/billing/byok/keys")) return new Promise<Response>(() => {});
   if (url.endsWith("/billing/byok/models")) {
+    if (byokModelsReply) return byokModelsReply();
     return new Response(JSON.stringify(byokCatalog), { status: 200 });
   }
   return new Response("{}", { status: 404 });
@@ -163,6 +166,40 @@ async function click(el: Element) {
     el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
   });
   await settle();
+}
+
+const HOSTED_IDENTITY_KEY = "skynet.local.hosted-identity";
+
+// First in the file: a later test fills the web key catalog's cache for the session.
+for (const remote of [false, true]) {
+  void test(`an empty ${remote ? "Remote" : "Mac"} picker says that the models load, then that they did not load`, async () => {
+    let fail = () => {};
+    byokModelsReply = () =>
+      new Promise((resolve) => {
+        fail = () => resolve(new Response("{}", { status: 500 }));
+      });
+    setLocal(true);
+    invalidateByokModelCatalog();
+    localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+    const m = await mount({ name: "", token_source: "byok" } as ModelConfig, {
+      remote,
+      catalogModels: [],
+    });
+    try {
+      await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+      const text = () => document.body.textContent ?? "";
+      assert.match(text(), /Loading the models/);
+      assert.doesNotMatch(text(), /Could not load the models/);
+      await React.act(async () => fail());
+      await settle();
+      assert.match(text(), /Could not load the models/);
+      assert.doesNotMatch(text(), /Loading the models/);
+    } finally {
+      byokModelsReply = null;
+      await m.unmount();
+      cleanRemoteByok();
+    }
+  });
 }
 
 void test("an OpenRouter model gets the composer slider over the catalog's levels", async () => {
@@ -329,8 +366,6 @@ void test("in the Mac app, a saved managed model opens empty and lists no Skynet
     await m.unmount();
   }
 });
-
-const HOSTED_IDENTITY_KEY = "skynet.local.hosted-identity";
 
 async function mountRemoteByok(models: CatalogModel[]) {
   setLocal(true);

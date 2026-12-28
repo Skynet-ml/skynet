@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { toast } from "react-toastify";
 
+import type { DatasetSummary } from "@/shared/lib/api";
 import type { InputsSlice, WizardV2Context, WizardV2State } from "../lib/wizard-v2";
 import type { InputsDataState } from "./use-inputs-data";
 
@@ -173,4 +174,38 @@ void test("a staged dataset that loads returns its rows, and no toast shows once
   call(1).answer(200, { staged_dataset_id: "st-3", columns: [], rows: [], row_count: 0 });
   assert.equal(await gone, null);
   assert.equal(toasts.length, 0);
+});
+
+const dataset = (id: string) => ({ id, name: id }) as DatasetSummary;
+
+void test("only the last picked dataset lands, and the step loads until it does", async () => {
+  calls = [];
+  const { live, unmount } = await mount({});
+  await act(async () => void live.data?.handlePickDataset(dataset("ds-a")));
+  await act(async () => void live.data?.handlePickDataset(dataset("ds-b")));
+  assert.equal(calls.length, 2);
+  // The first pick answers while the second still loads.
+  call(0).answer(200, rowsBody("ds-a"));
+  await settle();
+  assert.equal(live.data?.loading, true);
+  assert.equal(live.inputs.datasetLabel, null);
+  call(1).answer(200, rowsBody("ds-b"));
+  await settle();
+  assert.equal(live.data?.loading, false);
+  assert.equal(live.inputs.datasetLabel, "ds-b");
+  await unmount();
+});
+
+void test("Clear stops a running load, and its rows do not land", async () => {
+  calls = [];
+  const { live, unmount } = await mount({});
+  await act(async () => void live.data?.handlePickDataset(dataset("ds-a")));
+  assert.equal(live.data?.loading, true);
+  await act(async () => live.data?.clear());
+  assert.equal(live.data?.loading, false);
+  call(0).answer(200, rowsBody("ds-a"));
+  await settle();
+  assert.equal(live.inputs.datasetLabel, null);
+  assert.deepEqual(live.data?.rows, []);
+  await unmount();
 });

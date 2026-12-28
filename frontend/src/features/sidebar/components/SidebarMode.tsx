@@ -789,6 +789,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     view.sort,
   ]);
 
+  const groupBones =
+    shapeHint?.heading === "group" && (Boolean(store.swapping) || rows.length === 0);
+
   const list = (items: ChatRow[], flat: boolean) => (
     <ConversationList
       conversations={items}
@@ -967,8 +970,11 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
               <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
             ) : (
               // The first heading sits as far from the mode switch as in the Optimizations list,
-              // and the date labels start on the line of the rows.
-              <div className="pt-2 [&_div.uppercase]:ps-2.5">{list(rows, false)}</div>
+              // and the date labels start on the line of the rows. The bones of group headings bring
+              // that space themselves, as the loaded groups do.
+              <div className={cn(!groupBones && "pt-2", "[&_div.uppercase]:ps-2.5")}>
+                {list(rows, false)}
+              </div>
             )}
             <SharedChats active={active} onNavigate={onNavigate} />
           </div>

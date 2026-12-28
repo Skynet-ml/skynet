@@ -11,7 +11,7 @@ import { HelpTip } from "@/shared/ui/help-tip";
 import { TrendUp } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import {
   METRIC_WEEKS,
   activityWeekRows,
@@ -56,8 +56,8 @@ function Headline({
 }: {
   label: string;
   help: string;
-  value: number;
-  detail: string;
+  value: React.ReactNode;
+  detail: React.ReactNode;
   testId: string;
 }) {
   return (
@@ -65,7 +65,7 @@ function Headline({
       <HelpTip text={help}>
         <p className="text-xs font-medium text-muted-foreground">{label}</p>
       </HelpTip>
-      <p className="text-2xl font-semibold leading-none tabular-nums">{formatCount(value)}</p>
+      <p className="text-2xl font-semibold leading-none tabular-nums">{value}</p>
       <p className="text-xs text-muted-foreground">{detail}</p>
     </div>
   );
@@ -89,6 +89,120 @@ function TableIntro({ title, help, compact }: { title: string; help: string; com
     </div>
   );
 }
+
+/** The two week tables; `bones` paints them as the skeleton of their own size. */
+function MetricsTables({
+  signups,
+  activity,
+  compact,
+  bones = false,
+}: {
+  signups: SignupWeekRow[];
+  activity: ActivityWeekRow[];
+  compact: boolean;
+  bones?: boolean;
+}) {
+  const signupTable = (
+    <SortableTable<SignupWeekRow>
+      rows={signups}
+      rowKey={(row) => row.id}
+      exportName="activation-by-signup-week"
+      initialSort="week"
+      initialDir="desc"
+      columns={[
+        {
+          key: "week",
+          label: msg("settings.admin.activity.col.signup_week"),
+          width: 110,
+          render: (row) => formatWeek(row.week),
+        },
+        {
+          key: "signups",
+          label: msg("settings.admin.activity.col.signups"),
+          width: 90,
+          render: (row) => formatCount(row.signups),
+        },
+        {
+          key: "activated",
+          label: msg("settings.admin.activity.col.activated"),
+          width: 120,
+          render: (row) => formatCount(row.activated),
+        },
+        {
+          key: "rate",
+          label: msg("settings.admin.activity.col.rate"),
+          width: 110,
+          render: (row) => (row.rate == null ? "—" : `${row.rate}%`),
+        },
+      ]}
+    />
+  );
+  const activityTable = (
+    <SortableTable<ActivityWeekRow>
+      rows={activity}
+      rowKey={(row) => row.id}
+      exportName="usage-by-activity-week"
+      initialSort="week"
+      initialDir="desc"
+      columns={[
+        {
+          key: "week",
+          label: msg("settings.admin.activity.col.week"),
+          width: 110,
+          render: (row) => formatWeek(row.week),
+        },
+        {
+          key: "first_improved",
+          label: msg("settings.admin.activity.col.first_improved"),
+          width: 130,
+          render: (row) => formatCount(row.first_improved),
+        },
+        {
+          key: "improved_again",
+          label: msg("settings.admin.activity.col.improved_again"),
+          width: 120,
+          render: (row) => formatCount(row.improved_again),
+        },
+      ]}
+    />
+  );
+  return (
+    <>
+      <div>
+        <TableIntro
+          title={msg("settings.admin.activity.by_signup")}
+          help={msg("settings.admin.activity.by_signup_help")}
+          compact={compact}
+        />
+        {bones ? <Ghost>{signupTable}</Ghost> : signupTable}
+      </div>
+
+      <div>
+        <TableIntro
+          title={msg("settings.admin.activity.by_activity")}
+          help={msg("settings.admin.activity.by_activity_help")}
+          compact={compact}
+        />
+        {bones ? <Ghost>{activityTable}</Ghost> : activityTable}
+      </div>
+    </>
+  );
+}
+
+const BONE_WEEKS = Array.from({ length: METRIC_WEEKS }, (_, i) => String(i));
+const SIGNUP_BONES: SignupWeekRow[] = BONE_WEEKS.map((id) => ({
+  id,
+  week: "",
+  signups: 0,
+  activated: 0,
+  rate: 0,
+}));
+const ACTIVITY_BONES: ActivityWeekRow[] = BONE_WEEKS.map((id) => ({
+  id,
+  week: "",
+  first_improved: 0,
+  improved_again: 0,
+}));
 
 /**
  * Presentational card body for a given load state; `null` when the viewer isn't an admin.
@@ -155,8 +269,22 @@ export function AdminMetricsView({
       {state.kind === "loading" && (
         <div role="status">
           <span className="sr-only">{msg("share.loading")}</span>
-          <div aria-hidden="true">
-            <Skeleton height={120} />
+          <div aria-hidden="true" className={compact ? "space-y-3" : "space-y-4"}>
+            <div className="grid grid-cols-2 items-start gap-4">
+              <Headline
+                testId="admin-metrics-bone"
+                label={msg("settings.admin.activity.activated")}
+                help={msg("settings.admin.activity.activated_help")}
+                value={<Skeleton width={48} />}
+                detail={<Skeleton width="60%" />}
+              />
+            </div>
+            <MetricsTables
+              signups={SIGNUP_BONES}
+              activity={ACTIVITY_BONES}
+              compact={compact}
+              bones
+            />
           </div>
         </div>
       )}
@@ -189,88 +317,14 @@ export function AdminMetricsView({
               testId="admin-metrics-activated"
               label={msg("settings.admin.activity.activated")}
               help={msg("settings.admin.activity.activated_help")}
-              value={latestSignups.activated}
+              value={formatCount(latestSignups.activated)}
               detail={msg("settings.admin.activity.activated_detail", {
                 signups: formatCount(latestSignups.signups),
               })}
             />
           </div>
 
-          <div>
-            <TableIntro
-              title={msg("settings.admin.activity.by_signup")}
-              help={msg("settings.admin.activity.by_signup_help")}
-              compact={compact}
-            />
-            <SortableTable<SignupWeekRow>
-              rows={signups}
-              rowKey={(row) => row.id}
-              exportName="activation-by-signup-week"
-              initialSort="week"
-              initialDir="desc"
-              columns={[
-                {
-                  key: "week",
-                  label: msg("settings.admin.activity.col.signup_week"),
-                  width: 110,
-                  render: (row) => formatWeek(row.week),
-                },
-                {
-                  key: "signups",
-                  label: msg("settings.admin.activity.col.signups"),
-                  width: 90,
-                  render: (row) => formatCount(row.signups),
-                },
-                {
-                  key: "activated",
-                  label: msg("settings.admin.activity.col.activated"),
-                  width: 120,
-                  render: (row) => formatCount(row.activated),
-                },
-                {
-                  key: "rate",
-                  label: msg("settings.admin.activity.col.rate"),
-                  width: 110,
-                  render: (row) => (row.rate == null ? "—" : `${row.rate}%`),
-                },
-              ]}
-            />
-          </div>
-
-          <div>
-            <TableIntro
-              title={msg("settings.admin.activity.by_activity")}
-              help={msg("settings.admin.activity.by_activity_help")}
-              compact={compact}
-            />
-            <SortableTable<ActivityWeekRow>
-              rows={activity}
-              rowKey={(row) => row.id}
-              exportName="usage-by-activity-week"
-              initialSort="week"
-              initialDir="desc"
-              columns={[
-                {
-                  key: "week",
-                  label: msg("settings.admin.activity.col.week"),
-                  width: 110,
-                  render: (row) => formatWeek(row.week),
-                },
-                {
-                  key: "first_improved",
-                  label: msg("settings.admin.activity.col.first_improved"),
-                  width: 130,
-                  render: (row) => formatCount(row.first_improved),
-                },
-                {
-                  key: "improved_again",
-                  label: msg("settings.admin.activity.col.improved_again"),
-                  width: 120,
-                  render: (row) => formatCount(row.improved_again),
-                },
-              ]}
-            />
-          </div>
+          <MetricsTables signups={signups} activity={activity} compact={compact} />
         </>
       )}
     </section>

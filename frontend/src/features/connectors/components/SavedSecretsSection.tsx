@@ -25,7 +25,7 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { FieldMessage } from "@/shared/ui/field-error";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
@@ -60,7 +60,10 @@ function SecretsSkeleton() {
               <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
               <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
             </div>
-            <Skeleton width={32} height={18} borderRadius={9} />
+            <div className="flex shrink-0 items-center">
+              <IconButtonBone />
+              <IconButtonBone />
+            </div>
           </li>
         ))}
       </ul>
@@ -255,7 +258,9 @@ export function SavedSecretsSection() {
         <InlineErrorRow
           message={msg("settings.secrets.load_failed")}
           className="items-center py-2"
-          action={<RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />}
+          action={
+            <RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />
+          }
         />
       ) : secrets === null ? (
         <SecretsSkeleton />
@@ -444,7 +449,10 @@ export function SavedSecretsSection() {
               className="font-mono"
             />
             {showHostReason ? (
-              <FieldMessage id="saved-secret-host-hint" message={msg("settings.secrets.host_hint")} />
+              <FieldMessage
+                id="saved-secret-host-hint"
+                message={msg("settings.secrets.host_hint")}
+              />
             ) : (
               <span id="saved-secret-host-hint" className="sr-only">
                 {msg("settings.secrets.host_hint")}

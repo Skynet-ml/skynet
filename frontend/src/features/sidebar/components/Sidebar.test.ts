@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import path from "node:path";
 import { it } from "node:test";
 import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { createJiti } from "jiti";
 
 // The component graph pulls in stylesheets that Node cannot load.
@@ -109,6 +110,19 @@ void it("an empty Optimizations list shows only the shared empty state, with no 
   assert.doesNotMatch(source, /<EmptyState/);
 });
 
+void it("the project bones keep the heading of a closed project, and the date bones drop an empty group", async () => {
+  const { sidebarRunGroups, SidebarRunsSkeleton } = await jiti.import<
+    typeof import("./SidebarMoreSkeleton")
+  >("./SidebarMoreSkeleton");
+  assert.deepEqual(sidebarRunGroups([2, 0, 40]), [2, 28]);
+  assert.deepEqual(sidebarRunGroups([2, 0, 40], true), [2, 0, 27]);
+  const html = renderToStaticMarkup(
+    React.createElement(SidebarRunsSkeleton, { groups: [2, 0], byProject: true }),
+  );
+  assert.equal(html.match(/mt-5 mb-1 flex h-8/g)?.length, 2);
+  assert.equal(html.match(/<li/g)?.length, 2);
+});
+
 void it("a closed Optimizations section shows no loading rows, and loads more again after it opens", () => {
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8").replace(
     /\s+/g,
@@ -116,6 +130,9 @@ void it("a closed Optimizations section shows no loading rows, and loads more ag
   );
   // The section unmounts the scroll sentinel, so the observer must follow it.
   assert.match(source, /\[loadedAll, loadMore, jobs\.length, swapping, runsOpen\]/);
-  assert.match(source, /\{runsOpen && \(swapping \|\| [^{}]*&& \( <SidebarRunsSkeleton /);
+  assert.match(
+    source,
+    /\{runsOpen && runsBones && \( <div className="relative"> <SidebarRunsSkeleton /,
+  );
   assert.match(source, /\{runsOpen && loadingMore && jobs\.length > 0 && \(/);
 });

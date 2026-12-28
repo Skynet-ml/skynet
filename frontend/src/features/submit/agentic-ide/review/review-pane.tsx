@@ -2,6 +2,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
+import type { Wait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { IconSwap } from "@/shared/ui/icon-swap";
@@ -78,6 +79,7 @@ import {
   FileTree,
   statusName,
   totals,
+  TreeLoading,
   type DiffOptions,
   type PaneComment,
 } from "./parts";
@@ -109,6 +111,9 @@ export type FileMark = { path: string; line: number };
 type Props = {
   /** The draft's files and the repository's other files. */
   files: RepoFile[];
+  /** The repository's files still load; `files` holds the draft's only. */
+  treeLoading?: boolean;
+  treeWait?: Wait | null;
   request: PaneRequest | null;
   /** The agent is on a turn: the editor does not take edits. */
   readOnly: boolean;
@@ -324,6 +329,8 @@ function LargeDiffBanner({
  */
 export function ReviewPane({
   files: draftFiles,
+  treeLoading = false,
+  treeWait = null,
   request,
   readOnly,
   onEdit,
@@ -1077,6 +1084,7 @@ export function ReviewPane({
                     onSelect={(path) => openTab(path, true)}
                     touched={touched}
                   />
+                  {treeLoading && <TreeLoading wait={treeWait} />}
                 </Section>
               </div>
             </motion.aside>

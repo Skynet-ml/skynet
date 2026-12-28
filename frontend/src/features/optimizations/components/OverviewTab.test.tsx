@@ -176,6 +176,24 @@ void describe("finished-run Overview fixtures", () => {
   });
 });
 
+void describe("while the result still loads", () => {
+  // No result and no lane event: nothing says yet which stages the run went through.
+  const base = overviewFixture("oa-gepa");
+  const job = { ...base.job, progress_events: [], blackbox_result: null } as Fixture["job"];
+  const draw = (payloadPending: boolean) =>
+    renderToStaticMarkup(
+      <TooltipProvider>
+        <OverviewTab job={job} isActive={false} scorePoints={[]} payloadPending={payloadPending} />
+      </TooltipProvider>,
+    );
+
+  void it("draws bones in place of a guessed pipeline", () => {
+    assert.ok(draw(true).includes('role="status"'));
+    assert.ok(!draw(true).includes("data-stage-tracker"));
+    assert.ok(draw(false).includes("data-stage-tracker"));
+  });
+});
+
 void describe("detail page result layout", () => {
   void it("shows no not-held-out notice on a finished run: setup says it", () => {
     const fixture = overviewFixture("oa-gepa");

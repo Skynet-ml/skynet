@@ -20,7 +20,7 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { BookOpenText, FileText, FolderPlus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -45,7 +45,10 @@ function SkillsSkeleton() {
               <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
               <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
             </div>
-            <Skeleton width={32} height={18} borderRadius={9} />
+            <div className="flex shrink-0 items-center gap-1">
+              <Bone className="h-5 w-9 rounded-full" />
+              <IconButtonBone />
+            </div>
           </li>
         ))}
       </ul>

@@ -171,16 +171,29 @@ export function DatasetRowsView({
               label={msg("datasets.detail.loading")}
               className="min-h-0 flex-1 overflow-hidden"
             >
-              <div className="mb-2 flex min-h-[44px] items-center justify-end lg:min-h-8">
-                <Skeleton width={24} height={16} containerClassName="leading-none" />
+              {/* The real leading text and actions are known already; only the export waits for rows. */}
+              <div className="mb-2 flex min-h-[44px] items-center justify-end gap-3 max-lg:[&_button]:size-[44px] lg:min-h-0">
+                {toolbarLeading && (
+                  <div className="me-auto min-w-0 truncate text-sm text-muted-foreground">
+                    {toolbarLeading}
+                  </div>
+                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex size-8 items-center justify-center max-lg:size-[44px] any-pointer-coarse:size-[44px]">
+                    <Skeleton width={17} height={17} containerClassName="flex leading-none" />
+                  </div>
+                  {toolbarActions}
+                </div>
               </div>
               <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
-                <Table className="table-fixed">
+                <Table className="table-fixed max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px]">
                   <TableHeader>
                     <TableRow>
                       {Array.from({ length: boneColumns }, (_, col) => (
                         <TableHead key={col}>
-                          <Skeleton width="55%" height={10} />
+                          <div className="flex items-center">
+                            <Skeleton width="55%" height={10} containerClassName="flex-1" />
+                          </div>
                         </TableHead>
                       ))}
                     </TableRow>
@@ -189,7 +202,7 @@ export function DatasetRowsView({
                     {Array.from({ length: boneRows }, (_, row) => (
                       <TableRow key={row}>
                         {Array.from({ length: boneColumns }, (_, col) => (
-                          <TableCell key={col}>
+                          <TableCell key={col} className="text-xs">
                             <Skeleton width={`${45 + (((row + 1) * (col + 3) * 7) % 40)}%`} />
                           </TableCell>
                         ))}
@@ -208,7 +221,7 @@ export function DatasetRowsView({
               />
             </div>
           ) : (
-            <FadeIn className="flex min-h-0 flex-1 flex-col">
+            <FadeIn direction="none" className="flex min-h-0 flex-1 flex-col">
               <div className="mb-2 flex min-h-[44px] items-center justify-end gap-3 max-lg:[&_button]:size-[44px] lg:min-h-0">
                 {toolbarLeading && (
                   <div className="me-auto min-w-0 truncate text-sm text-muted-foreground">

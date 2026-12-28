@@ -22,7 +22,10 @@ import { useSettingsActions } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { useWait } from "@/shared/hooks/use-wait";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { slideVariants } from "../../constants";
 import { ExecutionBudgetProvider } from "../../hooks/use-execution-budget";
@@ -125,6 +128,7 @@ function SetupDraftBar() {
   if (w.submitPhase === "sending")
     return (
       <p role="status" className={line}>
+        <Spinner size="sm" />
         {msg("submit.setup_tab.starting")}
       </p>
     );
@@ -305,6 +309,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     setupTextRef.current = setupText;
   });
   const checkingSetup = useRef(false);
+  const [setupChecking, setSetupChecking] = useState(false);
   // Runs ``then`` only once the file on the code screen parses.
   const gateSetup = useCallback(
     (then: () => void) => {
@@ -318,6 +323,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       }
       if (checkingSetup.current) return;
       checkingSetup.current = true;
+      setSetupChecking(true);
       const screen = visibleScreen;
       const run = (text: string): Promise<void> => {
         if (!text.trim()) {
@@ -358,6 +364,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         .catch(() => setupToast(msg("submit.setup_check.unavailable")))
         .finally(() => {
           checkingSetup.current = false;
+          setSetupChecking(false);
         });
     },
     [setupText, visibleScreen, noContract],
@@ -572,6 +579,12 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
   const moveHeld = waitingOn?.agent ?? false;
+  const cloneWait = useWait({ key: "submit-clone", active: w.cloneLoading });
+  const startWait = useWait({
+    key: "submit-start",
+    active: w.submitPhase === "sending",
+    failed: w.submitPhase === "idle",
+  });
   useEffect(() => {
     setMoveHeld?.(moveHeld);
   }, [moveHeld, setMoveHeld]);
@@ -652,7 +665,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       }
     >
       {pane && <SetupDraftBar />}
-      <div className="shrink-0" inert={readOnly}>
+      <div className="shrink-0" inert={readOnly || w.cloneLoading}>
         <SubmitStepper w={stepper} />
       </div>
 
@@ -661,9 +674,17 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       <div
         className="relative min-h-0 flex-initial overflow-hidden pt-[10px]"
         data-tutorial="submit-wizard"
-        inert={readOnly}
+        inert={readOnly || w.cloneLoading}
       >
-        {WIZARD_V2_STEPS.filter(mounted).map((step) => {
+        <WaitProgress floating wait={startWait} label={msg("submit.setup_tab.starting")} />
+        {/* The copied run fills the steps, so no step shows before its values arrive. */}
+        {w.cloneLoading && (
+          <div className="flex flex-col items-center">
+            <LoadingState srLabel={msg("submit.setup_tab.loading")} />
+            <WaitProgress wait={cloneWait} label={msg("submit.setup_tab.loading")} />
+          </div>
+        )}
+        {(w.cloneLoading ? [] : WIZARD_V2_STEPS.filter(mounted)).map((step) => {
           const active = step === current;
           return (
             <motion.div
@@ -689,14 +710,15 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         ref={footerRef}
         className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
         data-toast-clearance={pane ? undefined : ""}
-        inert={readOnly}
+        inert={readOnly || w.cloneLoading}
       >
         <SubmitNav
           w={{ ...w, runDisabledReason }}
           onBack={back}
           onNext={forward}
           backDisabled={position === 0 && page === 0}
-          nextDisabled={!inputsOpen}
+          nextDisabled={!inputsOpen || w.cloneLoading}
+          nextBusy={setupChecking || (waitingOn !== null && !waitingOn.agent)}
           showSubmit={lastScreen}
           screen={{ index: page, count: pageCount }}
         />

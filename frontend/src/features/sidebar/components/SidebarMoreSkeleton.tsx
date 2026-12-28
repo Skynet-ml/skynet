@@ -1,22 +1,29 @@
 "use client";
 
+import { cn } from "@/shared/lib/utils";
 import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 
 export const SIDEBAR_RUNS_LAYOUT_KEY = "sidebar-runs";
+/** The project view has its own headings, and a closed project shows no rows. */
+export const SIDEBAR_PROJECT_RUNS_LAYOUT_KEY = "sidebar-runs:projects";
 
 // The sidebar shows roughly this many rows before it scrolls; rows past it are
 // never seen while the first page loads.
 const MAX_HINTED_ROWS = 30;
 
-/** Group sizes trimmed to the rows one screen of the sidebar can show. */
-export function sidebarRunGroups(sizes: number[]): number[] {
+/**
+ * Group sizes trimmed to the rows one screen of the sidebar can show.
+ * `keepClosed` keeps the groups of 0 rows: a closed project still shows its heading.
+ */
+export function sidebarRunGroups(sizes: number[], keepClosed = false): number[] {
   const out: number[] = [];
   let left = MAX_HINTED_ROWS;
   for (const size of sizes) {
     if (left <= 0) break;
     const take = Math.min(Math.max(0, Math.floor(size)), left);
-    if (take > 0) out.push(take);
-    left -= take;
+    if (take === 0 && !keepClosed) continue;
+    out.push(take);
+    left -= Math.max(1, take);
   }
   return out;
 }
@@ -45,12 +52,33 @@ export function SidebarMoreSkeleton({ rows = ROW_WIDTHS.length }: { rows?: numbe
 }
 
 /**
- * The run list while its first page loads: the date groups and row counts it
+ * The run list while its first page loads: the date or project groups and row counts it
  * last showed (see `sidebarRunGroups`), or one generic group on a cold visit.
  * An empty list that is remembered draws nothing.
  */
-export function SidebarRunsSkeleton({ groups }: { groups?: number[] }) {
-  const sizes = Array.isArray(groups) ? sidebarRunGroups(groups) : [3];
+export function SidebarRunsSkeleton({
+  groups,
+  byProject = false,
+}: {
+  groups?: number[];
+  byProject?: boolean;
+}) {
+  const sizes = Array.isArray(groups) ? sidebarRunGroups(groups, byProject) : [3];
+  if (byProject)
+    return (
+      <div aria-hidden="true" className="pt-1">
+        {sizes.map((rows, i) => (
+          <div key={i} className={cn("-mt-1 flow-root", rows > 0 && "pb-0.5")}>
+            {/* WorkspaceGroupHeader's box. */}
+            <div className="mt-5 mb-1 flex h-8 items-center gap-1.5 ps-2.5 pe-1">
+              <Skeleton width={16} height={16} borderRadius={4} />
+              <Skeleton width={104} height={13} />
+            </div>
+            {rows > 0 && <SidebarMoreSkeleton rows={rows} />}
+          </div>
+        ))}
+      </div>
+    );
   return (
     <div aria-hidden="true">
       {sizes.map((rows, i) => (

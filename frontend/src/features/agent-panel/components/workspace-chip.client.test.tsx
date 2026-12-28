@@ -313,6 +313,33 @@ void test("a new chat keeps the cost notice, and other places have none", async 
   }
 });
 
+void test("the branch list says that it loads, and that it failed", async () => {
+  const real = globalThis.fetch;
+  let answer: (response: Response) => void = () => undefined;
+  globalThis.fetch = (() => new Promise((done) => (answer = done))) as typeof fetch;
+  const view = await mount(undefined, {
+    localMode: false,
+    allowFolder: false,
+    start: { ...REPO, branch: "dev" },
+  });
+  const menu = () => document.querySelector("[data-radix-popper-content-wrapper]")?.textContent;
+  try {
+    await React.act(async () =>
+      document.querySelector<HTMLButtonElement>('button[aria-label$=": dev"]')!.click(),
+    );
+    assert.match(menu() ?? "", /Loading branches/);
+    await React.act(async () => {
+      answer(Response.json({ detail: "no" }, { status: 404 }));
+      await new Promise<void>((done) => setTimeout(done, 60));
+    });
+    assert.match(menu() ?? "", /did not load/);
+    assert.doesNotMatch(menu() ?? "", /No match/i);
+  } finally {
+    await view.unmount();
+    globalThis.fetch = real;
+  }
+});
+
 void test("the user adds a repository to a web chat, and removes it again", async () => {
   const repo = (full_name: string) => ({ full_name, default_branch: "main", private: false, description: null });
   const real = globalThis.fetch;

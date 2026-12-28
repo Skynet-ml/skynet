@@ -17,6 +17,7 @@ import {
   type SlackChannelOption,
   type SlackConnection,
 } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -28,6 +29,7 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -64,6 +66,12 @@ export function SlackConnectionSection({
   useRememberedCount(CHANNELS_LAYOUT_KEY, channels?.length ?? null);
   const [truncated, setTruncated] = React.useState(false);
   const [channelsError, setChannelsError] = React.useState(false);
+  const [loadingChannels, setLoadingChannels] = React.useState(false);
+  const channelsWait = useWait({
+    key: "slack-channels",
+    active: loadingChannels,
+    failed: channelsError,
+  });
   const [saving, setSaving] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [removing, setRemoving] = React.useState(false);
@@ -71,12 +79,15 @@ export function SlackConnectionSection({
   // Listing channels pages through the whole workspace, so it waits for the picker to open.
   const loadChannels = React.useCallback(async () => {
     setChannelsError(false);
+    setLoadingChannels(true);
     try {
       const res = await listSlackChannels();
       setChannels(res.channels);
       setTruncated(res.truncated);
     } catch {
       setChannelsError(true);
+    } finally {
+      setLoadingChannels(false);
     }
   }, []);
 
@@ -177,7 +188,7 @@ export function SlackConnectionSection({
           value={current}
           disabled={saving}
           onOpenChange={(open) => {
-            if (open && channels === null) void loadChannels();
+            if (open && channels === null && !loadingChannels) void loadChannels();
           }}
           onValueChange={(value) => void pickTarget(value)}
         >
@@ -206,12 +217,19 @@ export function SlackConnectionSection({
               </SelectItem>
             ))}
             {channels === null && !channelsError && (
-              <RowsSkeleton
-                rows={channelBones}
-                label={msg("notifications.slack.channels_loading")}
-                rowClassName="gap-2 p-2"
-                icon={16}
-              />
+              <>
+                <RowsSkeleton
+                  rows={channelBones}
+                  label={msg("notifications.slack.channels_loading")}
+                  rowClassName="gap-2 p-2"
+                  icon={16}
+                />
+                <WaitProgress
+                  wait={channelsWait}
+                  label={msg("notifications.slack.channels_loading")}
+                  className="px-2 py-1.5"
+                />
+              </>
             )}
             {channelsError && (
               <div role="alert" className="px-2 py-1.5 text-xs text-destructive">

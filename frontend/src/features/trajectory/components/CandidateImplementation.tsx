@@ -14,6 +14,8 @@ import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { ReplyLoop } from "@/shared/ui/agent/reply-loop";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
@@ -492,6 +494,12 @@ export function CandidateImplementation({
   replay: CandidateReplay;
 }) {
   const { steps, bases, work, loading, failed, capped } = replay;
+  const wait = useWait({ key: "replay-steps", active: loading, failed });
+  // The server gives no total, so the count of loaded steps is the real progress.
+  const waitLabel =
+    steps.length > 0
+      ? formatMsg("replay.loading_count", { count: steps.length })
+      : msg("replay.loading");
   const after = replay.window?.after ?? null;
   const [diffCache] = useState(() => new Map<string, ReplayTreeDiff>());
   // The backend writes a step when it ends, so a step runs from the end of the
@@ -587,7 +595,14 @@ export function CandidateImplementation({
   };
 
   if (work.length === 0 || candidateStart === null) {
-    if (loading) return <ReplaySkeleton />;
+    if (loading) {
+      return (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <ReplaySkeleton />
+          <WaitProgress wait={wait} label={waitLabel} floating />
+        </div>
+      );
+    }
     return (
       <p className="px-4 py-6 text-center text-xs text-muted-foreground">
         {failed
@@ -700,6 +715,8 @@ export function CandidateImplementation({
           {failed && <p className="text-xs text-destructive">{msg("replay.load_failed")}</p>}
           {capped && <p className="text-xs text-muted-foreground">{msg("replay.candidate.too_long")}</p>}
         </div>
+        {/* Outside the log, so a screen reader does not hear each tick. */}
+        <WaitProgress wait={wait} label={waitLabel} className="pb-2" />
       </AgentThread>
     </div>
   );

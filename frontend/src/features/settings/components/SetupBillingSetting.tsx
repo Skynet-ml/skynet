@@ -6,8 +6,10 @@ import { toast } from "react-toastify";
 import { getSetupBilling, updateSetupBilling } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Wallet } from "@/shared/ui/icons";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { Bone } from "@/shared/ui/skeleton";
 
 /** The account's choice of whether new runs bill setup checks to the balance only. */
 export function SetupBillingSetting() {
@@ -20,19 +22,24 @@ function SetupBillingSwitch({ owner }: { owner: string }) {
   // Null until the server answers, so the switch never shows a guessed value.
   const [fromWallet, setFromWallet] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     if (!owner) return;
+    setFailed(false);
     getSetupBilling()
       .then((result) => {
         if (!cancelled) setFromWallet(result.from_wallet);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [owner]);
+  }, [owner, attempt]);
 
   const save = async (next: boolean) => {
     if (saving || fromWallet === null) return;
@@ -60,14 +67,23 @@ function SetupBillingSwitch({ owner }: { owner: string }) {
         <span id="settings-setup-billing-hint">{msg("settings.setup_billing.description")}</span>
       }
     >
-      <Switch
-        checked={fromWallet ?? true}
-        disabled={!owner || fromWallet === null || saving}
-        onCheckedChange={(next) => void save(next)}
-        aria-labelledby="settings-setup-billing"
-        aria-describedby="settings-setup-billing-hint"
-        aria-busy={saving}
-      />
+      {failed ? (
+        <RetryIconButton
+          label={msg("settings.retry")}
+          onClick={() => setAttempt((value) => value + 1)}
+        />
+      ) : owner && fromWallet === null ? (
+        <Bone className="h-5 w-9 rounded-full" />
+      ) : (
+        <Switch
+          checked={fromWallet ?? true}
+          disabled={!owner || saving}
+          onCheckedChange={(next) => void save(next)}
+          aria-labelledby="settings-setup-billing"
+          aria-describedby="settings-setup-billing-hint"
+          aria-busy={saving}
+        />
+      )}
     </SettingsRow>
   );
 }

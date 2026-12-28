@@ -44,6 +44,11 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { RangeControl } = await import("./AnalyticsParts");
 const { useAnalyticsFilters } = await import("../hooks/use-analytics-filters");
 const { filterDateLabel } = await import("./AnalyticsFilterChips");
+// The tab loads its charts lazily; load them first, so no render meets a half-loaded module.
+await import("./AnalyticsCharts");
+const { AnalyticsTab } = await import("./AnalyticsTab");
+const { transformChartData } = await import("../lib/transform-chart-data");
+type TabData = React.ComponentProps<typeof AnalyticsTab>["analyticsData"];
 type Filters = ReturnType<typeof useAnalyticsFilters>;
 
 after(() => dom.window.close());
@@ -139,5 +144,60 @@ void test("the date chip shows the picked days, also west of UTC", () => {
     assert.equal(filterDateLabel(null, "2026-03-10", "en-US"), "… – Mar 10, 2026");
   } finally {
     process.env.TZ = previous;
+  }
+});
+
+void test("new filters dim the old charts, but give no empty state of the old filters", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const empty = transformChartData(null);
+  const kpis = {
+    total: 3,
+    successRate: 50,
+    runningCount: 0,
+    avgImprovement: null,
+    bestImprovement: null,
+    avgRuntimeSeconds: null,
+    totalRows: 0,
+  };
+  function Tab({ total, stale }: { total: number; stale: boolean }) {
+    return (
+      <TooltipProvider>
+        <AnalyticsTab
+          analyticsLoading={stale}
+          analyticsStale={stale}
+          analyticsError={false}
+          analyticsData={{ filtered_total: total } as TabData}
+          chartData={total ? { ...empty, kpis } : empty}
+          filters={useAnalyticsFilters()}
+          sessionUser="user"
+          onOpenJob={() => {}}
+        />
+      </TooltipProvider>
+    );
+  }
+  const show = (total: number, stale: boolean) =>
+    React.act(async () => root.render(<Tab total={total} stale={stale} />));
+  const busy = () => container.querySelectorAll('[aria-busy="true"]').length;
+  try {
+    await show(3, false);
+    assert.equal(busy(), 0);
+    const loaded = container.textContent;
+    await show(3, true);
+    assert.equal(busy(), 1);
+    assert.ok(container.querySelector(".opacity-50"), "the old charts are dimmed");
+    assert.equal(container.textContent, loaded, "the old numbers stay");
+    assert.ok(container.querySelector('[role="radio"]'), "the range control stays");
+
+    await show(0, false);
+    const emptyText = container.textContent;
+    assert.equal(busy(), 0);
+    await show(0, true);
+    assert.ok(busy() > 0, "the skeleton stands here");
+    assert.notEqual(container.textContent, emptyText);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
   }
 });

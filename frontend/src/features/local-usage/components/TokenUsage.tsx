@@ -49,6 +49,9 @@ import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-u
 
 type Metric = "cost" | "tokens";
 
+/** How the figures of the old period dim while the new one loads. */
+const DIM_CLASS = "transition-opacity duration-200 ease-out motion-reduce:transition-none";
+
 /** A metric value as text. */
 function formatValue(value: number, metric: Metric, locale: string): string {
   return metric === "cost" ? formatUsd(value, locale) : formatTokens(value, locale);
@@ -473,9 +476,27 @@ function ModelTable({
 
 /**
  * The first-read placeholder of `TokenUsageBlocks`: the same blocks, gaps, columns and line
- * heights, so the page does not jump when the figures arrive. Three models stand for the list.
+ * heights, so the page does not jump when the figures arrive. `models` is the number of model
+ * rows; 0 stands for a period with no use, which shows only the empty state.
  */
-export function TokenUsageSkeleton({ label }: { label: string }) {
+export function TokenUsageSkeleton({ label, models = 3 }: { label: string; models?: number }) {
+  if (models === 0)
+    return (
+      <div role="status">
+        <span className="sr-only">{label}</span>
+        <div aria-hidden="true" className="flex flex-col items-center gap-3 py-16">
+          <Skeleton width={48} height={48} borderRadius={16} />
+          <div className="flex flex-col items-center gap-1">
+            <div className="flex h-6 items-center">
+              <Skeleton width={160} height={16} />
+            </div>
+            <div className="flex h-5 items-center">
+              <Skeleton width={240} height={14} />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   return (
     <div role="status" className="@container">
       <span className="sr-only">{label}</span>
@@ -522,7 +543,7 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
           <div className="h-[29px] border-b border-border/60 py-1.5">
             <Skeleton height={12} />
           </div>
-          {[0, 1, 2].map((row) => (
+          {Array.from({ length: models }, (_, row) => (
             <div key={row} className="h-[37px] border-b border-border/40 py-2 last:border-0">
               <Skeleton height={16} />
             </div>
@@ -578,12 +599,14 @@ export function TokenUsageBlocks({
   const [metric, setMetric] = useState<Metric>("cost");
   if (!usage)
     return (
-      <EmptyState
-        icon={ChartBar}
-        iconWrap="tile"
-        title={msg("localUsage.empty")}
-        description={msg("localUsage.emptyBody", { cli: name })}
-      />
+      <div className={cn(DIM_CLASS, loading && "opacity-50")} aria-busy={loading}>
+        <EmptyState
+          icon={ChartBar}
+          iconWrap="tile"
+          title={msg("localUsage.empty")}
+          description={msg("localUsage.emptyBody", { cli: name })}
+        />
+      </div>
     );
   const usd = (value: number) => formatUsd(value, locale);
   const tokens = (value: number) => formatTokens(value, locale);
@@ -638,10 +661,7 @@ export function TokenUsageBlocks({
     // The old period dims while the new one loads; then its figures roll to the new values.
     // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
     <div
-      className={cn(
-        "@container flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
-        loading && "opacity-50",
-      )}
+      className={cn("@container flex flex-col gap-10", DIM_CLASS, loading && "opacity-50")}
       aria-busy={loading}
     >
       <div className="flex flex-col gap-2">

@@ -12,24 +12,22 @@ import {
   PathLabel,
   type DiffLine,
 } from "@/features/submit";
-import {
-  ApiError,
-  getChatChanges,
-  listGithubBranches,
-  type ChatChangedFile,
-  type ChatChanges,
-} from "@/shared/lib/api";
+import { ApiError, getChatChanges, type ChatChangedFile, type ChatChanges } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { useWizardStateOptional } from "../hooks/use-wizard-state";
 import type { ExtraRepository } from "../lib/chat-workspace";
 import { placeDraft, withOrigin, type Answer } from "../lib/place-draft";
-import { BranchChip } from "./WorkspaceChip";
+import { BranchChip, useBranches } from "./WorkspaceChip";
 
 // More lines than this make the dialog slow to open, so the later files start closed.
 const OPEN_LINES = 2_000;
@@ -325,9 +323,13 @@ function WorkspaceChangesCard({
   const [loading, setLoading] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [against, setAgainst] = React.useState("");
-  const [branches, setBranches] = React.useState<{ names: string[]; main: string | null } | null>(
-    null,
-  );
+  const branches = useBranches(repository, open);
+  const wait = useWait({
+    key: "chat-changes",
+    active: open && loading,
+    // A read that goes on behind the closed dialog does not say how long one takes.
+    failed: !open || error !== null,
+  });
   const [target, setTarget] = React.useState<{ path?: string; comment?: string } | null>(null);
   const reading = React.useRef<AbortController | null>(null);
   // The newest answer against each commit.
@@ -454,20 +456,6 @@ function WorkspaceChangesCard({
   }, [hasChanges, prefix, openDialog, register, remember, cardId]);
 
   React.useEffect(() => {
-    if (!open || branches) return;
-    let gone = false;
-    listGithubBranches(repository)
-      .then((list) => {
-        if (!gone) setBranches({ names: list.branches, main: list.default_branch });
-      })
-      // The view still works; only the other branches are missing.
-      .catch(() => undefined);
-    return () => {
-      gone = true;
-    };
-  }, [open, branches, repository]);
-
-  React.useEffect(() => {
     if (!open || !shown || loading || !target) return;
     const root = body.current;
     const find = (name: string, value?: string) =>
@@ -563,7 +551,7 @@ function WorkspaceChangesCard({
                 />
               </span>
             )}
-            {loading && <Spinner className="size-3.5" />}
+            {loading && shown && <Spinner className="size-3.5" />}
             {shown && (
               <span className="ms-auto flex items-center gap-2" data-testid="chat-changes-total">
                 {count(shown)}
@@ -580,35 +568,51 @@ function WorkspaceChangesCard({
                 </button>
               </div>
             )}
-            {shown && shown.file_count > shown.files.length && (
-              <p role="note" className="px-4 py-2 text-sm font-medium">
-                {formatMsg("agent.changes.more_files", {
-                  shown: shown.files.length,
-                  count: shown.file_count,
-                })}
-              </p>
+            {loading && !shown && (
+              <div className="flex h-full flex-col items-center justify-center px-4">
+                <LoadingState srLabel={msg("shared.agent.ui_loading")} />
+                <WaitProgress wait={wait} label={msg("shared.agent.ui_loading")} />
+              </div>
             )}
-            {shown && shown.uncounted > 0 && (
-              <p role="note" className="px-4 py-2 text-sm font-medium">
-                {formatMsg("agent.changes.uncounted", { count: shown.uncounted })}
-              </p>
-            )}
-            <CommentBoxes.Provider value={countBoxes}>
-              {shown?.files.map((file, n) => (
-                <ChangedFileSection
-                  key={file.path}
-                  file={file}
-                  prefix={prefix}
-                  startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
-                  comments={comments}
-                />
-              ))}
-            </CommentBoxes.Provider>
-            {shown && shown.file_count === 0 && (
-              <p className="px-4 py-3 text-sm text-muted-foreground">
-                {msg("submit.agentic_ide.review.no_file_changes")}
-              </p>
-            )}
+            <div className="relative">
+              {loading && shown && (
+                <WaitProgress floating wait={wait} label={msg("shared.agent.ui_loading")} />
+              )}
+              <div
+                aria-busy={loading || undefined}
+                className={cn("transition-opacity", loading && "opacity-60")}
+              >
+                {shown && shown.file_count > shown.files.length && (
+                  <p role="note" className="px-4 py-2 text-sm font-medium">
+                    {formatMsg("agent.changes.more_files", {
+                      shown: shown.files.length,
+                      count: shown.file_count,
+                    })}
+                  </p>
+                )}
+                {shown && shown.uncounted > 0 && (
+                  <p role="note" className="px-4 py-2 text-sm font-medium">
+                    {formatMsg("agent.changes.uncounted", { count: shown.uncounted })}
+                  </p>
+                )}
+                <CommentBoxes.Provider value={countBoxes}>
+                  {shown?.files.map((file, n) => (
+                    <ChangedFileSection
+                      key={file.path}
+                      file={file}
+                      prefix={prefix}
+                      startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
+                      comments={comments}
+                    />
+                  ))}
+                </CommentBoxes.Provider>
+                {shown && shown.file_count === 0 && (
+                  <p className="px-4 py-3 text-sm text-muted-foreground">
+                    {msg("submit.agentic_ide.review.no_file_changes")}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
         </DialogContent>
       </Dialog>

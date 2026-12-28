@@ -22,7 +22,7 @@ import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import Skeleton from "react-loading-skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { useLayoutHint, useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
@@ -64,9 +64,11 @@ import {
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
+import { useWait } from "@/shared/hooks/use-wait";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { LinkAccountPrompt } from "./LinkAccountPrompt";
 import { EmbeddedCheckoutDialog, type EmbeddedCheckoutSession } from "./EmbeddedCheckoutDialog";
-import { useBalance } from "../providers/balance-provider";
+import { LINK_NEEDED_KEY, useBalance } from "../providers/balance-provider";
 import {
   TOP_UP_PACKS,
   CUSTOM_CENTS_MAX,
@@ -115,7 +117,8 @@ function AddFundsControls() {
   const [customDraft, setCustomDraft] = React.useState("");
   const [buying, setBuying] = React.useState(false);
   const [checkout, setCheckout] = React.useState<EmbeddedCheckoutSession | null>(null);
-  const { shownWallet: wallet, beginSync } = useBalance();
+  const { shown, shownWallet: wallet, beginSync } = useBalance();
+  const wasUnlinked = useLayoutHint<boolean>(LINK_NEEDED_KEY) === true;
   const onPaid = React.useCallback(() => {
     setCheckout(null);
     toast.success(msg("billing.upgrade.success_toast"));
@@ -137,7 +140,30 @@ function AddFundsControls() {
     />
   );
 
-  if (!wallet) return dialog || null;
+  // Always shown: a help text that comes and goes moves the title and the rows below.
+  const description = formatMsg("billing.plans.topup.custom_range", {
+    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
+    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
+  });
+
+  if (!wallet) {
+    if (dialog) return dialog;
+    if (!shown.loading || wasUnlinked) return null;
+    return (
+      <SettingsRow
+        wide
+        icon={Coins}
+        label={msg("billing.action.add_funds")}
+        description={description}
+      >
+        <Skeleton
+          borderRadius={8}
+          className="block h-12 sm:h-7 any-pointer-coarse:h-12"
+          containerClassName="block w-full leading-none sm:w-72"
+        />
+      </SettingsRow>
+    );
+  }
 
   const pack: TopUpPack | undefined = TOP_UP_PACKS.find((p) => p.id === selection);
   // The custom field is typed in whole dollars; the checkout API is denominated
@@ -178,11 +204,6 @@ function AddFundsControls() {
   };
 
   const customActive = pack === undefined;
-  // Always shown: a help text that comes and goes moves the title and the rows below.
-  const description = formatMsg("billing.plans.topup.custom_range", {
-    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
-    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
-  });
   return (
     <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
@@ -304,25 +325,56 @@ function formatTransactionAmount(amount: number, currency: string, locale: strin
 const TRANSACTIONS_KEY = "billing:transactions";
 const PAYMENT_METHODS_KEY = "billing:payment-methods";
 
+// One row of either list: two text lines, or the icon button beside them, and the padding.
+const LIST_ROW_PX = 62;
+
+/** The bone of an icon button, in the button's box. */
+function IconButtonSpace() {
+  return (
+    <span className="flex size-8 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
+      <Skeleton width={16} height={16} borderRadius={4} containerClassName="leading-none" />
+    </span>
+  );
+}
+
+/** The place of a list that was empty last time. Its text stays hidden: this time it can have rows. */
+function EmptyListSpace({ title, className }: { title: string; className: string }) {
+  return (
+    <div className={className}>
+      <EmptyState variant="list" icon={CreditCard} title={title} className="invisible" />
+    </div>
+  );
+}
+
 /** The purchase list while it loads: bones in the shape of a purchase row. */
 function TransactionsSkeleton() {
-  const rows = useSkeletonRows(TRANSACTIONS_KEY, 56, 3);
+  const rows = useSkeletonRows(TRANSACTIONS_KEY, LIST_ROW_PX, 3);
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
-      <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
-        {Array.from({ length: rows }, (_, row) => (
-          <li key={row} className="flex items-center gap-3 py-3">
-            <Skeleton width={16} height={16} borderRadius={4} />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
-              <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
-            </div>
-            <Skeleton width={56} height={18} borderRadius={9} />
-            <Skeleton width={48} height={14} />
-          </li>
-        ))}
-      </ul>
+      {rows === 0 ? (
+        <EmptyListSpace
+          title={msg("billing.transactions.empty")}
+          className="border-y border-border/40"
+        />
+      ) : (
+        <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40">
+          {Array.from({ length: rows }, (_, row) => (
+            <li key={row} className="flex flex-wrap items-center gap-3 py-3">
+              <Skeleton width={16} height={16} borderRadius={4} />
+              <div className="flex min-w-36 flex-1 flex-col gap-0.5">
+                <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+                <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
+              </div>
+              <div className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center gap-2 sm:ms-auto sm:w-auto sm:shrink-0">
+                <Skeleton width={56} height={18} borderRadius={9} />
+                <Skeleton width={48} height={14} containerClassName="ms-auto" />
+                <IconButtonSpace />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -715,35 +767,64 @@ function RemovePaymentMethodDialog({
 
 /** The billing details while they load: bones for the profile rows and the payment methods. */
 function BillingDetailsSkeleton() {
-  const methods = useSkeletonRows(PAYMENT_METHODS_KEY, 56, 1);
+  const methods = useSkeletonRows(PAYMENT_METHODS_KEY, LIST_ROW_PX, 1);
   return (
     <div role="status" className="border-t border-border/40 pt-5">
       <span className="sr-only">{msg("share.loading")}</span>
       <div aria-hidden="true" className="flex flex-col gap-6">
         <div className="flex flex-col gap-2">
-          <Skeleton width={120} height={16} />
+          <div className="flex items-center justify-between gap-3">
+            <SettingsHeading icon={UserCircle}>{msg("billing.profile.title")}</SettingsHeading>
+            <IconButtonSpace />
+          </div>
           <div className="divide-y divide-border/40 border-y border-border/40">
-            {Array.from({ length: 4 }, (_, row) => (
+            {(
+              [
+                "billing.profile.email",
+                "billing.profile.name",
+                "billing.profile.address",
+                "billing.profile.phone",
+              ] as const
+            ).map((label) => (
               <div
-                key={row}
-                className="grid grid-cols-1 gap-1 py-2.5 ps-7 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+                key={label}
+                className="grid grid-cols-1 gap-1 py-2.5 ps-7 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
               >
-                <Skeleton width="60%" height={12} />
-                <Skeleton width="45%" height={12} />
+                <span className="text-muted-foreground">{msg(label)}</span>
+                <Skeleton width="45%" height={12} containerClassName="flex h-4 items-center" />
               </div>
             ))}
           </div>
         </div>
         <div className="flex flex-col gap-2">
-          <Skeleton width={140} height={16} />
-          <div className="divide-y divide-border/40 border-t border-border/40 empty:hidden">
-            {Array.from({ length: methods }, (_, row) => (
-              <div key={row} className="flex items-center gap-3 py-3">
-                <Skeleton width={16} height={16} borderRadius={4} />
-                <Skeleton containerClassName="flex-1" width="35%" height={14} />
-              </div>
-            ))}
+          <div className="flex items-center justify-between gap-3">
+            <SettingsHeading icon={CreditCard}>
+              {msg("billing.payment_methods.title")}
+            </SettingsHeading>
+            <IconButtonSpace />
           </div>
+          {methods === 0 ? (
+            <EmptyListSpace
+              title={msg("billing.payment_methods.empty")}
+              className="border-t border-border/40"
+            />
+          ) : (
+            <div className="divide-y divide-border/40 border-t border-border/40">
+              {Array.from({ length: methods }, (_, row) => (
+                <div key={row} className="flex items-center gap-3 py-3">
+                  <Skeleton width={16} height={16} borderRadius={4} />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
+                    <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
+                  </div>
+                  <span className="flex shrink-0 items-center gap-0.5">
+                    <IconButtonSpace />
+                    <IconButtonSpace />
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -966,6 +1047,7 @@ export function WalletTab() {
   const { shown, syncing, loading, loadError, refresh } = useBalance();
   const { totalCents, status, available, linkNeeded } = shown;
   const { locale } = useLocale();
+  const wait = useWait({ key: "billing-sync", active: syncing });
 
   return (
     <div className="flex flex-col gap-5">
@@ -986,7 +1068,7 @@ export function WalletTab() {
         <div className="flex flex-col gap-2">
           <div
             className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
-            aria-busy={syncing || undefined}
+            aria-busy={syncing || shown.loading || undefined}
           >
             <span className="flex min-w-0 items-center gap-3">
               <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
@@ -1004,11 +1086,14 @@ export function WalletTab() {
                   value={totalCents}
                   format={(value) => formatCentsUsd(value, locale)}
                 />
+              ) : shown.loading ? (
+                <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
               ) : (
                 "—"
               )}
             </span>
           </div>
+          <WaitProgress wait={wait} label={msg("billing.wallet.syncing")} />
           {linkNeeded && <LinkAccountPrompt />}
           {available && status === "low" && (
             <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>

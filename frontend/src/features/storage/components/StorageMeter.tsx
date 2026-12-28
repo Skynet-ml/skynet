@@ -17,8 +17,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { cn } from "@/shared/lib/utils";
 import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { IconBone, Skeleton } from "@/shared/ui/skeleton";
+
+const LAYOUT_KEY = "storage-meter";
 
 /**
  * Compact account-wide storage gauge for the sidebar footer: a thin bar plus an
@@ -27,9 +30,9 @@ import { Skeleton } from "@/shared/ui/skeleton";
  *
  * Fetches the unified usage figure once on mount, again whenever the tab regains
  * focus, and whenever a {@link STORAGE_CHANGED_EVENT} fires (a delete on the
- * storage page), so the figure stays current without a reload. Renders nothing
- * until the first figure resolves (and on error), so it never flashes an empty
- * bar in the always-visible footer. When ``collapsed`` (the icon rail), it
+ * storage page), so the figure stays current without a reload. Until the first
+ * figure resolves it draws bones only when the last answer had a budget, and it
+ * renders nothing on error, so it never flashes an empty bar. When ``collapsed`` (the icon rail), it
  * shrinks to a lone drive icon whose tooltip carries the same usage figure.
  */
 export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
@@ -37,7 +40,10 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
   const active = usePathname().startsWith("/storage");
   const source = useResourceMode().mode;
   const [usageSource, setUsageSource] = React.useState(source);
+  const [failedSource, setFailedSource] = React.useState<string | null>(null);
   const swapping = useSourceSwap(source);
+  useRememberedCount(LAYOUT_KEY, usage ? Number(usage.quota_bytes > 0) : null);
+  const expected = useSkeletonRows(LAYOUT_KEY, 44, 0) > 0;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -50,10 +56,12 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
           if (!cancelled && id === reqId) {
             setUsage(res);
             setUsageSource(source);
+            setFailedSource(null);
           }
         })
         .catch(() => {
-          /* ambient gauge — stay silent if the figure is briefly unavailable */
+          // An ambient gauge stays silent: the old figure stays, or the bones go.
+          if (!cancelled && id === reqId) setFailedSource(source);
         });
     };
     load();
@@ -69,9 +77,20 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
     };
   }, [source]);
 
-  if (!usage || usage.quota_bytes <= 0) return null;
+  if (usage ? usage.quota_bytes <= 0 : !expected) return null;
 
-  if (!collapsed && (swapping || usageSource !== source)) {
+  if (!usage || swapping || usageSource !== source) {
+    if (failedSource === source) return null;
+    if (collapsed) {
+      return (
+        <div
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center px-2 py-2.5 lg:min-h-0 lg:min-w-0"
+          aria-hidden="true"
+        >
+          <IconBone />
+        </div>
+      );
+    }
     return (
       <div className="min-h-[44px] px-3 pt-3 pb-1 lg:min-h-0" aria-hidden="true">
         <Skeleton height={6} borderRadius={9999} containerClassName="flex leading-none" />

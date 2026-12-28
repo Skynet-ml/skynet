@@ -36,6 +36,8 @@ import {
 import { Spinner } from "@/shared/ui/spinner";
 import { ImportFromMenu } from "@/features/connectors";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useDatasets } from "../hooks/use-datasets";
 import { DatasetCard } from "./DatasetCard";
 import { DatasetRenameDialog } from "./DatasetRenameDialog";
@@ -109,7 +111,19 @@ export function DatasetsView({
     [router, onOpen],
   );
   const [dragging, setDragging] = React.useState(false);
-  const [uploading, setUploading] = React.useState(false);
+  const [upload, setUpload] = React.useState<{
+    size: number;
+    active: boolean;
+    failed: boolean;
+  } | null>(null);
+  const uploading = upload?.active ?? false;
+  // The save is one JSON request without upload events, so the file size drives an estimate.
+  const uploadWait = useWait({
+    key: "dataset-upload",
+    active: uploading,
+    failed: upload?.failed,
+    size: upload?.size,
+  });
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
   // Last-toggled dataset id — the shift-click range anchor, kept as an id (not
   // an index) so it survives the search filter reordering the visible list.
@@ -215,7 +229,8 @@ export function DatasetsView({
     async (files: FileList | null) => {
       const file = files?.[0];
       if (!file || uploading) return;
-      setUploading(true);
+      setUpload({ size: file.size, active: true, failed: false });
+      let failed = false;
       try {
         const parsed = await parseDatasetFile(file);
         const name = file.name.replace(/\.[^.]+$/, "") || file.name;
@@ -230,13 +245,14 @@ export function DatasetsView({
         refetch();
         onOpen?.(saved.dataset);
       } catch (err) {
+        failed = true;
         // The storage-budget 409 opens the shared quota modal centrally, so
         // suppress the redundant toast here (and at the other save producers).
         if (!isStorageQuotaError(err)) {
           toast.error(userErrorMessage(err, msg("datasets.toast.upload_failed")));
         }
       } finally {
-        setUploading(false);
+        setUpload({ size: file.size, active: false, failed });
       }
     },
     [uploading, refetch, onOpen],
@@ -249,19 +265,27 @@ export function DatasetsView({
 
   // A refetch, for example after a delete, keeps the list on screen.
   const bones = loading && datasets.length === 0;
+  const wait = useWait({ key: "datasets", active: bones, failed: error });
   const listRef = React.useRef<HTMLElement>(null);
   useListEntrance(listRef, bones);
 
   if (renderState && datasets.length === 0) {
-    if (loading) return renderState({ kind: "loading" });
+    if (loading)
+      return (
+        <div className="relative" aria-busy="true">
+          {renderState({ kind: "loading" })}
+          <WaitProgress wait={wait} label={msg("datasets.detail.loading")} floating />
+        </div>
+      );
     if (error) return renderState({ kind: "error", retry: refetch });
     return renderState({ kind: "empty" });
   }
 
   if (bones && !renderState) {
     return (
-      <div className={cn("pb-16", className)}>
+      <div className={cn("relative pb-16", className)} aria-busy="true">
         <DatasetsSkeleton />
+        <WaitProgress wait={wait} label={msg("datasets.detail.loading")} floating />
       </div>
     );
   }
@@ -341,6 +365,7 @@ export function DatasetsView({
       ) : null}
 
       <div
+        aria-busy={uploading}
         onDragOver={(e) => {
           e.preventDefault();
           if (!dragging) setDragging(true);
@@ -355,11 +380,12 @@ export function DatasetsView({
           void handleFiles(e.dataTransfer.files);
         }}
         className={cn(
-          "rounded-xl border border-dashed transition-colors duration-150",
+          "relative rounded-xl border border-dashed transition-colors duration-150",
           compact ? "mt-3" : "mt-5",
           dragging ? "border-primary-fill/50 bg-primary-fill/[0.03]" : "border-transparent",
         )}
       >
+        <WaitProgress wait={uploadWait} label={msg("datasets.upload.progress")} floating />
         {error ? (
           <EmptyState
             icon={Database}
@@ -372,8 +398,18 @@ export function DatasetsView({
             iconWrap="tile"
             title={msg("datasets.empty.title")}
             description={msg("datasets.empty.body")}
-            action={{ label: msg("datasets.upload"), onClick: () => fileInputRef.current?.click() }}
+            action={
+              uploading
+                ? undefined
+                : { label: msg("datasets.upload"), onClick: () => fileInputRef.current?.click() }
+            }
           >
+            {uploading && (
+              <Button variant="outline" size="sm" disabled>
+                <Spinner />
+                {msg("datasets.upload")}
+              </Button>
+            )}
             <ImportFromMenu
               variant="ghost"
               size="sm"

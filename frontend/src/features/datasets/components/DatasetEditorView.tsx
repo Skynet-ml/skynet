@@ -71,6 +71,8 @@ import {
 } from "./DatasetEditorSkeleton";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { DatasetRowsView } from "./DatasetRowsView";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DatasetUsageButton } from "./DatasetUsageButton";
 import { formatCount } from "./dataset-cells";
@@ -275,7 +277,8 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   // The role loads after the rows. Until then the title row has the actions of the last visit, so
   // it does not change its height; what the user may edit does not depend on this. A role request
   // that fails ends this too: the cells are open for edit then, and need their actions.
-  const lastViewer = useLayoutHint<EditorLayout>(editorLayoutKey(id))?.viewer;
+  const lastLayout = useLayoutHint<EditorLayout>(editorLayoutKey(id));
+  const lastViewer = lastLayout?.viewer;
   const [roleSettled, setRoleSettled] = React.useState(false);
   const viewerActions = summary || roleSettled ? readOnly : lastViewer;
   const name =
@@ -510,6 +513,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
           ),
           pager: state.rows.length > EDITOR_PAGE_SIZE,
           viewer: summary ? readOnly : lastViewer,
+          owner: summary ? summary.role === "owner" : lastLayout?.owner,
         }
       : null;
   const readyShapeJson = readyShape && JSON.stringify(readyShape);
@@ -523,8 +527,19 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
     [state],
   );
 
+  const wait = useWait({
+    key: "dataset-rows",
+    active: state.mode === "loading",
+    failed: state.mode === "notfound",
+  });
+
   if (state.mode === "loading") {
-    return <DatasetEditorSkeleton datasetId={id} />;
+    return (
+      <div className="relative" aria-busy="true">
+        <DatasetEditorSkeleton datasetId={id} />
+        <WaitProgress wait={wait} label={msg("datasets.detail.rows_loading")} floating />
+      </div>
+    );
   }
   if (state.mode === "notfound") {
     return (

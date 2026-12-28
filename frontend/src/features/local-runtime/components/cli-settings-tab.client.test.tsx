@@ -90,6 +90,8 @@ const backend = {
   folders: { claude: "signed_in", codex: "signed_out", antigravity: "signed_out" } as Record<string, string>,
   /** Holds back the folder reads. */
   gate: undefined as Promise<void> | undefined,
+  /** Holds back the folder read of Antigravity. */
+  antigravityGate: undefined as Promise<void> | undefined,
   /** Holds back the read of the CLI list. */
   listGate: undefined as Promise<void> | undefined,
 };
@@ -100,6 +102,7 @@ globalThis.fetch = async (input, init) => {
   const [, cli, action] = /^\/local\/cli-usage\/(\w+)\/([\w-]+)$/.exec(path) ?? [];
   if (cli && action === "login-folder") {
     await backend.gate;
+    if (cli === "antigravity") await backend.antigravityGate;
     return json({ status: backend.folders[cli] });
   }
   if (cli && action === "logout") {
@@ -186,6 +189,9 @@ async function mount() {
 void test("a CLI whose sign-in is not known shows no sign-in", async () => {
   const read = Promise.withResolvers<void>();
   backend.gate = read.promise;
+  // The page must not wait for a CLI that cannot change which one shows first.
+  const antigravity = Promise.withResolvers<void>();
+  backend.antigravityGate = antigravity.promise;
   backend.folders.claude = "error";
   const list = Promise.withResolvers<void>();
   backend.listGate = list.promise;
@@ -201,6 +207,9 @@ void test("a CLI whose sign-in is not known shows no sign-in", async () => {
   await flush();
   assert.ok(tab.alert(), "a failed check says so");
   assert.ok(!tab.host.querySelector("[data-cli]"), "a failed check offers no sign-in");
+  backend.antigravityGate = undefined;
+  await act(async () => antigravity.resolve());
+  await flush();
   backend.folders.claude = "signed_in";
   await act(async () => tab.alert()!.querySelector("button")!.click());
   await flush();

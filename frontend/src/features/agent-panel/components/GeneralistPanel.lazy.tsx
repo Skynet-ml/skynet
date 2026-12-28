@@ -1,6 +1,28 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { createPortal } from "react-dom";
+
+import { useWait } from "@/shared/hooks/use-wait";
+import { msg } from "@/shared/lib/messages";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+
+import { useGeneralistPanelStateOptional } from "../hooks/use-panel-state";
+
+/** The dock while the chat's code loads: a new chat or a saved one, so no shape is known. */
+export function PanelLoading() {
+  const dock = useGeneralistPanelStateOptional()?.panelDock ?? null;
+  const wait = useWait({ key: "chat-panel-code", active: true });
+  if (!dock) return null;
+  return createPortal(
+    <div className="m-auto flex flex-col items-center gap-4">
+      <LoadingState srLabel={msg("shared.agent.ui_loading")} className="py-0" />
+      <WaitProgress wait={wait} label={msg("shared.agent.ui_loading")} />
+    </div>,
+    dock,
+  );
+}
 
 // The full agent-chat tree (conversation store, transcript, react-markdown via
 // agent-bubble) never renders on first paint, yet the always-mounted AppShell
@@ -11,5 +33,5 @@ import dynamic from "next/dynamic";
 // "use client" module because `ssr: false` is only valid in Client Components.
 export const GeneralistPanel = dynamic(
   () => import("./GeneralistPanel").then((m) => m.GeneralistPanel),
-  { ssr: false },
+  { ssr: false, loading: PanelLoading },
 );

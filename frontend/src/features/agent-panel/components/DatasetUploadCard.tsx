@@ -4,8 +4,11 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { toast } from "react-toastify";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useWait, WAIT_DELAY_MS } from "@/shared/hooks/use-wait";
+import { rememberWait } from "@/shared/lib/wait-estimate";
 import { UploadSimple } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
@@ -35,6 +38,7 @@ interface DatasetUploadCardProps {
 }
 
 const DATASET_FILE_ACCEPT = DATASET_UPLOAD_ACCEPT;
+const DATASET_READ_WAIT = "dataset-read";
 
 // Rows and characters per row of an uploaded dataset that the agent's note shows.
 const DATASET_NOTE_SAMPLE_ROWS = 3;
@@ -491,11 +495,13 @@ export function useComposerDatasetAttach(
       const earlier = reads.get(chat);
       const read = (earlier?.read ?? 0) + 1;
       const toastId = earlier?.toastId ?? `composer-dataset-read-${++composerToastCount}`;
+      const reading = <ReadingFile key={read} size={file.size} />;
       if (!earlier) {
-        toast.loading(msg("auto.features.agent.panel.components.datasetuploadcard.parsing"), {
-          toastId,
-        });
+        toast.loading(reading, { toastId });
+      } else {
+        toast.update(toastId, { render: reading });
       }
+      const startedAt = performance.now();
       const current = { read, toastId };
       reads.set(chat, current);
       const end = () => {
@@ -507,6 +513,8 @@ export function useComposerDatasetAttach(
       const release = hold?.(chat);
       void readDatasetFile(file).then(
         (confirmed) => {
+          const took = performance.now() - startedAt;
+          if (took >= WAIT_DELAY_MS) rememberWait(DATASET_READ_WAIT, took, file.size);
           if (end()) onReadRef.current(confirmed, file, chat);
         },
         () => {
@@ -519,13 +527,27 @@ export function useComposerDatasetAttach(
   );
 }
 
+/** The toast of a file that is read, with the time left for a large one. */
+function ReadingFile({ size }: { size: number }) {
+  const wait = useWait({ key: DATASET_READ_WAIT, active: true, size });
+  const label = msg("auto.features.agent.panel.components.datasetuploadcard.parsing");
+  return wait ? <WaitProgress wait={wait} label={label} /> : label;
+}
+
 export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCardProps) {
   const reduceMotion = useReducedMotion();
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const [parsing, setParsing] = React.useState(false);
+  const [fileSize, setFileSize] = React.useState(0);
   const [dragOver, setDragOver] = React.useState(false);
   const [parseError, setParseError] = React.useState<string | null>(null);
   const [confirmed, setConfirmed] = React.useState(false);
+  const wait = useWait({
+    key: DATASET_READ_WAIT,
+    active: parsing,
+    failed: !confirmed,
+    size: fileSize,
+  });
   const onConfirmRef = React.useRef(onConfirm);
   React.useEffect(() => {
     onConfirmRef.current = onConfirm;
@@ -550,6 +572,7 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
   const handleFile = React.useCallback(async (file: File) => {
     if (disabledRef.current) return;
     const readId = ++readRef.current;
+    setFileSize(file.size);
     setParsing(true);
     setParseError(null);
     try {
@@ -676,10 +699,17 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
             <motion.div
               key="parsing"
               {...fade}
-              className="px-4 py-6 flex items-center justify-center gap-2 text-[0.75rem] text-[#6B5B4A] dark:text-[#cfbdaa]"
+              className="px-4 py-6 flex flex-wrap items-center justify-center gap-2 text-[0.75rem] text-[#6B5B4A] dark:text-[#cfbdaa]"
             >
               <Spinner className="size-3.5" />
-              {msg("auto.features.agent.panel.components.datasetuploadcard.parsing")}
+              {wait ? (
+                <WaitProgress
+                  wait={wait}
+                  label={msg("auto.features.agent.panel.components.datasetuploadcard.parsing")}
+                />
+              ) : (
+                msg("auto.features.agent.panel.components.datasetuploadcard.parsing")
+              )}
             </motion.div>
           )}
         </AnimatePresence>

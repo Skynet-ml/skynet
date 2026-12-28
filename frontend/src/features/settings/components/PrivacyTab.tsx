@@ -2,6 +2,8 @@
 
 import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
 import { endSession } from "@/shared/lib/end-session";
+import { useWait } from "@/shared/hooks/use-wait";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { useSession } from "next-auth/react";
@@ -163,6 +165,11 @@ export function PrivacyTab() {
   const exportState = accountExport.status?.state;
   const exportExpiry = accountExport.status?.expires_at;
   const exporting = accountExport.busy || exportState === "building";
+  const exportWait = useWait({
+    key: "account-export",
+    active: exportState === "building",
+    failed: exportState === "failed",
+  });
   const {
     data: modelPolicyRead,
     failed: modelPolicyLoadError,
@@ -452,6 +459,7 @@ export function PrivacyTab() {
             </PopoverPrimitive.Portal>
           </PopoverPrimitive.Root>
         </SettingsRow>
+        <WaitProgress wait={exportWait} label={msg("settings.privacy.export.progress")} />
         {exportState === "failed" && !exporting && (
           <InlineErrorRow message={msg("settings.privacy.export.error")} />
         )}

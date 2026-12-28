@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { apiUrl, listDatasetEntries } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -30,6 +31,7 @@ import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-pr
 import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 function newToken(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -336,10 +338,13 @@ function LiveFrame({
 /** A loading cover the size of the preview, so the layout does not move. */
 export function FrameLoading({
   label,
+  wait = null,
   leaving = false,
 }: {
   /** What takes the time, such as a build. A plain load shows the ring alone. */
   label?: string;
+  /** The progress of a long wait. It takes the caption's place, with the same words. */
+  wait?: Wait | null;
   /** The page is ready under the cover, so the cover fades out. */
   leaving?: boolean;
 }) {
@@ -350,7 +355,16 @@ export function FrameLoading({
         leaving && "pointer-events-none opacity-0 transition-opacity delay-100 duration-200 ease-out",
       )}
     >
-      {!leaving && <LoadingState label={label} srLabel={msg("artifacts.loading")} className="h-full py-0" />}
+      {!leaving && (
+        <div className="flex h-full flex-col items-center justify-center gap-4 px-4">
+          <LoadingState
+            label={wait ? undefined : label}
+            srLabel={label ?? msg("artifacts.loading")}
+            className="py-0"
+          />
+          <WaitProgress wait={wait} label={label ?? msg("artifacts.loading")} />
+        </div>
+      )}
     </div>
   );
 }
@@ -410,6 +424,13 @@ export function AppFrame({
     label: "artifacts.loading",
   });
   const [attempt, setAttempt] = React.useState(0);
+  const building = view.kind === "wait" && view.label === "artifacts.runtime.building";
+  const wait = useWait({
+    key: "artifact-build",
+    active: building,
+    // Only a page on screen ends a build; an error or a new open says nothing about its time.
+    failed: view.kind !== "frame",
+  });
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
     onErrorRef.current = onError;
@@ -545,7 +566,7 @@ export function AppFrame({
   if (view.kind === "wait") {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <FrameLoading label={msg(view.label)} />
+        <FrameLoading label={msg(view.label)} wait={wait} />
       </div>
     );
   }

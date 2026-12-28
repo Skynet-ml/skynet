@@ -1,10 +1,14 @@
 "use client";
 
+import { Fragment } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { ClimbChartBone, useTrajectoryViewHint } from "@/features/trajectory";
-import { Ghost, Skeleton } from "@/shared/ui/skeleton";
+import { msg } from "@/shared/lib/messages";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone, Ghost, IconBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Card, CardContent, CardHeader } from "@/shared/ui/primitives/card";
 import {
+  stageShapes,
   useRunShapeHint,
   type OverviewBlock,
   type RunShape,
@@ -31,24 +35,6 @@ import { RunAccessBanner } from "./RunAccessBanner";
  * most common shape for the run's kind.
  */
 
-const GENERIC_STAGE: StageShape = { detail: false, foot: "time" };
-
-// Cold-visit stage count (plannedStageKeys): a run on the auto strategy has four.
-function stageShapes(shape: RunShape | undefined): readonly StageShape[] {
-  if (shape?.stages?.length) return shape.stages;
-  return Array.from({ length: 4 }, () => GENERIC_STAGE);
-}
-
-// Lays out a remembered header line in its own font so the bone wraps onto
-// exactly as many lines, each as wide, as the text it stands for.
-function TextBone({ text }: { text: string }) {
-  return (
-    <span className="rounded-md bg-[#ebe4d8] dark:bg-[#484135] box-decoration-clone text-transparent select-none">
-      {text}
-    </span>
-  );
-}
-
 // Icon buttons are size-8, and globals.css grows them to 44px under a coarse
 // pointer (every iPad), so the bones grow with them. 44px, not size-11: the
 // root font is fluid, so size-11 is only 39.6px on a phone.
@@ -60,9 +46,9 @@ function IconButtonBone() {
   );
 }
 
-// A revisit's Overview: each block at the height it last rendered with, so the
-// page lands without moving. Text lines and the stage tracker keep their shape.
-function MeasuredOverviewBone({
+// A revisit's Overview or notices: each block at the height it last rendered with,
+// so the page lands without moving. Text lines and the stage tracker keep their shape.
+function MeasuredBlocksBone({
   blocks,
   stages,
 }: {
@@ -146,10 +132,13 @@ export function OptimizationDetailSkeleton() {
   const shape = useRunShapeHint(hintKey);
   const trajectory = useTrajectoryViewHint(hintKey);
   const climb = trajectory === "climb";
-  // The phone shell (below md) drops the Data, Code and Config tabs.
   // The Overview as it last rendered, when it rendered at this very width.
   const measured =
     shape?.overview && shape.overview.vw === window.innerWidth ? shape.overview.blocks : null;
+  const notices =
+    shape?.notices && shape.notices.vw === window.innerWidth ? shape.notices.blocks : null;
+  const parts = shape?.parts;
+  // The phone shell (below md) drops the Data, Code and Config tabs.
   const isPhone = useIsPhone();
   // An owner's finished run: share, clone and delete; the phone shell keeps share.
   const remembered = isPhone ? shape?.actions?.phone : shape?.actions?.wide;
@@ -185,190 +174,233 @@ export function OptimizationDetailSkeleton() {
     }));
   }
   return (
-    <div className="space-y-6 pb-12" aria-hidden="true">
-      {/* A block of its own: the column's space-y margin is lost on Ghost's
+    <SkeletonStatus>
+      <div className="space-y-6 pb-12">
+        {/* A block of its own: the column's space-y margin is lost on Ghost's
           display: contents wrapper. */}
-      {shape?.access && (
-        <div>
-          <Ghost>
-            <RunAccessBanner tier={shape.access.tier} owner={shape.access.owner} />
-          </Ghost>
-        </div>
-      )}
-      <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
-          <div className="min-w-0 space-y-2 sm:flex-1">
-            <div className="flex flex-col items-start gap-1.5">
-              {/* StatusBadge's box: its text line, py-1 and a 1px border. */}
-              <span className="inline-flex w-[72px] rounded-md border border-transparent bg-[#ebe4d8] dark:bg-[#484135] py-1 text-[0.8125rem] select-none">
-                &zwnj;
-              </span>
-              {shape && "name" in shape ? (
-                shape.name && (
-                  <h2 className="text-balance text-lg font-bold tracking-tight sm:text-xl" dir="auto">
-                    <TextBone text={shape.name} />
-                  </h2>
+        {shape?.access && (
+          <div>
+            <Ghost>
+              <RunAccessBanner tier={shape.access.tier} owner={shape.access.owner} />
+            </Ghost>
+          </div>
+        )}
+        <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
+            <div className="min-w-0 space-y-2 sm:flex-1">
+              <div className="flex flex-col items-start gap-1.5">
+                {/* StatusBadge's box: its text line, py-1 and a 1px border. */}
+                <span className="inline-flex w-[72px] rounded-md border border-transparent bg-[#ebe4d8] dark:bg-[#484135] py-1 text-[0.8125rem] select-none">
+                  &zwnj;
+                </span>
+                {shape && "name" in shape ? (
+                  shape.name && (
+                    <h2
+                      className="text-balance text-lg font-bold tracking-tight sm:text-xl"
+                      dir="auto"
+                    >
+                      <TextBone>{shape.name}</TextBone>
+                    </h2>
+                  )
+                ) : (
+                  <span className="block w-[55%] max-w-[320px]">
+                    <Skeleton height={24} />
+                  </span>
+                )}
+              </div>
+              {shape && "description" in shape ? (
+                shape.description && (
+                  <p className="flex items-start gap-1.5 text-sm leading-relaxed">
+                    <IconBone className="mt-1 size-3.5" />
+                    <span className="text-balance" dir="auto">
+                      <TextBone>{shape.description}</TextBone>
+                    </span>
+                  </p>
                 )
               ) : (
-                <span className="block w-[55%] max-w-[320px]">
-                  <Skeleton height={24} />
+                <span className="block w-[80%] max-w-[420px]">
+                  <Skeleton height={12} />
                 </span>
               )}
-            </div>
-            {shape && "description" in shape ? (
-              shape.description && (
-                <p className="text-sm leading-relaxed">
-                  <TextBone text={shape.description} />
-                </p>
-              )
-            ) : (
-              <span className="block w-[80%] max-w-[420px]">
-                <Skeleton height={12} />
-              </span>
-            )}
-            {params?.id ? (
-              <span className="inline-flex items-center gap-1">
-                <code className="font-mono text-xs break-all" dir="ltr">
-                  <TextBone text={params.id} />
-                </code>
-                {/* The icon-xs copy button. */}
-                <span className="flex size-7 any-pointer-coarse:size-[44px]" />
-              </span>
-            ) : (
-              <div className="flex min-h-7 items-center any-pointer-coarse:min-h-[44px]">
-                <span className="block w-[40%] max-w-[220px]">
-                  <Skeleton height={10} />
+              {params?.id ? (
+                <span className="inline-flex max-w-full items-center gap-1.5">
+                  <IconBone className="size-3.5" />
+                  <code
+                    className="wrap-anywhere text-left font-mono text-xs rtl:text-right"
+                    dir="ltr"
+                  >
+                    <TextBone>
+                      {params.id.split("-").map((group, i) => (
+                        <Fragment key={i}>
+                          {i > 0 && (
+                            <>
+                              -<wbr />
+                            </>
+                          )}
+                          {group}
+                        </Fragment>
+                      ))}
+                    </TextBone>
+                  </code>
                 </span>
+              ) : (
+                <span className="block w-[40%] max-w-[220px] text-xs">
+                  <Skeleton />
+                </span>
+              )}
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                {shape?.kind === "blackbox" && (
+                  <span className="flex items-center gap-1.5">
+                    <IconBone className="size-3.5" />
+                    <TextBone>{msg("optimization.blackbox.badge")}</TextBone>
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <IconBone className="size-3.5" />
+                  <Skeleton width={42} />
+                </span>
+                {/* The storage link and cost chip are 44px targets on touch; the
+                  chip on phones too, and the link is not shown there. */}
+                {(shape?.storageLink ?? false) && (
+                  <span className="hidden items-center md:flex any-pointer-coarse:min-h-[44px]">
+                    <Skeleton width={56} />
+                  </span>
+                )}
+                {(shape?.costChip ?? true) && (
+                  <span className="flex min-h-[44px] items-center sm:min-h-0 any-pointer-coarse:min-h-[44px]">
+                    <Skeleton width={56} />
+                  </span>
+                )}
+              </div>
+            </div>
+            {headerActions !== null && (
+              <div className="flex w-full items-center justify-end gap-1 sm:w-auto sm:shrink-0 sm:gap-2">
+                {Array.from({ length: headerActions }, (_, i) => (
+                  <IconButtonBone key={i} />
+                ))}
               </div>
             )}
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <Skeleton width={60} />
-              {/* The storage link and cost chip are 44px targets on touch; the
-                  chip on phones too, and the link is not shown there. */}
-              {(shape?.storageLink ?? false) && (
-                <span className="hidden items-center md:flex any-pointer-coarse:min-h-[44px]">
-                  <Skeleton width={56} />
-                </span>
-              )}
-              {(shape?.costChip ?? true) && (
-                <span className="flex min-h-[44px] items-center sm:min-h-0 any-pointer-coarse:min-h-[44px]">
-                  <Skeleton width={56} />
-                </span>
-              )}
-            </div>
           </div>
-          {headerActions !== null && (
-            <div className="flex w-full items-center justify-end gap-1 sm:w-auto sm:shrink-0 sm:gap-2">
-              {Array.from({ length: headerActions }, (_, i) => (
-                <IconButtonBone key={i} />
-              ))}
+        </div>
+
+        {notices && <MeasuredBlocksBone blocks={notices} stages={[]} />}
+
+        <div className="flex flex-col gap-2">
+          <div className="flex h-11 items-stretch overflow-hidden border-b border-border/50">
+            {tabBones.map(({ key, active, phone }) => (
+              <span
+                key={key}
+                className={`min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-2.5 sm:px-4 ${
+                  active ? "border-b-primary/30" : "border-transparent"
+                } ${phone ? "flex" : "hidden md:flex"}`}
+              >
+                <Skeleton width={14} height={14} />
+                <Skeleton width={48} height={12} />
+              </span>
+            ))}
+          </div>
+
+          {tab !== "overview" ? (
+            <TabBodyBone tab={tab} shape={shape} optimizationId={params?.id} />
+          ) : (
+            <div className="mt-4">
+              {measured ? (
+                <MeasuredBlocksBone blocks={measured} stages={stageShapes(shape)} />
+              ) : (
+                <div className="space-y-6">
+                  {(parts?.status ?? true) && (
+                    <p className="w-[70%] max-w-[460px] text-sm">
+                      <Skeleton />
+                    </p>
+                  )}
+
+                  {parts?.progress && (
+                    <div className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3.5 text-sm">
+                      <IconBone className="size-[18px]" />
+                      <Skeleton width={110} />
+                      <Bone className="h-1 min-w-24 flex-1 rounded-full" />
+                      <Skeleton width={64} />
+                    </div>
+                  )}
+
+                  <PipelineStagesBone stages={stageShapes(shape)} />
+
+                  {parts?.scores && (
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                      {Array.from({ length: 3 }).map((_, i) => (
+                        <div
+                          key={i}
+                          className="rounded-xl border border-border/50 bg-card p-6 text-center"
+                        >
+                          <div className="mb-2 flex h-4 items-center justify-center">
+                            <Skeleton width={96} height={11} containerClassName="leading-none" />
+                          </div>
+                          <div className="flex h-9 items-center justify-center">
+                            <Skeleton width={110} height={30} containerClassName="leading-none" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* No trajectory card when the run was remembered to have no candidates yet. */}
+                  {trajectory !== "none" && (
+                    <Card className="relative overflow-hidden">
+                      <CardHeader className="flex flex-row items-center justify-between gap-3">
+                        <span className="flex h-6 items-center gap-2">
+                          <Skeleton width={16} height={16} />
+                          <Skeleton width={120} height={16} />
+                        </span>
+                        <Skeleton width={72} height={12} />
+                      </CardHeader>
+                      <CardContent className="space-y-3">
+                        {/* The generation scrubber, which a single-generation tree omits. */}
+                        {trajectory !== "plain" && (
+                          <div className="rounded-xl border border-border/40 bg-background/70 px-4 pt-3 pb-4">
+                            <div className="mb-3 flex h-[15px] items-center">
+                              <Skeleton width={88} height={10} containerClassName="leading-none" />
+                            </div>
+                            <div className="flex h-9 items-center">
+                              <Skeleton
+                                height={4}
+                                borderRadius={2}
+                                containerClassName="flex-1 leading-none"
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
+                  when this run is remembered to draw one. */}
+                        {climb ? <ClimbChartBone /> : <Skeleton height={560} borderRadius={12} />}
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {/* The score progression card. */}
+                  {parts?.progression && (
+                    <Card>
+                      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                        <span className="flex h-6 items-center gap-2">
+                          <Skeleton width={16} height={16} />
+                          <Skeleton width={140} height={16} />
+                        </span>
+                        <Skeleton width={150} height={12} />
+                      </CardHeader>
+                      <CardContent>
+                        <Skeleton
+                          height={220}
+                          borderRadius={12}
+                          containerClassName="block leading-none"
+                        />
+                      </CardContent>
+                    </Card>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
       </div>
-
-      <div className="flex flex-col gap-2">
-        <div className="flex h-11 items-stretch overflow-hidden border-b border-border/50">
-          {tabBones.map(({ key, active, phone }) => (
-            <span
-              key={key}
-              className={`min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-2.5 sm:px-4 ${
-                active ? "border-b-primary/30" : "border-transparent"
-              } ${phone ? "flex" : "hidden md:flex"}`}
-            >
-              <Skeleton width={14} height={14} />
-              <Skeleton width={48} height={12} />
-            </span>
-          ))}
-        </div>
-
-        {tab !== "overview" ? (
-          <TabBodyBone tab={tab} shape={shape} optimizationId={params?.id} />
-        ) : (
-          <div className="mt-4">
-            {measured ? (
-              <MeasuredOverviewBone blocks={measured} stages={stageShapes(shape)} />
-            ) : (
-              <div className="space-y-6">
-                <p className="w-[70%] max-w-[460px] text-sm">
-                  <Skeleton />
-                </p>
-
-                <PipelineStagesBone stages={stageShapes(shape)} />
-
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-                  {Array.from({ length: 3 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className="rounded-xl border border-border/50 bg-card p-6 text-center"
-                    >
-                      <div className="mb-2 flex h-4 items-center justify-center">
-                        <Skeleton width={96} height={11} containerClassName="leading-none" />
-                      </div>
-                      <div className="flex h-9 items-center justify-center">
-                        <Skeleton width={110} height={30} containerClassName="leading-none" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* No trajectory card when the run was remembered to have no candidates yet. */}
-                {trajectory !== "none" && (
-                  <Card className="relative overflow-hidden">
-                    <CardHeader className="flex flex-row items-center justify-between gap-3">
-                      <span className="flex h-6 items-center gap-2">
-                        <Skeleton width={16} height={16} />
-                        <Skeleton width={120} height={16} />
-                      </span>
-                      <Skeleton width={72} height={12} />
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                      {/* The generation scrubber, which a single-generation tree omits. */}
-                      {trajectory !== "plain" && (
-                        <div className="rounded-xl border border-border/40 bg-background/70 px-4 pt-3 pb-4">
-                          <div className="mb-3 flex h-[15px] items-center">
-                            <Skeleton width={88} height={10} containerClassName="leading-none" />
-                          </div>
-                          <div className="flex h-9 items-center">
-                            <Skeleton
-                              height={4}
-                              borderRadius={2}
-                              containerClassName="flex-1 leading-none"
-                            />
-                          </div>
-                        </div>
-                      )}
-                      {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
-                  when this run is remembered to draw one. */}
-                      {climb ? (
-                        <ClimbChartBone />
-                      ) : (
-                        <Skeleton height={560} borderRadius={12} />
-                      )}
-                    </CardContent>
-                  </Card>
-                )}
-
-                {/* The score progression card. */}
-                {trajectory !== "none" && (
-                  <Card>
-                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1">
-                      <span className="flex h-6 items-center gap-2">
-                        <Skeleton width={16} height={16} />
-                        <Skeleton width={140} height={16} />
-                      </span>
-                      <Skeleton width={150} height={12} />
-                    </CardHeader>
-                    <CardContent>
-                      <Skeleton height={220} borderRadius={12} containerClassName="block leading-none" />
-                    </CardContent>
-                  </Card>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+    </SkeletonStatus>
   );
 }

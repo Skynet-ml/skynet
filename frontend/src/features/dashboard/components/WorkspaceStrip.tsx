@@ -9,7 +9,8 @@ import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billin
 import { datasetHref } from "@/features/artifacts";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
-import { formatBytes, signedAmount } from "@/shared/lib/formatters";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
+import { formatBytes, formatDuration, formatTimeLeft, signedAmount } from "@/shared/lib/formatters";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -133,6 +134,15 @@ const DATASETS_KEY = "dashboard:strip-datasets";
 const ACTIVITY_KEY = "dashboard:strip-activity";
 const boneWidth = (row: number) => 148 - (row % 3) * 26;
 
+/** The line an empty section shows in place of its rows. */
+function HintSkeleton() {
+  return (
+    <div className="text-xs">
+      <Skeleton width={148} height={12} />
+    </div>
+  );
+}
+
 function BalanceSectionSkeleton() {
   const rows = useSkeletonRows(ACTIVITY_KEY, 18, 3);
   return (
@@ -143,26 +153,66 @@ function BalanceSectionSkeleton() {
       {Array.from({ length: rows }, (_, i) => (
         <RowSkeleton key={i} nameWidth={boneWidth(i)} />
       ))}
+      {rows === 0 && !isLocalMode() && <HintSkeleton />}
     </SectionSkeleton>
+  );
+}
+
+function UsageRowSkeleton() {
+  return (
+    <div aria-hidden="true" className="mt-1 flex items-center gap-2 text-[0.6875rem]">
+      {!isLocalMode() && <Skeleton height={4} borderRadius={999} containerClassName="flex-1" />}
+      <Skeleton width={96} height={11} />
+    </div>
+  );
+}
+
+function DatasetsSectionSkeleton() {
+  const datasets = useSkeletonRows(DATASETS_KEY, 18, 2);
+  return (
+    <SectionSkeleton>
+      {Array.from({ length: datasets }, (_, i) => (
+        <RowSkeleton key={i} nameWidth={boneWidth(i)} link />
+      ))}
+      {datasets === 0 && <HintSkeleton />}
+      <UsageRowSkeleton />
+    </SectionSkeleton>
+  );
+}
+
+/** The storage scan can be long; its progress takes the one line the meter will use. */
+function UsageProgress({ wait }: { wait: Wait }) {
+  const locale = getActiveIntlLocale();
+  return (
+    <div className="mt-1 flex items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground">
+      <span className="min-w-0 truncate">{msg("dashboard.workspace.storage.loading")}</span>
+      <span className="shrink-0 tabular-nums">
+        {wait.fraction !== null &&
+          `${new Intl.NumberFormat(locale, { style: "percent" }).format(Math.floor(wait.fraction * 100) / 100)} · `}
+        {wait.late
+          ? msg("shared.wait.late")
+          : wait.secondsLeft === null
+            ? formatDuration(wait.elapsedMs / 1000)
+            : formatMsg("shared.wait.time_left", {
+                time: formatTimeLeft(wait.secondsLeft, locale),
+              })}
+      </span>
+    </div>
   );
 }
 
 /** Loading band at the loaded geometry; the dashboard skeleton reuses it so the two never drift. */
 export function WorkspaceStripSkeleton() {
-  const datasets = useSkeletonRows(DATASETS_KEY, 18, 2);
+  const hostedAvailable = useHostedFeaturesAvailable();
   return (
     <div className="flex flex-col border-t border-border/50 first:border-t-0 lg:flex-row lg:items-stretch">
-      <SectionSkeleton>
-        {Array.from({ length: datasets }, (_, i) => (
-          <RowSkeleton key={i} nameWidth={boneWidth(i)} link />
-        ))}
-        <div className="mt-1 flex items-center gap-2 text-[0.6875rem]">
-          <Skeleton height={4} borderRadius={999} containerClassName="flex-1" />
-          <Skeleton width={96} height={11} />
-        </div>
-      </SectionSkeleton>
-      <SectionDivider />
-      <BalanceSectionSkeleton />
+      <DatasetsSectionSkeleton />
+      {hostedAvailable && (
+        <>
+          <SectionDivider />
+          <BalanceSectionSkeleton />
+        </>
+      )}
     </div>
   );
 }
@@ -172,13 +222,18 @@ export function WorkspaceStripSkeleton() {
  * KPI band), surfacing the surfaces the run-centric dashboard predates:
  * the dataset library (with its storage meter) and the
  * wallet balance, as divider-separated sections. Every section is one cheap,
- * mostly-cached call — the band renders nothing for a section whose fetch
+ * mostly-cached call, except the storage meter, which fills in later — the band renders nothing for a section whose fetch
  * failed rather than blocking the page. While a fetch is in flight the band
  * shows section skeletons at the loaded geometry, so values fill in place
  * instead of the strip popping in.
  */
 export function WorkspaceStrip() {
-  const { datasets, loading } = useWorkspaceSummary();
+  const { datasets, loading, usage, usageLoading } = useWorkspaceSummary();
+  const usageWait = useWait({
+    key: "dashboard-storage",
+    active: usageLoading,
+    failed: !usageLoading && usage === null,
+  });
   const { shownWallet, shown } = useBalance();
   const activity = shownWallet?.usage ?? [];
   const walletLoading = shown.loading;
@@ -189,20 +244,16 @@ export function WorkspaceStrip() {
   useRememberedCount(DATASETS_KEY, !loading && datasets ? datasets.recent.length : null);
   useRememberedCount(ACTIVITY_KEY, shownWallet ? Math.min(activity.length, 3) : null);
 
-  if (loading) return <WorkspaceStripSkeleton />;
-  if (!datasets && walletLoading) return null;
-
-  const usagePct = datasets
-    ? Math.min(
-        100,
-        Math.round((datasets.usage.used_bytes / Math.max(1, datasets.usage.quota_bytes)) * 100),
-      )
+  const usagePct = usage
+    ? Math.min(100, Math.round((usage.used_bytes / Math.max(1, usage.quota_bytes)) * 100))
     : 0;
 
   // The Mac app has no storage budget, so it shows only the used bytes (SKY-1187).
   const showQuota = !isLocalMode();
   const sections: ReactElement[] = [];
-  if (datasets) {
+  if (loading) {
+    sections.push(<DatasetsSectionSkeleton key="datasets" />);
+  } else if (datasets) {
     sections.push(
       <WorkspaceSection
         key="datasets"
@@ -223,24 +274,30 @@ export function WorkspaceStrip() {
             />
           ))
         )}
-        <div className="mt-1 flex items-center gap-2">
-          {showQuota && (
-            <StorageUsageBar
-              value={usagePct}
-              over={datasets.usage.used_bytes > datasets.usage.quota_bytes}
-              size="sm"
-              className="w-auto flex-1"
-              aria-label={formatMsg("storage.quota.usage", {
-                used: formatBytes(datasets.usage.used_bytes),
-                total: formatBytes(datasets.usage.quota_bytes),
-              })}
-            />
-          )}
-          <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums" dir="ltr">
-            {formatBytes(datasets.usage.used_bytes)}
-            {showQuota && ` / ${formatBytes(datasets.usage.quota_bytes)}`}
-          </span>
-        </div>
+        {usageLoading && (usageWait ? <UsageProgress wait={usageWait} /> : <UsageRowSkeleton />)}
+        {usage && (
+          <div className="mt-1 flex items-center gap-2">
+            {showQuota && (
+              <StorageUsageBar
+                value={usagePct}
+                over={usage.used_bytes > usage.quota_bytes}
+                size="sm"
+                className="w-auto flex-1"
+                aria-label={formatMsg("storage.quota.usage", {
+                  used: formatBytes(usage.used_bytes),
+                  total: formatBytes(usage.quota_bytes),
+                })}
+              />
+            )}
+            <span
+              className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums"
+              dir="ltr"
+            >
+              {formatBytes(usage.used_bytes)}
+              {showQuota && ` / ${formatBytes(usage.quota_bytes)}`}
+            </span>
+          </div>
+        )}
       </WorkspaceSection>,
     );
   }

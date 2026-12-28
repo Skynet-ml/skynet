@@ -142,6 +142,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const method = init?.method ?? "GET";
   if (method === "GET") {
     reads += 1;
+    if (unreadable) await gate;
     if (unreadable) return Response.json({ detail: "Down" }, { status: 500 });
     const answer = Response.json(server);
     await gate;
@@ -243,10 +244,16 @@ const call = (result: unknown): AgentToolCall =>
 void test("a list that did not load offers to try again", async () => {
   // This test is the first one: the store of the hosted side has no list yet.
   unreadable = true;
+  const release = closeGate();
   const { unmount } = await mount(
     <SchedulesDialog open onOpenChange={() => {}} source="hosted" onOpenChat={() => {}} />,
   );
   const dialog = document.querySelector("[role=dialog]")!;
+  const bones = dialog.querySelector("[role=status]");
+  assert.equal(bones?.querySelectorAll("dl").length, 2, "bones of two schedules");
+  assert.ok(!bones?.querySelector("button"), "nothing to press in the bones");
+  release();
+  await tick();
   assert.match(dialog.querySelector("[role=alert]")?.textContent ?? "", /did not load/);
   await click(button(dialog, "Try again"));
   assert.ok(dialog.querySelector("[role=alert]"), "a second failure says so again");

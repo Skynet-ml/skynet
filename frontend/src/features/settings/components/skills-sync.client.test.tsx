@@ -618,6 +618,23 @@ void test("the dialog waits for the answer, and a sync that is off is not polled
     assert.equal(checked(), "true");
   }));
 
+void test("the read before the question shows its time, and the question ends it", () =>
+  withSync(OFF, async () => {
+    const line = () => document.querySelector('[role="progressbar"]');
+    let release = () => {};
+    gate = new Promise((done) => (release = done));
+    await click(switchLabel());
+    assert.equal(line(), null, "a short read shows no line");
+    await React.act(async () => new Promise((done) => setTimeout(done, 1700)));
+    assert.ok(line());
+    assert.ok(text().includes(msg("settings.skills.sync.comparing")));
+    release();
+    gate = null;
+    await settle();
+    assert.equal(line(), null);
+    assert.ok(button(confirmLabel()));
+  }));
+
 void test("an answer for the former account shows nothing", () =>
   withSync(running({ waiting: [{ name: "deploy", digest: "d1", side: "mac" }] }), async () => {
     let release = () => {};

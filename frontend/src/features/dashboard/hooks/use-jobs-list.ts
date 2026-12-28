@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "react-toastify";
 import { listJobs, getOptimizationCounts, type OptimizationCounts } from "@/shared/lib/api";
 import { loadRuns, useHostedRetry } from "@/features/sidebar";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
@@ -20,6 +21,8 @@ export type UseJobsListReturn = {
   initialLoad: boolean;
   /** A Local/Web switch is in progress: the rows on hand belong to the other side. */
   swapping: boolean;
+  /** Another page is on its way: the rows on hand are the page before. */
+  pageLoading: boolean;
   error: string | null;
   pageOffset: number;
   setPageOffset: React.Dispatch<React.SetStateAction<number>>;
@@ -52,10 +55,27 @@ export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsL
     setPageOffset(0);
   }
   const [dataSide, setDataSide] = useState(web);
+  const [dataOffset, setDataOffset] = useState(0);
+  // The page the user wants now, and the page the rows on hand came from.
+  const wanted = useRef({ web, pageOffset });
+  // Declared before the fetch effect, so a request always starts from the current page.
+  useEffect(() => {
+    wanted.current = { web, pageOffset };
+  }, [web, pageOffset]);
+  const onHand = useRef<{ web: boolean; pageOffset: number } | null>(null);
+  const requestId = useRef(0);
+  const appliedId = useRef(0);
   const swapping = useSourceSwap(web);
 
   const fetchJobs = useCallback(async () => {
     const saved = runEdits.savedNow();
+    const id = ++requestId.current;
+    // An answer for a page or side the user left, or older than the rows, is dropped.
+    const isStale = () =>
+      id < appliedId.current ||
+      wanted.current.web !== web ||
+      wanted.current.pageOffset !== pageOffset;
+    if (!onHand.current) setLoading(true);
     try {
       const username = isAdmin ? undefined : sessionUser || undefined;
       // Always request the shared-with-me union. A true backend admin ignores
@@ -85,26 +105,43 @@ export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsL
           : getOptimizationCounts(username, includeShared)
         ).catch(() => null),
       ]);
+      if (isStale()) return;
+      appliedId.current = id;
+      const sameSide = onHand.current?.web === web;
+      onHand.current = { web, pageOffset };
       hostedRetry.failed(result.hostedFailed);
       setData(result);
+      setDataOffset(pageOffset);
       setEditsInRows(saved);
-      if (countsResult) setCounts(countsResult);
+      // Counts of the other side are no stand-in for a failed count.
+      if (countsResult || !sameSide) setCounts(countsResult);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : msg("dashboard.load_error"));
-    } finally {
-      // Also after a failure, so a failed load never leaves the skeleton up.
-      setDataSide(web);
-      setLoading(false);
-      setInitialLoad(false);
+      if (isStale()) return;
+      appliedId.current = id;
+      const message = e instanceof Error ? e.message : msg("dashboard.load_error");
+      const last = onHand.current;
+      if (last?.web === web && last.pageOffset !== pageOffset) {
+        // The rows of the page before stay, so the pager goes back to that page.
+        toast.error(message);
+        setPageOffset(last.pageOffset);
+        return;
+      }
+      if (last && last.web !== web) {
+        onHand.current = null;
+        setData(null);
+        setCounts(null);
+      }
+      setError(message);
     }
+    // Also after a failure, so a failed load never leaves the skeleton up.
+    setDataSide(web);
+    setLoading(false);
+    setInitialLoad(false);
   }, [sessionUser, isAdmin, pageOffset, hostedRetry.failed, web]);
 
   useEffect(() => {
-    if (!data) setLoading(true);
     void fetchJobs();
-    // fetchJobs changes whenever sessionUser/isAdmin/pageOffset change, so
-    // `data` deliberately stays out of the dep array to avoid a refetch loop.
   }, [fetchJobs, hostedRetry.reloadKey]);
 
   return {
@@ -115,6 +152,7 @@ export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsL
     loading: loading || (hostedRetry.pending && !data?.total),
     initialLoad,
     swapping: swapping || dataSide !== web,
+    pageLoading: loaded !== null && dataOffset !== pageOffset,
     error,
     pageOffset,
     setPageOffset,

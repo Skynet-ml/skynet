@@ -11,11 +11,14 @@ import { GoogleMark } from "@/shared/ui/google-mark";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { tI18n } from "@/shared/lib/i18n";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { unlinkIdentity, type LinkedIdentity } from "@/shared/lib/api";
+import { CardRowsSkeleton } from "./CardRowsSkeleton";
 
 type LinkableProvider = "google" | "github";
 
 const PROVIDER_ORDER: LinkableProvider[] = ["google", "github"];
+const ACCOUNTS_LAYOUT_KEY = "settings:connected-accounts";
 
 function ProviderMark({ provider }: { provider: LinkableProvider }) {
   return provider === "google" ? (
@@ -63,7 +66,9 @@ export function ConnectedAccounts({
   identities: LinkedIdentity[];
   onChange: () => void;
 }) {
-  const [available, setAvailable] = React.useState<LinkableProvider[]>([]);
+  const [available, setAvailable] = React.useState<LinkableProvider[] | null>(null);
+  const bones = useSkeletonRows(ACCOUNTS_LAYOUT_KEY, 58, PROVIDER_ORDER.length);
+  useRememberedCount(ACCOUNTS_LAYOUT_KEY, available ? available.length : null);
   const [pending, setPending] = React.useState<LinkableProvider | null>(null);
   useLinkResultParam(onChange);
 
@@ -102,7 +107,8 @@ export function ConnectedAccounts({
     }
   }
 
-  if (available.length === 0) return null;
+  // The last visit had no provider to link, so no space is held for one now.
+  if ((available?.length ?? bones) === 0) return null;
 
   return (
     <>
@@ -114,55 +120,59 @@ export function ConnectedAccounts({
       >
         <span />
       </SettingsRow>
-      <ul className="flex flex-col gap-2.5 ps-7">
-        {available.map((provider) => {
-          const identity = identities.find((i) => i.provider === provider);
-          const name = msg(`settings.security.connected.${provider}`);
-          return (
-            <li
-              key={provider}
-              className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <ProviderMark provider={provider} />
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-foreground">{name}</p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {identity
-                      ? identity.email || msg("settings.security.connected.linked")
-                      : msg("settings.security.connected.not_linked")}
-                  </p>
+      {!available ? (
+        <CardRowsSkeleton rows={bones} mark />
+      ) : (
+        <ul className="flex flex-col gap-2.5 ps-7">
+          {available.map((provider) => {
+            const identity = identities.find((i) => i.provider === provider);
+            const name = msg(`settings.security.connected.${provider}`);
+            return (
+              <li
+                key={provider}
+                className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ProviderMark provider={provider} />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">{name}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {identity
+                        ? identity.email || msg("settings.security.connected.linked")
+                        : msg("settings.security.connected.not_linked")}
+                    </p>
+                  </div>
                 </div>
-              </div>
-              {identity ? (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={formatMsg("settings.security.connected.unlink_aria", {
-                    provider: name,
-                  })}
-                  disabled={pending !== null}
-                  onClick={() => void unlink(provider)}
-                  className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                >
-                  {pending === provider ? <Spinner /> : <Trash className="size-4" />}
-                </Button>
-              ) : (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={pending !== null}
-                  onClick={() => void link(provider)}
-                  className="shrink-0"
-                >
-                  {pending === provider && <Spinner />}
-                  {msg("settings.security.connected.link")}
-                </Button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+                {identity ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={formatMsg("settings.security.connected.unlink_aria", {
+                      provider: name,
+                    })}
+                    disabled={pending !== null}
+                    onClick={() => void unlink(provider)}
+                    className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    {pending === provider ? <Spinner /> : <Trash className="size-4" />}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={pending !== null}
+                    onClick={() => void link(provider)}
+                    className="shrink-0"
+                  >
+                    {pending === provider && <Spinner />}
+                    {msg("settings.security.connected.link")}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </>
   );
 }

@@ -20,6 +20,7 @@ import {
   setResource,
   useCachedResource,
 } from "@/shared/hooks/use-cached-resource";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
@@ -53,6 +54,7 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
+import { LocalRowsSkeleton } from "./LocalRowsSkeleton";
 import { SkillsSync, skipText, useSkillsSync, type SkillsSyncControl } from "./SkillsSync";
 
 export const SKILLS = "local:installed-skills";
@@ -129,12 +131,15 @@ export function SyncButton({
   name,
   state,
   note,
+  comparing,
   disabled,
   onToggle,
 }: {
   name: string;
   state: SyncState;
   note?: string;
+  /** The read before the question runs for this button. */
+  comparing: boolean;
   disabled: boolean;
   onToggle: (on: boolean) => void;
 }) {
@@ -160,7 +165,7 @@ export function SyncButton({
       aria-pressed={state !== "off"}
       onClick={() => onToggle(state === "off")}
     >
-      <CloudArrowUp className="size-4" />
+      {comparing ? <Spinner size="sm" /> : <CloudArrowUp className="size-4" />}
     </IconAction>
   );
 }
@@ -480,6 +485,8 @@ export function LocalSkills() {
 /** Every skill of the CLIs on this Mac, with the CLIs that have it. A click opens the skill. */
 function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
   const { data, failed, loading, reload } = useCachedResource(SKILLS, getInstalledSkills);
+  const bones = useSkeletonRows(SKILLS, 68, 4);
+  useRememberedCount(SKILLS, data ? data.length : null);
   const [query, setQuery] = React.useState("");
   const [skill, setSkill] = React.useState<InstalledSkill | null>(null);
   const [open, setOpen] = React.useState(false);
@@ -559,11 +566,7 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
           }
         />
       )}
-      {!data && !failed && (
-        <div className="flex justify-center py-6">
-          <Spinner />
-        </div>
-      )}
+      {!data && !failed && <LocalRowsSkeleton rows={bones} />}
       {data?.length === 0 && (
         <p className="py-4 text-center text-sm text-muted-foreground">
           {msg("settings.skills.empty")}
@@ -600,6 +603,7 @@ function InstalledSkills({ sync }: { sync: SkillsSyncControl }) {
                       <SyncButton
                         name={entry.name}
                         {...skillSync(sync.data, folder)}
+                        comparing={sync.isComparing("skill", folder)}
                         disabled={sync.busy}
                         onToggle={(on) => sync.toggle({ kind: "skill", name: folder }, on)}
                       />

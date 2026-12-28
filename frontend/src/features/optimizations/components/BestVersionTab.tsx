@@ -19,6 +19,8 @@ import {
   Trophy,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -390,6 +392,8 @@ export function BestVersionTab({
   const [repoPath, setRepoPath] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<{ path: string; text: string } | null>(null);
   const [archiving, setArchiving] = useState(false);
+  const [archiveFailed, setArchiveFailed] = useState(false);
+  const archiveWait = useWait({ key: "repo-archive", active: archiving, failed: archiveFailed });
   const [index, setIndex] = useState(() => defaultVersionIndex(versions));
   const last = versions.length - 1;
   const at = Math.min(index, last);
@@ -426,6 +430,7 @@ export function BestVersionTab({
       return;
     }
     setArchiving(true);
+    setArchiveFailed(false);
     try {
       await downloadRepositoryArchive(
         optimizationId,
@@ -434,6 +439,7 @@ export function BestVersionTab({
         source,
       );
     } catch (err) {
+      setArchiveFailed(true);
       toast.error(userErrorMessage(err, msg("optimization.blackbox.versions.archive_failed")));
     } finally {
       setArchiving(false);
@@ -464,7 +470,7 @@ export function BestVersionTab({
   };
 
   return (
-    <FadeIn>
+    <FadeIn direction="none">
       <section
         className="overflow-hidden rounded-xl border border-border/60 bg-card"
         aria-label={title}
@@ -574,6 +580,11 @@ export function BestVersionTab({
             </Button>
           </div>
         </footer>
+        <WaitProgress
+          wait={archiveWait}
+          label={formatMsg("optimization.blackbox.versions.download_repo", { n: current.number })}
+          className="ms-auto mt-2 px-2"
+        />
         {runError && (
           <InlineErrorRow
             title={msg("optimization.blackbox.versions.run_error")}

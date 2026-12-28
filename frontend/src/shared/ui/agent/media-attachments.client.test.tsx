@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -56,7 +56,7 @@ dom.window.HTMLMediaElement.prototype.load = () => {};
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
-const { MediaTiles, MediaUrlContext, TileRow } = await import("./media-attachments");
+const { ChatImage, MediaTiles, MediaUrlContext, TileRow } = await import("./media-attachments");
 const { utils, write } = await import("xlsx");
 const { SentAttachments } = await import("./sent-attachments");
 const { DraftAttachments } = await import("./file-tiles");
@@ -898,5 +898,37 @@ void test("a workbook shows one tab per sheet, and a tab switches the grid", asy
   await click(tabs()[1]);
   assert.equal(tabs()[1]?.getAttribute("aria-selected"), "true");
   assert.deepEqual(cells(), ["c"]);
+  await unmount();
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+void test("an image that an agent makes shows the time from the images before it", async (t) => {
+  const pass = clock(t);
+  const picture = (creating: boolean) => (
+    <ChatImage
+      media={{ ...image(1), url: creating ? "" : image(1).url }}
+      size="large"
+      creating={creating}
+    />
+  );
+  const { container, rerender, unmount } = await mount(picture(true));
+  await pass(20_000);
+  assert.match(container.textContent ?? "", /0:20/);
+  await rerender(picture(false));
+  assert.doesNotMatch(container.textContent ?? "", /0:/);
+  await rerender(picture(true));
+  await pass(5000);
+  assert.match(container.textContent ?? "", /about 15 sec left/);
   await unmount();
 });

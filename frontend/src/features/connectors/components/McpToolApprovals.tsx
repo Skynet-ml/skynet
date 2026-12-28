@@ -11,6 +11,7 @@ import {
   type McpTool,
   type McpToolApproval,
 } from "@/shared/lib/api";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
@@ -18,12 +19,11 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { ChatCenteredDots, Lightning, ShieldCheck } from "@/shared/ui/icons";
-// The bare package, not shared/ui/skeleton: the root layout already loads the bone
-// styles and theme, and the stylesheet import would break the node tests that load this file.
-import Skeleton from "react-loading-skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -189,29 +189,22 @@ function ToolText({ tool }: { tool: McpTool }) {
 }
 
 /** The tool list while it loads: a totals bar and bones in the shape of a tool row. */
-function ToolsSkeleton({ layoutKey }: { layoutKey: string }) {
+function ToolsSkeleton({ layoutKey, wait }: { layoutKey: string; wait: Wait | null }) {
   const rows = useSkeletonRows(layoutKey, 48, 3);
   return (
-    <div role="status" className="mt-2 border-t border-border/50 pt-2.5">
+    <div role="status" className="relative mt-2 border-t border-border/50 pt-2.5">
       <span className="sr-only">{msg("share.loading")}</span>
+      <WaitProgress floating wait={wait} label={msg("share.loading")} />
       <div aria-hidden="true" className="flex flex-col gap-1.5">
         <Skeleton height={32} borderRadius={8} />
         <ul className="flex flex-col divide-y divide-border/50 px-3">
           {Array.from({ length: rows }, (_, row) => (
-            <li key={row} className="flex items-center gap-4 py-2.5">
+            <li key={row} className="flex items-start gap-4 py-2.5 last:pb-0.5">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <Skeleton
-                  width="35%"
-                  height={12}
-                  containerClassName="flex h-5 items-center"
-                />
-                <Skeleton
-                  width="70%"
-                  height={10}
-                  containerClassName="flex h-5 items-center"
-                />
+                <Skeleton width="35%" height={12} containerClassName="flex h-5 items-center" />
+                <Skeleton width="70%" height={10} containerClassName="flex h-5 items-center" />
               </div>
-              <Skeleton width={96} height={22} borderRadius={11} />
+              <Bone className="h-8 w-26 rounded-lg" />
             </li>
           ))}
         </ul>
@@ -239,6 +232,13 @@ export function McpToolApprovals({
   // One save at a time, as in the local list: quick changes never send two PATCHes at once.
   const [saving, setSaving] = React.useState(false);
   const source = mcpConnectionSource(connection);
+  // The server itself answers this read, so its speed differs per connection.
+  const wait = useWait({
+    key: layoutKey,
+    active: tools === null && error === null,
+    failed: error !== null,
+    typicalMs: 3000,
+  });
 
   React.useEffect(() => {
     let cancelled = false;
@@ -290,7 +290,7 @@ export function McpToolApprovals({
       </div>
     );
   }
-  if (tools === null) return <ToolsSkeleton layoutKey={layoutKey} />;
+  if (tools === null) return <ToolsSkeleton layoutKey={layoutKey} wait={wait} />;
   if (tools.length === 0) {
     return (
       <p className="mt-2 border-t border-border/50 pt-2 text-xs text-muted-foreground">
@@ -332,13 +332,14 @@ export function McpToolList({
 }) {
   const reduce = useReducedMotion();
   const sliderLabel = (tool: McpTool) => formatMsg("connectors.mcp.tool_mode", { tool: tool.name });
-  // Rows rise in one after another; the stagger stops early so long lists open fast.
+  // Rows fade in one after another, in the place of their bones; the stagger
+  // stops early so long lists open fast.
   const rowMotion = (i: number) =>
     reduce
       ? {}
       : {
-          initial: { opacity: 0, y: 4 },
-          animate: { opacity: 1, y: 0 },
+          initial: { opacity: 0 },
+          animate: { opacity: 1 },
           transition: { duration: 0.26, ease: EASE_OUT, delay: Math.min(i, 10) * 0.025 },
         };
 

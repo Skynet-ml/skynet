@@ -4,6 +4,8 @@ import * as React from "react";
 
 import { ServerLogo } from "@/features/connectors";
 import { listLocalMcpServers } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { Disclosure } from "@/shared/ui/disclosure";
 import { HookIcon } from "@/shared/ui/hook-icon";
@@ -12,7 +14,9 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import {
   CLI_SETUP_PARTS,
@@ -55,12 +59,26 @@ function McpServerList({
     };
   }, [attempt]);
 
-  if (!names && !failed)
+  const loading = !names && !failed;
+  const wait = useWait({ key: "run-cli-mcp-servers", active: loading, failed });
+  useRememberedCount("run-cli-mcp-servers", names && new Set([...names, ...off]).size);
+  const bones = useSkeletonRows("run-cli-mcp-servers", 36, 3);
+  if (loading)
     return (
-      <div className="space-y-3 py-3" aria-hidden>
-        <Skeleton className="h-5 w-full" />
-        <Skeleton className="h-5 w-full" />
-      </div>
+      <>
+        <SkeletonStatus label={msg("share.loading")}>
+          <div className="max-h-64 overflow-hidden py-1 ps-7">
+            {Array.from({ length: bones }, (_, i) => (
+              <div key={i} className="flex min-h-11 items-center gap-3 pe-1 lg:min-h-9">
+                <Bone className="size-5" />
+                <Bone className="h-3.5 w-28" />
+                <Bone className="ms-auto h-5 w-9 rounded-full" />
+              </div>
+            ))}
+          </div>
+        </SkeletonStatus>
+        <WaitProgress className="py-2" wait={wait} label={msg("share.loading")} />
+      </>
     );
   // A server that left the Mac stays listed while it is off, so the user can clear it.
   const shown = [...new Set([...(names ?? []), ...off])];

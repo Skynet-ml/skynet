@@ -52,7 +52,7 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, Skeleton } from "@/shared/ui/skeleton";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
@@ -176,6 +176,8 @@ const KEY_MODE_ICONS: Record<ByokKeyMode, Icon> = {
 
 interface ByokRoutingValue {
   routing: ByokRouting | null;
+  /** True until the routing of the current set of keys loads or fails. */
+  loading: boolean;
   changeKey: (id: string, changes: ByokKeyRoutingChanges) => Promise<void>;
 }
 
@@ -186,6 +188,7 @@ function useByokRoutingState(): ByokRoutingValue {
   const { keys } = useByokKeys();
   const [routing, setRouting] = React.useState<ByokRouting | null>(null);
   const keyIds = keys.map((key) => key.id).join(",");
+  const [settledFor, setSettledFor] = React.useState<string | null>(null);
   React.useEffect(() => {
     let live = true;
     getByokRouting()
@@ -193,7 +196,10 @@ function useByokRoutingState(): ByokRoutingValue {
         if (live) setRouting(next);
       })
       // The key list still works without routing; the routing controls stay hidden.
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setSettledFor(keyIds);
+      });
     return () => {
       live = false;
     };
@@ -206,7 +212,7 @@ function useByokRoutingState(): ByokRoutingValue {
     // A key's mode can turn off the managed route, so the picker's models can change.
     invalidateByokModelCatalog();
   }, []);
-  return { routing, changeKey };
+  return { routing, loading: settledFor !== keyIds, changeKey };
 }
 
 /** One key's routing mode. */
@@ -541,9 +547,8 @@ function SavedKeyCard({
   onRemoved: () => void;
 }) {
   const { updateKey, removeKey, reload } = useByokKeys();
-  const keyRouting = React.useContext(ByokRoutingContext)?.routing?.keys.find(
-    (key) => key.id === saved.id,
-  );
+  const routing = React.useContext(ByokRoutingContext);
+  const keyRouting = routing?.routing?.keys.find((key) => key.id === saved.id);
   const [busy, setBusy] = React.useState(false);
   // Names the key for each control, so a screen reader can tell two keys of
   // one provider apart.
@@ -628,9 +633,13 @@ function SavedKeyCard({
       <KeyDetail icon={CalendarBlank} label={msg("settings.keys.field.added")}>
         <span dir="ltr">{new Date(saved.addedAt).toLocaleString(getActiveIntlLocale())}</span>
       </KeyDetail>
-      {keyRouting && (
+      {(keyRouting || routing?.loading) && (
         <KeyDetail icon={ArrowsSplit} label={msg("settings.keys.routing")}>
-          <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
+          {keyRouting ? (
+            <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
+          ) : (
+            <Bone className="h-7 w-20" />
+          )}
         </KeyDetail>
       )}
       <KeyDetail icon={Power} label={msg("settings.keys.enable_toggle")}>
@@ -651,8 +660,8 @@ function SavedKeyCard({
 const ROW_ICON_BUTTON =
   "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
-/** About the height of a saved key's card: it is 111 to 148 px. */
-const KEY_CARD_HEIGHT = 130;
+/** The usual card of a saved key: a 32 px key row and four 28 px rows, with gaps, padding and border. */
+const KEY_CARD_HEIGHT = 178;
 
 function ProviderKeyRow({
   provider,

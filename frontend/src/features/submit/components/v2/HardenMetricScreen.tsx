@@ -7,6 +7,8 @@ import { HardeningVerdictBar } from "@/features/artifacts";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { useWait } from "@/shared/hooks/use-wait";
+import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
@@ -36,6 +38,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Segmented } from "@/shared/ui/segmented";
 import { hardeningDefaultModel, type HardeningState } from "../../hooks/use-hardening";
 import { hardeningErrorKey } from "../../lib/hardening-error";
@@ -392,7 +395,11 @@ function SettingsForm({
 }
 
 /** The bones of `SettingsForm`: its known labels are real, its values are not known yet. */
-function SettingsFormSkeleton({ t }: { t: T }) {
+function SettingsFormSkeleton({ onCli, t }: { onCli: boolean; t: T }) {
+  // On a CLI the form asks for no models, so its bones hold no model fields.
+  const fields = onCli
+    ? (["rounds", "cap"] as const)
+    : (["rounds", "cap", "attacker", "judge"] as const);
   return (
     <SkeletonStatus>
       <div className="space-y-4">
@@ -400,7 +407,7 @@ function SettingsFormSkeleton({ t }: { t: T }) {
           <Skeleton width="70%" />
         </p>
         <div className="grid gap-3 rounded-xl border border-border/60 p-4 sm:grid-cols-2">
-          {(["rounds", "cap", "attacker", "judge"] as const).map((field) => (
+          {fields.map((field) => (
             <div key={field} className="space-y-1 text-sm">
               <span className="text-muted-foreground">{t(`submit.v2.harden.${field}`)}</span>
               <Skeleton height={36} borderRadius={12} containerClassName="block leading-none" />
@@ -568,11 +575,27 @@ export function HardenMetricScreen({
     openedNode.current = drawerNode;
   }, [drawerNode, active]);
 
+  const working = job?.status === "preflight" || job?.status === "running";
+  const running = job?.status === "running";
+  // The screen can open in the middle of a job, so the estimate covers only the rounds
+  // that this wait sees: the ones left while it runs, the ones it saw when it ends.
+  const [watch, setWatch] = React.useState({ running: false, from: 1 });
+  if (watch.running !== running) {
+    setWatch({ running, from: running ? liveRoundIndex(job) : watch.from });
+  }
+  const jobWait = useWait({
+    key: job?.status === "preflight" ? "harden-preflight" : "harden-rounds",
+    active: working,
+    failed: job?.status === "failed" || job?.status === "stale",
+    size:
+      job && !working ? liveRoundIndex(job) - watch.from + 1 : job && job.rounds - watch.from + 1,
+  });
+
   if (h.loading || !job) {
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
         {h.loading ? (
-          <SettingsFormSkeleton t={t} />
+          <SettingsFormSkeleton onCli={!!h.cli} t={t} />
         ) : (
           <SettingsForm
             reflectionModel={reflectionModel}
@@ -661,6 +684,14 @@ export function HardenMetricScreen({
           )}
         </p>
       )}
+      <WaitProgress
+        wait={jobWait}
+        label={
+          job.status === "preflight"
+            ? msg("submit.v2.harden.preflight_short")
+            : t("submit.v2.harden.round", { k: liveRoundIndex(job), n: job.rounds })
+        }
+      />
       {job.status === "preflight_failed" && (
         <section className="space-y-2">
           <h4 className="text-base font-semibold">{t("submit.v2.harden.preflight_failed")}</h4>

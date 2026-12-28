@@ -12,6 +12,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { listDatasetEntries } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -19,6 +20,7 @@ import { cn } from "@/shared/lib/utils";
 import { Warning } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { bindArtifactDataset, bridgeApi } from "../lib/api";
 import { bridgeError, type BridgeApi } from "../lib/bridge-host";
@@ -313,6 +315,12 @@ function LiveView({
   api: KitApi;
 }) {
   const data = useDatasetRows(artifactId, api);
+  const wait = useWait({
+    key: "artifact-rows",
+    active: data.load === "loading",
+    failed: data.load !== "ready",
+    measured: data.progress,
+  });
   const [filter, setFilter] = React.useState<RowFilter>({ query: "", unlabeled: false });
   const [currentId, setCurrentId] = React.useState<number | null>(null);
   // The row the user labeled under the "not labeled" filter. A row that had its label
@@ -545,7 +553,12 @@ function LiveView({
 
   let body: React.ReactNode;
   if (data.load === "loading") {
-    body = <LoadingState srLabel={msg("artifacts.loading")} />;
+    body = (
+      <div className="flex flex-col items-center gap-4 py-10">
+        <LoadingState srLabel={msg("artifacts.kit.loading_rows")} className="py-0" />
+        <WaitProgress wait={wait} label={msg("artifacts.kit.loading_rows")} />
+      </div>
+    );
   } else if (data.load === "unavailable") {
     body = <KitMessage>{msg("artifacts.kit.unavailable")}</KitMessage>;
   } else if (data.load === "no_dataset") {

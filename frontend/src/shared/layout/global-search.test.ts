@@ -204,3 +204,63 @@ void test("a new text scrolls the results to the top, a late chat answer does no
     window.close();
   }
 });
+
+void test("no matches shows only after the chats answer, and a failed answer says so", async () => {
+  const { window } = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollTo = () => {};
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  let settleList: (rows: unknown[]) => void = () => {};
+  let failSearch: (error: Error) => void = () => {};
+  let settleSearch: (rows: unknown[]) => void = () => {};
+  search = (query) =>
+    new Promise((resolve, reject) => {
+      if (query) [settleSearch, failSearch] = [resolve, reject];
+      else settleList = resolve;
+    });
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const type = (value: string) =>
+    React.act(async () => {
+      const input = container.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  const pause = () => React.act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+  const none = messages["app.shell.search.no_matches"]!;
+  const failed = messages["sidebar.chats.load_failed"]!;
+  try {
+    await React.act(async () => root.render(React.createElement(GlobalSearch)));
+    await React.act(async () => container.querySelector("button")!.click());
+    await React.act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="radio"]')]
+        .find((b) => b.textContent === messages["app.shell.search.scope.chats"])!
+        .click(),
+    );
+    await type("zzz");
+    await pause();
+    // The list answers first; the text search still runs.
+    await React.act(async () => settleList([]));
+    assert.ok(!container.textContent!.includes(none));
+    await React.act(async () => failSearch(new Error("offline")));
+    assert.ok(container.textContent!.includes(failed));
+    assert.ok(!container.textContent!.includes(none));
+    await type("zzzz");
+    await pause();
+    await React.act(async () => settleSearch([]));
+    assert.ok(container.textContent!.includes(none));
+  } finally {
+    await React.act(async () => root.unmount());
+    window.close();
+  }
+});

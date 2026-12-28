@@ -143,6 +143,7 @@ import {
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
+import { TextBone } from "@/shared/ui/skeleton";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -615,7 +616,9 @@ function AdminTab() {
   const isRtl = getActiveDir() === "rtl";
   const [overrides, setOverrides] = React.useState<StorageQuotaOverride[]>([]);
   const [defaultBytes, setDefaultBytes] = React.useState<number | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [loadFailed, setLoadFailed] = React.useState(false);
+  // The open list reads again every few seconds; only the first read is a wait.
+  const loading = defaultBytes === null && !loadFailed;
   const [busy, setBusy] = React.useState(false);
   const [tableOpen, setTableOpen] = React.useState(false);
   const [pendingUsername, setPendingUsername] = React.useState("");
@@ -662,15 +665,14 @@ function AdminTab() {
 
   const loadOverrides = React.useCallback(async () => {
     if (!session?.backendAccessToken) return;
-    setLoading(true);
     try {
       const data = await getStorageQuotaOverrides();
       setOverrides(data.overrides);
       setDefaultBytes(data.default_bytes);
+      setLoadFailed(false);
     } catch (err) {
+      setLoadFailed(true);
       toast.error(userErrorMessage(err));
-    } finally {
-      setLoading(false);
     }
   }, [session?.backendAccessToken]);
 
@@ -779,7 +781,14 @@ function AdminTab() {
             ? msg("settings.admin.storage.default_budget", {
                 value: formatStorageSize(defaultBytes),
               })
-            : undefined
+            : loading &&
+              session?.backendAccessToken && (
+                <TextBone>
+                  {msg("settings.admin.storage.default_budget", {
+                    value: formatStorageSize(100 * BYTES_PER_MB),
+                  })}
+                </TextBone>
+              )
         }
       >
         <span />
@@ -955,9 +964,11 @@ function AdminTab() {
                         <EmptyState
                           variant="list"
                           title={
-                            overrides.length === 0
-                              ? msg("settings.admin.storage.empty")
-                              : msg("settings.admin.storage.no_results")
+                            overrides.length > 0
+                              ? msg("settings.admin.storage.no_results")
+                              : loadFailed && defaultBytes === null
+                                ? msg("storage.items.error")
+                                : msg("settings.admin.storage.empty")
                           }
                         />
                       </TableCell>

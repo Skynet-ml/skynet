@@ -209,11 +209,19 @@ function AccountRow({
               className="flex min-h-4 items-center gap-1.5 text-xs text-muted-foreground"
               role="status"
             >
-              {signedIn !== undefined && <SignInState signedIn={signedIn} />}
+              {signedIn !== undefined ? (
+                <SignInState signedIn={signedIn} />
+              ) : (
+                <>
+                  <Bone className="size-1.5 rounded-full" />
+                  <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
+                </>
+              )}
               {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
               {account.limited && <span>· {msg("chat_schedule.outcome.usage_limit")}</span>}
             </div>
           </div>
+          {mode === "view" && signedIn === undefined && <IconButtonBone />}
           {mode === "view" && (signedIn === false || signedIn === null) && (
             <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
               <Button

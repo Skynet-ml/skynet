@@ -424,3 +424,24 @@ void test("the settings search lists matches, opens the first with Enter, and Es
     await view.unmount();
   }
 });
+
+void test("the Slack row keeps a place only when the last answer had it", async () => {
+  const rows = () => document.querySelectorAll("[role=dialog] section").length;
+  for (const answer of [SLACK_ON, { configured: false }]) {
+    slack = answer;
+    const first = await mountSettings(`slack-${"team_name" in answer}@example.test`);
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    await tick();
+    const loaded = rows();
+    await first.unmount();
+    // After a page reload nothing is cached: only the shape is known.
+    forgetResource("settings:notifications");
+    const next = await mountSettings(`next-${"team_name" in answer}@example.test`);
+    try {
+      assert.equal(rows(), loaded);
+      assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+    } finally {
+      await next.unmount();
+    }
+  }
+});

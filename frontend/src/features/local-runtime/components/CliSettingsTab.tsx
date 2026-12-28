@@ -3,6 +3,7 @@
 /* Settings → CLI providers on the Mac app: everything about one CLI, picked at the top. */
 
 import * as React from "react";
+import { useWait } from "@/shared/hooks/use-wait";
 import { toast } from "react-toastify";
 import {
   loadLoginFolders,
@@ -25,6 +26,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Bone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useCliSettings } from "../hooks/use-cli-settings";
@@ -111,8 +113,9 @@ function CliPageSkeleton({ id }: { id: string }) {
               <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>
             </span>
             <div className="ms-auto flex shrink-0 items-center gap-1">
+              {/* The docs link and the sign-out. */}
               <IconButtonBone />
-              {antigravity && <IconButtonBone />}
+              <IconButtonBone />
             </div>
           </div>
         </div>
@@ -157,7 +160,6 @@ export function CliSettingsTab() {
     window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
     return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
   }, [reload]);
-  const known = Object.values(TERMINAL_CLIS).every((cli) => setups[cli].folder !== null);
   const rows = React.useMemo(() => {
     if (!providers) return null;
     const { firstClass, found, available } = groupProviders(providers);
@@ -168,18 +170,24 @@ export function CliSettingsTab() {
     setAdded(null);
     setPicked(added);
   }, [rows, added]);
+  // The first CLI that is signed in, or whose check still runs. A CLI that installs or signs in
+  // gets no check, so it does not hold the page.
+  const first = rows?.find((row) => {
+    const cli = TERMINAL_CLIS[row.id];
+    if (!cli) return false;
+    const { folder, step } = setups[cli];
+    return folder === "signed_in" || (folder === null && step === "idle");
+  });
+  const firstCli = first && TERMINAL_CLIS[first.id];
   // The first signed-in CLI is only the start: a sign-in or sign-out must not change what shows.
-  const start = known
-    ? (rows?.find((row) => {
-        const cli = TERMINAL_CLIS[row.id];
-        return cli !== undefined && setups[cli].folder === "signed_in";
-      }) ?? rows?.[0])
-    : undefined;
+  const start = firstCli && setups[firstCli].folder === null ? undefined : (first ?? rows?.[0]);
   React.useEffect(() => {
     if (!picked && start) setPicked(start.id);
     if (picked) lastPicked = picked;
   }, [picked, start]);
   const provider = rows?.find((row) => row.id === picked) ?? start;
+  const loading = !error && !(rows && provider);
+  const wait = useWait({ key: "cli-settings-page", active: loading, failed: error });
 
   return (
     <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
@@ -193,7 +201,12 @@ export function CliSettingsTab() {
           }
         />
       )}
-      {!error && !(rows && provider) && <CliPageSkeleton id={picked ?? "claude-code"} />}
+      {loading && (
+        <div className="relative">
+          <CliPageSkeleton id={picked ?? "claude-code"} />
+          <WaitProgress floating wait={wait} label={msg("localUsage.setup.status.checking")} />
+        </div>
+      )}
       {rows && provider && (
         <CliDetails
           key={provider.id}
@@ -290,12 +303,23 @@ function CliDetails({
   // A sign-in or an install that runs shows its own state, also while the check of the CLI runs again.
   const unchecked =
     cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
+  const signedOutKey = `cli-signed-out:${provider.id}`;
+  const wasSignedOut = useLayoutHint<boolean>(signedOutKey) === true;
+  const folder = cli && setups[cli].folder;
+  React.useEffect(() => {
+    if (folder === "signed_in" || folder === "signed_out")
+      rememberLayout(signedOutKey, folder === "signed_out");
+  }, [folder, signedOutKey]);
   let signIn: React.ReactNode = null;
   if (cli && unchecked === null) {
-    // Only Antigravity shows fields here once it is signed in; the others show nothing.
-    signIn = provider.id === "antigravity" && (
+    // Signed out shows the sign-in terminal. Signed in, only Antigravity shows fields here.
+    signIn = (wasSignedOut || provider.id === "antigravity") && (
       <SkeletonStatus>
-        <SignInFieldsSkeleton id={provider.id} />
+        {wasSignedOut ? (
+          <Bone className="h-16 w-full rounded-xl" />
+        ) : (
+          <SignInFieldsSkeleton id={provider.id} />
+        )}
       </SkeletonStatus>
     );
   } else if (cli && unchecked === "error") {
@@ -335,6 +359,8 @@ function CliDetails({
                 onClick={() => setSigningIn(true)}
               />
             )}
+            {/* The sign-out keeps its place, so the docs link stays. */}
+            {unchecked === null && !wasSignedOut && <IconButtonBone />}
             {signedIn && (
               <IconAction
                 icon={SignOut}

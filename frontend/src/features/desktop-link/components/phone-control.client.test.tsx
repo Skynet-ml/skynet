@@ -171,6 +171,25 @@ void test("a computer with no phone shows an empty list", async () => {
   });
 });
 
+void test("known computers show bones while they load, and an error with a retry", async () => {
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone")])];
+  const section = <PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />;
+  await mounted(section, async () => {});
+  let fail = (_: Error) => {};
+  listAnswer = new Promise((_, reject) => (fail = reject));
+  await mounted(section, async (box) => {
+    assert.equal(box.querySelectorAll(".rounded-lg.border").length, 2, "a phone and a computer");
+    assert.doesNotMatch(box.textContent ?? "", /Ada's phone/);
+    await React.act(async () => fail(new Error("down")));
+    listAnswer = null;
+    await settle();
+    assert.match(box.textContent ?? "", /Could not load security settings/);
+    await React.act(async () => box.querySelector("button")!.click());
+    await settle();
+    assert.match(box.textContent ?? "", /Ada's phone/);
+  });
+});
+
 void test("a removal needs a confirmation and stays until the computer confirms it", async () => {
   computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone"), phone("p2", "Old phone", true)])];
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {

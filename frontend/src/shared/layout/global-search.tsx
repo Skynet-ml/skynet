@@ -106,7 +106,12 @@ export function GlobalSearch() {
   const [chats, setChats] = React.useState<ChatRow[]>([]);
   // The server also matches message text, which the loaded titles and previews do not hold.
   const [serverChats, setServerChats] = React.useState<ChatRow[]>([]);
-  const [chatsLoading, setChatsLoading] = React.useState(false);
+  // The list and the text search run side by side, so the end of one does not end the other.
+  const [listLoading, setListLoading] = React.useState(false);
+  const [searchLoading, setSearchLoading] = React.useState(false);
+  const chatsLoading = listLoading || searchLoading;
+  // The last answer about the chats was an error, so "no matches" is not known.
+  const [chatsFailed, setChatsFailed] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   // Read the Mac app's link again each time the palette opens.
   const account = useLinkedAccount(open);
@@ -259,44 +264,53 @@ export function GlobalSearch() {
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     // The chats load again each time the palette opens, so new chats show.
     const controller = new AbortController();
-    setChatsLoading(true);
+    setListLoading(true);
     void listConversations(undefined, controller.signal)
       .then((rows) => {
-        if (rows && !controller.signal.aborted) setChats(rows);
+        if (controller.signal.aborted) return;
+        if (rows) setChats(rows);
+        setChatsFailed(false);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!controller.signal.aborted) setChatsFailed(true);
+      })
       .finally(() => {
-        if (!controller.signal.aborted) setChatsLoading(false);
+        if (!controller.signal.aborted) setListLoading(false);
       });
     return () => {
       cancelAnimationFrame(frame);
       controller.abort();
+      setListLoading(false);
     };
   }, [open]);
 
-  const chatQuery = open && (scope === "all" || scope === "chats") ? query.trim() : "";
+  const searchesChats = scope === "all" || scope === "chats";
+  const chatQuery = open && searchesChats ? query.trim() : "";
   React.useEffect(() => {
     setServerChats([]);
     if (!chatQuery) return;
     const controller = new AbortController();
-    let started = false;
+    // The pause before the request is part of the wait: no answer is known yet.
+    setSearchLoading(true);
     const timer = window.setTimeout(() => {
-      started = true;
-      setChatsLoading(true);
       void listConversations({ q: chatQuery }, controller.signal)
         .then((rows) => {
-          if (rows && !controller.signal.aborted) setServerChats(rows);
+          if (controller.signal.aborted) return;
+          if (rows) setServerChats(rows);
+          setChatsFailed(false);
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!controller.signal.aborted) setChatsFailed(true);
+        })
         .finally(() => {
-          if (!controller.signal.aborted) setChatsLoading(false);
+          if (!controller.signal.aborted) setSearchLoading(false);
         });
     }, CHAT_SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
       // An aborted search skips its own finally, so the spinner stops here.
-      if (started) setChatsLoading(false);
+      setSearchLoading(false);
     };
   }, [chatQuery]);
 
@@ -508,7 +522,11 @@ export function GlobalSearch() {
               })
             ) : (
               <p className="flex h-full items-center justify-center text-[0.8125rem] text-muted-foreground">
-                {chatsLoading && scope === "chats" ? "" : msg("app.shell.search.no_matches")}
+                {!searchesChats || !(chatsLoading || chatsFailed)
+                  ? msg("app.shell.search.no_matches")
+                  : chatsLoading
+                    ? ""
+                    : msg("sidebar.chats.load_failed")}
               </p>
             )}
           </div>

@@ -1380,7 +1380,11 @@ test("a prompt from another feature and a picked folder take the picks of a late
     sendWithPicks,
     window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
   };
-  runEffect("takeQueuedAgentPrompt", { ...scope, AGENT_PROMPT_EVENT: "prompt", takeQueuedAgentPrompt: () => "ask" });
+  const queued = { ...scope, AGENT_PROMPT_EVENT: "prompt", takeQueuedAgentPrompt: () => "ask" };
+  // While a picked chat loads, the prompt waits: it must not go to the chat before it.
+  runEffect("takeQueuedAgentPrompt", { ...queued, openingChat: true });
+  assert.deepEqual([sent, listeners.prompt], [[], undefined]);
+  runEffect("takeQueuedAgentPrompt", { ...queued, openingChat: false });
   runEffect("FOLDER_PICKED_EVENT", {
     ...scope,
     FOLDER_PICKED_EVENT: "folder",
@@ -1598,9 +1602,10 @@ test("the panel shows a ready kickoff or a held move as one working turn (SKY-12
     const start = text.indexOf(`<${tag}\n`);
     assert.ok(start >= 0, tag);
     const props = text.slice(start, start + text.slice(start).search(/\n\s*\/?>\n/));
-    return props.match(/\sstreaming=\{(\w+)\}/)?.[1];
+    return props.match(/\sstreaming=\{([^}]+)\}/)?.[1];
   };
-  assert.equal(streamingProp("AgentThread"), "shownStreaming");
+  // While a picked chat loads, the thread shows its skeleton and not the old chat's turn.
+  assert.equal(streamingProp("AgentThread"), "shownStreaming && !openingChat");
   assert.equal(streamingProp("ChatTranscript"), "shownStreaming");
   assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
 });
@@ -2033,7 +2038,7 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
-  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound;/);
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound \|\| openingChat;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 

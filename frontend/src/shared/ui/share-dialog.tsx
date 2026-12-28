@@ -58,7 +58,12 @@ import { Label } from "@/shared/ui/primitives/label";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl, shareLinkUrl } from "@/shared/lib/share-link";
 import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog-plan";
-import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
+import {
+  LocalShareNotice,
+  LocalVisibilityStatus,
+  SelectBone,
+  VisibilityRowBone,
+} from "@/shared/ui/local-share-notice";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
@@ -138,15 +143,6 @@ const SHARE_BODY_CLASS = "flex min-h-0 flex-1 flex-col short-dialog:overflow-y-a
 const PEOPLE_LIST_CLASS =
   "min-h-0 flex-1 overflow-y-auto px-4 short-dialog:flex-none short-dialog:overflow-visible sm:px-6";
 
-/** The placeholder of a closed select in an access row. */
-function SelectBone({ width }: { width: number }) {
-  return (
-    <div className={TOUCH_FIELD_SM} style={{ width }}>
-      <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
-    </div>
-  );
-}
-
 /** The dialog's body while the sharing state loads: the invite field, the people and the access row. */
 function ShareSkeleton({
   kind,
@@ -203,19 +199,7 @@ function ShareSkeleton({
         aria-hidden="true"
         className="shrink-0 space-y-3 border-t border-border/40 px-4 py-4 sm:px-6"
       >
-        {visibilityRow && (
-          <SettingsRow
-            icon={Lock}
-            label={msg("share.visibility.label")}
-            description={
-              <Ghost>
-                <span className="rounded-md box-decoration-clone">{msg("share.visibility.private_desc")}</span>
-              </Ghost>
-            }
-          >
-            <SelectBone width={120} />
-          </SettingsRow>
-        )}
+        {visibilityRow && <VisibilityRowBone />}
         <SettingsRow
           wide
           icon={hasLink ? Globe : Lock}
@@ -228,8 +212,10 @@ function ShareSkeleton({
             )
           }
         >
-          <SelectBone width={140} />
-          {hasLink && linkRoleSelect && <SelectBone width={104} />}
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+            <SelectBone width={140} />
+            {hasLink && linkRoleSelect && <SelectBone width={104} />}
+          </div>
         </SettingsRow>
         {hasLink && (
           <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3 any-pointer-coarse:min-h-[46px]">

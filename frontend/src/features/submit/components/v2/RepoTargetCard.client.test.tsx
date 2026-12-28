@@ -1562,3 +1562,28 @@ void test("the Mac app shows the GitHub pickers with no connector link", async (
     globalThis.fetch = plain;
   }
 });
+
+void test("the branch is a busy picker while its list loads, and a typed field after a failure", async () => {
+  const plain = globalThis.fetch;
+  let fail = () => {};
+  globalThis.fetch = ((input: RequestInfo | URL) =>
+    String(input).includes("/branches")
+      ? new Promise<Response>((resolve) => {
+          fail = () => resolve(new Response("{}", { status: 500 }));
+        })
+      : plain(input)) as typeof fetch;
+  const { container, unmount } = await mount(repo);
+  try {
+    const busy = container.querySelector("#v2-repo-branch");
+    assert.equal(busy?.tagName, "BUTTON");
+    assert.equal(busy?.getAttribute("aria-busy"), "true");
+    await React.act(async () => {
+      fail();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(container.querySelector("#v2-repo-branch")?.tagName, "INPUT");
+  } finally {
+    globalThis.fetch = plain;
+    await unmount();
+  }
+});

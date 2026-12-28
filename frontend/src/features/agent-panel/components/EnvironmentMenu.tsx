@@ -2,13 +2,21 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { listChatEnvironments, type ChatEnvironment } from "@/shared/lib/api";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import { Check, Cube, GearSix, Plus } from "@/shared/ui/icons";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { IconBone, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+
+const LIST_KEY = "chat-environments";
+const ROW_PX = 36;
 
 /** The environment of the chat, for a caller that lets the user pick one. */
 export interface EnvironmentChoice {
@@ -48,20 +56,36 @@ export function EnvironmentMenu({
     return () => abort.abort();
   }, []);
 
-  if (failed) {
-    return (
-      <p role="alert" className="max-w-64 px-2.5 py-1 text-xs text-muted-foreground">
-        {msg("agent.workspace.environment.load_failed")}
-      </p>
-    );
-  }
-  if (!environments) return null;
-  const current = environments.find((item) =>
+  const rows = useSkeletonRows(LIST_KEY, ROW_PX, 1);
+  useRememberedCount(LIST_KEY, environments?.length ?? null);
+  const loading = !environments && !failed;
+  const wait = useWait({ key: LIST_KEY, active: loading, failed });
+
+  const current = environments?.find((item) =>
     value === null ? item.is_default : item.id === value,
   );
   return (
     <>
-      {environments.map((item) => (
+      {failed && (
+        <p role="alert" className="max-w-64 px-2.5 py-1 text-xs text-muted-foreground">
+          {msg("agent.workspace.environment.load_failed")}
+        </p>
+      )}
+      {loading && (
+        <div className="relative">
+          <SkeletonStatus>
+            {/* The environments, then the row that edits the picked one. */}
+            {Array.from({ length: rows + 1 }, (_, row) => (
+              <div key={row} className="flex items-center gap-2 px-2.5 py-2 text-sm">
+                <IconBone />
+                <Skeleton width={row === rows ? 136 : 96} />
+              </div>
+            ))}
+          </SkeletonStatus>
+          <WaitProgress floating wait={wait} label={msg("shared.agent.ui_loading")} />
+        </div>
+      )}
+      {environments?.map((item) => (
         <button
           key={item.id}
           type="button"
@@ -76,7 +100,7 @@ export function EnvironmentMenu({
           {item === current && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden />}
         </button>
       ))}
-      {value !== null && !current && (
+      {environments && value !== null && !current && (
         // The list leaves out archived ones, and a chat can still hold one.
         <div
           aria-current

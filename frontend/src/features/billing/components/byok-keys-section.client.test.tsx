@@ -103,6 +103,8 @@ let stored: SavedKey[] = [];
 let refusals: Record<string, string> = {};
 /** The server answers a new key only after this settles. */
 let gate: Promise<void> = Promise.resolve();
+/** Answers the routing read of the keys. */
+let routingAnswer = async () => json({ keys: [] });
 const added: Array<Record<string, unknown>> = [];
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -110,7 +112,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://example.test").pathname;
   if (path !== "/billing/byok/keys") {
     return path === "/account/byok-routing"
-      ? json({ keys: [] })
+      ? routingAnswer()
       : json({ detail: "not found" }, 404);
   }
   if ((init?.method ?? "GET") === "GET") return json({ keys: stored });
@@ -498,6 +500,23 @@ void test("the desktop form saves a custom server without a key", async () => {
     await waitFor(() => view.container.querySelector("li[data-key-id]") !== null, "the new key");
     assert.deepEqual([added[0]!.provider, added[0]!.secret, added[0]!.api_base], ["custom", "", BASE]);
   } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a key card keeps the place of its routing until the routing loads or fails", async () => {
+  const before = routingAnswer;
+  let fail = () => {};
+  routingAnswer = () =>
+    new Promise((resolve) => (fail = () => resolve(json({ detail: "down" }, 500))));
+  const view = await renderKeys([savedKey({})]);
+  try {
+    const bone = () => view.card("key-1").querySelector(".h-7.w-20");
+    assert.ok(bone(), "a bone while the routing loads");
+    await React.act(async () => fail());
+    await waitFor(() => bone() === null, "the bone to go");
+  } finally {
+    routingAnswer = before;
     await view.cleanup();
   }
 });

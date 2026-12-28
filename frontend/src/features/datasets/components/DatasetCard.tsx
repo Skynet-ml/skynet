@@ -259,24 +259,31 @@ export function DatasetCard({
         onConfirm={handleDelete}
         pending={deleting}
       >
-        {usedCount !== null &&
-          usedCount > 0 &&
+        {isOwner &&
           (() => {
+            const used = usedCount !== null && usedCount > 0;
             // Bold the affected-run count to match how every other delete dialog
             // emphasizes its key value.
             const [warnBefore, warnAfter = ""] = msg("datasets.delete.used_warning").split(
               "{count}",
             );
+            // The row holds its place from the start: the count lands while the pointer goes to
+            // the confirm button, so the dialog must not grow under it.
             return (
-              <InlineWarningRow
-                message={
-                  <>
-                    {warnBefore}
-                    <span className="font-semibold">{usedCount}</span>
-                    {warnAfter}
-                  </>
-                }
-              />
+              <div
+                className={cn("transition-opacity duration-200", !used && "invisible opacity-0")}
+                aria-hidden={!used}
+              >
+                <InlineWarningRow
+                  message={
+                    <>
+                      {warnBefore}
+                      <span className="font-semibold">{usedCount ?? 0}</span>
+                      {warnAfter}
+                    </>
+                  }
+                />
+              </div>
             );
           })()}
       </ConfirmDialog>

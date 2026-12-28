@@ -4,7 +4,8 @@ import { AnimatedNumber } from "@/shared/ui/motion";
 import type { DashboardStats } from "../lib/get-dashboard-stats";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
+import { useRememberedCount } from "@/shared/lib/layout-hint";
+import { ACCENT_DOT, ACCENT_TEXT, STAT_CELLS_KEY, type StatAccent } from "../constants";
 
 type DashboardHeaderProps = {
   stats: DashboardStats;
@@ -62,6 +63,10 @@ export function DashboardHeader({ stats: next }: DashboardHeaderProps) {
   const [shown, setShown] = useState(next);
   if (next && next !== shown) setShown(next);
   const stats = next ?? shown;
+  useRememberedCount(
+    STAT_CELLS_KEY,
+    next ? 5 + (next.stopped > 0 ? 1 : 0) + (next.shared > 0 ? 1 : 0) : null,
+  );
   if (!stats) return null;
 
   const cells: StatCellProps[] = [

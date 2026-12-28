@@ -10,6 +10,8 @@ import { ChartBar, Table } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { DashboardSkeleton, JobsTabSkeleton } from "./DashboardSkeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { Card } from "@/shared/ui/primitives/card";
 import {
   UNDERLINE_TABS_LIST_CLASS,
@@ -19,7 +21,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/shared/ui/primitives/tabs";
-import { FadeIn, HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { failedActionMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { sessionIdentity } from "@/shared/lib/session-identity";
@@ -116,6 +118,7 @@ export function DashboardView() {
     loading,
     initialLoad,
     swapping,
+    pageLoading,
     error,
     pageOffset,
     setPageOffset,
@@ -123,7 +126,13 @@ export function DashboardView() {
     fetchJobs,
   } = useJobsList({ sessionUser, isAdmin });
 
-  const { analyticsData, analyticsLoading, analyticsError, fetchDashboardAnalytics } = useDashboardAnalytics({
+  const {
+    analyticsData,
+    analyticsLoading,
+    analyticsStale,
+    analyticsError,
+    fetchDashboardAnalytics,
+  } = useDashboardAnalytics({
     source: web ? "hosted" : "local",
     sessionUser,
     isAdmin,
@@ -420,13 +429,15 @@ export function DashboardView() {
   const stats = useMemo(
     () =>
       getDashboardStats({
-        data,
+        // The runs on hand belong to the other side, so the strip dims until the switch ends.
+        data: swapping ? null : data,
         filteredItems,
         counts,
-        analyticsData,
+        // Counts of the filters before dim the same way.
+        analyticsData: analyticsStale ? null : analyticsData,
         activeTab,
       }),
-    [data, filteredItems, counts, analyticsData, activeTab],
+    [data, swapping, filteredItems, counts, analyticsData, analyticsStale, activeTab],
   );
 
   // Owner/Role columns and the shared stat card only appear once the caller
@@ -436,8 +447,25 @@ export function DashboardView() {
     (Array.isArray(data?.items) && data.items.some((j) => Boolean(j.role))) ||
     false;
 
-  if (initialLoad && !data) {
-    return <DashboardSkeleton />;
+  const opening = initialLoad && !data;
+  // An empty list with a hosted retry still to come is a wait, not an empty account.
+  const jobsBones = swapping || (loading && !data?.total);
+  const jobsWait = useWait({
+    key: "dashboard-jobs",
+    active: opening || jobsBones || pageLoading,
+    failed: error !== null,
+  });
+  const jobsProgress = (
+    <WaitProgress wait={jobsWait} label={msg("dashboard.jobs.loading")} floating />
+  );
+
+  if (opening) {
+    return (
+      <div className="relative" aria-busy="true">
+        <DashboardSkeleton />
+        {jobsProgress}
+      </div>
+    );
   }
 
   const tabPillTransition = prefersReducedMotion
@@ -453,104 +481,110 @@ export function DashboardView() {
         </Card>
         <QueueStatusAlert queueStatus={queueStatus} />
 
-        <FadeIn delay={0.2}>
-          {mounted && (
-            <Tabs value={activeTab} onValueChange={handleTabChange} data-setup="dashboard">
-              {showAnalytics && (
-                <TabsList className={UNDERLINE_TABS_LIST_CLASS}>
-                  <TabsTrigger value="jobs" className={UNDERLINE_TABS_TRIGGER_CLASS}>
-                    {activeTab === "jobs" && (
-                      <motion.span
-                        layoutId="dashboardTabPill"
-                        transition={tabPillTransition}
-                        className="absolute inset-x-0 -bottom-px z-0 h-0.5 bg-primary"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="relative z-10 inline-flex items-center gap-1.5">
-                      <Table className="size-3.5" />
-                      {msg("sidebar.mode.optimizations")}
-                    </span>
-                  </TabsTrigger>
-                  <TabsTrigger value="analytics" className={UNDERLINE_TABS_TRIGGER_CLASS}>
-                    {activeTab === "analytics" && (
-                      <motion.span
-                        layoutId="dashboardTabPill"
-                        transition={tabPillTransition}
-                        className="absolute inset-x-0 -bottom-px z-0 h-0.5 bg-primary"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="relative z-10 inline-flex items-center gap-1.5">
-                      <ChartBar className="size-3.5" />
-                      {msg("auto.features.dashboard.components.dashboardview.1")}
-                    </span>
-                  </TabsTrigger>
-                </TabsList>
-              )}
+        {/* No entry motion: the skeleton already draws these tabs in place. */}
+        {mounted && (
+          <Tabs value={activeTab} onValueChange={handleTabChange} data-setup="dashboard">
+            {showAnalytics && (
+              <TabsList className={UNDERLINE_TABS_LIST_CLASS}>
+                <TabsTrigger value="jobs" className={UNDERLINE_TABS_TRIGGER_CLASS}>
+                  {activeTab === "jobs" && (
+                    <motion.span
+                      layoutId="dashboardTabPill"
+                      transition={tabPillTransition}
+                      className="absolute inset-x-0 -bottom-px z-0 h-0.5 bg-primary"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-1.5">
+                    <Table className="size-3.5" />
+                    {msg("sidebar.mode.optimizations")}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="analytics" className={UNDERLINE_TABS_TRIGGER_CLASS}>
+                  {activeTab === "analytics" && (
+                    <motion.span
+                      layoutId="dashboardTabPill"
+                      transition={tabPillTransition}
+                      className="absolute inset-x-0 -bottom-px z-0 h-0.5 bg-primary"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-1.5">
+                    <ChartBar className="size-3.5" />
+                    {msg("auto.features.dashboard.components.dashboardview.1")}
+                  </span>
+                </TabsTrigger>
+              </TabsList>
+            )}
 
-              <TabsContent value="jobs">
-                {swapping ? (
+            <TabsContent value="jobs">
+              {jobsBones ? (
+                <div className="relative" aria-busy="true">
                   <JobsTabSkeleton />
-                ) : (
-                  <JobsTab
-                    data={data}
-                    loading={loading}
-                    error={error}
-                    filteredItems={filteredItems}
-                    activeCount={activeCount}
-                    clearAllFilters={clearAll}
-                    colResize={colResize}
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    toggleSort={toggleSort}
-                    filters={filters}
-                    setColumnFilter={setColumnFilter}
-                    openFilter={openFilter}
-                    setOpenFilter={setOpenFilter}
-                    filterOptions={filterOptions}
-                    showSharedColumns={hasShared}
-                    sessionUser={sessionUser}
-                    selectedIds={selectedIds}
-                    toggleRowSelected={toggleRowSelected}
-                    selectablePageIds={selectablePageIds}
-                    pageAllSelected={pageAllSelected}
-                    pageSomeSelected={pageSomeSelected}
-                    togglePageSelection={togglePageSelection}
-                    pageOffset={pageOffset}
-                    setPageOffset={setPageOffset}
-                    onOpenJob={(id, source) => router.push(runHref(id, source))}
-                  />
-                )}
-              </TabsContent>
+                  {jobsProgress}
+                </div>
+              ) : (
+                <JobsTab
+                  data={data}
+                  loading={loading}
+                  pageLoading={pageLoading}
+                  waitProgress={jobsProgress}
+                  error={error}
+                  filteredItems={filteredItems}
+                  activeCount={activeCount}
+                  clearAllFilters={clearAll}
+                  colResize={colResize}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  toggleSort={toggleSort}
+                  filters={filters}
+                  setColumnFilter={setColumnFilter}
+                  openFilter={openFilter}
+                  setOpenFilter={setOpenFilter}
+                  filterOptions={filterOptions}
+                  showSharedColumns={hasShared}
+                  sessionUser={sessionUser}
+                  selectedIds={selectedIds}
+                  toggleRowSelected={toggleRowSelected}
+                  selectablePageIds={selectablePageIds}
+                  pageAllSelected={pageAllSelected}
+                  pageSomeSelected={pageSomeSelected}
+                  togglePageSelection={togglePageSelection}
+                  pageOffset={pageOffset}
+                  setPageOffset={setPageOffset}
+                  onOpenJob={(id, source) => router.push(runHref(id, source))}
+                />
+              )}
+            </TabsContent>
 
-              <TabsContent value="analytics">
-                {analyticsError && (
-                  <InlineErrorRow
-                    message={msg("dashboard.load_error")}
-                    action={
-                      <RetryIconButton
-                        label={msg("billing.wallet.retry")}
-                        loading={analyticsLoading}
-                        onClick={() => void fetchDashboardAnalytics()}
-                      />
-                    }
-                  />
-                )}
-                {(!analyticsError || analyticsData !== null) && (
+            <TabsContent value="analytics">
+              {analyticsError && (
+                <InlineErrorRow
+                  message={msg("dashboard.load_error")}
+                  action={
+                    <RetryIconButton
+                      label={msg("billing.wallet.retry")}
+                      loading={analyticsLoading}
+                      onClick={() => void fetchDashboardAnalytics()}
+                    />
+                  }
+                />
+              )}
+              {(!analyticsError || analyticsLoading || analyticsData !== null) && (
                 <AnalyticsTab
                   analyticsLoading={analyticsLoading}
+                  analyticsStale={analyticsStale}
+                  analyticsError={analyticsError}
                   analyticsData={analyticsData}
                   chartData={chartData}
                   filters={analyticsFilters}
                   sessionUser={sessionUser}
                   onOpenJob={(id) => router.push(runHref(id, web ? "hosted" : "local"))}
                 />
-                )}
-              </TabsContent>
-            </Tabs>
-          )}
-        </FadeIn>
+              )}
+            </TabsContent>
+          </Tabs>
+        )}
 
         <BulkActionBar
           canDelete={canBulkDelete}

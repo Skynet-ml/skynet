@@ -125,7 +125,8 @@ const BOT = {
   updated_at: null,
 };
 
-type Answer = (path: string, search: string) => { status: number; body: unknown };
+type Reply = { status: number; body: unknown };
+type Answer = (path: string, search: string) => Reply | Promise<Reply>;
 
 // One DOM for every mounted picker; each test sets ``answer`` for the API.
 void describe("RepoPicker in a DOM", () => {
@@ -162,7 +163,7 @@ void describe("RepoPicker in a DOM", () => {
       const url = new URL(String(input), "https://api.example.test");
       const search = url.searchParams.get("search") ?? "";
       calls.push(`${url.pathname}?${search}`);
-      const { status, body } = answer(url.pathname, search);
+      const { status, body } = await answer(url.pathname, search);
       return new Response(JSON.stringify(body), {
         status,
         headers: { "Content-Type": "application/json" },
@@ -366,9 +367,17 @@ void describe("RepoPicker in a DOM", () => {
   });
 
   void it("names GitLab, not GitHub, while it looks up a typed path", async () => {
-    answer = () => ({ status: 200, body: { repositories: [] } });
+    answer = (_path, search) =>
+      search ? new Promise(() => {}) : { status: 200, body: { repositories: [] } };
     const text = await render("gitlab", "team/missing");
     assert.match(text, /Looking for that repository on GitLab/);
     assert.doesNotMatch(text, /GitHub/);
+  });
+
+  void it("says that nothing matches after the lookup finds no repository", async () => {
+    answer = () => ({ status: 200, body: { repositories: [] } });
+    const text = await render("gitlab", "team/missing");
+    assert.match(text, /No repositories match/);
+    assert.doesNotMatch(text, /Looking for that repository/);
   });
 });

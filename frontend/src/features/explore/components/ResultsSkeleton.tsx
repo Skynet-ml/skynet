@@ -99,10 +99,18 @@ export function CorpusToggleSkeleton() {
  * The results pane while a query loads: the toolbar, the rows, and — when the
  * last page had more than one page of results — the pager, kept invisible so
  * it holds its exact height. A single page gets no pager wrapper at all, since
- * an empty one still adds the column gap. A remembered empty page draws nothing.
+ * an empty one still adds the column gap. A remembered empty page draws the empty state.
  */
 export function ResultsPaneSkeleton({ layout }: { layout?: ExploreResultsLayout }) {
-  if (layout && layout.rows.length === 0) return null;
+  if (layout && layout.rows.length === 0) {
+    return (
+      <div className="flex flex-col items-center gap-3 pt-10 pb-16" aria-hidden="true">
+        <Skeleton width={48} height={48} borderRadius={12} containerClassName="leading-none" />
+        <Skeleton width={200} height={16} />
+        <Skeleton width={128} height={32} borderRadius={8} containerClassName="leading-none" />
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-2" aria-hidden="true">
       <ResultsToolbarSkeleton />

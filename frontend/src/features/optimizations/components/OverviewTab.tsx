@@ -2,19 +2,17 @@
 
 import { TaskProgress } from "@/shared/ui/task-progress";
 import { PingDot } from "@/shared/ui/ping-dot";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { TrendUp } from "@/shared/ui/icons";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/primitives/card";
-import {
-  AnimatedNumber,
-  FadeIn,
-  StaggerContainer,
-  StaggerItem,
-  TiltCard,
-} from "@/shared/ui/motion";
+import { AnimatedNumber, FadeIn, TiltCard } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
-import { blackboxBaselineScore, blackboxBestScore, runScoreDecimals } from "@/shared/lib/blackbox-scores";
+import {
+  blackboxBaselineScore,
+  blackboxBestScore,
+  runScoreDecimals,
+} from "@/shared/lib/blackbox-scores";
 import type {
   BlackboxStrategy,
   OptimizationPayloadResponse,
@@ -27,7 +25,7 @@ import { formatBlackboxDelta, formatBlackboxScore, sentenceCase } from "@/shared
 import { tip } from "@/shared/lib/tooltips";
 import { TERMS } from "@/shared/lib/terms";
 import type { ScorePoint } from "../lib/extract-scores";
-import { PipelineStages, computeStageTimestamps } from "./PipelineStages";
+import { PipelineStages, PipelineStagesBone, computeStageTimestamps } from "./PipelineStages";
 import { ClimbPanel, TrajectoryPanel, climbEngineOf } from "@/features/trajectory";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { buildBlackboxTrajectoryContext } from "../lib/blackbox-trajectory";
@@ -38,7 +36,8 @@ import { sideInfoFeedback, sideInfoNamedScores } from "@/shared/lib/blackbox-sco
 import { RepoCandidateBrowser } from "./RepoCandidateBrowser";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { ScoreChartLegend } from "@/shared/ui/score-chart-legend";
-import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
+import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { rememberRunShape, stageShapes, useRunShapeHint } from "../lib/run-kind-hint";
 
 const ScoreChart = dynamic(() => import("@/shared/ui/score-chart").then((m) => m.ScoreChart), {
   ssr: false,
@@ -50,6 +49,7 @@ function OverviewTabImpl({
   isActive,
   scorePoints,
   payload,
+  payloadPending = false,
   source,
   replay = false,
 }: {
@@ -59,6 +59,7 @@ function OverviewTabImpl({
   // The submitted payload: a black-box run's recipe and cases tell the
   // candidate tree what a candidate is and whether per-case scores exist.
   payload?: OptimizationPayloadResponse | null;
+  payloadPending?: boolean;
   // Where the run lives; panels that read more of the run follow it.
   source?: ApiSource;
   // Whether the viewer can open the run's step log (see canReplay).
@@ -107,6 +108,12 @@ function OverviewTabImpl({
   );
   const showClimb = climbEngine !== null;
   const stagePlan = planPipelineStages(job, payload);
+  // Before its first lane, only the payload tells how many stages the run has.
+  const stagesUnknown =
+    payloadPending &&
+    !job.blackbox_result &&
+    !job.progress_events?.some((e) => e.event === "lane_started");
+  const shapeHint = useRunShapeHint(job.optimization_id);
   const currentStage = stageInPlan(stagePlan, job.status === "success" ? "done" : detectStage(job));
   const stageTs = computeStageTimestamps(
     job.progress_events ?? [],
@@ -157,7 +164,11 @@ function OverviewTabImpl({
     skippedStages.push("refining");
   const scoresReady = bbResult != null && baseline != null && optimized != null;
   const decimals = useMemo(
-    () => runScoreDecimals({ progress_events: job.progress_events, blackbox_result: job.blackbox_result }),
+    () =>
+      runScoreDecimals({
+        progress_events: job.progress_events,
+        blackbox_result: job.blackbox_result,
+      }),
     [job.progress_events, job.blackbox_result],
   );
 
@@ -173,11 +184,11 @@ function OverviewTabImpl({
   // Only a successful run had its final run, so only there a missing score
   // means "no score"; a stopped or failed run never measured it.
   const showScore = (score: number | null | undefined) =>
-    score == null && runSucceeded ? msg("optimization.overview.no_score") : formatBlackboxScore(score, decimals);
+    score == null && runSucceeded
+      ? msg("optimization.overview.no_score")
+      : formatBlackboxScore(score, decimals);
   const showScoreCards =
-    scoresReady ||
-    runSucceeded ||
-    ((stagesActive || job.status === "stopped") && baseline != null);
+    scoresReady || runSucceeded || ((stagesActive || job.status === "stopped") && baseline != null);
 
   const viewStatus: "queued" | "running" | "success" | "failed" | "cancelled" | "other" = (() => {
     if (isQueued) return "queued";
@@ -186,11 +197,30 @@ function OverviewTabImpl({
     if (job.status === "failed") return "failed";
     return "other";
   })();
+  const showStatusLine =
+    job.status !== "stopped" && job.recovery?.state !== "recovering" && viewStatus !== "other";
+  // A run with no scorer-run cap reports a count with no total or percent (SKY-1032).
+  const showProgress = stagesActive && (metrics.tqdm_percent != null || metrics.tqdm_n != null);
+  const showProgression = scorePoints.length > 1;
 
+  // The next loading skeleton draws only the parts this run really shows.
+  useEffect(() => {
+    rememberRunShape(job.optimization_id, {
+      parts: {
+        status: showStatusLine,
+        progress: showProgress,
+        scores: showScoreCards,
+        progression: showProgression,
+      },
+    });
+  }, [job.optimization_id, showStatusLine, showProgress, showScoreCards, showProgression]);
+
+  // A fragment: the run page measures each block for its next skeleton, so the
+  // blocks must be the tab panel's own children.
   return (
-    <div className="space-y-6">
-      {job.status !== "stopped" && job.recovery?.state !== "recovering" && viewStatus !== "other" && (
-        <FadeIn>
+    <>
+      {showStatusLine && (
+        <FadeIn direction="none">
           <p className="text-sm text-muted-foreground">
             {viewStatus === "queued"
               ? formatMsg("optimization.overview.queued", { p1: TERMS.optimization })
@@ -209,16 +239,14 @@ function OverviewTabImpl({
         </FadeIn>
       )}
 
-      {stagesActive &&
+      {showProgress &&
         (() => {
           const tqdmPercent = metrics.tqdm_percent as number | null | undefined;
           const tqdmN = metrics.tqdm_n as number | undefined;
           const tqdmTotal = metrics.tqdm_total as number | null | undefined;
-          // A run with no scorer-run cap reports a count with no total or percent (SKY-1032).
-          if (tqdmPercent == null && tqdmN == null) return null;
 
           return (
-            <FadeIn>
+            <FadeIn direction="none">
               <div className="rounded-xl border border-border bg-card px-4 py-3.5">
                 <TaskProgress
                   icon={<PingDot size="sm" />}
@@ -250,66 +278,68 @@ function OverviewTabImpl({
           );
         })()}
 
-      <FadeIn delay={0.05}>
-        <PipelineStages
-          plan={stagePlan}
-          currentStage={currentStage}
-          stageTs={stageTs}
-          startedAt={job.started_at}
-          isActive={stagesActive}
-          isFailed={stagesFailed}
-          skippedStages={skippedStages}
-          hintKey={job.optimization_id}
-        />
-      </FadeIn>
+      {stagesUnknown ? (
+        <SkeletonStatus>
+          <PipelineStagesBone stages={stageShapes(shapeHint)} />
+        </SkeletonStatus>
+      ) : (
+        <FadeIn direction="none" delay={0.05}>
+          <PipelineStages
+            plan={stagePlan}
+            currentStage={currentStage}
+            stageTs={stageTs}
+            startedAt={job.started_at}
+            isActive={stagesActive}
+            isFailed={stagesFailed}
+            skippedStages={skippedStages}
+            hintKey={job.optimization_id}
+          />
+        </FadeIn>
+      )}
 
       {showScoreCards && (
-        <div>
-          <StaggerContainer className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <StaggerItem>
-              <TiltCard className=" rounded-xl border border-border/50 bg-card p-6 text-center">
-                <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
-                  <HelpTip text={tip("blackbox.score.baseline")}>{sentenceCase(TERMS.baselineScore)}</HelpTip>
-                </p>
-                <p dir="ltr" className="text-3xl font-mono font-bold tabular-nums">
-                  {showScore(baseline)}
-                </p>
-              </TiltCard>
-            </StaggerItem>
-            <StaggerItem>
-              <TiltCard className="rounded-xl border on-primary p-6 text-center">
-                <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
-                  <HelpTip text={tip("blackbox.score.optimized")}>{sentenceCase(TERMS.optimizedScore)}</HelpTip>
-                </p>
-                <p dir="ltr" className="text-3xl font-mono font-bold text-primary tabular-nums">
-                  {showScore(optimized)}
-                </p>
-                {minimizes && (
-                  <p className="mt-1 text-[0.6875rem] text-muted-foreground">
-                    {msg("optimization.overview.lower_is_better")}
-                  </p>
-                )}
-              </TiltCard>
-            </StaggerItem>
-            <StaggerItem>
-              <TiltCard
-                className={`rounded-xl border p-6 text-center ${(displayImprovement ?? 0) >= 0 ? "border-border bg-muted/50" : "border-[var(--danger-border)] bg-[var(--danger-dim)]"}`}
-              >
-                <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
-                  <HelpTip text={tip("blackbox.score.improvement")}>
-                    {msg("auto.features.optimizations.components.overviewtab.3")}
-                  </HelpTip>
-                </p>
-                <p
-                  dir="ltr"
-                  className={`text-3xl font-mono font-bold tabular-nums ${(displayImprovement ?? 0) >= 0 ? "text-stone-600 dark:text-stone-300" : "text-[var(--danger)]"}`}
-                >
-                  {formatBlackboxDelta(displayImprovement, decimals)}
-                </p>
-              </TiltCard>
-            </StaggerItem>
-          </StaggerContainer>
-        </div>
+        <FadeIn direction="none" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <TiltCard className=" rounded-xl border border-border/50 bg-card p-6 text-center">
+            <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
+              <HelpTip text={tip("blackbox.score.baseline")}>
+                {sentenceCase(TERMS.baselineScore)}
+              </HelpTip>
+            </p>
+            <p dir="ltr" className="text-3xl font-mono font-bold tabular-nums">
+              {showScore(baseline)}
+            </p>
+          </TiltCard>
+          <TiltCard className="rounded-xl border on-primary p-6 text-center">
+            <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
+              <HelpTip text={tip("blackbox.score.optimized")}>
+                {sentenceCase(TERMS.optimizedScore)}
+              </HelpTip>
+            </p>
+            <p dir="ltr" className="text-3xl font-mono font-bold text-primary tabular-nums">
+              {showScore(optimized)}
+            </p>
+            {minimizes && (
+              <p className="mt-1 text-[0.6875rem] text-muted-foreground">
+                {msg("optimization.overview.lower_is_better")}
+              </p>
+            )}
+          </TiltCard>
+          <TiltCard
+            className={`rounded-xl border p-6 text-center ${(displayImprovement ?? 0) >= 0 ? "border-border bg-muted/50" : "border-[var(--danger-border)] bg-[var(--danger-dim)]"}`}
+          >
+            <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
+              <HelpTip text={tip("blackbox.score.improvement")}>
+                {msg("auto.features.optimizations.components.overviewtab.3")}
+              </HelpTip>
+            </p>
+            <p
+              dir="ltr"
+              className={`text-3xl font-mono font-bold tabular-nums ${(displayImprovement ?? 0) >= 0 ? "text-stone-600 dark:text-stone-300" : "text-[var(--danger)]"}`}
+            >
+              {formatBlackboxDelta(displayImprovement, decimals)}
+            </p>
+          </TiltCard>
+        </FadeIn>
       )}
 
       {climbEngine !== null && (
@@ -326,8 +356,8 @@ function OverviewTabImpl({
         <TrajectoryPanel job={job} blackbox={blackboxTrajectory} source={source} replay={replay} />
       )}
 
-      {scorePoints.length > 1 && (
-        <FadeIn delay={0.1}>
+      {showProgression && (
+        <FadeIn direction="none" delay={0.1}>
           <Card className="relative overflow-hidden">
             <div
               className="absolute inset-x-0 top-0 h-px bg-gradient-to-l from-transparent via-primary-fill/40 to-transparent"
@@ -352,7 +382,7 @@ function OverviewTabImpl({
           </Card>
         </FadeIn>
       )}
-    </div>
+    </>
   );
 }
 

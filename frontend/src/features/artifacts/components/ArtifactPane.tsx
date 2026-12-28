@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { artifactEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useAfterPaint } from "@/shared/lib/use-after-paint";
@@ -245,6 +246,7 @@ export function ArtifactPane({
   const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;
   const title = artifact?.title || tab.title;
+  const writing = useWait({ key: "artifact-write", active: tab.writing, failed: tab.failed });
   const onTitleRef = React.useRef(onTitle);
   React.useEffect(() => {
     onTitleRef.current = onTitle;
@@ -277,7 +279,7 @@ export function ArtifactPane({
     if (view === "code" && content !== null) {
       code = <ArtifactCode content={content} kind={kind ?? "code"} title={title} />;
     } else {
-      body = <FrameLoading label={msg("artifacts.writing")} />;
+      body = <FrameLoading label={msg("artifacts.writing")} wait={writing} />;
     }
   } else if (tab.failed) {
     body = (

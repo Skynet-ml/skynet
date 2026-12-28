@@ -206,6 +206,7 @@ void test("the add-provider dialog preloads its lists and opens complete, with n
     assert.equal(fetches, 3);
     await release();
     assert.ok(alert(), "a failed load shows the error");
+    assert.ok(radio(), "the last list stays with it");
 
     await render(false);
     fail = false;
@@ -392,6 +393,79 @@ void test("a finished install marks the CLI installed once and does not loop", a
     assert.equal(versionChecks, 1, "the install makes the known CLI versions old");
   } finally {
     window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChange);
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+void test("a list load that started before a removal does not bring the row back", async () => {
+  const view = await mount();
+  const rows = [row("claude-code", "Claude"), row("acp:goose", "Goose", "acp")];
+  let releaseOld = () => {};
+  let loads = 0;
+  globalThis.fetch = async (_input, init) => {
+    const list = (providers: HostCliProvider[]) =>
+      new Response(JSON.stringify({ providers }), { status: 200 });
+    if (init?.method === "DELETE") return list(rows.slice(0, 1));
+    loads += 1;
+    if (loads > 1) return list(rows.slice(0, 1));
+    await new Promise<void>((resolve) => (releaseOld = resolve));
+    return list(rows);
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  const second = createRoot(host);
+  try {
+    // A second list on the page starts the load that will be old.
+    await act(async () => second.render(<ProviderSetupList />));
+    assert.equal(loads, 1);
+    await view.click("Remove Goose");
+    await act(async () => {
+      releaseOld();
+      for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+    assert.equal(loads, 2, "the old answer is dropped and the list loads again");
+    assert.equal(host.querySelector('[aria-label="Remove Goose"]') === null, true);
+    assert.throws(() => view.button("Remove Goose"));
+  } finally {
+    await act(async () => second.unmount());
+    host.remove();
+    await view.unmount();
+  }
+});
+
+void test("a failed registry search says so below the CLIs of this Mac", async () => {
+  const kiro = row("kiro-cli", "Kiro");
+  globalThis.fetch = async (input) =>
+    String(input).includes("/registry")
+      ? new Response("{}", { status: 500 })
+      : new Response("{}", { status: 200 });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <AddProviderWizard
+          providers={[row("claude-code", "Claude"), kiro]}
+          save={async () => {}}
+          onDone={() => {}}
+          onCancel={() => {}}
+        />,
+      ),
+    );
+    const input = host.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "kiro",
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.ok(host.querySelector('[role="status"]'), "the search shows a skeleton row");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)));
+    assert.match(host.textContent!, /Kiro/);
+    assert.ok(host.querySelector('[role="alert"]'), "the failure shows with the local row");
+    assert.equal(host.querySelector('[role="status"]') === null, true);
+  } finally {
     await act(async () => root.unmount());
     host.remove();
   }

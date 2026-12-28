@@ -83,15 +83,26 @@ const dataset = {
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
-globalThis.fetch = async (input) => {
+// A test sets these to hold the answer of a request.
+let library: () => Promise<Response> = async () => Response.json({ datasets: [dataset] });
+let saves = 0;
+let save: () => Promise<Response> = async () => Response.json(dataset);
+globalThis.fetch = async (input, init) => {
   const url = String(input);
+  if (init?.method === "POST" && url.includes("/datasets/library")) {
+    saves += 1;
+    return save();
+  }
   if (url.includes("/api/auth/session")) return Response.json(session);
-  if (url.includes("/datasets/library")) return Response.json({ datasets: [dataset] });
+  if (url.includes("/datasets/library")) return library();
   return Response.json({});
 };
 after(() => dom.window.close());
 
-void test("the search bar grows only in the row layout, so the column layout keeps its height", async () => {
+const settle = () =>
+  React.act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+
+async function mountView() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -112,7 +123,12 @@ void test("the search bar grows only in the row layout, so the column layout kee
       </SessionProvider>,
     ),
   );
-  await React.act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+  return { container, root };
+}
+
+void test("the search bar grows only in the row layout, so the column layout keeps its height", async () => {
+  const { container, root } = await mountView();
+  await settle();
 
   const bar = container.querySelector("[data-search-bar]");
   const row = bar?.parentElement;
@@ -124,4 +140,56 @@ void test("the search bar grows only in the row layout, so the column layout kee
   assert.equal(bar.classList.contains("flex-1"), false);
   assert.equal(bar.classList.contains("shrink-0"), true);
   assert.equal(bar.classList.contains("sm:flex-1"), true);
+});
+
+void test("a slow first load and a slow upload each show one progress line", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const pass = (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+  const progress = () => container.querySelectorAll('[role="progressbar"]').length;
+  let answerLibrary: (response: Response) => void = () => {};
+  library = () => new Promise((resolve) => (answerLibrary = resolve));
+  let answerSave: (response: Response) => void = () => {};
+  save = () => new Promise((resolve) => (answerSave = resolve));
+
+  const { container, root } = await mountView();
+  try {
+    await settle();
+    await pass(1500);
+    assert.equal(container.querySelectorAll('[aria-busy="true"]').length > 0, true);
+    assert.equal(progress(), 1);
+    await React.act(async () => answerLibrary(Response.json({ datasets: [dataset] })));
+    await settle();
+    assert.equal(progress(), 0);
+    assert.ok(container.textContent?.includes("First"));
+
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    assert.ok(input);
+    // The File of Node: the one of jsdom has no text().
+    const file = new File(["a,b\n1,2\n"], "rows.csv", { type: "text/csv" });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    const pick = () =>
+      React.act(async () => {
+        input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      });
+    await pick();
+    await settle();
+    await pass(1500);
+    assert.equal(saves, 1);
+    assert.equal(progress(), 1);
+    assert.ok(container.textContent?.includes("First"), "the list stays during the upload");
+    await pick();
+    await settle();
+    assert.equal(saves, 1, "a second upload waits for the first");
+    await React.act(async () => answerSave(Response.json(dataset)));
+    await settle();
+    assert.equal(progress(), 0);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
 });

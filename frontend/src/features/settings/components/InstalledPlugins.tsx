@@ -23,6 +23,8 @@ import {
   type PluginDirectoryEntry,
   type PluginSkill,
 } from "@/shared/lib/api";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -53,8 +55,10 @@ import { CliLogos, ProviderLogo } from "@/shared/ui/provider-logo";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { AddMarketplaceDialog } from "./AddMarketplaceDialog";
 import {
@@ -66,6 +70,7 @@ import {
   type SyncState,
 } from "./InstalledSkills";
 import { directoryGroups, PluginDirectory } from "./PluginDirectory";
+import { LocalRowsSkeleton } from "./LocalRowsSkeleton";
 import { PluginLogo } from "./PluginLogo";
 import { SyncStatus, useSkillsSync } from "./SkillsSync";
 
@@ -81,6 +86,28 @@ export function prefetchPlugins(): void {
 /** What runs for a plugin now: a switch, or the uninstall of one copy or of all of them. */
 type Change = { kind: "switch" } | { kind: "uninstall"; copy?: string };
 type Changes = ReadonlyMap<string, Change>;
+
+/** A CLI run that installs or removes a plugin, and how long it takes so far. */
+interface Job {
+  kind: "install" | "uninstall";
+  running: boolean;
+  failed: boolean;
+  wait: Wait | null;
+}
+
+/** The clock of one job. It draws nothing: the job's plugin shows the wait. */
+function JobClock({
+  kind,
+  running,
+  failed,
+  onWait,
+}: Pick<Job, "kind" | "running" | "failed"> & { onWait: (wait: Wait | null) => void }) {
+  const wait = useWait({ key: `plugin-${kind}`, active: running, failed });
+  const report = React.useEffectEvent(() => onWait(wait));
+  const elapsed = wait?.elapsedMs;
+  React.useEffect(() => report(), [elapsed]);
+  return null;
+}
 
 type View =
   | { kind: "installed"; plugin: InstalledPlugin }
@@ -194,6 +221,8 @@ function pluginSync(
 
 interface PluginActions {
   change?: Change;
+  /** How long its uninstall takes, when one runs. */
+  wait: Wait | null;
   /** The sync button; a plugin with nothing to sync has none. */
   sync: React.ReactNode;
   onToggle: (value: boolean, copy?: string) => void;
@@ -207,7 +236,7 @@ function PluginControls({
   sync,
   onToggle,
   onUninstall,
-}: PluginActions & { plugin: InstalledPlugin }) {
+}: Omit<PluginActions, "wait"> & { plugin: InstalledPlugin }) {
   return (
     <>
       {sync}
@@ -235,10 +264,11 @@ function PluginControls({
 function PluginRow({
   plugin,
   onOpen,
+  wait,
   ...actions
 }: PluginActions & { plugin: InstalledPlugin; onOpen: (opener: HTMLElement) => void }) {
   return (
-    <li className="flex items-center gap-1 rounded-lg border border-border/50 pe-2 transition-colors hover:bg-muted/40">
+    <li className="flex flex-wrap items-center gap-1 rounded-lg border border-border/50 pe-2 transition-colors hover:bg-muted/40">
       <button
         type="button"
         onClick={(event) => onOpen(event.currentTarget)}
@@ -270,6 +300,11 @@ function PluginRow({
         </span>
       </button>
       <PluginControls plugin={plugin} {...actions} />
+      <WaitProgress
+        wait={wait}
+        label={formatMsg("settings.plugins.uninstalling", { name: plugin.name })}
+        className="max-w-none basis-full ps-3 pe-1 pb-2.5"
+      />
     </li>
   );
 }
@@ -366,6 +401,7 @@ function PluginView({
   onBack,
   onOpenSkill,
   change,
+  wait,
   sync,
   onToggle,
   onUninstall,
@@ -381,6 +417,11 @@ function PluginView({
       <PluginHeader plugin={plugin} onBack={onBack}>
         <PluginControls plugin={plugin} {...actions} />
       </PluginHeader>
+      <WaitProgress
+        wait={wait}
+        label={formatMsg("settings.plugins.uninstalling", { name })}
+        className="max-w-none shrink-0 px-5 pt-4"
+      />
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-5 py-4">
         {copies.length > 1 && (
           <DetailSection title={msg("settings.plugins.installed_in")}>
@@ -476,11 +517,13 @@ function PluginView({
 function EntryView({
   entry,
   installing,
+  wait,
   onBack,
   onInstall,
 }: {
   entry: PluginDirectoryEntry;
   installing: boolean;
+  wait: Wait | null;
   onBack: () => void;
   onInstall: () => void;
 }) {
@@ -519,6 +562,11 @@ function EntryView({
           {msg("settings.plugins.install")}
         </Button>
       </div>
+      <WaitProgress
+        wait={wait}
+        label={formatMsg("settings.plugins.installing", { name: entry.name })}
+        className="max-w-none px-5 pb-4"
+      />
     </>
   );
 }
@@ -526,10 +574,13 @@ function EntryView({
 /** The plugins of every CLI on this Mac, and under them the ones that it can install. */
 export function InstalledPlugins() {
   const { data, failed, loading, reload } = useCachedResource(PLUGINS, getInstalledPlugins);
-  const { data: directory, loading: directoryLoading } = useCachedResource(
+  const bones = useSkeletonRows(PLUGINS, 68, 4);
+  useRememberedCount(PLUGINS, data ? data.length : null);
+  const { data: directory, failed: directoryFailed } = useCachedResource(
     DIRECTORY,
     getPluginDirectory,
   );
+  const directoryLoading = !directory && !directoryFailed;
   const sync = useSkillsSync();
   const {
     connections,
@@ -542,7 +593,9 @@ export function InstalledPlugins() {
   const [query, setQuery] = React.useState("");
   const [directoryQuery, setDirectoryQuery] = React.useState("");
   const [changes, setChanges] = React.useState<Changes>(new Map());
-  const [installing, setInstalling] = React.useState<ReadonlySet<string>>(new Set());
+  // An install and an uninstall run a CLI that can clone a repository, so each one has a clock here.
+  // The card, the row and the dialog that show it come and go while it runs.
+  const [jobs, setJobs] = React.useState<ReadonlyMap<string, Job>>(new Map());
   // The dialog keeps its last content while it closes.
   const [view, setView] = React.useState<View | null>(null);
   const [open, setOpen] = React.useState(false);
@@ -623,6 +676,14 @@ export function InstalledPlugins() {
       return next;
     });
 
+  const setJob = (kind: Job["kind"], id: string, change: Partial<Job>) =>
+    setJobs((now) => {
+      const key = `${kind}:${id}`;
+      const job = now.get(key) ?? { kind, running: false, failed: false, wait: null };
+      return new Map(now).set(key, { ...job, ...change });
+    });
+  const waitOf = (kind: Job["kind"], id: string) => jobs.get(`${kind}:${id}`)?.wait ?? null;
+
   // A plugin brings MCP servers and can hide a skill of the user's own.
   const refreshOthers = () => {
     forgetResource(SKILLS);
@@ -658,24 +719,29 @@ export function InstalledPlugins() {
 
   const uninstall = async (plugin: InstalledPlugin, copy?: string) => {
     mark(plugin.id, { kind: "uninstall", copy });
+    setJob("uninstall", plugin.id, { running: true, failed: false });
+    let failed = false;
     try {
       const left = await uninstallPlugin(plugin.id, copy);
       put(plugin.id, left);
       const { view: now } = latest.current;
       if (!left && now?.kind === "installed" && now.plugin.id === plugin.id) setOpen(false);
     } catch {
+      failed = true;
       toast.error(msg("settings.plugins.uninstall_failed"));
       // One CLI can fail after another one did its part.
       void reload();
     } finally {
       mark(plugin.id, null);
+      setJob("uninstall", plugin.id, { running: false, failed });
       refreshOthers();
       void refreshDirectory();
     }
   };
 
   const install = async (entry: PluginDirectoryEntry) => {
-    setInstalling((now) => new Set(now).add(entry.id));
+    setJob("install", entry.id, { running: true, failed: false });
+    let failed = false;
     try {
       const plugin = await installPlugin(
         entry.id,
@@ -694,14 +760,11 @@ export function InstalledPlugins() {
         setOpen(true);
       }
     } catch {
+      failed = true;
       toast.error(formatMsg("settings.plugins.install_failed", { name: entry.name }));
       void reload();
     } finally {
-      setInstalling((now) => {
-        const next = new Set(now);
-        next.delete(entry.id);
-        return next;
-      });
+      setJob("install", entry.id, { running: false, failed });
       refreshOthers();
       void refreshDirectory();
     }
@@ -736,6 +799,7 @@ export function InstalledPlugins() {
       <SyncButton
         name={plugin.name}
         state={pluginSync(sync.data, plugin, urls)}
+        comparing={sync.isComparing("plugin", plugin.id)}
         disabled={sync.busy}
         onToggle={(on) => sync.toggle({ kind: "plugin", name: plugin.id }, on)}
       />
@@ -748,10 +812,25 @@ export function InstalledPlugins() {
   const choice = sync.sync?.choice;
   const chosen = !!choice && (choice.all_plugins || Object.values(choice.plugins).includes(true));
   const noMatch = !!needle && !!data?.length && shown.length === 0;
-  const showBand = band.length > 0 || (!directory && directoryLoading);
+  const showBand = band.length > 0 || directoryLoading;
+
+  const installing = new Set(
+    [...jobs]
+      .filter(([, { kind, running }]) => kind === "install" && running)
+      .map(([key]) => key.slice("install:".length)),
+  );
 
   return (
     <div className="flex flex-col gap-6">
+      {[...jobs].map(([key, { kind, running, failed: jobFailed }]) => (
+        <JobClock
+          key={key}
+          kind={kind}
+          running={running}
+          failed={jobFailed}
+          onWait={(wait) => setJob(kind, key.slice(kind.length + 1), { wait })}
+        />
+      ))}
       <section className="flex flex-col gap-2.5" aria-labelledby="installed-plugins-heading">
         {showBand ? (
           <>
@@ -772,6 +851,7 @@ export function InstalledPlugins() {
             label={msg("settings.plugins.sync.label")}
             description={msg("settings.plugins.sync.description")}
           >
+            {sync.isComparing("plugins") && <Spinner size="sm" />}
             <Switch
               checked={!!choice?.all_plugins}
               disabled={sync.busy}
@@ -780,6 +860,7 @@ export function InstalledPlugins() {
             />
           </SettingsRow>
         )}
+        <WaitProgress wait={sync.wait} label={msg("settings.skills.sync.comparing")} />
         {!!data?.length && sync.sync && chosen && (
           <SyncStatus
             sync={sync.sync}
@@ -814,9 +895,10 @@ export function InstalledPlugins() {
           />
         )}
         {!data && !failed && (
-          <div className="flex justify-center py-6">
-            <Spinner />
-          </div>
+          <>
+            {bones > 0 && !sync.failed && <SettingsRowsSkeleton rows={1} inline />}
+            <LocalRowsSkeleton rows={bones} />
+          </>
         )}
         {data?.length === 0 && (
           <p className="py-4 text-center text-sm text-muted-foreground">
@@ -836,6 +918,8 @@ export function InstalledPlugins() {
                 plugin={plugin}
                 onOpen={(from) => show({ kind: "installed", plugin }, from)}
                 change={changes.get(plugin.id)}
+                // The open dialog covers the row and shows the same wait.
+                wait={open ? null : waitOf("uninstall", plugin.id)}
                 sync={syncButton(plugin)}
                 onToggle={(value, copy) => void toggle(plugin, value, copy)}
                 onUninstall={(copy) => askUninstall(plugin, copy)}
@@ -873,6 +957,7 @@ export function InstalledPlugins() {
             <PluginDirectory
               groups={groups}
               installing={installing}
+              waitOf={(id) => (open ? null : waitOf("install", id))}
               onOpen={(entry, from) => show({ kind: "directory", entry }, from)}
               onInstall={askInstall}
             />
@@ -939,6 +1024,7 @@ export function InstalledPlugins() {
                       onBack={() => setOpen(false)}
                       onOpenSkill={setSkill}
                       change={changes.get(current.id)}
+                      wait={waitOf("uninstall", current.id)}
                       sync={syncButton(current)}
                       onToggle={(value, copy) => void toggle(current, value, copy)}
                       onUninstall={(copy) => askUninstall(current, copy)}
@@ -949,6 +1035,7 @@ export function InstalledPlugins() {
                   <EntryView
                     entry={view.entry}
                     installing={installing.has(view.entry.id)}
+                    wait={waitOf("install", view.entry.id)}
                     onBack={() => setOpen(false)}
                     onInstall={() => askInstall(view.entry)}
                   />

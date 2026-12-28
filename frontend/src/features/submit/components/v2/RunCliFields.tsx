@@ -12,8 +12,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import type { BlackboxProposer } from "@/shared/types/api";
 
 import type { RunClis } from "../../hooks/use-run-clis";
@@ -49,7 +50,10 @@ export function RunCliFields({
     <>
       <Field label={msg("subscription.proposer.label")} htmlFor="v2-run-cli">
         {clis.status === "loading" ? (
-          <Skeleton className="h-9 w-full" />
+          <>
+            <Bone className={cn("w-full", TOUCH_FIELD)} />
+            <WaitProgress wait={clis.wait} label={msg("cli_models.loading")} />
+          </>
         ) : (
           <RunCliSelect
             id="v2-run-cli"

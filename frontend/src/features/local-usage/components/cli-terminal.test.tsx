@@ -740,6 +740,75 @@ void describe("CliTerminal menu", () => {
   });
 });
 
+void describe("CliTerminal waits", () => {
+  /** Move the clock of `useWait`; `withSetup` holds only the timeouts. */
+  const withWaitClock = async (steps: (pass: (ms: number) => Promise<void>) => Promise<void>) => {
+    let now = performance.now();
+    const ticks = new Set<() => void>();
+    const clock = mock.method(performance, "now", () => now);
+    const start = mock.method(globalThis, "setInterval", (tick: () => void) => {
+      ticks.add(tick);
+      return tick;
+    });
+    const stop = mock.method(
+      globalThis,
+      "clearInterval",
+      (tick: () => void) => void ticks.delete(tick),
+    );
+    try {
+      await steps((ms) =>
+        React.act(async () => {
+          now += ms;
+          for (const tick of ticks) tick();
+        }),
+      );
+    } finally {
+      clock.mock.restore();
+      start.mock.restore();
+      stop.mock.restore();
+    }
+  };
+  const bar = (container: HTMLElement, label: string) =>
+    container.querySelector(`[role="progressbar"][aria-label="${label}"]`);
+
+  void it("shows how long an install runs", async () => {
+    await withWaitClock((pass) =>
+      withSetup(
+        <CliTerminal />,
+        { claude: "not_installed", codex: "signed_in", antigravity: "signed_in" },
+        async ({ pick, container }) => {
+          await pick("claude");
+          assert.ok(
+            bar(container, "localUsage.setup.step.installing") === null,
+            "a short install shows no progress",
+          );
+          await pass(5000);
+          assert.ok(bar(container, "localUsage.setup.step.installing"));
+        },
+        (backend) => (backend.installHangs = true),
+      ),
+    );
+  });
+
+  void it("shows how long the check of one CLI runs, until it answers", async () => {
+    await withWaitClock((pass) =>
+      withSetup(
+        <CliTerminal clis={["codex"]} />,
+        {},
+        async ({ backend, container }) => {
+          await pass(5000);
+          assert.ok(bar(container, "localUsage.setup.status.checking"));
+          const held = backend.heldFolders!;
+          backend.heldFolders = null;
+          await React.act(async () => held.forEach((release) => release()));
+          assert.ok(bar(container, "localUsage.setup.status.checking") === null);
+        },
+        (backend) => (backend.heldFolders = []),
+      ),
+    );
+  });
+});
+
 void describe("CliTerminal edge cases", () => {
   void it("fails a sign-in whose time runs out, then goes on to the next CLI", async () => {
     await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, statuses }) => {
@@ -882,13 +951,11 @@ void describe("loadLoginFolders", () => {
     await withSetup(<CliTerminal />, { claude: "signed_in" }, async ({ backend, statuses }) => {
       const { act } = await import("react");
       backend.heldFolders = [];
-      let first: Promise<void> = Promise.resolve();
-      await act(async () => {
-        first = loadLoginFolders();
-      });
+      await act(async () => void loadLoginFolders());
       backend.folders.claude = "signed_out";
+      const reads = backend.folderReads.length;
       const again = loadLoginFolders(true);
-      assert.equal(again, first, "a second call joins the running read");
+      assert.equal(backend.folderReads.length, reads, "a second call joins the running reads");
       const held = backend.heldFolders;
       backend.heldFolders = null;
       await act(async () => {
@@ -896,6 +963,27 @@ void describe("loadLoginFolders", () => {
         await again;
       });
       assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
+    });
+  });
+
+  void it("retries one CLI at once while the read of another CLI still runs", async () => {
+    await withSetup(<CliTerminal />, { claude: "error" }, async ({ backend }) => {
+      const { act } = await import("react");
+      const held: Array<() => void> = [];
+      backend.heldFolders = held;
+      await act(async () => void loadLoginFolders());
+      assert.equal(held.length, 3);
+      // Claude's read fails first; Codex and Antigravity still wait.
+      await act(async () => held[0]!());
+      assert.equal(readSetups().claude.folder, "error");
+      backend.folders.claude = "signed_in";
+      backend.heldFolders = null;
+      await act(async () => loadLoginFolders(true, ["claude"]));
+      assert.equal(readSetups().claude.folder, "signed_in");
+      const reads = backend.folderReads.length;
+      await act(async () => held.slice(1).forEach((release) => release()));
+      assert.equal(readSetups().claude.folder, "signed_in", "an old answer replaces the new one");
+      assert.equal(backend.folderReads.length, reads, "the slow round reads again");
     });
   });
 });

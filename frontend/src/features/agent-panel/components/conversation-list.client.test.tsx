@@ -532,3 +532,38 @@ void test("a chat with a schedule has a mark, and one that needs the user says s
   await React.act(async () => root.unmount());
   container.remove();
 });
+
+void test("the chat's dock says it loads until the chat's code arrives", async (t) => {
+  const { PanelLoading } = await import("./GeneralistPanel.lazy");
+  const { AgentPanelDock } = await import("./AgentPanelDock");
+  const { GeneralistPanelProvider } = await import("../hooks/use-panel-state");
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const show = (docked: boolean, loading: boolean) =>
+    React.act(async () =>
+      root.render(
+        <GeneralistPanelProvider>
+          {docked && <AgentPanelDock className="dock" />}
+          {loading && <PanelLoading />}
+        </GeneralistPanelProvider>,
+      ),
+    );
+  await show(false, true);
+  assert.equal(container.textContent, "", "no page shows the chat, so nothing loads in view");
+  await show(true, true);
+  const dock = container.querySelector(".dock")!;
+  assert.ok(dock.querySelector('[role="status"]'), dock.innerHTML);
+  assert.equal(dock.querySelector('[role="progressbar"]'), null);
+  await React.act(async () => {
+    now += 4000;
+    t.mock.timers.tick(4000);
+  });
+  assert.ok(dock.querySelector('[role="progressbar"]'), dock.innerHTML);
+  await show(true, false);
+  assert.equal(dock.childElementCount, 0);
+  await React.act(async () => root.unmount());
+  container.remove();
+});

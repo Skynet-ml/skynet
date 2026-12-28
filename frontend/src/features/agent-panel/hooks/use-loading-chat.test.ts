@@ -29,6 +29,59 @@ function panelCallback(name: string, context: Record<string, unknown>) {
   return new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
 }
 
+/** What the panel's own expression that `find` picks gives, without the component around it. */
+function panelValue(
+  find: (node: ts.Node) => ts.Node | undefined,
+  context: Record<string, unknown>,
+) {
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    found ??= find(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(panel);
+  assert.ok(found);
+  return new Function(...Object.keys(context), `return (${found.getText(panel)})`)(
+    ...Object.values(context),
+  );
+}
+
+/** What the composer gets while `agent` still holds the chat before the picked one. */
+function composerOver(loadingChat: string | null, messages: unknown[]) {
+  const openingChat = panelValue(
+    (node) =>
+      ts.isVariableDeclaration(node) && node.name.getText(panel) === "openingChat"
+        ? node.initializer
+        : undefined,
+    { loadingChat, linkedChat: "a", agent: { messages } },
+  );
+  const context = {
+    openingChat,
+    activeBusy: true,
+    midTurn: "old chat's queue",
+    msg: (key: string) => key,
+    chatMedia: { blocked: () => null },
+    draftFiles: [],
+  };
+  const prop = (name: string) =>
+    panelValue((node) => {
+      if (!ts.isJsxSelfClosingElement(node) || node.tagName.getText(panel) !== "Composer") return;
+      for (const attribute of node.attributes.properties)
+        if (
+          ts.isJsxAttribute(attribute) &&
+          attribute.name.getText(panel) === name &&
+          attribute.initializer &&
+          ts.isJsxExpression(attribute.initializer)
+        )
+          return attribute.initializer.expression;
+    }, context);
+  return {
+    sendBlocked: prop("sendBlocked"),
+    streaming: prop("streaming"),
+    midTurn: prop("midTurn"),
+  };
+}
+
 /** The real hook under the panel's real pick of a chat; the test gives the server's answers. */
 async function mount() {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
@@ -131,6 +184,69 @@ test("a failed load ends the loading, opens nothing and takes no draft", async (
   assert.deepEqual([p.log.opened, p.log.active, p.log.given], [[], [], []]);
   assert.deepEqual(p.log.toasts, ["sidebar.chats.open_failed", "agent.tool.chat_tab.error.chat_not_found"]);
   await p.unmount();
+});
+
+test("while a picked chat loads over an open one, no message can go to the open one", async () => {
+  for (const end of ["ok", "fail"] as const) {
+    const p = await mount();
+    await p.pick("a");
+    // The old chat has messages and a running turn, so both Send and a mid-turn message must stop.
+    assert.deepEqual(composerOver(p.seen.hook.loadingChat, ["old"]), {
+      sendBlocked: "shared.agent.ui_loading",
+      streaming: false,
+      midTurn: undefined,
+    });
+    await p[end](1);
+    assert.equal(p.seen.hook.loadOpened, end === "ok");
+    assert.deepEqual(composerOver(p.seen.hook.loadingChat, ["old"]), {
+      sendBlocked: null,
+      streaming: true,
+      midTurn: "old chat's queue",
+    });
+    await p.unmount();
+  }
+});
+
+test("New chat while a picked chat loads frees the composer, and the late answer opens nothing", async () => {
+  const p = await mount();
+  await p.pick("b");
+  const steps: string[] = [];
+  const newChat = panelCallback("handleNewConversation", {
+    dropLoad: p.seen.hook.dropLoad,
+    agent: { newSession: () => steps.push("new session") },
+    store: { setActiveId: (id: string | null) => steps.push(`active ${id}`) },
+    setDraftWorkspace: () => {},
+    resetEnvironment: () => {},
+  });
+  await React.act(async () => newChat());
+  assert.equal(p.seen.hook.loadingChat, null);
+  await p.ok(1);
+  assert.deepEqual(steps, ["new session", "active null"]);
+  assert.deepEqual(p.log, { opened: [], active: [], given: [], toasts: [] });
+  await p.unmount();
+});
+
+test("a turn that ends under the skeleton ends as usual, and its reply stays unread", () => {
+  const seen = (openingChat: boolean, activeBusy: boolean) =>
+    panelValue(
+      (node) =>
+        ts.isCallExpression(node) && node.expression.getText(panel) === "useSeenOnLeave"
+          ? node
+          : undefined,
+      {
+        useSeenOnLeave: (_id: string, busy: boolean, shown: boolean) => ({ busy, shown }),
+        openingChat,
+        activeBusy,
+        shownChatId: "old",
+        panelDock: "right",
+        store: {},
+        isMarkedUnread: () => false,
+      },
+    );
+  assert.deepEqual(seen(false, true), { busy: true, shown: true });
+  // The hook marks no chat seen for a turn that ends while the chat does not show.
+  assert.deepEqual(seen(true, true), { busy: true, shown: false });
+  assert.deepEqual(seen(true, false), { busy: false, shown: false });
 });
 
 test("a load that the user left does not say that it failed", async () => {

@@ -9,6 +9,7 @@ import {
   getByokModelCatalog,
   cachedByokCatalog,
   getHostedByokModelCatalog,
+  getHostedModelCatalog,
   cachedHostedByokCatalog,
 } from "@/shared/lib/model-catalog";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
@@ -146,19 +147,44 @@ export function ModelConfigModal({
   const [byokCatalog, setByokCatalog] = React.useState<ModelCatalogResponse | null>(
     remote ? cachedHostedByokCatalog() : cachedByokCatalog(),
   );
+  const [byokFailed, setByokFailed] = React.useState(false);
   const byokModels = byokCatalog?.models ?? null;
   React.useEffect(() => {
     if (!open || nameOnly) return;
     let cancelled = false;
+    setByokFailed(false);
     (remote ? getHostedByokModelCatalog() : getByokModelCatalog())
       .then((c) => {
         if (!cancelled) setByokCatalog(c);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setByokFailed(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [open, nameOnly, remote, byokProviderKey]);
+  // The parent retries the web catalog in silence; ask here too, so a failure ends the spinner.
+  const [hostedFailed, setHostedFailed] = React.useState(false);
+  const hostedMissing = !!remote && catalogModels === undefined;
+  React.useEffect(() => {
+    if (!open || !hostedMissing) return;
+    let cancelled = false;
+    setHostedFailed(false);
+    getHostedModelCatalog().catch(() => {
+      if (!cancelled) setHostedFailed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, hostedMissing]);
+  const byokMissing = !nameOnly && byokCatalog === null;
+  const pickerLists =
+    (byokMissing && byokFailed) || (hostedMissing && hostedFailed)
+      ? "failed"
+      : byokMissing || hostedMissing || (!remote && !nameOnly && keysLoading)
+        ? "loading"
+        : "ready";
   const detectionModels = mode === "byok" ? (byokModels ?? undefined) : catalogModels;
   // The Mac lists no Skynet credits, so with no usable key its picker is empty
   // and only the Manage keys button leads on. The key list is empty until its
@@ -356,6 +382,7 @@ export function ModelConfigModal({
               // The hosted catalog already scopes to the web account's keys,
               // which this computer's key list does not hold.
               byokProviders={remote ? undefined : byokProviders}
+              listStatus={pickerLists}
               noneLabel={noneLabel}
               placeholder={msg("auto.features.submit.components.modelconfigmodal.literal.3")}
             />

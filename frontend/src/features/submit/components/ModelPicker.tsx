@@ -36,6 +36,9 @@ import type {
   ModelDataPolicy,
 } from "@/shared/types/api";
 import { SearchInput } from "@/shared/ui/search-input";
+import { useWait } from "@/shared/hooks/use-wait";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 /** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
 export type ModelPickerGroup = "credits" | "byok";
@@ -70,6 +73,8 @@ interface ModelPickerProps {
    */
   byokCatalog?: ModelCatalogResponse | null;
   byokProviders?: string[];
+  /** The state of the lists that the parent reads. */
+  listStatus?: "loading" | "ready" | "failed";
   /** A first row that picks no model; the trigger shows it when the value is empty. */
   noneLabel?: string;
 }
@@ -250,6 +255,7 @@ export function ModelPicker({
   creditModels,
   byokCatalog,
   byokProviders,
+  listStatus = "ready",
   noneLabel,
 }: ModelPickerProps) {
   const [open, setOpen] = React.useState(false);
@@ -260,6 +266,7 @@ export function ModelPicker({
     providers: CatalogProvider[];
     models: CatalogModel[];
   } | null>(cachedCatalog);
+  const [catalogFailed, setCatalogFailed] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   // The account's data policy only governs platform-paid calls; BYOK runs follow
   // the user's own OpenRouter settings, so it is read only for the managed list.
@@ -280,19 +287,26 @@ export function ModelPicker({
   }, [open, loadsCatalog]);
   const showRetention = loadsCatalog && dataPolicy !== null;
 
-  // If cache wasn't ready at mount time, await it once
+  // If cache wasn't ready at mount time, await it; each open tries again after a failure.
   React.useEffect(() => {
     if (catalog || !loadsCatalog) return;
     let cancelled = false;
+    setCatalogFailed(false);
     getModelCatalog()
       .then((c) => {
         if (!cancelled) setCatalog(c);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setCatalogFailed(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [catalog, loadsCatalog]);
+  }, [open, catalog, loadsCatalog]);
+  const catalogMissing = loadsCatalog && !catalog;
+  const listsLoading = listStatus === "loading" || (catalogMissing && !catalogFailed);
+  const listsFailed = listStatus === "failed" || (catalogMissing && catalogFailed);
+  const listsWait = useWait({ key: "submit-models", active: listsLoading, failed: listsFailed });
 
   const byokProviderSet = React.useMemo(
     () => (byokProviders ? new Set(byokProviders) : null),
@@ -510,9 +524,18 @@ export function ModelPicker({
               <Check className={cn("size-3.5 shrink-0", !value ? "opacity-100" : "opacity-0")} />
             </button>
           )}
-          {sections.length === 0 ? (
+          {sections.length === 0 && listsLoading ? (
+            <div className="flex flex-col items-center px-3 pb-4">
+              <LoadingState srLabel={msg("submit.model_picker.loading")} />
+              <WaitProgress wait={listsWait} label={msg("submit.model_picker.loading")} />
+            </div>
+          ) : sections.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-              {msg("auto.features.submit.components.modelpicker.3")}
+              {msg(
+                listsFailed && groups.every(({ models }) => models.length === 0)
+                  ? "submit.model_picker.load_failed"
+                  : "auto.features.submit.components.modelpicker.3",
+              )}
             </div>
           ) : (
             <ColumnHeader ranking={ranking} />

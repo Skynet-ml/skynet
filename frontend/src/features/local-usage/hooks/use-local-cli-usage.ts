@@ -291,8 +291,8 @@ let queue: CliProvider[] = [];
 let running = false;
 // Each step change bumps its CLI's count, so a folder read that started before it is dropped.
 const stepChanges: Record<CliProvider, number> = { claude: 0, codex: 0, antigravity: 0 };
-let folderRead: Promise<void> | null = null;
-// The CLIs that the running read must read once more after it ends.
+const folderReads = new Map<CliProvider, Promise<void>>();
+// The CLIs whose running read must read once more after it ends.
 const readAgain = new Set<CliProvider>();
 let recheck: ReturnType<typeof setTimeout> | null = null;
 
@@ -312,7 +312,7 @@ export function resetSetupsForTests() {
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
   running = false;
-  folderRead = null;
+  folderReads.clear();
   readAgain.clear();
   if (recheck !== null) clearTimeout(recheck);
   recheck = null;
@@ -332,30 +332,37 @@ export const readSetups = () => setups;
  * Read each CLI's login folder again, except a CLI whose setup runs. A "done"
  * or "failed" result that the folder no longer matches (the user signed out
  * or in elsewhere) goes back to "idle", so the row shows the folder state.
- * Each read can start the helper VM, so calls never run reads side by side:
- * a call while a read runs joins it. With `changed`, the caller knows of a
- * change that the running read may have missed, so one more read of `clis`
- * follows it.
+ * Each read can start the helper VM, so one CLI never has two reads side by
+ * side: a call while its read runs joins it. With `changed`, the caller knows
+ * of a change that the running read may have missed, so one more read of that
+ * CLI follows it. No CLI waits for the read of another one.
  */
-export function loadLoginFolders(changed = false, clis: readonly CliProvider[] = SETUP_CLIS): Promise<void> {
-  if (folderRead) {
-    if (changed) clis.forEach((cli) => readAgain.add(cli));
-    return folderRead;
+export async function loadLoginFolders(
+  changed = false,
+  clis: readonly CliProvider[] = SETUP_CLIS,
+): Promise<void> {
+  await Promise.all(clis.map((cli) => loadFolder(cli, changed)));
+}
+
+function loadFolder(cli: CliProvider, changed: boolean): Promise<void> {
+  const running = folderReads.get(cli);
+  if (running) {
+    if (changed) readAgain.add(cli);
+    return running;
   }
   const read = async () => {
     try {
-      let round = clis;
       do {
-        readAgain.clear();
-        await Promise.all(round.map(readFolder));
-        round = SETUP_CLIS.filter((cli) => readAgain.has(cli));
-      } while (round.length > 0);
+        readAgain.delete(cli);
+        await readFolder(cli);
+      } while (readAgain.has(cli));
     } finally {
-      folderRead = null;
+      folderReads.delete(cli);
     }
   };
-  folderRead = read();
-  return folderRead;
+  const started = read();
+  folderReads.set(cli, started);
+  return started;
 }
 
 async function readFolder(cli: CliProvider): Promise<void> {

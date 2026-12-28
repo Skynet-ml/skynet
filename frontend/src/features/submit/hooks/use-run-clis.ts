@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ACCOUNTS_CHANGED_EVENT, PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 
@@ -12,6 +13,8 @@ export interface RunClis {
   status: "off" | "loading" | "ready" | "error";
   rows: RunCliRow[];
   reload: () => void;
+  /** The first read's progress; null while there is nothing to wait for. */
+  wait: Wait | null;
 }
 
 // The server asks every CLI, so a read takes seconds. A screen that opens again
@@ -77,5 +80,11 @@ export function useRunClis(active: boolean): RunClis {
     };
   }, [enabled, reload]);
 
-  return enabled ? { ...loaded, reload } : { status: "off", rows: [], reload };
+  const wait = useWait({
+    key: "run-clis",
+    active: enabled && loaded.status === "loading",
+    failed: loaded.status === "error",
+  });
+
+  return enabled ? { ...loaded, reload, wait } : { status: "off", rows: [], reload, wait: null };
 }

@@ -531,7 +531,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     g.cacheSavingsCents == null ? empty : formatCentsUsd(g.cacheSavingsCents, locale);
 
   return (
-    <FadeIn>
+    <FadeIn direction="none">
       <div className="space-y-4">
         {/* The money strip is live feedback; a finished run's table holds the same totals. */}
         {running && (

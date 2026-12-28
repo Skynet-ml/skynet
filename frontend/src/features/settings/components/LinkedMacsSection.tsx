@@ -9,9 +9,13 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { TextBone } from "@/shared/ui/skeleton";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
+import { CardRowsSkeleton } from "./CardRowsSkeleton";
 
 /**
  * The rows of the Linked Macs list. It has no state, so a render test can
@@ -90,8 +94,10 @@ export function prefetchLinkedMacs(): void {
  * notice email sends the user here to remove a device they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const { data, set: setLinks } = useCachedResource(LINKED_MACS_KEY, listDesktopLinks);
+  const { data, failed, set: setLinks } = useCachedResource(LINKED_MACS_KEY, listDesktopLinks);
   const links = data ?? null;
+  const bones = useSkeletonRows(LINKED_MACS_KEY, 58, 1);
+  useRememberedCount(LINKED_MACS_KEY, links ? links.length : null);
   const [confirm, setConfirm] = React.useState<DesktopLinkInfo | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
 
@@ -118,7 +124,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
   const confirmPhone = confirm?.client_kind === "phone";
 
   // A first load that fails hides the section; the rest of the Security tab still works.
-  if (links === null) return null;
+  if (links === null && failed) return null;
 
   return (
     <>
@@ -130,12 +136,21 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       >
         <span />
       </SettingsRow>
-      <LinkedMacsList
-        links={links}
-        formatDate={formatDate}
-        removing={removing}
-        onRemove={setConfirm}
-      />
+      {links ? (
+        <LinkedMacsList
+          links={links}
+          formatDate={formatDate}
+          removing={removing}
+          onRemove={setConfirm}
+        />
+      ) : bones > 0 ? (
+        <CardRowsSkeleton rows={bones} />
+      ) : (
+        // The empty list is one line, so its bone is one line too.
+        <SkeletonStatus className="ps-7 text-xs">
+          <TextBone>{msg("settings.security.macs.empty")}</TextBone>
+        </SkeletonStatus>
+      )}
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}

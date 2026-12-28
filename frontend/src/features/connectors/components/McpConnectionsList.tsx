@@ -33,6 +33,7 @@ import {
   type McpDesktopMessage,
   type McpDesktopResult,
 } from "@/shared/lib/mcp-desktop-finish";
+import { useWait } from "@/shared/hooks/use-wait";
 import { startHostedSignIn, useLinkedAccount, wasLinked } from "@/shared/hooks/use-linked-account";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
@@ -44,12 +45,11 @@ import { Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { EmptyState } from "@/shared/ui/empty-state";
-// The bare package, not shared/ui/skeleton: the root layout already loads the bone
-// styles and theme, and the stylesheet import would break the node tests that load this file.
-import Skeleton from "react-loading-skeleton";
 import { LogoMarquee } from "@/shared/ui/logo-marquee";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { SearchInput } from "@/shared/ui/search-input";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -1018,13 +1018,13 @@ function AddServerPanel({
 const ROWS_KEY = "connectors:rows";
 const PRESETS_KEY = "connectors:presets";
 
-/** The connections while they load: the rows and directory cards that the page last showed. */
+/** The connections while they load: as many rows as the page last showed. */
 export function ConnectionsSkeleton() {
   const rows = useSkeletonRows(ROWS_KEY, 56, 2);
-  const presets = useSkeletonRows(PRESETS_KEY, 10, 0);
   return (
     <div role="status" className="flex flex-col gap-2.5">
       <span className="sr-only">{msg("share.loading")}</span>
+      {rows > 0 && <Bone className={cn("w-full", TOUCH_FIELD_SM)} />}
       <ul aria-hidden="true" className="flex flex-col gap-2.5 empty:hidden">
         {Array.from({ length: rows }, (_, row) => (
           <li
@@ -1040,27 +1040,43 @@ export function ConnectionsSkeleton() {
           </li>
         ))}
       </ul>
-      {presets > 0 && (
-        <div aria-hidden="true" className="flex flex-col gap-1.5">
-          <PanelHeading className="mb-0">
-            <Skeleton width={96} />
-          </PanelHeading>
-          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {Array.from({ length: presets }, (_, i) => (
-              <li
-                key={i}
-                className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2"
-              >
+      <Bone className="h-9 w-full" />
+    </div>
+  );
+}
+
+/** The directory while it loads: as many cards as the page last showed. */
+export function DirectorySkeleton() {
+  const presets = useSkeletonRows(PRESETS_KEY, 10, 6);
+  if (presets === 0) return null;
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-2.5">
+      <PanelHeading className="mb-0">
+        <Skeleton width={96} />
+      </PanelHeading>
+      <Bone className={cn("w-full", TOUCH_FIELD_SM)} />
+      <div className="flex flex-col gap-1.5">
+        <div className="text-xs">
+          <Skeleton width={80} />
+        </div>
+        <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {Array.from({ length: presets }, (_, i) => (
+            <li
+              key={i}
+              className="flex items-center gap-1 rounded-lg border border-border/50 pe-1.5"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2">
                 <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
                   <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
                 </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+              </div>
+              <IconButtonBone />
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }
@@ -1105,6 +1121,15 @@ export function McpConnectionsList({
   const [starting, setStarting] = React.useState<string | null>(null);
   // Errors from a callback, per connection. The backend keeps no error for a decline.
   const [callbackErrors, setCallbackErrors] = React.useState<Record<string, string>>({});
+  // Web: the connection whose sign-in finishes now, after the callback.
+  const [finishing, setFinishing] = React.useState<string | null>(null);
+  const [finishFailed, setFinishFailed] = React.useState(false);
+  const finishWait = useWait({
+    key: "mcp:finish",
+    active: finishing !== null,
+    failed: finishFailed,
+    typicalMs: 3000,
+  });
   const pendingRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     pendingRef.current = pending;
@@ -1194,6 +1219,7 @@ export function McpConnectionsList({
     void (async () => {
       if (callback.status === "authorized" && callback.connection && callback.handle) {
         const connectionId = callback.connection;
+        setFinishing(connectionId);
         try {
           showResult({
             ok: true,
@@ -1201,8 +1227,10 @@ export function McpConnectionsList({
           });
         } catch (cause) {
           const error = cause instanceof ApiError ? (cause.code ?? null) : null;
+          setFinishFailed(true);
           showResult({ ok: false, connection: connectionId, error, cause });
         }
+        setFinishing(null);
       } else {
         showResult({
           ok: false,
@@ -1598,6 +1626,9 @@ export function McpConnectionsList({
     listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
   );
   const bandLoading = remoteOpen && !directoryLoaded && !directoryError;
+  // The directory comes once and whole, after the rows above it. A later read keeps it.
+  const [directoryShown, setDirectoryShown] = React.useState(false);
+  if (!directoryShown && !waiting && linksShown && !bandLoading) setDirectoryShown(true);
   const bandMarks = new Set(MONO_MARKS);
   // Two servers of one brand have the same logo, so only the first one is in the band.
   const inBand = (Mark: ProviderMeta["Mark"]) => !bandMarks.has(Mark) && !!bandMarks.add(Mark);
@@ -1776,7 +1807,7 @@ export function McpConnectionsList({
 
   // A deep link from an import shows the provider's row, or marks its connect step.
   const focusDone = React.useRef(false);
-  const focusReady = focusProvider !== null && listShown && linksShown;
+  const focusReady = focusProvider !== null && listShown && linksShown && directoryShown;
   React.useEffect(() => {
     if (!focusReady || focusDone.current) return;
     focusDone.current = true;
@@ -1788,7 +1819,7 @@ export function McpConnectionsList({
     }
     connectButton(id)?.scrollIntoView({ block: "center" });
     setSpotlight(id);
-    // Runs once, when both lists are loaded.
+    // Runs once, when the lists and the directory are on the page.
   }, [focusReady]);
   // Keyboard users start on the marked button; Enter signs in, Tab moves on.
   React.useEffect(() => {
@@ -1799,8 +1830,9 @@ export function McpConnectionsList({
     <section
       ref={listRef}
       aria-labelledby="mcp-connections-heading"
-      className="flex flex-col gap-2.5"
+      className="relative flex flex-col gap-2.5"
     >
+      <WaitProgress floating wait={finishWait} label={msg("auth.login.loading")} />
       {spotlight && (
         <Spotlight
           target={() => connectButton(spotlight)?.closest("li") ?? null}
@@ -1895,7 +1927,11 @@ export function McpConnectionsList({
                 onAddKey={() => provider && setFormFor(provider)}
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
-                busy={starting === connection.id || (provider !== null && starting === provider)}
+                busy={
+                  finishing === connection.id ||
+                  starting === connection.id ||
+                  (provider !== null && starting === provider)
+                }
                 canReconnect={canReconnect(connection)}
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
@@ -1992,7 +2028,8 @@ export function McpConnectionsList({
         </div>
       )}
 
-      {(available.length > 0 || keyProviders.length > 0) && (
+      {!directoryShown && <DirectorySkeleton />}
+      {directoryShown && (available.length > 0 || keyProviders.length > 0) && (
         <ConnectorDirectory
           presets={available}
           keyProviders={keyProviders}

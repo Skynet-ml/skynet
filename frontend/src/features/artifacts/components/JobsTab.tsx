@@ -386,9 +386,11 @@ interface OutputState {
  *   active: True while the job can still write output.
  *
  * Returns:
- *   The output so far, or null before the first read; and a read of the next piece.
+ *   The output so far, or null before the first read; a read of the next piece; and true when
+ *   the last read failed.
  */
-function useJobOutput(jobId: string, active: boolean): [OutputState | null, () => void] {
+function useJobOutput(jobId: string, active: boolean): [OutputState | null, () => void, boolean] {
+  const [failed, setFailed] = React.useState(false);
   const [output, setOutput] = React.useState<OutputState | null>(null);
   const next = React.useRef(0);
   const busy = React.useRef(false);
@@ -419,8 +421,12 @@ function useJobOutput(jobId: string, active: boolean): [OutputState | null, () =
           total: piece.total,
           dropped: (prev?.dropped ?? false) || gap,
         }));
+        setFailed(false);
         done();
-      }, done);
+      }, () => {
+        setFailed(true);
+        done();
+      });
     };
     readNext();
   }, [jobId]);
@@ -445,12 +451,12 @@ function useJobOutput(jobId: string, active: boolean): [OutputState | null, () =
     }, 4000);
     return () => window.clearInterval(timer);
   }, [active, read]);
-  return [output, read];
+  return [output, read, failed];
 }
 
 function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
   const active = isActiveJob(job);
-  const [output, readMore] = useJobOutput(job.id, active);
+  const [output, readMore, outputFailed] = useJobOutput(job.id, active);
   const reason = jobReasonLabel(job.reason);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
@@ -484,12 +490,19 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
           {msg("artifacts.jobs_tab.output_dropped")}
         </p>
       )}
-      <pre
-        dir="ltr"
-        className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted px-3 py-2 text-start font-mono text-xs text-foreground"
-      >
-        {output && output.text ? output.text : msg("artifacts.jobs_tab.output_empty")}
-      </pre>
+      {output === null && outputFailed ? (
+        <TabLoadError text={msg("artifacts.jobs_tab.output_failed")} onRetry={readMore} />
+      ) : (
+        <pre
+          dir="ltr"
+          aria-busy={output === null || undefined}
+          className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted px-3 py-2 text-start font-mono text-xs text-foreground"
+        >
+          {output === null
+            ? msg("artifacts.loading")
+            : output.text || msg("artifacts.jobs_tab.output_empty")}
+        </pre>
+      )}
       {output && output.next < output.total && (
         <Button variant="outline" size="xs" className="self-start" onClick={readMore}>
           {msg("artifacts.jobs_tab.load_more")}
@@ -603,7 +616,8 @@ export function JobsTab({
   const all = React.useMemo(() => filterTasks(taskItems(jobs, runs), only), [jobs, runs, only]);
   const shown = React.useMemo(() => sortTasks(all, sort), [all, sort]);
   const layoutKey = `artifacts-tab:${only}`;
-  const skeletonRows = useSkeletonRows(layoutKey, 76, 3);
+  // An optimization run is a one-line row.
+  const skeletonRows = useSkeletonRows(layoutKey, only === "optimizations" ? 46 : 76, 3);
   useRememberedCount(layoutKey, loaded ? all.length : null);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   // Empty lists before a good read are unknown, not empty.
@@ -614,7 +628,7 @@ export function JobsTab({
         onRetry={onChanged}
       />
     ) : (
-      <TabLoading rows={skeletonRows} variant="tasks" />
+      <TabLoading rows={skeletonRows} variant={only === "optimizations" ? "runs" : "tasks"} />
     );
   if (all.length === 0)
     return (
@@ -634,7 +648,7 @@ export function JobsTab({
   if (detail)
     return (
       <ListDetail id={detail.id}>
-        <JobDetail job={detail} onBack={() => onDetail(null)} />
+        <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />
       </ListDetail>
     );
   return (

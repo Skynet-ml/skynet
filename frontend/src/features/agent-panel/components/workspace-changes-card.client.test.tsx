@@ -913,6 +913,28 @@ void test("an answer for the other branch does not fill the closed dialog", asyn
   view.unmount();
 });
 
+void test("the first read shows a loader, and a later one keeps the diff dimmed", async () => {
+  const held = serveHeld((against) => (against ? changesMain() : changes()));
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  held.hold("");
+  React.act(() => dialog()!.querySelector<HTMLElement>("[data-slot=dialog-close]")?.click());
+  await settle();
+  await click(card());
+  assert.ok(dialog()!.querySelector("[aria-busy=true]")?.textContent?.includes(FILE.path));
+  await held.release("");
+  assert.equal(dialog()!.querySelector("[aria-busy=true]"), null);
+
+  held.hold("main");
+  await pickMain();
+  assert.ok(!dialog()!.textContent!.includes(FILE.path), "the old diff is not under the new name");
+  assert.ok(dialog()!.querySelector("[role=status]"), "a loader fills the empty dialog");
+  await held.release("main");
+  assert.ok(dialog()!.textContent!.includes(FILE.path));
+  assert.equal(dialog()!.querySelector("[role=status]"), null);
+});
+
 void test("an older answer that still arrives does not replace a newer one", async () => {
   const held = serveHeld((against) => changes({ file_count: against ? 7 : 1 }));
   const view = await mount();

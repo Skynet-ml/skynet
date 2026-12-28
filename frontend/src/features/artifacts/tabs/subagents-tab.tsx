@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { BACKGROUND_STATES, BackgroundStateLabel, FactDot } from "@/shared/ui/agent/background-state";
@@ -36,7 +37,7 @@ import {
   type BackgroundShell,
   type BackgroundState,
 } from "../lib/background-tasks";
-import { EmptyState } from "./empty-state";
+import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
 import { openPaneTab, type TabContext, type TabProps, type TabView } from "./registry";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
@@ -545,10 +546,19 @@ function backgroundRows(
 }
 
 /** The chat's runs: the pane's list for a local chat, the hosted proxy's for a hosted one. */
-function useChatRuns(ctx: Pick<TabContext, "chatKey" | "background">): { runs: readonly ChatRun[]; source: ApiSource } {
+function useChatRuns(ctx: Pick<TabContext, "chatKey" | "background">): {
+  runs: readonly ChatRun[];
+  /** A read succeeded, so an empty list means the chat has no runs. */
+  loaded: boolean;
+  /** The last read failed. */
+  error: boolean;
+  source: ApiSource;
+} {
   const hosted = ctx.chatKey ? parseSourceKey(ctx.chatKey).source === "hosted" : false;
   const hostedRuns = useHostedChatRuns(hosted ? ctx.chatKey : null);
-  return hosted ? { runs: hostedRuns, source: "hosted" } : { runs: ctx.background?.runs ?? [], source: "local" };
+  if (hosted) return { ...hostedRuns, source: "hosted" };
+  const { runs = [], loaded = true, error = false } = ctx.background ?? {};
+  return { runs, loaded, error, source: "local" };
 }
 
 /** The subagents and commands that `turn` started and that run now, without optimization runs. */
@@ -575,6 +585,9 @@ export function useBackgroundRunning(ctx: Pick<TabContext, "chatKey" | "backgrou
   return runningCount(backgroundRows(source, runs));
 }
 
+// Remembers how many rows the tab last listed, for its next skeleton.
+const BACKGROUND_LAYOUT_KEY = "artifacts-tab:background";
+
 function BackgroundList({
   source,
   ctx,
@@ -584,17 +597,26 @@ function BackgroundList({
   ctx: TabContext;
   onOpen: (id: string) => void;
 }) {
-  const { runs, source: apiSource } = useChatRuns(ctx);
+  const { runs, loaded, error, source: apiSource } = useChatRuns(ctx);
   const rows = backgroundRows(source, runs);
   const active = rows.filter((r) => r.state === "running");
   const ended = rows.filter((r) => r.state !== "running");
   const now = useNow(active.length > 0);
-  if (!rows.length) return <BackgroundEmpty />;
-  const format = source?.formatElapsed ?? formatElapsedFallback;
+  const skeletonRows = useSkeletonRows(BACKGROUND_LAYOUT_KEY, 32, 3);
+  useRememberedCount(BACKGROUND_LAYOUT_KEY, loaded ? rows.length : null);
   const refresh = () => {
     if (apiSource === "hosted") refreshHostedChatRuns(ctx.chatKey);
     else ctx.background?.refresh();
   };
+  // An empty list before a good read of the runs is unknown, not empty.
+  if (!rows.length && !loaded)
+    return error ? (
+      <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={refresh} />
+    ) : (
+      <TabLoading rows={skeletonRows} variant="background" />
+    );
+  if (!rows.length) return <BackgroundEmpty />;
+  const format = source?.formatElapsed ?? formatElapsedFallback;
   // A failed cancel leaves the run active; the next read shows it still runs.
   const cancel = (id: string) => cancelJob(id, apiSource).then(refresh, refresh);
   const canStop = (row: BackgroundRow) =>

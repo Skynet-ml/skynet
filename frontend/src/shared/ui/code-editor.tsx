@@ -648,7 +648,7 @@ export function CodeEditor({
               {running && (
                 <div className="flex items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground">
                   <Spinner className="size-3.5" />
-                  {"Running validation…"}
+                  <span dir="auto">{runningLabel}</span>
                 </div>
               )}
               {result?.errors.map((err, i) => (

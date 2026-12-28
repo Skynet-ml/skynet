@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -228,4 +228,22 @@ void test("a page that opens during a build follows it to a failure, and starts 
     assert.ok(page().includes(msg("settings.privacy.export.building")));
   });
   assert.equal(polls.length, 0, "a closed page asks no more");
+});
+
+void test("a long build shows its time", async () => {
+  let now = 0;
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  try {
+    await withTab(building, async () => {
+      assert.equal(document.querySelector('[role="progressbar"]'), null);
+      now = 5000;
+      await React.act(async () => mock.timers.tick(5000));
+      assert.ok(document.querySelector('[role="progressbar"]'));
+      assert.ok(page().includes(msg("settings.privacy.export.progress")));
+    });
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+  }
 });

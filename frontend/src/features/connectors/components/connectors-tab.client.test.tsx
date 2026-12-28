@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -139,10 +139,21 @@ const { importProviders } = await import("./providers");
 
 after(() => dom.window.close());
 
-void test("a sign-in finish shows a spinner, then the list loads the new link", async () => {
+/**
+ * Let a wait look 2 s longer, up to its next real tick. A mocked setInterval would
+ * also catch the frame timer of jsdom, which then never stops, and the file hangs.
+ */
+async function skipTwoSeconds() {
+  const realNow = performance.now.bind(performance);
+  mock.method(performance, "now", () => realNow() + 2000);
+  await React.act(() => new Promise((done) => setTimeout(done, 600)));
+}
+
+void test("a sign-in finish shows bones, then the list loads the new link", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const progress = () => container.querySelector("[role=progressbar]");
   try {
     await React.act(async () => {
       root.render(
@@ -154,14 +165,18 @@ void test("a sign-in finish shows a spinner, then the list loads the new link", 
       );
     });
     // The fragment is read after the first render, so one list read starts before
-    // the spinner replaces the list. The spinner shows until the finish answers.
+    // the bones replace the list. The bones show until the finish answers.
     assert.equal(finishes.length, 1);
     assert.equal(gets.length, 1);
     assert.ok(!container.querySelector("#mcp-connections-heading"));
     assert.equal(dom.window.location.hash, "");
+    assert.ok(!progress(), "a short finish shows no progress line");
+    await skipTwoSeconds();
+    assert.equal(progress()?.getAttribute("aria-label"), "Signing in…");
 
     connections = [NOTION_ROW];
     await React.act(async () => finishes[0]!.resolve(list(true)));
+    assert.notEqual(progress()?.getAttribute("aria-label"), "Signing in…");
     await React.act(() => new Promise((done) => setTimeout(done, 0)));
     // The list mounts again and reads the links as they are after the finish.
     assert.equal(gets.length, 2);
@@ -175,6 +190,7 @@ void test("a sign-in finish shows a spinner, then the list loads the new link", 
     await React.act(async () => root.unmount());
     container.remove();
     connections = [];
+    mock.restoreAll();
   }
 });
 

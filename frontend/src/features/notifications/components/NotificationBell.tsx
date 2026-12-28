@@ -19,6 +19,7 @@ import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { CountBadge } from "@/shared/ui/count-badge";
 import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
 import { SlidingRow } from "@/shared/ui/sliding-row";
@@ -194,30 +195,35 @@ function ClearAllButton({
   );
 }
 
+function SkeletonRow() {
+  return (
+    <div className="flex shrink-0 items-start gap-3 px-4 py-3">
+      <Skeleton
+        width={16}
+        height={16}
+        borderRadius={4}
+        containerClassName="mt-0.5 leading-none"
+      />
+      {/* The two line heights and the gap of ItemRow. */}
+      <span className="flex flex-1 flex-col gap-0.5">
+        <Skeleton height={14} width="75%" containerClassName="flex h-5 items-center" />
+        <Skeleton height={11} width="45%" containerClassName="flex h-4 items-center" />
+      </span>
+    </div>
+  );
+}
+
 function SkeletonRows({ layoutKey }: { layoutKey: string }) {
   const rows = useSkeletonRows(layoutKey, 56, 16);
   return (
     // On a first visit, enough rows to fill the tallest panel (the phone sheet); the rest clip.
-    <ul
-      className="flex h-full flex-col divide-y divide-border/30 overflow-hidden"
-      aria-busy="true"
-    >
-      {Array.from({ length: rows }, (_, i) => (
-        <li key={i} className="flex shrink-0 items-start gap-3 px-4 py-3">
-          <Skeleton
-            width={16}
-            height={16}
-            borderRadius={4}
-            containerClassName="mt-0.5 leading-none"
-          />
-          {/* The two line heights and the gap of ItemRow. */}
-          <span className="flex flex-1 flex-col gap-0.5">
-            <Skeleton height={14} width="75%" containerClassName="flex h-5 items-center" />
-            <Skeleton height={11} width="45%" containerClassName="flex h-4 items-center" />
-          </span>
-        </li>
-      ))}
-    </ul>
+    <SkeletonStatus className="h-full overflow-hidden">
+      <div className="flex flex-col divide-y divide-border/30">
+        {Array.from({ length: rows }, (_, i) => (
+          <SkeletonRow key={i} />
+        ))}
+      </div>
+    </SkeletonStatus>
   );
 }
 
@@ -236,8 +242,13 @@ function LoadMoreSentinel({ inbox }: { inbox: Inbox }) {
   }, [hasMore, loadMore]);
   if (!hasMore) return null;
   return (
-    <div ref={ref} className="px-4 py-2">
-      {inbox.loadingMore && <Skeleton height={14} width="60%" />}
+    // The height of a row in both states: the next page starts where its skeleton was.
+    <div ref={ref} className="min-h-16 border-t border-border/30">
+      {inbox.loadingMore && (
+        <SkeletonStatus>
+          <SkeletonRow />
+        </SkeletonStatus>
+      )}
     </div>
   );
 }

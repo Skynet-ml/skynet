@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { ApiError, startLiveTranscription, transcribeAudio } from "@/shared/lib/api";
 import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
@@ -74,6 +75,16 @@ export function useDictation({
   // True while the browser asks for the mic, so a second click cannot start a second take.
   const [starting, setStarting] = React.useState(false);
   const startingRef = React.useRef(false);
+  // The take that is being transcribed. It stays after the end, so its duration teaches the next one.
+  const [taken, setTaken] = React.useState({ live: false, seconds: 0 });
+  const wait = useWait({
+    // The live stream already has the words, so only its last ones are still to come.
+    key: taken.live ? "dictation-live" : "dictation",
+    active: state.kind === "busy",
+    failed: state.kind === "err",
+    size: taken.live ? undefined : taken.seconds,
+  });
+  const startedAtRef = React.useRef(0);
   // Teardown moves this on, so a take whose mic prompt resolves late knows it is stale.
   const takeRef = React.useRef(0);
   const finalRef = React.useRef<AbortController | null>(null);
@@ -232,6 +243,7 @@ export function useDictation({
       settleRef.current();
       endTakeRef.current(take, msg("agent.composer.stopped_mic"));
     };
+    startedAtRef.current = t0;
     heardAtRef.current = t0;
     tickRef.current = window.setInterval(() => {
       const now = Date.now();
@@ -346,6 +358,10 @@ export function useDictation({
     window.clearInterval(tickRef.current);
     // The waveform freezes on the take as soon as the user stops talking.
     setStream(null);
+    setTaken({
+      live: liveRef.current !== null,
+      seconds: (Date.now() - startedAtRef.current) / 1000,
+    });
     setState({ kind: "busy" });
   }, []);
 
@@ -377,5 +393,5 @@ export function useDictation({
     [teardown],
   );
 
-  return { state, starting, live, stream, start, finish };
+  return { state, wait, starting, live, stream, start, finish };
 }

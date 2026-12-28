@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { ProgressBar } from "@/shared/ui/progress-bar";
@@ -7,6 +8,7 @@ import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { EmptyCardSkeleton } from "./EmptyCardSkeleton";
 import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { AnalyticsSection } from "./AnalyticsSection";
 import {
@@ -150,28 +152,31 @@ function placeholderJobs(count: number): DashboardAnalyticsJob[] {
  * real ones, ghosted), and a revisit draws exactly the blocks and row counts
  * the tab last rendered, so nothing moves when the data lands.
  */
-export function AnalyticsTabSkeleton() {
+export function AnalyticsTabSkeleton({
+  toolbar,
+}: {
+  /** The tab's own live controls, when filters are on: they stay usable during the wait. */
+  toolbar?: ReactNode;
+}) {
   const shape = useLayoutHint<AnalyticsShape>(ANALYTICS_LAYOUT_KEY) ?? COLD_SHAPE;
-  if (shape.empty === "no-data") return null;
+  if (shape.empty === "no-data" && !toolbar) {
+    return (
+      <div aria-hidden="true">
+        <EmptyCardSkeleton />
+      </div>
+    );
+  }
 
-  const toolbar = (
-    <div className="flex flex-col gap-3">
+  const rangeGhost = (
+    <div className="flex flex-col gap-3" aria-hidden="true">
       <Ghost>
         <RangeControl value="all" onPreset={noop} onCustom={noop} />
       </Ghost>
     </div>
   );
-  if (shape.empty === "no-results") {
-    return (
-      <div className="space-y-6" aria-hidden="true">
-        {toolbar}
-      </div>
-    );
-  }
-
   return (
-    <div className="space-y-6" aria-hidden="true">
-      {toolbar}
+    <div className="space-y-6">
+      {toolbar ?? rangeGhost}
 
       {shape.truncated && (
         <Ghost>
@@ -179,7 +184,7 @@ export function AnalyticsTabSkeleton() {
         </Ghost>
       )}
 
-      <div>
+      <div aria-hidden="true">
         <div className="pointer-events-none space-y-6">
           {shape.kpis && (
             <div className={KPI_PANEL_CLASS}>

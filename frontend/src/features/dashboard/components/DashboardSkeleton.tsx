@@ -12,7 +12,7 @@ import {
 } from "@/shared/ui/primitives/table";
 import { StatusBadge } from "@/shared/ui/status-badge";
 import { LIST_ROW_CLASS, LIST_ROW_META_CLASS, LIST_ROW_TITLE_CLASS } from "@/shared/ui/list-row";
-import { useLayoutHint } from "@/shared/lib/layout-hint";
+import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
 import {
   JOBS_LAYOUT_KEY,
   JOBS_TABLE_CLASS,
@@ -28,15 +28,18 @@ import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { cn } from "@/shared/lib/utils";
 import { WorkspaceStripSkeleton } from "./WorkspaceStrip";
 import { AnalyticsTabSkeleton } from "./AnalyticsTabSkeleton";
+import { EmptyCardSkeleton } from "./EmptyCardSkeleton";
+import { STAT_CELLS_KEY } from "../constants";
 import { isVisible, jobsColumnGate, useExperienceLevel } from "@/features/experience";
 
-// DashboardHeader always shows these five cells; the stopped/shared cells only
-// appear when their counts are non-zero, so they are not reserved here.
-const STAT_CELLS = 5;
-
-function StatCell() {
+function StatCell({ className }: { className?: string }) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-3 px-4 py-4 sm:gap-3.5 sm:px-5 sm:py-5">
+    <div
+      className={cn(
+        "flex min-w-0 flex-1 flex-col gap-3 px-4 py-4 sm:gap-3.5 sm:px-5 sm:py-5",
+        className,
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2 text-[0.625rem]">
         <Skeleton width={6} height={6} circle />
         <Skeleton width={64} height={8} />
@@ -49,14 +52,29 @@ function StatCell() {
 }
 
 function StatStrip() {
+  // DashboardHeader always shows five cells; stopped and shared runs add one each.
+  const cells = hintedCount(useLayoutHint<number>(STAT_CELLS_KEY), 5, 7);
+  const wide = cells > 5;
   return (
     // Same container breakpoints as DashboardHeader.
     <div className="@container">
-      <div className="grid grid-cols-2 items-stretch @min-[26rem]:grid-cols-3 @min-[40rem]:flex">
-        {Array.from({ length: STAT_CELLS }).map((_, i) => (
+      <div
+        className={cn(
+          "grid grid-cols-2 items-stretch @min-[26rem]:grid-cols-3",
+          wide ? "@min-[54rem]:flex" : "@min-[40rem]:flex",
+        )}
+      >
+        {Array.from({ length: cells }).map((_, i) => (
           <Fragment key={i}>
-            {i > 0 && <div className="my-4 hidden w-px shrink-0 bg-border/50 @min-[40rem]:block" />}
-            <StatCell />
+            {i > 0 && (
+              <div
+                className={cn(
+                  "my-4 hidden w-px shrink-0 bg-border/50",
+                  wide ? "@min-[54rem]:block" : "@min-[40rem]:block",
+                )}
+              />
+            )}
+            <StatCell className={wide ? "@min-[54rem]:flex-auto" : undefined} />
           </Fragment>
         ))}
       </div>
@@ -217,6 +235,13 @@ export function JobsTabSkeleton() {
   const keepColumn = jobsColumnGate(useExperienceLevel());
   const columns = visibleJobsColumns(layout.shared, keepColumn);
   const rowCount = layout.groups.reduce((sum, n) => sum + n, 0);
+  if (rowCount === 0) {
+    return (
+      <div aria-hidden="true">
+        <EmptyCardSkeleton />
+      </div>
+    );
+  }
 
   return (
     <Card className="overflow-hidden border-border/60" aria-hidden="true">
@@ -235,23 +260,21 @@ export function JobsTabSkeleton() {
             ))}
           </ul>
         ) : (
-          rowCount > 0 && (
-            <div className="overflow-x-auto rounded-2xl border border-border/40 bg-card/60">
-              <Table className={JOBS_TABLE_CLASS}>
-                <TableHeader>
-                  <HeaderRow columns={columns} />
-                </TableHeader>
-                {layout.groups.map((rows, g) => (
-                  <tbody key={g}>
-                    <GroupRow colSpan={jobsColSpan(layout.shared, keepColumn)} />
-                    {Array.from({ length: rows }).map((_, i) => (
-                      <BodyRow key={i} columns={columns} shared={layout.shared} />
-                    ))}
-                  </tbody>
-                ))}
-              </Table>
-            </div>
-          )
+          <div className="overflow-x-auto rounded-2xl border border-border/40 bg-card/60">
+            <Table className={JOBS_TABLE_CLASS}>
+              <TableHeader>
+                <HeaderRow columns={columns} />
+              </TableHeader>
+              {layout.groups.map((rows, g) => (
+                <tbody key={g}>
+                  <GroupRow colSpan={jobsColSpan(layout.shared, keepColumn)} />
+                  {Array.from({ length: rows }).map((_, i) => (
+                    <BodyRow key={i} columns={columns} shared={layout.shared} />
+                  ))}
+                </tbody>
+              ))}
+            </Table>
+          </div>
         )}
         {layout.pager && (
           <div className="mt-4 flex items-center justify-center gap-2 border-t border-border/50 pt-5">

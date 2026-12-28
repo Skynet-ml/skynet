@@ -81,6 +81,11 @@ void describe("SandboxProviderField", () => {
     assert.match(html, /disabled/);
   });
 
+  void it("shows no failure note while the list still loads", () => {
+    const html = render({ status: "loading", catalog: null });
+    assert.doesNotMatch(html, /submit\.v2\.optimizer\.sandbox\.load_failed/);
+  });
+
   void it("shows no failure note when the list loads", () => {
     const html = render({
       status: "ready",

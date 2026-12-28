@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useWait, type MeasuredProgress, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { clampSpan } from "@/shared/ui/range-picker";
@@ -14,6 +15,7 @@ export const MAX_SPAN_DAYS = 366;
 
 const PERIOD_KEY = "skynet.localUsagePeriod";
 const DEFAULT_PERIOD: UsagePeriod = 7;
+const PROGRESS_POLL_MS = 500;
 
 /** The period the user last picked, or 7 days. */
 function readPeriod(): UsagePeriod {
@@ -48,9 +50,9 @@ function periodQuery({ days, customFrom, customTo }: TokenPeriod): URLSearchPara
   return new URLSearchParams({ since: customFrom, until: customTo, tz: timeZone() });
 }
 
-async function fetchTokenReport(query: string): Promise<TokenReport> {
+async function fetchTokenReport(query: string, read: string): Promise<TokenReport> {
   const res = await fetchWithAuthRetry(
-    `${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}`,
+    `${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}&read=${read}`,
     { method: "GET" },
   );
   if (!res.ok) throw new Error(`local token usage ${res.status}`);
@@ -59,17 +61,51 @@ async function fetchTokenReport(query: string): Promise<TokenReport> {
   return next;
 }
 
+/** How far the read with this id is; null when the backend does not know it (yet, or any more). */
+async function fetchTokenProgress(read: string): Promise<MeasuredProgress | null> {
+  const res = await fetchWithAuthRetry(
+    `${getRuntimeEnv().apiUrl}/local/cli-usage/tokens/progress?read=${read}`,
+    { method: "GET" },
+  );
+  if (!res.ok) return null;
+  const body = (await res.json()) as { done: number; total: number; elapsed_ms: number } | null;
+  return body && { done: body.done, total: body.total, elapsedMs: body.elapsed_ms };
+}
+
+/** Read a token report and follow its progress until it ends or `stop` runs. */
+function startTokenRead(
+  query: string,
+  onProgress: (progress: MeasuredProgress) => void,
+): { report: Promise<TokenReport>; stop: () => void } {
+  const read = crypto.randomUUID();
+  let running = true;
+  const poll = async () => {
+    // A lost answer only leaves the last progress on screen until the next one.
+    const progress = await fetchTokenProgress(read).catch(() => null);
+    if (!running) return;
+    if (progress) onProgress(progress);
+    timer = setTimeout(poll, PROGRESS_POLL_MS);
+  };
+  let timer = setTimeout(poll, PROGRESS_POLL_MS);
+  const stop = () => {
+    running = false;
+    clearTimeout(timer);
+  };
+  return { report: fetchTokenReport(query, read).finally(stop), stop };
+}
+
 /** The cost and tokens of one account of a CLI. Reads nothing without an account. */
 export function useAccountTokenUsage(
   account: { cli: string; id: string } | null,
   period: TokenPeriod | undefined,
-): { report: TokenReport | null; loading: boolean; failed: boolean } {
+): { report: TokenReport | null; loading: boolean; failed: boolean; wait: Wait | null } {
   const owner = account ? `${account.cli}/${account.id}` : null;
   const [held, setHeld] = React.useState<{
     owner: string;
     query: string;
     report: TokenReport | null;
   } | null>(null);
+  const [measured, setMeasured] = React.useState<MeasuredProgress | null>(null);
   const params = account && period && isLocalMode() ? periodQuery(period) : null;
   if (params && account) {
     params.set("cli", account.cli);
@@ -80,24 +116,31 @@ export function useAccountTokenUsage(
   React.useEffect(() => {
     if (!query || !owner) return;
     let current = true;
-    void fetchTokenReport(query)
+    setMeasured(null);
+    const read = startTokenRead(query, setMeasured);
+    void read.report
       .catch(() => null)
       .then((report) => {
         if (current) setHeld({ owner, query, report });
       });
     return () => {
       current = false;
+      read.stop();
     };
   }, [owner, query]);
 
   // The numbers of one account must never stand under the name of another one.
   const shown = held?.owner === owner ? held : null;
   const loading = query !== null && shown?.query !== query;
-  return {
-    report: shown?.report ?? null,
-    loading,
-    failed: !loading && shown !== null && shown.report === null,
-  };
+  const failed = !loading && shown !== null && shown.report === null;
+  const wait = useWait({
+    key: `usage:tokens:${owner}:${period?.days}`,
+    active: loading,
+    // Without a query the read did not end: its time teaches nothing.
+    failed: failed || query === null,
+    measured,
+  });
+  return { report: shown?.report ?? null, loading, failed, wait };
 }
 
 /**
@@ -113,6 +156,8 @@ export function useCliTokenUsage(): {
   report: TokenReport | null;
   loading: boolean;
   failed: boolean;
+  /** The progress of a read that takes long. */
+  wait: Wait | null;
   days: UsagePeriod | "custom";
   customFrom: string | null;
   customTo: string | null;
@@ -126,6 +171,7 @@ export function useCliTokenUsage(): {
   const [report, setReport] = React.useState<TokenReport | null>(null);
   const [loading, setLoading] = React.useState(enabled);
   const [failed, setFailed] = React.useState(false);
+  const [measured, setMeasured] = React.useState<MeasuredProgress | null>(null);
   const [ready, setReady] = React.useState(false);
   // The query of the report on screen: a custom 7-day range and the 7-day period have the same `days`.
   const heldQuery = React.useRef<string | null>(null);
@@ -146,7 +192,9 @@ export function useCliTokenUsage(): {
     }
     let current = true;
     setLoading(true);
-    fetchTokenReport(query)
+    setMeasured(null);
+    const read = startTokenRead(query, setMeasured);
+    read.report
       .then((next) => {
         if (!current) return;
         heldQuery.current = query;
@@ -167,8 +215,18 @@ export function useCliTokenUsage(): {
       });
     return () => {
       current = false;
+      read.stop();
     };
   }, [enabled, ready, days, customFrom, customTo]);
+
+  // A half-set range stops the read before its end, so its time teaches nothing.
+  const halfSet = days === "custom" && (!customFrom || !customTo);
+  const wait = useWait({
+    key: `usage:tokens:${days}`,
+    active: loading,
+    failed: failed || halfSet,
+    measured,
+  });
 
   const setDays = React.useCallback((next: UsagePeriod) => {
     setDaysState(next);
@@ -187,5 +245,5 @@ export function useCliTokenUsage(): {
     setCustomTo(last);
   }, []);
 
-  return { report, loading, failed, days, customFrom, customTo, setDays, setCustom };
+  return { report, loading, failed, wait, days, customFrom, customTo, setDays, setCustom };
 }

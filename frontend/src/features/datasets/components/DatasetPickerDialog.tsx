@@ -19,6 +19,8 @@ import type { DatasetSummary } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatBytes, formatRelativeTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
 import { useDatasets } from "../hooks/use-datasets";
 import { formatCount } from "./dataset-cells";
 import { SearchInput } from "@/shared/ui/search-input";
@@ -39,6 +41,8 @@ export function DatasetPickerDialog({
   onPick: (dataset: DatasetSummary) => void;
 }) {
   const { datasets, loading, error } = useDatasets(open);
+  const bones = loading && datasets.length === 0;
+  const wait = useWait({ key: "datasets", active: loading, failed: error });
   const [search, setSearch] = React.useState("");
 
   const boneRows = useSkeletonRows("dataset-picker", 62, 4);
@@ -84,12 +88,17 @@ export function DatasetPickerDialog({
         />
 
         <div className="relative">
+          <WaitProgress wait={wait} label={msg("datasets.detail.loading")} floating />
           <div
             ref={listRef}
             onScroll={updateEdges}
-            className="max-h-[min(24rem,55dvh)] space-y-1.5 overflow-y-auto px-0.5 py-1"
+            aria-busy={loading}
+            className={cn(
+              "max-h-[min(24rem,55dvh)] space-y-1.5 overflow-y-auto px-0.5 py-1 transition-opacity duration-200",
+              loading && !bones && "opacity-50",
+            )}
           >
-            {loading ? (
+            {bones ? (
               <RowsSkeleton
                 rows={boneRows}
                 className="space-y-1.5"
@@ -97,7 +106,7 @@ export function DatasetPickerDialog({
                 icon={36}
                 meta
               />
-            ) : error ? (
+            ) : error && !loading ? (
               <p className="py-10 text-center text-sm text-muted-foreground">
                 {msg("submit.dataset.library_error")}
               </p>

@@ -1,7 +1,7 @@
 "use client";
 
 import { screenRows } from "@/shared/lib/layout-hint";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { IconBone, Skeleton } from "@/shared/ui/skeleton";
 
 /** The chat list as it last showed: its heading kind, and the rows open under each heading. */
 export interface ChatListShape {
@@ -10,7 +10,7 @@ export interface ChatListShape {
   groups: number[];
 }
 
-const COLD_SHAPE: ChatListShape = { heading: "none", groups: [5] };
+const COLD_SHAPE: ChatListShape = { heading: "date", groups: [5] };
 const TITLE_WIDTHS = ["90%", "75%", "82%", "68%", "85%"];
 const ROW_PX = 34;
 
@@ -45,7 +45,8 @@ export function ConversationDrawerSkeleton({ shape = COLD_SHAPE }: { shape?: Cha
             </div>
           )}
           {shape.heading === "date" && (
-            <div className="ps-2.5 pe-2 py-1.5 text-[0.625rem]">
+            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem]">
+              <IconBone className="size-3" />
               <Skeleton width={64} />
             </div>
           )}

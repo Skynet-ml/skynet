@@ -99,6 +99,8 @@ const calls: Array<{ path: string; method: string; body: unknown }> = [];
 let hostedCents = 1000;
 let cards: unknown[] = [];
 let hostedWalletStatus = 200;
+/** Holds the web wallet's answer until it resolves. */
+let holdHosted: Promise<void> | null = null;
 let checkoutStatus = 200;
 let checkoutCode = "billing.not_configured";
 const savedKey = {
@@ -133,6 +135,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     case "/local/hosted-link/status":
       return json({ linked: true });
     case "/local/hosted/billing/wallet":
+      await holdHosted;
       return hostedWalletStatus === 200
         ? json(wallet(hostedCents))
         : json({ detail: "down" }, hostedWalletStatus);
@@ -210,8 +213,8 @@ const count = (path: string, method = "GET") =>
 const dialog = () => document.querySelector('[role="dialog"]');
 const toastText = () => document.querySelector(".Toastify")?.textContent ?? "";
 
-/** Render the wallet tab in the Mac app, wait for the linked balance, then click Buy. */
-async function renderAndBuy() {
+/** Render the wallet tab in the Mac app. */
+async function renderTab() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -232,11 +235,6 @@ async function renderAndBuy() {
       </SessionProvider>,
     ),
   );
-  const buy = () =>
-    container.querySelector<HTMLButtonElement>('[data-telemetry="wallet-buy-credits"]');
-  await waitFor(() => buy() !== null, "the buy button");
-  calls.length = 0;
-  await React.act(async () => buy()!.click());
   return {
     container,
     async cleanup() {
@@ -245,6 +243,41 @@ async function renderAndBuy() {
     },
   };
 }
+
+/** Render the wallet tab, wait for the linked balance, then click Buy. */
+async function renderAndBuy() {
+  const view = await renderTab();
+  const buy = () =>
+    view.container.querySelector<HTMLButtonElement>('[data-telemetry="wallet-buy-credits"]');
+  await waitFor(() => buy() !== null, "the buy button");
+  calls.length = 0;
+  await React.act(async () => buy()!.click());
+  return view;
+}
+
+void test("the first wallet read shows bones, and no buy form after an unlinked visit", async () => {
+  const { rememberLayout } = await import("@/shared/lib/layout-hint");
+  const { LINK_NEEDED_KEY } = await import("../providers/balance-provider");
+  const addFunds = msg("billing.action.add_funds");
+  for (const unlinked of [false, true]) {
+    rememberLayout(LINK_NEEDED_KEY, unlinked);
+    let release = () => {};
+    holdHosted = new Promise((resolve) => (release = resolve));
+    const view = await renderTab();
+    try {
+      await settle();
+      assert.ok(view.container.querySelector(".react-loading-skeleton"), "a bone for the balance");
+      assert.equal(view.container.textContent!.includes("—"), false);
+      assert.equal(view.container.textContent!.includes(addFunds), !unlinked);
+      release();
+      await waitFor(() => view.container.textContent!.includes(addFunds), "the buy form");
+    } finally {
+      release();
+      holdHosted = null;
+      await view.cleanup();
+    }
+  }
+});
 
 void test("a Mac buy asks the web account for the in-app form and opens it", async () => {
   checkoutStatus = 200;

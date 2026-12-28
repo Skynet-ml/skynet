@@ -12,6 +12,7 @@ import {
   WALLET_CHANGED_EVENT,
   type BillingWalletResponse,
 } from "@/shared/lib/api";
+import { rememberLayout } from "@/shared/lib/layout-hint";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import {
   hostedBalanceReader,
@@ -93,6 +94,9 @@ function applyWalletResponse(prev: WalletBalance, r: BillingWalletResponse): Wal
   };
 }
 
+/** The layout hint that is true when the Mac app last had no linked account. */
+export const LINK_NEEDED_KEY = "billing:link-needed";
+
 const BalanceContext = React.createContext<BalanceContextValue | null>(null);
 
 /** Read the wallet and its mutators from the nearest BalanceProvider. */
@@ -134,6 +138,13 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
   const [loadError, setLoadError] = React.useState(false);
   const local = isLocalMode();
   const [hosted, setHosted] = React.useState<HostedBalance>({ kind: "loading" });
+
+  // The next start draws no bone for a balance that an unlinked Mac app does not show.
+  React.useEffect(() => {
+    if (local && (hosted.kind === "link" || hosted.kind === "hosted")) {
+      rememberLayout(LINK_NEEDED_KEY, hosted.kind === "link");
+    }
+  }, [local, hosted.kind]);
 
   const [readHosted] = React.useState(() =>
     hostedBalanceReader(

@@ -231,6 +231,9 @@ void test("an open dialog sets the point around which the page steps back", asyn
 
 void test("the loading dialog draws the rows that the loaded dialog had", async () => {
   const rows = () => document.querySelectorAll('[role="dialog"] .space-y-3 > *').length;
+  // The general-access selects sit in one group, so they wrap and align alike.
+  const accessControls = () =>
+    document.querySelectorAll('[role="dialog"] .space-y-3 .flex-wrap > .flex-wrap > *').length;
   const run = (id: string) => (
     <ShareDialog optimizationId={id} source="hosted" open onOpenChange={noop} hideTrigger />
   );
@@ -238,12 +241,14 @@ void test("the loading dialog draws the rows that the loaded dialog had", async 
   await loaded.show(run("r1"));
   assert.match(dialogText(), /tok-r1/);
   const loadedRows = rows();
+  const loadedControls = accessControls();
   await loaded.unmount();
   sharingHangs = true;
   const loading = mount();
   await loading.show(run("r2"));
   assert.doesNotMatch(dialogText(), /tok-r2/);
   assert.equal(rows(), loadedRows);
+  assert.equal(accessControls(), loadedControls);
   sharingHangs = false;
   await loading.unmount();
 });

@@ -104,6 +104,7 @@ let listsFail = false;
 // Only the workspace artifacts read fails; the library and shares reads follow libraryReads.
 let artifactsFail = false;
 let output = { text: "", offset: 0, next_offset: 0, total: 0 };
+let outputRead: "ok" | "pending" | "fail" = "ok";
 async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
   calls.push({ url, method, body: typeof init.body === "string" ? init.body : undefined });
@@ -124,6 +125,8 @@ async function route(url: string, init: RequestInit): Promise<Response> {
     return messageStatus === 200
       ? Response.json(job("j1", { kind: "agent" }))
       : Response.json({ code: "artifacts.jobs.not_messageable" }, { status: messageStatus });
+  if (path.endsWith("/output") && outputRead === "pending") return new Promise<Response>(() => {});
+  if (path.endsWith("/output") && outputRead === "fail") return fail();
   if (path.endsWith("/output")) return Response.json({ job_id: "j1", status: "running", ...output });
   const one = /\/artifact-jobs\/(j\w+)$/.exec(path);
   if (one?.[1]) return Response.json(jobs.find((j) => j.id === one[1]) ?? job(one[1]));
@@ -142,6 +145,7 @@ afterEach(() => {
   listsFail = false;
   artifactsFail = false;
   output = { text: "", offset: 0, next_offset: 0, total: 0 };
+  outputRead = "ok";
   mock.timers.reset();
 });
 
@@ -884,4 +888,38 @@ void it("names the traffic limit and the lost traffic count as two different end
   assert.equal(jobReasonLabel("sandbox_traffic"), msg("optimization.traffic_stop.used"));
   assert.equal(jobReasonLabel("sandbox_traffic_unmeasured"), msg("optimization.traffic_stop.unmeasured"));
   assert.notEqual(jobReasonLabel("sandbox_traffic"), jobReasonLabel("sandbox_traffic_unmeasured"));
+});
+
+void it("says that a job has no output only after a read, and a failed read offers a retry", async () => {
+  const detail = (id: string) => (
+    <JobsTab
+      only="jobs"
+      jobs={[job(id, { status: "completed" }) as never]}
+      runs={[]}
+      detailId={id}
+      onDetail={() => {}}
+      onChanged={() => {}}
+      loaded
+      error={false}
+    />
+  );
+  outputRead = "pending";
+  const waiting = await mount(detail("j1"));
+  await flush();
+  assert.equal(waiting.host.querySelector("pre")?.getAttribute("aria-busy"), "true");
+  assert.ok(!waiting.host.textContent?.includes(msg("artifacts.jobs_tab.output_empty")));
+  await waiting.unmount();
+
+  outputRead = "fail";
+  const failed = await mount(detail("j1"));
+  await flush();
+  assert.ok(failed.host.textContent?.includes(msg("artifacts.jobs_tab.output_failed")));
+  assert.equal(failed.host.querySelector("pre"), null);
+  outputRead = "ok";
+  const retry = [...failed.host.querySelectorAll("button")].find((b) => b.textContent === msg("artifacts.retry"));
+  assert.ok(retry);
+  await act(async () => retry.click());
+  await flush();
+  assert.equal(failed.host.querySelector("pre")?.textContent, msg("artifacts.jobs_tab.output_empty"));
+  await failed.unmount();
 });

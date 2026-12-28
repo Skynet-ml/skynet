@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, it } from "node:test";
+import { after, it, mock } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { show } from "@/shared/ui/agent/__fixtures__/written";
@@ -2948,4 +2948,38 @@ void it("a save keeps the saved tabs of a kind that this client does not know", 
   await flush();
   assert.deepEqual(saves.at(-1), { tabs: [tab("setup", null), future], active: "setup" });
   await view.unmount();
+});
+
+void it("a long app build shows one progress line in place of its caption", async () => {
+  respond = (url: string) =>
+    url.includes("/runtime/")
+      ? Promise.resolve(
+          Response.json({
+            state: "building",
+            version: 1,
+            network: false,
+            error_code: null,
+            log_tail: null,
+            frame_path: null,
+            entry_html: null,
+          }),
+        )
+      : RESPOND(url);
+  let now = performance.now();
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  const view = await mount(<AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />);
+  try {
+    await flush();
+    assert.ok(!view.host.querySelector('[role="progressbar"]'));
+    now += 3000;
+    await act(async () => mock.timers.tick(3000));
+    assert.equal(view.host.querySelectorAll('[role="progressbar"]').length, 1);
+    assert.equal(view.host.querySelectorAll('[role="status"]').length, 1);
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+    await view.unmount();
+    respond = RESPOND;
+  }
 });

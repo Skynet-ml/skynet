@@ -39,6 +39,8 @@ let readDown = false;
 let ids: string[] = [];
 let counts = { focused: 0, everything: 0 };
 let listDown = false;
+/** The cursor that the next list answers carry. */
+let nextCursor: string | null = null;
 /** Runs once, right after the server took the snapshot of the next answer. */
 let afterSnapshot: (() => void) | null = null;
 /** Holds the next counts answer until it resolves. */
@@ -96,7 +98,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       read_at: null,
       created_at: "2026-10-09T12:00:00Z",
     })),
-    next_cursor: null,
+    next_cursor: nextCursor,
   });
   snapshotTaken();
   const hold = holdList;
@@ -579,3 +581,26 @@ for (const action of ["markRead", "markAllRead"] as const) {
     assert.deepEqual(shown(), ["one"]);
   });
 }
+
+void test("a failed page keeps the same loadMore, so the sentinel does not ask again at once", async () => {
+  ids = ["a"];
+  nextCursor = "page-2";
+  try {
+    await render({ open: true });
+    const { loadMore } = inbox;
+    listDown = true;
+    await React.act(async () => loadMore());
+    assert.deepEqual(await settle(), ["list"]);
+    assert.equal(inbox.loadMore, loadMore);
+    assert.equal(inbox.loadingMore, false);
+    listDown = false;
+    nextCursor = null;
+    ids = ["b"];
+    await React.act(async () => inbox.loadMore());
+    assert.deepEqual(await settle(), ["list"]);
+    assert.deepEqual(shown(), ["a", "b"]);
+  } finally {
+    listDown = false;
+    nextCursor = null;
+  }
+});

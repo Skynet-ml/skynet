@@ -191,10 +191,12 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
       if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
       _byokCache = supportedByokCatalog(data);
       return supportedByokCatalog(data);
-    } catch {
-      // Reset so a transient failure can retry on the next BYOK switch.
+    } catch (err) {
+      // Reset so a transient failure can retry on the next BYOK switch. With no
+      // earlier list, reject: an empty one would read as "no models".
       _byokReady = null;
-      return _byokCache ?? EMPTY_CATALOG;
+      if (_byokCache) return _byokCache;
+      throw err;
     }
   })();
   return _byokReady;

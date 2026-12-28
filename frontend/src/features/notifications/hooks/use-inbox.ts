@@ -134,6 +134,9 @@ export function useInbox({
   const [status, setStatus] = React.useState<InboxStatus>("loading");
   const [cursor, setCursor] = React.useState<string | null>(null);
   const [loadingMore, setLoadingMore] = React.useState(false);
+  // A ref too, so `loadMore` stays the same function when a page fails: a new
+  // one makes the list ask again at once, without end while the server is down.
+  const loadingMoreNow = React.useRef(false);
   // A response for a tab the user already left must not land on the new one.
   const tabRef = React.useRef(identity);
   React.useLayoutEffect(() => {
@@ -253,6 +256,7 @@ export function useInbox({
     removing.current.clear();
     reading.current.clear();
     setCounts(NO_UNREAD);
+    loadingMoreNow.current = false;
     setLoadingMore(false);
     setItems([]);
     setCursor(null);
@@ -290,8 +294,9 @@ export function useInbox({
   }, [enabled, open]);
 
   const loadMore = React.useCallback(() => {
-    if (!cursor || loadingMore) return;
+    if (!cursor || loadingMoreNow.current) return;
     const requested = identity;
+    loadingMoreNow.current = true;
     setLoadingMore(true);
     listNotifications(tab, cursor)
       .then((page) => {
@@ -300,8 +305,12 @@ export function useInbox({
         setCursor(page.next_cursor);
       })
       .catch(() => undefined)
-      .finally(() => { if (tabRef.current === requested) setLoadingMore(false); });
-  }, [cursor, loadingMore, tab, identity, withoutRemoving, withReading]);
+      .finally(() => {
+        if (tabRef.current !== requested) return;
+        loadingMoreNow.current = false;
+        setLoadingMore(false);
+      });
+  }, [cursor, tab, identity, withoutRemoving, withReading]);
 
   const retry = React.useCallback(() => {
     setStatus("loading");

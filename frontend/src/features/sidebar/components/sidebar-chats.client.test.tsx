@@ -87,6 +87,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
 const { writeResourcePick } = await import("@/shared/lib/resource-mode");
+const { rememberLayout } = await import("@/shared/lib/layout-hint");
 // The same file that next/navigation resolves to in this run, so it holds the same pushes.
 const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
@@ -1477,6 +1478,26 @@ void test("a row menu opened at the pointer stays there while it closes, and the
     globalThis.getComputedStyle = realStyle;
     Reflect.deleteProperty(page, "clientWidth");
     Reflect.deleteProperty(page, "clientHeight");
+  }
+});
+
+void test("the bones of group headings get no extra space above them, and date bones keep it", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = () => new Promise<Response>(() => {});
+  try {
+    for (const heading of ["group", "date"] as const) {
+      rememberLayout("sidebar:chats", { heading, groups: [2] });
+      const view = await mount(true);
+      try {
+        const list = view.container.querySelector('[role="group"][aria-label="Chats"]')!;
+        assert.ok(list.querySelector(".react-loading-skeleton"), heading);
+        assert.equal(list.firstElementChild!.classList.contains("pt-2"), heading === "date");
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });
 

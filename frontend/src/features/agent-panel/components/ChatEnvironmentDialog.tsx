@@ -11,6 +11,7 @@ import {
   type ChatEnvironmentBody,
   type ChatRepositoryConfig,
 } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog, guardOpenChange } from "@/shared/ui/confirm-dialog";
@@ -24,6 +25,7 @@ import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Segmented } from "@/shared/ui/segmented";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const SETUP_POLL_MS = 3_000;
 const CODE_CLASS = "resize-y font-mono text-xs";
@@ -149,6 +151,13 @@ export function ChatEnvironmentDialog({
 
   const savedId = saved?.id ?? null;
   const running = saved?.setup?.state === "running";
+  // The dialog can open in the middle of a setup, and then it does not see the whole time.
+  const [joined] = React.useState(running);
+  const setupWait = useWait({
+    key: `environment-setup:${savedId}`,
+    active: running,
+    failed: joined || saved?.setup?.state !== "done",
+  });
   React.useEffect(() => {
     if (!running || !savedId) return;
     const abort = new AbortController();
@@ -368,6 +377,10 @@ export function ChatEnvironmentDialog({
                     {running && <Spinner className="size-3.5" />}
                     {msg(SETUP_TEXT[setup.state])}
                   </p>
+                  <WaitProgress
+                    wait={setupWait}
+                    label={msg("agent.workspace.environment.run_setup")}
+                  />
                   {setupLog && (
                     <pre
                       dir="ltr"

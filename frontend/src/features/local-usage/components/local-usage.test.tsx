@@ -5,12 +5,13 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
+import { resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
@@ -530,6 +531,36 @@ void describe("LocalCliUsageView", () => {
         assert.ok(view.innerHTML.includes(columns), `${columns} is in both views`);
   });
 
+  void it("shows a bone for an account that a stored report does not know yet, until a read ends", () => {
+    const stored = withQuota("claude", used(12));
+    const unknown = />localUsage\.valueUnknown</;
+    assert.doesNotMatch(render({ report: stored, fresh: false }), unknown);
+    assert.match(render({ report: stored, fresh: true }), unknown);
+    assert.match(render({ report: stored, fresh: false, failed: true }), unknown);
+  });
+
+  void it("keeps the period picker in place with no token report", () => {
+    const picker = /aria-label="usage\.range\.label"/;
+    assert.match(render({ report, tokens: tokens({ report: null, loading: true }) }), picker);
+    // A custom range with one day set reads nothing yet.
+    assert.match(
+      render({
+        report,
+        tokens: tokens({ report: null, days: "custom", customFrom: "2026-01-01" }),
+      }),
+      picker,
+    );
+  });
+
+  void it("takes the failure of the last token read away while the next one runs", () => {
+    const failure = /localUsage\.tokens\.loadFailed/;
+    assert.match(render({ report, tokens: tokens({ failed: true }) }), failure);
+    assert.doesNotMatch(
+      render({ report, tokens: tokens({ failed: true, loading: true }) }),
+      failure,
+    );
+  });
+
   void it("shows loading before the first report", () => {
     const html = render({ loading: true });
     assert.match(html, /localUsage\.loading/);
@@ -734,6 +765,274 @@ void describe("useCliTokenUsage after a custom range", () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+/** Run the steps on a clock that moves only when `pass` says so. */
+const withClock = async (steps: (pass: (ms: number) => Promise<void>) => Promise<void>) => {
+  let now = 0;
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const clock = mock.method(performance, "now", () => now);
+  try {
+    await steps(async (ms) => {
+      for (let passed = 0; passed < ms; passed += 100) {
+        now += 100;
+        await React.act(async () => mock.timers.tick(100));
+      }
+    });
+  } finally {
+    clock.mock.restore();
+    mock.timers.reset();
+  }
+};
+
+interface HeldRead {
+  id: string;
+  days: string | null;
+  account: string | null;
+  answer: (status?: number) => Promise<void>;
+}
+
+/** A backend whose token reads wait for `answer`, and which reports their progress. */
+const withTokenReads = async (
+  steps: (backend: {
+    reads: HeldRead[];
+    /** The read id of each progress request. */
+    polls: string[];
+    /** Replace the answer of the progress route. */
+    onPoll: (reply: () => Promise<Response>) => void;
+  }) => Promise<void>,
+) => {
+  // A wait time that an earlier test left would show as an estimate here.
+  resetLayoutHintsForTests();
+  const realFetch = globalThis.fetch;
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const reads: HeldRead[] = [];
+  const polls: string[] = [];
+  let reply = () => Promise.resolve(json({ done: 1, total: 4, elapsed_ms: 3000 }));
+  globalThis.fetch = (input) => {
+    const url = new URL(String(input));
+    const id = url.searchParams.get("read") ?? "";
+    if (url.pathname.endsWith("/tokens/progress")) {
+      polls.push(id);
+      return reply();
+    }
+    if (!url.pathname.endsWith("/cli-usage/tokens")) return Promise.resolve(json({}, 404));
+    const days = url.searchParams.get("days");
+    return new Promise<Response>((resolve) => {
+      reads.push({
+        id,
+        days,
+        account: url.searchParams.get("account"),
+        answer: (status = 200) =>
+          React.act(async () => resolve(json({ ...tokenReport, days: Number(days) }, status))),
+      });
+    });
+  };
+  try {
+    await steps({ reads, polls, onPoll: (next) => (reply = next) });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+};
+
+const LOCAL_ENV = { apiUrl: "https://api.test", appVersion: "0", localMode: true } as const;
+
+void describe("the progress of a token read", () => {
+  const Usage = ({ usage }: { usage: CliUsageReport }) => {
+    const { setDays, setCustom, ...state } = useCliTokenUsage();
+    return (
+      <>
+        <LocalCliUsageView
+          report={usage}
+          loading={false}
+          failed={false}
+          tokens={{ ...state, onDays: setDays, onCustom: setCustom }}
+        />
+        <button onClick={() => setDays(30)}>30</button>
+      </>
+    );
+  };
+
+  for (const [name, usage, account] of [
+    ["all accounts", report, null],
+    ["one account", withAccounts(used(12), used(37)), "first"],
+  ] as const) {
+    void it(`shows over the first load and over the old numbers of a period change, for ${name}`, async () => {
+      await withTokenReads(({ reads }) =>
+        inDom(({ mount, click, container }) =>
+          withClock(async (pass) => {
+            window.__APP_ENV__ = LOCAL_ENV;
+            const part = () => container.querySelector("[data-usage-tokens]")!;
+            const bar = () =>
+              part().querySelector('[role="progressbar"][aria-label="localUsage.tokens.loading"]');
+            const read = (days: string) =>
+              reads.find((each) => each.days === days && each.account === account)!;
+            await mount(<Usage usage={usage} />);
+            await pass(1500);
+            assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
+            assert.match(part().textContent ?? "", /shared\.wait\.time_left/);
+            assert.ok(part().querySelector('[role="status"]'), "no skeleton under the progress");
+            for (const each of reads) await each.answer();
+            assert.ok(bar() === null, "the progress stays after the answer");
+            assert.match(part().textContent ?? "", /claude-opus/);
+
+            await click("30");
+            await pass(1500);
+            assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
+            const old = part().querySelector('[aria-busy="true"]');
+            assert.ok(old?.classList.contains("opacity-50"));
+            assert.match(old?.textContent ?? "", /claude-opus/);
+            // The dimmed numbers must not dim the progress too.
+            assert.ok(!old?.contains(bar()));
+            await read("30").answer();
+            assert.ok(part().querySelector('[aria-busy="true"]') === null);
+          }),
+        ),
+      );
+    });
+  }
+
+  const Probe = () => {
+    const { report: held, loading, failed, wait, setDays } = useCliTokenUsage();
+    const percent = wait?.fraction == null ? "-" : wait.fraction * 100;
+    return (
+      <>
+        <p>{`${held?.days ?? "none"} ${loading ? "loading" : "idle"} ${failed ? "failed" : "ok"} ${percent}`}</p>
+        <button onClick={() => setDays(30)}>30</button>
+      </>
+    );
+  };
+
+  void it("follows only the newest read, and ignores the late answers of a replaced one", async () => {
+    await withTokenReads(({ reads, polls, onPoll }) =>
+      inDom(({ mount, click, container }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          const text = () => container.querySelector("p")?.textContent;
+          let answerPoll = (_body: unknown) => {};
+          onPoll(
+            () =>
+              new Promise(
+                (resolve) => (answerPoll = (body) => resolve(new Response(JSON.stringify(body)))),
+              ),
+          );
+          await mount(<Probe />);
+          await pass(500);
+          assert.deepEqual(polls, [reads[0]!.id]);
+          await pass(1000);
+          assert.equal(polls.length, 1, "a second poll starts before the first one answers");
+          const oldPoll = answerPoll;
+          await click("30");
+          await pass(1500);
+          assert.notEqual(reads[1]!.id, reads[0]!.id);
+          assert.deepEqual(polls.slice(1), [reads[1]!.id]);
+          await React.act(async () => oldPoll({ done: 9, total: 10, elapsed_ms: 1 }));
+          await reads[0]!.answer();
+          assert.equal(text(), "none loading ok -");
+          await React.act(async () => answerPoll({ done: 1, total: 2, elapsed_ms: 1500 }));
+          assert.equal(text(), "none loading ok 50");
+          await reads[1]!.answer();
+          assert.equal(text(), "30 idle ok -");
+        }),
+      ),
+    );
+  });
+
+  void it("goes on after a poll that fails, and stops when the read ends", async () => {
+    await withTokenReads(({ reads, polls, onPoll }) =>
+      inDom(({ mount, click, container }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          const text = () => container.querySelector("p")?.textContent;
+          const replies = [
+            () => Promise.reject(new Error("offline")),
+            () => Promise.resolve(new Response("", { status: 500 })),
+            () => Promise.resolve(new Response("null")),
+          ];
+          onPoll(
+            () =>
+              replies.shift()?.() ??
+              Promise.resolve(
+                new Response(JSON.stringify({ done: 1, total: 2, elapsed_ms: 2000 })),
+              ),
+          );
+          await mount(<Probe />);
+          await pass(1500);
+          assert.equal(polls.length, 3);
+          assert.equal(text(), "none loading ok -");
+          await pass(500);
+          assert.equal(text(), "none loading ok 50");
+          await reads[0]!.answer();
+          const ended = polls.length;
+          await pass(2000);
+          assert.equal(polls.length, ended, "polls after the answer");
+
+          await click("30");
+          await pass(500);
+          await reads[1]!.answer(500);
+          const failed = polls.length;
+          await pass(2000);
+          assert.equal(polls.length, failed, "polls after the failure");
+          assert.equal(text(), "none idle failed -");
+        }),
+      ),
+    );
+  });
+
+  void it("stops when the view closes", async () => {
+    await withTokenReads(({ polls }) =>
+      inDom(({ mount }) =>
+        withClock(async (pass) => {
+          window.__APP_ENV__ = LOCAL_ENV;
+          await mount(<Probe />);
+          await pass(500);
+          await mount(<span />);
+          await pass(2000);
+          assert.equal(polls.length, 1);
+        }),
+      ),
+    );
+  });
+
+  void it("draws as many model bones as the CLI last showed models, and the empty state for none", async () => {
+    resetLayoutHintsForTests();
+    try {
+      await inDom(async ({ show, container }) => {
+        const rows = () => container.querySelectorAll('[role="status"] .h-\\[37px\\]').length;
+        const first = tokens({ report: null, loading: true });
+        await show({ tokens: first });
+        assert.equal(rows(), 3);
+        await show({ tokens: tokens() });
+        await show({ tokens: first });
+        assert.equal(rows(), 1);
+        await show({ tokens: tokens({ report: { ...tokenReport, buckets: [] } }) });
+        await show({ tokens: first });
+        assert.equal(rows(), 0);
+        assert.ok(
+          container.querySelector('[data-usage-tokens] [role="status"].\\@container') === null,
+        );
+      });
+    } finally {
+      resetLayoutHintsForTests();
+    }
+  });
+
+  void it("shows the time of a long read of the limits, outside the box that clips", async () => {
+    await inDom(({ show, container }) =>
+      withClock(async (pass) => {
+        await show({ report: null, loading: true });
+        await pass(1000);
+        const bar = container.querySelector(
+          '[role="progressbar"][aria-label="localUsage.loading"]',
+        );
+        assert.ok(bar);
+        const clip = container.querySelector('[role="status"]')?.closest(".overflow-hidden");
+        assert.ok(clip && !clip.contains(bar));
+        await show({});
+        assert.ok(container.querySelector('[aria-label="localUsage.loading"]') === null);
+      }),
+    );
   });
 });
 
@@ -1037,6 +1336,28 @@ void describe("The sign-out and update of a CLI", () => {
     }
   });
 
+  void it("shows a bone for the version until the first check ends, also when that fails", async () => {
+    const realFetch = globalThis.fetch;
+    let end = () => {};
+    globalThis.fetch = () =>
+      new Promise((resolve) => (end = () => resolve(new Response("", { status: 500 }))));
+    try {
+      await inDom(async ({ mount, container }) => {
+        Object.assign(window, {
+          __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true },
+        });
+        await mount(<AccountInfo tab="claude" account={null} />);
+        const version = async () => (await cardRows(container)).rows[2]![1];
+        assert.notEqual(await version(), "localUsage.valueUnknown");
+        await React.act(async () => end());
+        assert.equal(await version(), "localUsage.valueUnknown");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+      resetUpdatesForTests();
+    }
+  });
+
   void it("shows a short word for an unknown value in every language, not the format error", async () => {
     try {
       await inDom(async ({ mount }) => {
@@ -1203,6 +1524,7 @@ void describe("The sign-out and update of a CLI", () => {
         await click("localUsage.update");
         await act(async () => {});
         assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
+        assert.match(container.textContent ?? "", /25%/, "the percent shows with no hover");
         await remount();
         assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
         update = { ...update, status: "updated", version: "1.1.0" };

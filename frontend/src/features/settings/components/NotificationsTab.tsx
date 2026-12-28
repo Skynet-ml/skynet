@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { useSession } from "next-auth/react";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
 import { toast } from "react-toastify";
 
 import {
@@ -371,6 +373,7 @@ interface NotificationsRead {
 }
 
 const NOTIFICATIONS_KEY = "settings:notifications";
+const SLACK_LAYOUT_KEY = "settings-slack";
 // A signed-out tab reads nothing, under its own key.
 const SIGNED_OUT_KEY = "settings:notifications:signed-out";
 
@@ -417,6 +420,9 @@ export function NotificationsTab() {
   const [subscribing, setSubscribing] = React.useState(false);
   // While the grid waits for a new read, the kept answer can be another account's.
   const slack = prefs ? (read?.slack ?? null) : null;
+  // Only some servers offer Slack, so its row keeps a place when the last answer had it.
+  useRememberedCount(SLACK_LAYOUT_KEY, slack ? Number(slack.configured) : null);
+  const slackExpected = useSkeletonRows(SLACK_LAYOUT_KEY, 56, 0) > 0;
   const [slackConnecting, setSlackConnecting] = React.useState(false);
   // Native macOS delivery stays local; account channels use the hosted service.
   const [local, setLocal] = useLocalNotificationChannels(!signedOut);
@@ -775,6 +781,11 @@ export function NotificationsTab() {
         )}
       </section>
 
+      {prefs === null && !loadError && !signedOut && slackExpected && (
+        <section className="border-t border-border/40 pt-2">
+          <SettingsRowsSkeleton rows={1} />
+        </section>
+      )}
       {slack?.configured && (
         <section className="border-t border-border/40 pt-2">
           <SlackConnectionSection

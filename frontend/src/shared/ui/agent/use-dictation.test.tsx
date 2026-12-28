@@ -367,6 +367,31 @@ void it("records with no request, then sends the whole take once and hands back 
   assert.deepEqual(texts, ["hello there"]);
 });
 
+void it("a long take waits with an estimate from the length of the takes before it", async (t) => {
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", dom.window.setInterval);
+  t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
+  const { view, unmount } = await mount();
+  const transcribe = async (seconds: number, waitMs: number) => {
+    await startTake(view);
+    recorders.at(-1)!.speak();
+    await tickTo(seconds * 1000);
+    await React.act(async () => view.current!.finish());
+    await tickTo(waitMs);
+    const shown = view.current!.wait;
+    await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
+    return shown;
+  };
+  const first = await transcribe(10, 2000);
+  const second = await transcribe(30, 2000);
+  const after = view.current!.wait;
+  await unmount();
+  assert.equal(first?.secondsLeft, null, "nothing says how long the first one takes");
+  // 10 seconds of speech took 2, so 30 seconds take 6.
+  assert.equal(Math.round(second?.secondsLeft ?? 0), 4);
+  assert.equal(after, null);
+});
+
 void it("an unmount during a take sends nothing and releases the mic", async () => {
   const { view, unmount } = await mount();
   const stream = await startTake(view);

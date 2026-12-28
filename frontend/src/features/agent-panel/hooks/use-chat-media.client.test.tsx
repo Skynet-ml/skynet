@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import type { ToastTransitionProps } from "react-toastify";
@@ -295,6 +295,11 @@ void test("Send waits with a reason while an upload runs, and a failed upload st
   await React.act(async () => latest!.addFiles([image(1)]));
   assert.equal(latest!.blocked([]), "Wait for the files to finish uploading.");
   assert.equal(latest!.ready([]), null);
+  assert.equal(latest!.tiles[0]!.status, "uploading");
+  assert.deepEqual(
+    latest!.uploads([]).map(({ bytes, stored }) => [bytes, stored]),
+    [[3, false]],
+  );
 
   await React.act(async () => settle(new Response(null, { status: 500 })));
   await flush();
@@ -1172,4 +1177,54 @@ void test("an upload that fails after the panel closes shows no error", async ()
   fail();
   await flush();
   assert.equal(errors.length, errorsBefore);
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+void test("an upload shows its time left from the bytes of the uploads before it", async (t) => {
+  const { UploadProgress } = await import("../components/UploadProgress");
+  const pass = clock(t);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const show = (files: Array<[string, number, boolean]>) =>
+    React.act(async () =>
+      root.render(
+        <UploadProgress
+          uploads={files.map(([id, bytes, stored]) => ({ id, bytes, stored }))}
+          restoring={false}
+        />,
+      ),
+    );
+  const percent = () => container.textContent?.match(/\d+%/)?.[0];
+
+  // The first file fails, so its upload says nothing about the next one.
+  await show([["a", 1000, false]]);
+  await pass(4000);
+  assert.match(container.textContent ?? "", /Uploading files/);
+  assert.equal(percent(), undefined, "no history, so no share");
+  await show([]);
+  assert.equal(container.textContent, "");
+  await show([["b", 1000, false]]);
+  await pass(4000);
+  assert.equal(percent(), undefined);
+  await show([["b", 1000, true]]);
+
+  // A file twice as large takes about twice the time.
+  await show([
+    ["b", 1000, true],
+    ["c", 2000, false],
+  ]);
+  await pass(4000);
+  assert.ok(percent(), "the wait has an estimate");
+  assert.match(container.textContent ?? "", /about 5 sec left/);
 });

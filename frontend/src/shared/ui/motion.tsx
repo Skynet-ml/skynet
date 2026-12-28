@@ -25,7 +25,8 @@ export const FadeIn = React.memo(function FadeIn({
 }: {
   children: React.ReactNode;
   delay?: number;
-  direction?: "up" | "down" | "left" | "right";
+  /** "none" fades in place, for content that replaces a still skeleton. */
+  direction?: "up" | "down" | "left" | "right" | "none";
   className?: string;
 } & Omit<HTMLMotionProps<"div">, "initial" | "whileInView" | "viewport" | "transition">) {
   const shouldReduceMotion = useReducedMotion();
@@ -34,6 +35,7 @@ export const FadeIn = React.memo(function FadeIn({
     down: { y: -24 },
     left: { x: 24 },
     right: { x: -24 },
+    none: {},
   };
 
   return (

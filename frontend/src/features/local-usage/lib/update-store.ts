@@ -18,10 +18,12 @@ const FAILED: CliUpdateProgress = {
 
 interface UpdateState {
   updates: readonly CliUpdate[];
+  /** A check ended, also when it failed: a version that is still missing is unknown. */
+  checked: boolean;
   progress: Readonly<Record<string, CliUpdateProgress>>;
 }
 
-const EMPTY: UpdateState = { updates: [], progress: {} };
+const EMPTY: UpdateState = { updates: [], checked: false, progress: {} };
 
 // An update outlives the panel, so its progress lives here: a panel that opens again still shows it.
 let state = EMPTY;
@@ -83,7 +85,10 @@ function startCheck(): Promise<void> {
     } catch {
       // The backend answers with "unknown" when a check fails; here it did not answer at all.
     } finally {
-      if (number === lastCheck) check = null;
+      if (number === lastCheck) {
+        check = null;
+        if (!state.checked) set({ ...state, checked: true });
+      }
     }
   })();
   return check;
@@ -131,9 +136,18 @@ export function clearUpdateResult(id: string) {
   set({ ...state, progress });
 }
 
+const startedAt = new Map<string, number>();
+
+/** How long the running update of a CLI takes so far: longer than the panel that shows it is open. */
+export function updateElapsedMs(id: string): number | undefined {
+  const started = startedAt.get(id);
+  return started === undefined ? undefined : performance.now() - started;
+}
+
 /** Update one CLI and follow it to its end. A second call during the update does nothing. */
 export async function runUpdate(id: string): Promise<void> {
   if (state.progress[id]?.status === "running") return;
+  startedAt.set(id, performance.now());
   setProgress(id, { ...FAILED, status: "running" });
   const path = `providers/${encodeURIComponent(id)}/update`;
   let progress: CliUpdateProgress;

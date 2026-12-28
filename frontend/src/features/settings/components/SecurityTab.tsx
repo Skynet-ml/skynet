@@ -18,6 +18,7 @@ import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-r
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
+import { CardRowsSkeleton } from "./CardRowsSkeleton";
 import { QRCodeSVG } from "qrcode.react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -103,9 +104,7 @@ export function SecurityTab() {
   const [disableCode, setDisableCode] = React.useState("");
   const totpError = useFieldError();
   const disableError = useFieldError();
-  // Two fixed rows (the authenticator app and passkeys), then one row for each passkey.
   const passkeyRows = useSkeletonRows("settings:passkeys", 56, 1);
-  const skeletonRows = 2 + passkeyRows;
   useRememberedCount("settings:passkeys", status ? status.passkeys.length : null);
   const [passkeyOpen, setPasskeyOpen] = React.useState(false);
   const [passkeyName, setPasskeyName] = React.useState("");
@@ -244,7 +243,16 @@ export function SecurityTab() {
       }
     />
   );
-  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />;
+  if (!status) {
+    return (
+      loadError || (
+        <div className="space-y-1">
+          <SettingsRowsSkeleton rows={2} inline />
+          {passkeyRows > 0 && <CardRowsSkeleton rows={passkeyRows} buttons={2} stacked />}
+        </div>
+      )
+    );
+  }
 
   return (
     <div className="space-y-1">

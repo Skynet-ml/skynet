@@ -183,6 +183,27 @@ void test("an unmount stops the load before the next page", async () => {
   container.remove();
 });
 
+void test("a long load shows how many steps it has, and the count goes away at the end", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  respond = async (url) => {
+    if (url.searchParams.get("after_seq") === "-1") return page([command(1), command(2)], true);
+    await held;
+    return page([command(3)], false);
+  };
+  const { container, root } = await mount();
+  const bar = () => container.querySelector('[role="progressbar"]');
+  // The progress line starts after one second.
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1600)));
+  assert.match(bar()?.getAttribute("aria-label") ?? "", /\b2\b/);
+  assert.equal(bar()?.closest('[aria-hidden="true"], [role="log"]'), null);
+  release();
+  await settle();
+  assert.equal(bar(), null);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
 void test("a late candidate in a long run loads only its own window", async () => {
   stepLoads.length = 0;
   const all = Array.from({ length: 3000 }, (_, seq) => command(seq));

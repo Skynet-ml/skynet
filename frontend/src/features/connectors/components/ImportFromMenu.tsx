@@ -12,7 +12,11 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 import type { ConnectorProvider, DatasetSummary } from "@/shared/lib/api";
+import { useWait } from "@/shared/hooks/use-wait";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useSettingsActions } from "@/features/settings";
 import { useConnectors, useMcpConnections } from "../hooks/use-connectors";
 import { ConnectorImportDialog } from "./ConnectorImportDialog";
@@ -46,7 +50,7 @@ export function ImportFromMenu({
   const [browseProvider, setBrowseProvider] = React.useState<ConnectorProvider>("github");
   // The connections are fetched the first time the menu opens, and again on every open.
   const [menuOpened, setMenuOpened] = React.useState(false);
-  const { connections, refetch } = useMcpConnections(menuOpened);
+  const { connections, refetch, ...own } = useMcpConnections(menuOpened);
   const links = useConnectors(menuOpened);
   const settingsModal = useSettingsActions();
   const ready = importProviders(connections, links.byProvider);
@@ -54,6 +58,14 @@ export function ImportFromMenu({
     ...group,
     providers: group.providers.filter((id) => ready.has(id)),
   })).filter((group) => group.providers.length > 0);
+
+  // Hugging Face shows at once; the linked providers come after both reads.
+  const loading = own.loading || links.loading;
+  const failed = own.error || own.hostedFailed || links.error;
+  const loaded = !loading && !failed && links.connectors.length > 0;
+  useRememberedCount("import-menu", loaded ? ready.size : null);
+  const pending = Math.max(0, useSkeletonRows("import-menu", 32, 2) - ready.size);
+  const wait = useWait({ key: "mcp:import-menu", active: loading, failed, typicalMs: 2000 });
 
   const choose = (provider: ConnectorProvider) => {
     if (provider !== "huggingface") setBrowseProvider(provider);
@@ -95,6 +107,12 @@ export function ImportFromMenu({
               })}
             </React.Fragment>
           ))}
+          {loading && pending > 0 && (
+            <div className="relative">
+              <WaitProgress floating wait={wait} label={msg("share.loading")} />
+              <RowsSkeleton rows={pending} rowClassName="gap-2.5 px-2.5 py-2" icon={20} />
+            </div>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => settingsModal.openTo("connectors")} className="gap-2.5">
             <span className="flex size-5 shrink-0 items-center justify-center">

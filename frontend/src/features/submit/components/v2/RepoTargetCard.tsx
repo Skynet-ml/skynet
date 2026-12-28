@@ -15,7 +15,10 @@ import {
   Lock,
   Plus,
 } from "@/shared/ui/icons";
+import { useWait } from "@/shared/hooks/use-wait";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -70,6 +73,7 @@ type PickOption = { value: string; label: ReactNode; search: string };
  *   display: What the closed trigger shows.
  *   options: The rows, filtered by their ``search`` text.
  *   onPick: Called with the picked row's value.
+ *   loading: What to say while more rows load; null when the rows are complete.
  */
 function SearchPick({
   id,
@@ -77,13 +81,16 @@ function SearchPick({
   display,
   options,
   onPick,
+  loading = null,
 }: {
   id: string;
   value: string;
   display: ReactNode;
   options: PickOption[];
   onPick: (value: string) => void;
+  loading?: string | null;
 }) {
+  const wait = useWait({ key: `submit:${id}`, active: loading !== null });
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -148,6 +155,7 @@ function SearchPick({
           id={id}
           // The label alone would hide the chosen value from a screen reader.
           aria-labelledby={`${id}-label ${id}`}
+          aria-busy={loading !== null || undefined}
           dir="ltr"
           // A select opens on the arrow keys too, not only on Enter and Space.
           // A typed letter opens it with that letter as the search text.
@@ -172,6 +180,7 @@ function SearchPick({
           className={cn(selectTriggerClass, TOUCH_FIELD, "w-full")}
         >
           <span className="min-w-0 flex-1 truncate text-start">{display}</span>
+          {loading !== null && <Spinner size="sm" />}
           <CaretDown
             className={cn(
               "size-4 shrink-0 opacity-50 transition-transform duration-150",
@@ -274,10 +283,12 @@ function SearchPick({
         <div
           role="status"
           className={cn(
-            shown.length === 0 && "px-3 py-6 text-center text-xs text-muted-foreground",
+            (loading !== null || shown.length === 0) &&
+              "px-3 py-6 text-center text-xs text-muted-foreground",
           )}
         >
-          {live && shown.length === 0 && msg("submit.v2.repo.no_match")}
+          {live && (loading ?? (shown.length === 0 && msg("submit.v2.repo.no_match")))}
+          {loading !== null && <WaitProgress className="mt-3" wait={wait} label={loading} />}
         </div>
       </PopoverContent>
     </Popover>
@@ -438,11 +449,18 @@ export function RepoTargetCard({
   const listed = hostPicked !== null && canList(hostPicked);
   const reduceMotion = useReducedMotion();
   const [connecting, setConnecting] = useState(false);
-  const [branches, setBranches] = useState<string[]>([]);
-  const [commits, setCommits] = useState<RepoCommit[]>([]);
+  // Each list keeps what it was read for, so a new pick never shows the last one's rows.
+  const [branchList, setBranchList] = useState<{ key: string; names: string[] } | null>(null);
+  const [commitList, setCommitList] = useState<{ key: string; rows: RepoCommit[] } | null>(null);
   const [newName, setNewName] = useState("");
   const [isPrivate, setIsPrivate] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [createFailed, setCreateFailed] = useState(false);
+  const createWait = useWait({
+    key: `submit:repo-create:${host}`,
+    active: creating,
+    failed: createFailed,
+  });
   const patch = (next: Partial<RepoDraft>) => onChange({ ...repo, ...next });
   // The folder dialogs resolve later; by then the draft can hold other edits.
   const latestRepo = useRef(repo);
@@ -563,38 +581,44 @@ export function RepoTargetCard({
   }, []);
 
   const repository = repo.repository.trim();
+  const branchKey = listed && repository ? `${host}/${repository}` : null;
+  const branches = branchList?.key === branchKey ? (branchList?.names ?? []) : [];
+  const branchesLoading = branchKey !== null && branchList?.key !== branchKey;
   useEffect(() => {
-    setBranches([]);
-    if (!listed || !repository) return;
+    if (!branchKey) return;
     let cancelled = false;
     listGithubBranches(repository, host)
       .then((res) => {
-        if (!cancelled) setBranches(res.branches);
+        if (!cancelled) setBranchList({ key: branchKey, names: res.branches });
       })
       .catch(() => {
         // Typing a branch name still works without the list.
+        if (!cancelled) setBranchList({ key: branchKey, names: [] });
       });
     return () => {
       cancelled = true;
     };
-  }, [listed, repository, host]);
+  }, [branchKey, repository, host]);
 
   const branch = repo.branch.trim();
+  const commitKey = linked && repository ? `${host}/${repository}@${branch}` : null;
+  const commits = commitList?.key === commitKey ? (commitList?.rows ?? []) : [];
+  const commitsLoading = commitKey !== null && commitList?.key !== commitKey;
   useEffect(() => {
-    setCommits([]);
-    if (!linked || !repository) return;
+    if (!commitKey) return;
     let cancelled = false;
     listRepoCommits(repository, branch, host)
       .then((res) => {
-        if (!cancelled) setCommits(res.commits);
+        if (!cancelled) setCommitList({ key: commitKey, rows: res.commits });
       })
       .catch(() => {
         // "Latest on the branch" still works without the list.
+        if (!cancelled) setCommitList({ key: commitKey, rows: [] });
       });
     return () => {
       cancelled = true;
     };
-  }, [linked, repository, host, branch]);
+  }, [commitKey, repository, host, branch]);
   // A value saved earlier stays selectable when the host list no longer holds it.
   const branchOptions = branch && !branches.includes(branch) ? [branch, ...branches] : branches;
   const commitOptions =
@@ -647,6 +671,7 @@ export function RepoTargetCard({
 
   const create = async () => {
     setCreating(true);
+    setCreateFailed(false);
     try {
       const created = await createGithubRepository(
         {
@@ -671,6 +696,7 @@ export function RepoTargetCard({
       setNewName("");
       setSource("existing");
     } catch (err) {
+      setCreateFailed(true);
       toast.error(userErrorMessage(err, t("submit.v2.repo.new.failed")));
     } finally {
       setCreating(false);
@@ -879,6 +905,10 @@ export function RepoTargetCard({
             }))}
           />
 
+          {/* Until the accounts load, nothing says whether this host is linked. */}
+          {hostPicked !== null && loading && !(source === "new" ? linked : listed) && (
+            <LoadingState />
+          )}
           {source === "new"
             ? linked && (
                 <div className="flex flex-col gap-4 rounded-xl border border-border p-4">
@@ -939,6 +969,7 @@ export function RepoTargetCard({
                     )}
                     {creating ? t("submit.v2.repo.new.creating") : t("submit.v2.repo.new.create")}
                   </Button>
+                  <WaitProgress wait={createWait} label={t("submit.v2.repo.new.creating")} />
                 </div>
               )
             : // With no host account there is nothing to pick from; branch and
@@ -970,7 +1001,7 @@ export function RepoTargetCard({
                         <Label id="v2-repo-branch-label" htmlFor="v2-repo-branch">
                           {msg("submit.blackbox.repo.branch_label")}
                         </Label>
-                        {branchOptions.length > 0 ? (
+                        {branchesLoading || branchOptions.length > 0 ? (
                           <SearchPick
                             id="v2-repo-branch"
                             value={repo.branch}
@@ -993,6 +1024,9 @@ export function RepoTargetCard({
                               search: name,
                             }))}
                             onPick={(next) => patch({ branch: next, commit: "" })}
+                            loading={
+                              branchesLoading ? msg("submit.blackbox.repo.branch_loading") : null
+                            }
                           />
                         ) : (
                           <Input
@@ -1048,6 +1082,7 @@ export function RepoTargetCard({
                             })),
                           ]}
                           onPick={(next) => patch({ commit: next })}
+                          loading={commitsLoading ? msg("share.loading") : null}
                         />
                       </div>
                     </div>

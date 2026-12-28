@@ -15,7 +15,9 @@ import {
   XCircle,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -40,8 +42,8 @@ export interface MediaAttachment {
   kind: MediaKind | "document";
   /** Where the file plays from: an object URL in the draft, a stored URL once sent. */
   url: string;
-  /** The upload failed, or the stored file could not be fetched. */
-  status?: "failed";
+  /** The upload still runs or failed, or the stored file could not be fetched. */
+  status?: "uploading" | "failed";
   /** An image's size in pixels when the server knows it, so its frame has the right shape before it loads. */
   width?: number;
   height?: number;
@@ -713,6 +715,11 @@ export function ChatImage({
   const [natural, setNatural] = React.useState<{ width: number; height: number } | null>(null);
   const [revealed, setRevealed] = React.useState(false);
   const large = size === "large";
+  const wait = useWait({
+    key: "chat-image-create",
+    active: creating,
+    failed: state === "error" || media.status === "failed",
+  });
   if (state === "error" || (large && media.status === "failed"))
     return (
       <FailedTile
@@ -734,7 +741,7 @@ export function ChatImage({
       style={large ? largeFrame(natural ?? media) : undefined}
     >
       {creating || (reveal && !revealed) ? (
-        <CreatingField label={loading ? waitLabel : undefined} />
+        <CreatingField label={loading && !wait ? waitLabel : undefined} />
       ) : (
         loading && (
           <span
@@ -746,6 +753,7 @@ export function ChatImage({
           </span>
         )
       )}
+      {large && <WaitProgress floating wait={wait} label={waitLabel} />}
       {/* A plain img: object URLs and stored files skip the image optimizer. */}
       {media.url && !creating && (
         <img
@@ -815,6 +823,11 @@ export function DraftTile({
         </button>
       )}
       {media.kind === "audio" && <AudioTile media={media} />}
+      {media.status === "uploading" && (
+        <span className="pointer-events-none absolute start-1.5 top-1.5 z-[1] rounded-full bg-background/90 p-1 text-foreground">
+          <Spinner size="xs" />
+        </span>
+      )}
       {/* No retry path exists yet, so a failed upload offers only the remove X. */}
       {failed && (
         <span className="pointer-events-none absolute inset-x-px bottom-px z-[1] rounded-b-[calc(var(--radius-xl)-1px)] border-t border-destructive/30 bg-background/95 px-2 py-1 text-center text-[11px] font-medium leading-tight text-destructive">

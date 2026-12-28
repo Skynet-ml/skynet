@@ -11,13 +11,18 @@ import {
   type PairedPhone,
   type PhoneControlComputer,
 } from "@/shared/lib/api";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Desktop, DeviceMobile, Trash } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { Button } from "@/shared/ui/primitives/button";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 
 type Pairing = { phone: PairedPhone; computer: PhoneControlComputer };
@@ -186,13 +191,77 @@ export function prefetchPairedPhones(): void {
   void prefetchResource(PAIRED_PHONES_KEY, listPhoneControlComputers).catch(() => undefined);
 }
 
+/** How many cards each list last had. */
+type Layout = { phones: number; computers: number };
+
+function PhonesHeading() {
+  return (
+    <SettingsRow
+      inline
+      icon={DeviceMobile}
+      label={msg("settings.security.phones.label")}
+      description={msg("settings.security.phones.description")}
+    >
+      <span />
+    </SettingsRow>
+  );
+}
+
+function ComputersHeading() {
+  return (
+    <SettingsRow
+      inline
+      icon={Desktop}
+      label={msg("settings.security.computers.label")}
+      description={msg("settings.security.computers.description")}
+    >
+      <span />
+    </SettingsRow>
+  );
+}
+
+/** The bones of the cards of one list. */
+function CardsSkeleton({ cards }: { cards: number }) {
+  return (
+    <SkeletonStatus>
+      <div className="flex flex-col gap-2.5 ps-7">
+        {Array.from({ length: cards }, (_, card) => (
+          <div
+            key={card}
+            className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-sm">
+                <Skeleton width="35%" />
+              </p>
+              <p className="text-xs">
+                <Skeleton width="60%" />
+              </p>
+            </div>
+            <IconButtonBone />
+          </div>
+        ))}
+      </div>
+    </SkeletonStatus>
+  );
+}
+
 /**
  * Settings > Security: the phones that can control a computer of this account, and these computers.
  * The pairing email sends the person here. It shows nothing while the server
  * knows no computer with phone control.
  */
 export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const { data, reload } = useCachedResource(PAIRED_PHONES_KEY, listPhoneControlComputers);
+  const { data, failed, loading, reload } = useCachedResource(
+    PAIRED_PHONES_KEY,
+    listPhoneControlComputers,
+  );
+  const last = useLayoutHint<Layout>(PAIRED_PHONES_KEY);
+  React.useEffect(() => {
+    if (!data) return;
+    const phones = data.reduce((sum, computer) => sum + computer.phones.length, 0);
+    rememberLayout(PAIRED_PHONES_KEY, { phones, computers: data.length } satisfies Layout);
+  }, [data]);
   const [confirm, setConfirm] = React.useState<Removal | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
 
@@ -211,32 +280,45 @@ export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) 
     }
   }
 
+  // Most accounts have no phone control: they see no bones and no error for it.
+  if (!data && last?.computers) {
+    if (failed)
+      return (
+        <InlineErrorRow
+          message={msg("settings.security.load_failed")}
+          className="items-center py-2"
+          action={
+            <RetryIconButton label={msg("settings.retry")} onClick={reload} loading={loading} />
+          }
+        />
+      );
+    return (
+      <>
+        <PhonesHeading />
+        {last.phones > 0 ? (
+          <CardsSkeleton cards={last.phones} />
+        ) : (
+          <p className="ps-7 text-xs">
+            <TextBone>{msg("settings.security.phones.empty")}</TextBone>
+          </p>
+        )}
+        <ComputersHeading />
+        <CardsSkeleton cards={last.computers} />
+      </>
+    );
+  }
   if (!data?.length) return null;
 
   return (
     <>
-      <SettingsRow
-        inline
-        icon={DeviceMobile}
-        label={msg("settings.security.phones.label")}
-        description={msg("settings.security.phones.description")}
-      >
-        <span />
-      </SettingsRow>
+      <PhonesHeading />
       <PairedPhonesList
         computers={data}
         formatDate={formatDate}
         removing={removing}
         onRemove={setConfirm}
       />
-      <SettingsRow
-        inline
-        icon={Desktop}
-        label={msg("settings.security.computers.label")}
-        description={msg("settings.security.computers.description")}
-      >
-        <span />
-      </SettingsRow>
+      <ComputersHeading />
       <PhoneControlComputersList
         computers={data}
         formatDate={formatDate}
