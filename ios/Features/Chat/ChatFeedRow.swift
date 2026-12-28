@@ -43,7 +43,7 @@ struct ChatFeedRow: View {
             }
         case .markdown(_, let part):
             switch part.text {
-            case .answer: MarkdownBlockView(part.block)
+            case .answer: ChatAnswerBlock(part: part, store: store)
             case .plan: ChatPlanRow(block: part.block, isFirst: part.isFirst)
             }
         }
@@ -57,6 +57,19 @@ struct ChatFeedRow: View {
         case .load: return { Task { await store.model.refresh() } }
         case .send: return store.onSendAgain
         case nil: return nil
+        }
+    }
+}
+
+/// One block of an answer. A long press offers the report when the server stored the answer.
+private struct ChatAnswerBlock: View {
+    let part: ChatMarkdownBlock<MarkdownBlock>
+    let store: ChatStore
+
+    var body: some View {
+        // SwiftUI shows no menu that has no item.
+        MarkdownBlockView(part.block).contextMenu {
+            ContentReportMenuItem(messageID: part.messageID, target: Bindable(store).reportTarget)
         }
     }
 }

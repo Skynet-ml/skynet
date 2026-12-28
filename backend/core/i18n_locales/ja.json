@@ -272,6 +272,9 @@
     "auth.phone_route_not_allowed": "iPhone アプリではこの操作を実行できません。{term.appName} の Web サイトで実行してください。",
     "auth.phone_session_required": "この操作を実行できるのは iPhone アプリだけです。",
     "desktop.scope_missing": "デスクトップアプリのリンクに {scope} の権限がありません。デスクトップアプリをもう一度リンクしてください。",
+    "desktop.browser_approval_required": "スマートフォンからの操作には、ブラウザでの承認が必要です。ブラウザでサインインしてください。",
+    "remote.computer_limit": "スマートフォンからの操作は最大 {limit} 台のコンピューターで使えます。先にサインイン中のコンピューターを削除してください。",
+    "remote.phone_limit": "ペアリングできるスマートフォンは最大 {limit} 台です。先にペアリング済みのスマートフォンを削除してください。",
     "dataset.column_roles_invalid": "ロールの値が無効です（'input'、'output'、または 'ignore' のいずれかである必要があります）: {bad}",
     "dataset.column_roles_need_input": "少なくとも1つの列にロール 'input' を設定する必要があります。",
     "dataset.column_roles_need_output": "少なくとも1つの列にロール 'output' を設定する必要があります。",
@@ -609,6 +612,9 @@
     "agent.conversation.extra_twice": "各リポジトリは一度だけ追加できます。{repository} はすでにこのチャットにあります。",
     "agent.follow_up.busy": "このチャットの別のターンが実行中です。",
     "agent.follow_up.message": "{repository} のプルリクエスト #{number} で動きがありました。確認して、必要ならコードを修正してください。",
-    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。"
+    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。",
+    "ai_consent.required": "この操作の前に、外部AIサービスの利用を許可してください。",
+    "ai_consent.text_outdated": "同意文が変更されました。新しい文を読んで、もう一度選択してください。",
+    "content_reports.message_not_found": "このAIの回答は見つかりませんでした。"
   }
 }

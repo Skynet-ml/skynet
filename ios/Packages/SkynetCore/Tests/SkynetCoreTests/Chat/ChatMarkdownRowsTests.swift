@@ -140,6 +140,26 @@ struct FakeMarkdown: ChatMarkdownDocument {
         #expect(block.isFirst)
     }
 
+    /// The server stores an answer after its last piece, so the id comes without new text.
+    @Test func theMessageOfAnAnswerComesLater() {
+        func messages(_ feed: Feed) -> [Int?] {
+            feed.turn.compactMap { if case let .markdown(_, block) = $0 { block.messageID } else { nil } }
+        }
+        var feed = Feed()
+        var row = answer(Self.text)
+        feed.update(state(turn: [row], isWorking: true))
+        feed.update(state(turn: [row]))
+        #expect(messages(feed) == Array(repeating: nil, count: 9))
+        row.messageID = 7
+        #expect(read { feed.update(state(turn: [row])) } == 0)
+        #expect(messages(feed) == Array(repeating: 7, count: 9))
+        // Another text makes new blocks, and they have the id too.
+        var longer = answer(Self.text + "\n\nEnd")
+        longer.messageID = 7
+        feed.update(state(turn: [longer]))
+        #expect(messages(feed) == Array(repeating: 7, count: 10))
+    }
+
     /// An older page, or work that opens, must not read each answer of the chat again.
     @Test func aKnownAnswerIsNotReadAgain() {
         var feed = Feed()

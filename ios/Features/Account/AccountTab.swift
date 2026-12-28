@@ -8,7 +8,7 @@ struct AccountTab: View {
     let signOut: @MainActor () async -> Bool
 
     private enum Sheet: String, Identifiable {
-        case licenses, export, delete
+        case licenses, consent, export, delete
         var id: Self { self }
     }
 
@@ -42,6 +42,7 @@ struct AccountTab: View {
                     SkynetListRow(Localized.text("mobile.licenses.title"), icon: .scroll) { sheet = .licenses }
                     Divider()
                     GitHubDisconnectRow(session: session)
+                    AIConsentRow(model: session.consent) { sheet = .consent }
                     SkynetListRow(Localized.text("mobile.account.export"), icon: .downloadSimple) { sheet = .export }
                     SkynetListRow(Localized.text("mobile.account.sign_out"), icon: .signOut) { asksSignOut = true }
                         .accessibilityIdentifier("sign-out")
@@ -57,7 +58,11 @@ struct AccountTab: View {
             .overlay { if isSigningOut { WorkingIndicator() } }
             .background(ColorTokens.background.color)
             .navigationTitle(Localized.text("mobile.nav.account"))
-            .refreshable { await session.balance.load() }
+            .refreshable {
+                async let balance: Void = session.balance.load()
+                async let consent: Void = session.consent.load()
+                _ = await (balance, consent)
+            }
             .alert(Localized.text("mobile.account.sign_out_question"), isPresented: $asksSignOut) {
                 Button(Localized.text("mobile.account.sign_out"), role: .destructive) {
                     Task {
@@ -81,6 +86,13 @@ struct AccountTab: View {
                                 .frame(maxWidth: .infinity)
                                 .background(ColorTokens.background.color)
                         }
+                case .consent:
+                    AIConsentAccountView(
+                        model: session.consent, running: RunningWorkModel(client: session.client)
+                    ) { tab in
+                        self.sheet = nil
+                        session.tab = tab
+                    }
                 case .export:
                     AccountExportView(model: AccountExportModel(client: session.client))
                 case .delete:

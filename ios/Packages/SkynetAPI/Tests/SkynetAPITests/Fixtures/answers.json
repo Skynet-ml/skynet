@@ -149,6 +149,48 @@
    "ios_configured": false
   }
  ],
+ "GET /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": true,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "PUT /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": true,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "DELETE /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
  "GET /agent/conversations": [
   [
    {
@@ -2368,6 +2410,32 @@
    "sandbox_available": false,
    "sandbox_reason": null
   }
+ ],
+ "GET /remote-control/computers": [
+  [
+   {
+    "name": "name שלום",
+    "removal_id": "removal_id שלום",
+    "paired": true,
+    "id": "id שלום",
+    "pairing_id": "pairing_id שלום",
+    "platform": "platform שלום",
+    "enabled": true,
+    "last_seen_at": "2026-12-27T10:00:00.123456Z"
+   }
+  ],
+  [
+   {
+    "name": "name שלום",
+    "removal_id": "removal_id שלום",
+    "paired": false,
+    "id": null,
+    "pairing_id": null,
+    "platform": null,
+    "enabled": null,
+    "last_seen_at": null
+   }
+  ]
  ],
  "GET /wizard/setup-draft": [
   {

@@ -272,6 +272,9 @@
     "auth.phone_route_not_allowed": "L'app per iPhone non può eseguire questa azione. Eseguila sul sito di {term.appName}.",
     "auth.phone_session_required": "Solo l'app per iPhone può eseguire questa azione.",
     "desktop.scope_missing": "Il collegamento dell'app desktop non ha l'autorizzazione {scope}. Collega di nuovo l'app desktop.",
+    "desktop.browser_approval_required": "Il controllo dal telefono richiede la tua approvazione nel browser. Accedi con il browser.",
+    "remote.computer_limit": "Puoi usare il controllo dal telefono su un massimo di {limit} computer. Rimuovi prima un computer connesso.",
+    "remote.phone_limit": "Puoi associare al massimo {limit} telefoni. Rimuovi prima un telefono associato.",
     "dataset.column_roles_invalid": "Valori di ruolo non validi (devono essere 'input', 'output' o 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Almeno una colonna deve avere il ruolo 'input'.",
     "dataset.column_roles_need_output": "Almeno una colonna deve avere il ruolo 'output'.",
@@ -609,6 +612,9 @@
     "agent.conversation.extra_twice": "Puoi aggiungere ogni repository una sola volta. {repository} è già in questa chat.",
     "agent.follow_up.busy": "Un altro turno di questa chat è in corso.",
     "agent.follow_up.message": "È successo qualcosa nella pull request #{number} di {repository}. Controlla e correggi il codice se serve.",
-    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato."
+    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato.",
+    "ai_consent.required": "Consenti l'uso di servizi di IA esterni prima di procedere.",
+    "ai_consent.text_outdated": "Il testo del consenso è cambiato. Leggi il nuovo testo e scegli di nuovo.",
+    "content_reports.message_not_found": "Questa risposta dell'IA non è stata trovata."
   }
 }

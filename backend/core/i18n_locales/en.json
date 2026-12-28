@@ -163,6 +163,9 @@
     "auth.phone_route_not_allowed": "The iPhone app cannot do this action. Do it on the {term.appName} website.",
     "auth.phone_session_required": "Only the iPhone app can do this action.",
     "desktop.scope_missing": "The desktop app link does not have the {scope} permission. Link the desktop app again.",
+    "desktop.browser_approval_required": "Phone control needs your approval in the browser. Sign in with the browser.",
+    "remote.computer_limit": "You can use phone control on at most {limit} computers. Remove a signed-in computer first.",
+    "remote.phone_limit": "You can pair at most {limit} phones. Remove a paired phone first.",
     "billing.byok_invalid_endpoint": "The custom provider endpoint is unsafe or invalid.",
     "billing.byok_key_rejected": "The provider rejected this key. Check it and try again.",
     "billing.byok_key_unverifiable": "{term.appName} could not reach the provider to check this key. Try again.",
@@ -609,6 +612,9 @@
     "agent.conversation.extra_twice": "You can add each repository only once. {repository} is already in this chat.",
     "agent.follow_up.busy": "Another turn of this chat runs now.",
     "agent.follow_up.message": "Something happened on pull request #{number} of {repository}. Look at it and fix the code if needed.",
-    "agent.follow_up.shared": "Another person can write in this chat, or could before, so follow-up stays off."
+    "agent.follow_up.shared": "Another person can write in this chat, or could before, so follow-up stays off.",
+    "ai_consent.required": "Allow the use of outside AI services before you do this.",
+    "ai_consent.text_outdated": "The consent text changed. Read the new text and choose again.",
+    "content_reports.message_not_found": "This AI answer was not found."
   }
 }

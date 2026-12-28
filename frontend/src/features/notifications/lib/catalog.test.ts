@@ -118,6 +118,14 @@ test("a share line names who shared and the kind of share", () => {
   );
 });
 
+test("a paired phone is a notice by name, with no switch in the grid", () => {
+  assert.deepEqual(itemLine(item({ event_type: "phone_paired", facts: { phone: "Ada's phone" } }), fmt), {
+    key: "notifications.item.phone_paired",
+    params: { phone: "Ada's phone" },
+  });
+  assert.equal((EVENT_TYPES as readonly string[]).includes("phone_paired"), false);
+});
+
 test("a chat line has fixed wording, whatever the item carries", () => {
   for (const event_type of ["approval_needed", "question", "answer_ready"] as const) {
     const line = itemLine(item({ event_type, title: "secret", facts: { detail: "secret" } }), fmt);

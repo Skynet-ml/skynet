@@ -76,12 +76,21 @@ struct ChatPageView: View {
     @Environment(Connectivity.self) private var connectivity
 
     var body: some View {
+        if let consent = page.consent {
+            screen.aiConsentSheet(consent)
+        } else {
+            screen
+        }
+    }
+
+    private var screen: some View {
         ChatTranscriptScreen(store: page.chat) {
             if page.chat.page.phase == .ready {
                 // The transcript gives its room to a card that needs an answer.
                 ChatComposerView(page: page).layoutPriority(1)
             }
         }
+        .contentReportSheet(Bindable(page.chat).reportTarget, client: session.client)
         .notificationTarget(page.id.map(PushTarget.chat), in: session)
         .chatWhileOnScreen(start: { page.composer.start() }, stop: { page.composer.stop() })
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in

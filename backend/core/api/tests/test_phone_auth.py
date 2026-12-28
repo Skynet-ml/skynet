@@ -42,6 +42,7 @@ from ...service_gateway.agents.chat_stop import allow_detached_turns
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
+    AiConsentModel,
     Base,
     ChatEnvironmentModel,
     DesktopLinkCodeModel,
@@ -59,7 +60,14 @@ from ..desktop_auth import link_client_kind
 from ..errors import DomainError
 from ..mcp_mount import AGENT_TAG, _fastmcp_openapi_components, mount_mcp_on_app
 from ..passwords import hash_password
-from ..phone_auth import PHONE_FIXED_PARAMS, PHONE_ROUTES, PHONE_SCOPES, is_phone
+from ..phone_auth import (
+    AI_CONSENT_ROUTES,
+    AI_CONSENT_TEXT_VERSION,
+    PHONE_FIXED_PARAMS,
+    PHONE_ROUTES,
+    PHONE_SCOPES,
+    is_phone,
+)
 from ..remote_mcp_routes import session_token
 from ..routers import account_data, billing, desktop_link
 from ..routers.account_data import create_account_data_router
@@ -94,6 +102,60 @@ _ALWAYS_REFUSED = re.compile(
     r"|billing/byok/(openrouter|keys/reorder|keys/\{key_id\}/routing)|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
 )
 
+# Each open route that writes and starts no model work, so a phone needs no consent to outside AI for it (SKY-1740).
+# Read the route's code before you add a line: a route that calls a model, or that gives a turn or a run something to
+# go on with, belongs in ``AI_CONSENT_ROUTES``.
+_NO_MODEL_WORK = frozenset(
+    {
+        ("POST", "/desktop/link/email/start"),
+        ("POST", "/desktop/link/email/verify"),
+        ("POST", "/desktop/link/token"),
+        ("POST", "/desktop/link/revoke"),
+        # A decline must work without the consent, and the route is the same. The handler asks for it on an approval.
+        ("POST", "/optimizations/generalist-agent/confirm"),
+        ("POST", "/optimizations/generalist-agent/stop"),
+        ("POST", "/optimizations/generalist-agent/subagent-stop"),
+        # Takes back messages that the turn did not read.
+        ("POST", "/optimizations/agent-steer/withdraw"),
+        ("POST", "/optimizations/{optimization_id}/cancel"),
+        ("POST", "/optimizations/{optimization_id}/pause"),
+        # Title, pin, workspace and tabs. No model writes the title here.
+        ("PATCH", "/agent/conversations/{conversation_id}"),
+        ("DELETE", "/agent/conversations/{conversation_id}"),
+        ("POST", "/agent/conversations/{conversation_id}/seen"),
+        ("DELETE", "/agent/conversations/{conversation_id}/seen"),
+        # Only stores the file. A model gets it with the next message, which needs the consent.
+        ("POST", "/agent/media"),
+        ("DELETE", "/agent/media/{media_id}"),
+        ("POST", "/notifications/read-all"),
+        ("POST", "/notifications/{notification_id}/read"),
+        ("DELETE", "/notifications/{notification_id}"),
+        ("DELETE", "/notifications"),
+        # Registers the phone for push. A push carries no text of a chat to a model.
+        ("PUT", "/notifications/push/devices"),
+        ("DELETE", "/notifications/push/devices"),
+        # Stores or removes a key. The check of a key reads the provider's key or model list and sends no prompt.
+        ("POST", "/billing/byok/keys"),
+        ("POST", "/billing/byok/keys/{key_id}/verify"),
+        ("DELETE", "/billing/byok/keys/{key_id}"),
+        # Ends a pairing.
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
+        ("PATCH", "/account/notification-preferences"),
+        ("POST", "/account/delete"),
+        # Store the setup and its edit lease. The update tool only checks fields and gives them back.
+        ("PUT", "/wizard/setup-draft"),
+        ("POST", "/wizard/setup-draft/lock"),
+        ("POST", "/wizard/update"),
+        # The sign-in to GitHub.
+        ("POST", "/connectors/{provider}/oauth/start"),
+        ("POST", "/connectors/{provider}/oauth/finish"),
+        ("DELETE", "/connectors/{provider}"),
+        ("PUT", "/ai-consent"),
+        ("DELETE", "/ai-consent"),
+        ("POST", "/content-reports"),
+    }
+)
 _UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 
@@ -378,6 +440,26 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     }
 
 
+def test_phone_control_opens_only_the_list_and_the_removals(full_app: FastAPI) -> None:
+    """The routes of the computer and of the web stay closed to a phone, and its scopes hold no ``remote`` (SKY-1736)."""
+    served = {(method, path) for method, path, _ in _calls(full_app) if path.startswith("/remote-control/")}
+    assert len(served) == 11
+    assert served & PHONE_ROUTES == {
+        ("GET", "/remote-control/computers"),
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
+    }
+    assert "remote" not in PHONE_SCOPES
+
+
+def test_each_open_route_that_writes_needs_the_consent_or_is_named_as_no_model_work() -> None:
+    """A new phone route fails here until someone decides if it starts model work (SKY-1740)."""
+    writes = {call for call in PHONE_ROUTES if call[0] != "GET"}
+    assert set() == AI_CONSENT_ROUTES & _NO_MODEL_WORK
+    assert writes - AI_CONSENT_ROUTES == _NO_MODEL_WORK
+    assert writes >= AI_CONSENT_ROUTES
+
+
 def test_the_template_decides_and_not_the_url(walk: Any) -> None:
     """A URL that looks like an open route does not open a closed one."""
     client, pair = walk
@@ -415,6 +497,8 @@ def test_each_line_of_the_list_opens_its_route(harness: Any, monkeypatch: pytest
     client, engine = harness
     headers = _headers(form, _phone(client, engine))
     monkeypatch.setattr(settings, "admin_usernames", ALICE)
+    with Session(engine) as session, session.begin():
+        session.add(AiConsentModel(username=ALICE, text_version=AI_CONSENT_TEXT_VERSION, accepted_at=datetime.now(UTC)))
     stubs = TestClient(_stub_app(engine))
     for method, path in PHONE_ROUTES:
         response = stubs.request(method, _url(path, method), headers=headers)
@@ -552,6 +636,19 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
         answered += response.status_code == 200
         assert _PROVIDER_SECRET not in response.text, path
     assert answered >= 5
+    with Session(engine) as session, session.begin():
+        chat = AgentConversationModel(id="reported", username=ALICE, title="t")
+        answer = AgentMessageModel(conversation_id="reported", role="assistant", content="wrong")
+        session.add_all([chat, answer])
+        session.flush()
+        message_id = answer.id
+    for method, path, body, status in (
+        ("PUT", "/ai-consent", {"text_version": AI_CONSENT_TEXT_VERSION}, 200),
+        ("DELETE", "/ai-consent", None, 200),
+        ("POST", "/content-reports", {"message_id": message_id, "reason": "other"}, 204),
+    ):
+        response = client.request(method, path, json=body, headers=headers)
+        assert (response.status_code, _PROVIDER_SECRET in response.text) == (status, False), path
 
 
 # --- A turn that goes on without the phone (SKY-1699) ---
@@ -563,11 +660,12 @@ def turns(
     monkeypatch: pytest.MonkeyPatch,
     mailbox: list[Any],
 ) -> tuple[TestClient, Any]:
-    """Serve the chat turn and its events to phones. Alice has a chat and her own provider key, and Bob an account."""
+    """Serve the chat turn and its events to phones. Alice allowed AI and has a chat and a key. Bob has an account."""
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
     with Session(world.engine) as session, session.begin():
         session.add_all(UserModel(email=email, name=email, password_hash="x") for email in (ALICE, BOB))
         session.add(AgentConversationModel(id="c-phone", username=ALICE, title="one"))
+        session.add(AiConsentModel(username=ALICE, text_version=AI_CONSENT_TEXT_VERSION, accepted_at=datetime.now(UTC)))
     world.save_key(ALICE, "openai", _KEY)
     # Another test of this process can stop a server.
     allow_detached_turns()

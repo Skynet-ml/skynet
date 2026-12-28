@@ -500,6 +500,109 @@ struct RunDetailModelTests {
         #expect(model.state.notice?.problem == .stateChanged)
     }
 
+    // MARK: Consent
+
+    private static let consentMissing = RunsResponse.error(403, "ai_consent.required")
+
+    private var posts: [String] { server.requests.filter { $0.hasPrefix("POST") } }
+
+    private func paused() async -> RunDetailModel {
+        (run.status, run.pausable, run.resumable) = ("paused", false, true)
+        return await started()
+    }
+
+    @Test func aResumeAsksForTheConsentFirst() async {
+        let model = await paused()
+        var asked: [Bool] = []
+        model.requireConsent = { wasRefused in
+            asked.append(wasRefused)
+            #expect(posts.isEmpty)
+            #expect(model.state.busy == .resume)
+            return true
+        }
+        await model.confirm(.resume)
+        #expect(asked == [false])
+        #expect(posts == ["POST /optimizations/run-1/resume"])
+        #expect(status(model) == .pending)
+    }
+
+    @Test func notNowLeavesTheRunAsItIs() async {
+        let model = await paused()
+        model.requireConsent = { _ in false }
+        let requests = server.requests
+        await model.confirm(.resume)
+        #expect(server.requests == requests)
+        #expect(status(model) == .paused)
+        #expect(model.state.notice == nil)
+        #expect(model.state.controls == [.resume, .cancel])
+    }
+
+    @Test(arguments: [true, false]) func aResumeWithoutConsentAsksAgain(isAllowed: Bool) async {
+        let model = await paused()
+        run.refusal = Self.consentMissing
+        var asked: [Bool] = []
+        model.requireConsent = { [run] wasRefused in
+            asked.append(wasRefused)
+            guard wasRefused else { return true }
+            run.refusal = nil
+            return isAllowed
+        }
+        await model.confirm(.resume)
+        #expect(asked == [false, true])
+        #expect(posts.count == (isAllowed ? 2 : 1))
+        #expect(status(model) == (isAllowed ? .pending : .paused))
+        #expect(model.state.notice == nil)
+        #expect(model.state.busy == nil)
+    }
+
+    @Test func aResumeRepeatsOnlyOneTime() async {
+        let model = await paused()
+        run.refusal = Self.consentMissing
+        model.requireConsent = { _ in true }
+        await model.confirm(.resume)
+        #expect(posts.count == 2)
+        #expect(model.state.notice?.problem == .notAllowed)
+    }
+
+    @Test func aRunThatChangedDuringTheQuestionDoesNotResume() async {
+        let model = await paused()
+        model.requireConsent = { [run, server] _ in
+            (run.status, run.resumable) = ("running", false)
+            server.open("/run-1/stream")[0].send("message", run.tick)
+            await runsEventually("new state") { model.state.run?.status == .running }
+            return true
+        }
+        await model.confirm(.resume)
+        #expect(posts.isEmpty)
+        #expect(model.state.notice?.problem == .stateChanged)
+        #expect(model.state.busy == nil)
+    }
+
+    /// The question has links to the web, so the person can come back while the run loads again.
+    @Test func aTripToAnotherAppDuringTheQuestionDoesNotStopTheResume() async {
+        let model = await paused()
+        model.requireConsent = { _ in
+            model.stop()
+            model.start()
+            return true
+        }
+        await model.confirm(.resume)
+        #expect(posts.count == 1)
+        #expect(model.state.notice == nil)
+    }
+
+    @Test(arguments: [RunControl.pause, .cancel]) func otherControlsNeedNoConsent(control: RunControl) async {
+        let model = await started()
+        run.refusal = Self.consentMissing
+        model.requireConsent = { _ in
+            Issue.record("It asked")
+            return true
+        }
+        await model.refresh()
+        await model.confirm(control)
+        #expect(posts.count == 1)
+    }
+
     // MARK: Parts
 
     @Test func theBestVersionsFiles() async throws {

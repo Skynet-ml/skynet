@@ -93,7 +93,8 @@ public enum ChatUpdate: Sendable, Equatable {
     /// turn's events now come from the first one.
     case restarted
     /// The server has no events of the turn any more, or the turn ended with no reply event because somebody
-    /// stopped it. Load the stored chat. This is the last update.
+    /// stopped it. Load the stored chat. When it still names the turn, `follow` it one time more from its start.
+    /// This is the last update.
     case gone
     /// The server had this send already, and it started no second turn. Load the stored chat, and do not send the
     /// message again. This is the last update.

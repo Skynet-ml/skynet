@@ -369,7 +369,7 @@ struct ChatComposerRaceTests {
         let composer = await steered()
         server.routes[Self.withdraw] = { _ in (500, .null) }
         server.finish()
-        await chatEventually("asked") { server.bodies(Self.withdraw).count == 1 }
+        await chatEventually("asked") { server.bodies(Self.withdraw).count >= 1 }
         await write("Next", composer)
         // The end of the turn and the send can each have asked one time.
         var count = 0

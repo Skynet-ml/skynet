@@ -26,6 +26,13 @@ import Testing
         #expect(!work.isRunning)
     }
 
+    /// A person can report only an answer that the server stored.
+    @Test func onlyAStoredAnswerHasItsMessage() throws {
+        #expect(try rows("thinking").map(\.messageID) == [nil, nil, 102])
+        let live = ChatMessage(role: .assistant, text: "Hi")
+        #expect(ChatRowBuilder().rows([live], keys: ["a"], isNewest: true).first?.messageID == nil)
+    }
+
     @Test func theCallsOfASubagentLieInItsRow() throws {
         let work = try #require(work(try rows("subagents")).first)
         let tools = work.items.compactMap { if case let .tool(row) = $0 { row } else { nil } }

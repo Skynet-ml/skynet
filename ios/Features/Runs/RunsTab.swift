@@ -16,6 +16,7 @@ private struct RunsRoot: View {
     private let session: AppSession
     private let connection: SignedInRunsConnection
     @State private var list: RunListStore
+    @State private var consent: AIConsentPrompt
     @State private var path: [RunRoute] = []
     @State private var setup: RunSetupEntry?
     @State private var starts: RunSetupStartsStore
@@ -30,8 +31,10 @@ private struct RunsRoot: View {
             client: session.client, streams: Self.streams, baseURL: AppConfiguration.current.apiBaseURL)
         self.session = session
         self.connection = connection
+        let consent = AIConsentPrompt(model: session.consent)
+        _consent = State(initialValue: consent)
         _list = State(initialValue: RunListStore(
-            RunListModel(connection: connection, me: session.account.email)))
+            RunListModel(connection: connection, me: session.account.email), consent: consent))
         _starts = State(initialValue: RunSetupStartsStore(
             RunSetupStarts(store: RunSetupStore(account: session.account.email))))
         _chats = State(initialValue: ChatPages.of(session))
@@ -65,6 +68,7 @@ private struct RunsRoot: View {
                         .accessibilityIdentifier("new-run")
                     }
                 }
+                .aiConsentSheet(consent)
                 .navigationDestination(for: RunRoute.self) { route in
                     RunPage(runID: route.id, connection: connection, session: session) {
                         starts.model.copied(into: $0)
@@ -100,6 +104,7 @@ private struct RunRoute: Hashable {
 private struct RunPage: View {
     @State private var store: RunDetailStore
     @State private var repeatStore: RunRepeatStore
+    @State private var consent: AIConsentPrompt
     private let session: AppSession
     private let onCopied: (String) -> Void
 
@@ -107,8 +112,10 @@ private struct RunPage: View {
         runID: String, connection: SignedInRunsConnection, session: AppSession, onCopied: @escaping (String) -> Void
     ) {
         self.session = session
+        let consent = AIConsentPrompt(model: session.consent)
+        _consent = State(initialValue: consent)
         _store = State(initialValue: RunDetailStore(
-            RunDetailModel(runID: runID, connection: connection, me: session.account.email)))
+            RunDetailModel(runID: runID, connection: connection, me: session.account.email), consent: consent))
         _repeatStore = State(initialValue: RunRepeatStore(
             RunRepeatModel(runID: runID, connection: session.setupConnection)))
         self.onCopied = onCopied
@@ -116,6 +123,7 @@ private struct RunPage: View {
 
     var body: some View {
         RunDetailScreen(store: store, repeatStore: repeatStore, onCopied: onCopied)
+            .aiConsentSheet(consent)
             .notificationTarget(.run(store.model.runID), in: session)
             .onChange(of: store.state.run?.status.isActive == true, initial: true) { _, isActive in
                 if isActive { session.activeRunOpened() }

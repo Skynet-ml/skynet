@@ -86,6 +86,9 @@ class DesktopLinkModel(Base):
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # ``desktop`` or ``phone`` (SKY-1709). The server sets it one time, from the link code.
     client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
+    # The one open challenge for the computer key (SKY-1736), stored as its hash. A use clears both.
+    remote_challenge_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    remote_challenge_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DesktopTokenModel(Base):
@@ -135,6 +138,73 @@ class DesktopLinkCodeModel(Base):
     link_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
+
+
+class RemoteComputerModel(Base):
+    """A computer on which a person turned on phone control (SKY-1736).
+
+    ``id`` comes from the public key of the computer, so another key is another
+    computer. ``link_id`` is the desktop link that proved the key last.
+    """
+
+    __tablename__ = "remote_computers"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    # Random. It names the computer in a removal, so a phone that is not paired never gets ``id``.
+    removal_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The last removal by a person. A link that was approved before it cannot bring the computer back.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemotePhoneModel(Base):
+    """One pairing of a phone with a computer (SKY-1736).
+
+    ``link_id`` is the phone link of the session that paired. The pairing ends
+    with ``removed_at`` or with that link. The row stays after the end, so a
+    removed device key can never pair again.
+    """
+
+    __tablename__ = "remote_phones"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The id that both devices make from the two keys of the phone (contracts/remote-control). ``id`` names the pairing.
+    phone_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    command_public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set only when the computer says that it deleted the phone.
+    removal_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemoteAuditModel(Base):
+    """One phone control action, kept for 90 days (SKY-1736).
+
+    It never holds a text, code, an argument, a chat title or a folder name.
+    ``actor`` is ``web``, ``computer``, the id of a :class:`RemotePhoneModel` or the link id of a phone.
+    """
+
+    __tablename__ = "remote_audit"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String(40), nullable=False)
+    computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    command_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class McpOAuthClientModel(Base):
@@ -2287,6 +2357,49 @@ class AgentFeedbackReportModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("conversation_id", "user_message_id", name="uq_agent_feedback_reports_message"),)
+
+
+class AiConsentModel(Base):
+    """The consent of one account to send its content to outside AI providers from a phone (SKY-1740).
+
+    One row for each account: a newer text version replaces it, and an account
+    that takes the consent back has no row.
+    """
+
+    __tablename__ = "ai_consent"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    text_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ContentReportModel(Base):
+    """One report of a person about a bad AI answer in a chat (SKY-1740).
+
+    The unique key keeps it to one report for each person and message.
+    ``message_id`` has no foreign key on purpose, as in
+    :class:`AgentFeedbackReportModel`: a regenerate deletes the message, and
+    the report must stay. Deleting the chat deletes its reports.
+    """
+
+    __tablename__ = "content_reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "message_id", name="uq_content_reports_person_message"),)
 
 
 # A chat with no environment works in its scratch files, as a Claude Code

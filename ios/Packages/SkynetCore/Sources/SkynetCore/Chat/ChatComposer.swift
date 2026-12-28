@@ -114,6 +114,10 @@ public final class ChatComposer {
     public var setup: (@MainActor (ChatModel.State) async throws -> [String: ChatJSON]?)?
     /// The server took a turn that the person sent. Not for a message into a running turn.
     public var onTurnAccepted: (() -> Void)?
+    /// Asks whether the person allows the work of the AI, before each request that starts it or goes on with it.
+    /// `wasRefused` says that the server just refused such a request because the consent is missing. Nil asks
+    /// nothing.
+    public var requireConsent: (@MainActor (_ wasRefused: Bool) async -> Bool)?
 
     private let client: ChatClient
     private let locale: @MainActor () -> String
@@ -272,7 +276,10 @@ public final class ChatComposer {
     /// Say that the person does not answer. The draft stays.
     public func declineQuestion() async {
         guard state.question != nil, canStartTurn else { return }
-        await send(ChatWrittenText(ChatQuestionCard.declined), files: [], clearsDraft: false)
+        await withConsent {
+            guard state.question != nil, canStartTurn else { return true }
+            return await send(ChatWrittenText(ChatQuestionCard.declined), files: [], clearsDraft: false)
+        }
     }
 
     // MARK: Main button
@@ -327,7 +334,8 @@ public final class ChatComposer {
     /// Send the draft into the turn although the earlier message can have arrived. The agent can then get it two
     /// times. So it needs its own control, with words that say so.
     public func sendAgain() async {
-        if canSendAgain { await steer() }
+        guard canSendAgain else { return }
+        await withConsent { canSendAgain ? await steer() : true }
     }
 
     private var lost: [Unsent] { unsent.filter(\.canHaveArrived) }
@@ -347,23 +355,51 @@ public final class ChatComposer {
     /// Send the newest message again after its turn failed. The new turn takes the place of the failed one, as on
     /// the web. The draft stays.
     public func sendLastAgain() async {
-        guard canStartTurn, let message = chat.newestTurnMessage, message.id != nil else { return }
-        await send(ChatWrittenText(message), files: [], clearsDraft: false, replacing: message)
+        guard canStartTurn, let failed = chat.newestTurnMessage?.id else { return }
+        await withConsent {
+            // Another device can add a message while the person reads the question about the consent.
+            guard canStartTurn, let message = chat.newestTurnMessage, message.id == failed else { return true }
+            return await send(ChatWrittenText(message), files: [], clearsDraft: false, replacing: message)
+        }
     }
 
     /// Do what `action` says. A second tap while the first one is on its way does nothing.
     public func tap() async {
         switch action {
-        case .send: await sendDraft()
-        case .steer: await steer()
+        case .send, .steer: await withConsent(sendDraft)
         case .stop: await stopTurn()
         case .busy, .none: break
         }
     }
 
-    private func sendDraft() async {
-        let message = state.question?.message(typed: typed) ?? ChatWrittenText(typed)
-        await send(message, files: state.files, clearsDraft: true)
+    /// The turn can begin or end while the person reads the question about the consent, so `action` says it again.
+    private func sendDraft() async -> Bool {
+        switch action {
+        case .send:
+            let message = state.question?.message(typed: typed) ?? ChatWrittenText(typed)
+            return await send(message, files: state.files, clearsDraft: true)
+        case .steer: return await steer()
+        case .stop, .busy, .none: return true
+        }
+    }
+
+    /// Do `work` after the person allowed the work of the AI. Without it nothing changes, so the draft, the files
+    /// and the cards stay. `work` is false when the server refused it because the consent is missing, for example
+    /// after a new text: then the person reads the question again, and an "Allow" repeats the work one time.
+    private func withConsent(_ work: () async -> Bool) async {
+        if let requireConsent, await !requireConsent(false) { return }
+        if await work() { return }
+        if let requireConsent {
+            guard await requireConsent(true) else { return }
+            if await work() { return }
+        }
+        state.notice = .refused(.refused(status: 403, code: Self.consentMissing))
+    }
+
+    private static let consentMissing = "ai_consent.required"
+
+    private static func isConsentMissing(_ failure: ChatFailure) -> Bool {
+        if case .refused(403, consentMissing) = failure { true } else { false }
     }
 
     private var typed: String { state.text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -379,9 +415,10 @@ public final class ChatComposer {
 
     // MARK: Send
 
+    /// - Returns: False when the server refused the message because the consent is missing.
     private func send(
         _ text: ChatWrittenText, files: [ChatDraftFile], clearsDraft: Bool, replacing last: ChatMessage? = nil
-    ) async {
+    ) async -> Bool {
         state.isSending = true
         state.notice = nil
         defer { endSending() }
@@ -411,12 +448,12 @@ public final class ChatComposer {
                 setModel(sent.model)
                 setEffort(sent.effort)
                 state.notice = .keepsModel(sent.model?.keyName)
-                return
+                return true
             }
             (options.model, options.effort) = (sent.model, sent.effort)
         } else if keyReason(options.model) != nil {
             // `action` says why.
-            return
+            return true
         }
         // Read also for a repeat. When the first send arrived, the server gives its turn and does not read this one.
         // When it did not, no turn saw the setup of that time, and the setup can be newer now.
@@ -425,10 +462,10 @@ public final class ChatComposer {
             wizardState = try await setup?(chat.state)
         } catch {
             state.notice = sent.canHaveArrived ? .notConfirmed : .notSent(ChatFailure(error))
-            return
+            return true
         }
         // The key can fail during the wait.
-        if !isRepeat, keyReason(options.model) != nil { return }
+        if !isRepeat, keyReason(options.model) != nil { return true }
         (sent.model, sent.effort, sent.keyFailed) = (options.model, options.effort, false)
         unsent.removeAll { !$0.canHaveArrived || $0.turnID == sent.turnID }
         unsent.append(sent)
@@ -449,8 +486,11 @@ public final class ChatComposer {
                 row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options, wizardState)))
             accept(sent, turnID: turnID)
         } catch {
-            await refuse(ChatFailure(error), sent)
+            let failure = ChatFailure(error)
+            if Self.isConsentMissing(failure) { return false }
+            await refuse(failure, sent)
         }
+        return true
     }
 
     /// Forget the lost messages that the chat shows now. A draft that still holds one goes, so that no tap sends it
@@ -578,11 +618,13 @@ public final class ChatComposer {
 
     // MARK: Running turn
 
-    private func steer() async {
-        guard let turn = chat.state.turnID, let key = key(turn) else { return }
+    /// - Returns: False when the server refused the message because the consent is missing.
+    private func steer() async -> Bool {
+        guard let turn = chat.state.turnID, let key = key(turn) else { return true }
         let text = typed, draft = state.text
         state.isSending = true
         state.notice = nil
+        defer { endSending() }
         do {
             let id = try await client.steer(text, steerKey: key)
             steerTexts[id] = text
@@ -592,6 +634,7 @@ public final class ChatComposer {
             if !readSteers.contains(id) { state.steers.append(Steer(id: id, text: text, turn: turn)) }
         } catch {
             let failure = ChatFailure(error)
+            if Self.isConsentMissing(failure) { return false }
             if case .refused = failure {
                 state.notice = .refused(failure)
             } else {
@@ -599,7 +642,7 @@ public final class ChatComposer {
                 state.notice = .notConfirmed
             }
         }
-        endSending()
+        return true
     }
 
     /// The agent read a message whose request got no answer, so it leaves the draft.
@@ -730,13 +773,22 @@ public final class ChatComposer {
         if choice.needsConfirmation {
             state.approvals[index].phase = .confirming(choice)
         } else {
-            await answer(choice, id, note)
+            await askAndAnswer(choice, id, note)
         }
     }
 
     public func confirmApproval(_ id: String) async {
         guard let index = openCard(id), case let .confirming(choice) = state.approvals[index].phase else { return }
-        await answer(choice, id, "")
+        await askAndAnswer(choice, id, "")
+    }
+
+    /// Only a yes lets the agent go on with new work. A no needs no consent.
+    private func askAndAnswer(_ choice: ChatApprovalChoice, _ id: String, _ note: String) async {
+        if choice.approves {
+            await withConsent { await answer(choice, id, note) }
+        } else {
+            _ = await answer(choice, id, note)
+        }
     }
 
     public func cancelConfirmation(_ id: String) {
@@ -762,14 +814,16 @@ public final class ChatComposer {
         }
     }
 
-    private func answer(_ choice: ChatApprovalChoice, _ id: String, _ note: String) async {
-        guard let index = openCard(id) else { return }
+    /// - Returns: False when the server refused the answer because the consent is missing.
+    private func answer(_ choice: ChatApprovalChoice, _ id: String, _ note: String) async -> Bool {
+        guard let index = openCard(id) else { return true }
         let note = choice.takesNote ? note.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         // The server would cut a longer note with no word.
         guard note.unicodeScalars.count <= ChatApprovalCard.longestNote else {
             state.notice = .noteTooLong(limit: ChatApprovalCard.longestNote)
-            return
+            return true
         }
+        let before = state.approvals[index]
         state.approvals[index].phase = .sending(choice)
         state.approvals[index].attempts.insert(choice.approves)
         state.approvals[index].answer = choice.approves
@@ -783,16 +837,26 @@ public final class ChatComposer {
         } catch ChatFailure.refused(404, _) {
             result = .closed(.turnEnded)
             isForgotten = true
+        } catch ChatFailure.refused(403, Self.consentMissing) {
+            // The question is still open, as if the person did not answer.
+            if let index = state.approvals.firstIndex(where: { $0.id == id }),
+                case .sending = state.approvals[index].phase
+            {
+                state.approvals[index] = before
+            }
+            chatChanged()
+            return false
         } catch {
             result = .failed(ChatFailure(error))
         }
         // The turn's event can be faster than the answer, and it is the truth.
         guard let index = state.approvals.firstIndex(where: { $0.id == id }),
             case .sending = state.approvals[index].phase
-        else { return }
+        else { return true }
         state.approvals[index].phase = result
         state.approvals[index].isForgotten = isForgotten
         chatChanged()
+        return true
     }
 
     private func syncApprovals() {

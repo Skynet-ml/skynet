@@ -272,6 +272,9 @@
     "auth.phone_route_not_allowed": "برنامهٔ iPhone نمی‌تواند این کار را انجام دهد. آن را در وب‌سایت {term.appName} انجام دهید.",
     "auth.phone_session_required": "فقط برنامهٔ iPhone می‌تواند این کار را انجام دهد.",
     "desktop.scope_missing": "پیوند برنامهٔ دسکتاپ مجوز {scope} را ندارد. برنامهٔ دسکتاپ را دوباره پیوند دهید.",
+    "desktop.browser_approval_required": "کنترل با تلفن به تأیید شما در مرورگر نیاز دارد. با مرورگر وارد شوید.",
+    "remote.computer_limit": "می‌توانید کنترل با تلفن را حداکثر در {limit} رایانه استفاده کنید. ابتدا یک رایانهٔ واردشده را حذف کنید.",
+    "remote.phone_limit": "می‌توانید حداکثر {limit} تلفن جفت کنید. ابتدا یک تلفن جفت‌شده را حذف کنید.",
     "dataset.column_roles_invalid": "مقادیر نقش نامعتبر است (باید 'input'، 'output' یا 'ignore' باشد): {bad}",
     "dataset.column_roles_need_input": "حداقل یک ستون باید نقش 'input' داشته باشد.",
     "dataset.column_roles_need_output": "حداقل یک ستون باید نقش 'output' داشته باشد.",
@@ -609,6 +612,9 @@
     "agent.conversation.extra_twice": "هر مخزن را فقط یک بار می‌توانید اضافه کنید. {repository} از قبل در این گفتگو است.",
     "agent.follow_up.busy": "نوبت دیگری از این گفتگو در حال اجراست.",
     "agent.follow_up.message": "در pull request ‎#{number} از {repository} اتفاقی افتاده است. آن را بررسی کنید و در صورت نیاز کد را اصلاح کنید.",
-    "agent.follow_up.shared": "شخص دیگری می‌تواند در این گفتگو بنویسد، یا قبلاً می‌توانست، بنابراین پیگیری خاموش می‌ماند."
+    "agent.follow_up.shared": "شخص دیگری می‌تواند در این گفتگو بنویسد، یا قبلاً می‌توانست، بنابراین پیگیری خاموش می‌ماند.",
+    "ai_consent.required": "پیش از این کار، استفاده از سرویس‌های هوش مصنوعی بیرونی را مجاز کنید.",
+    "ai_consent.text_outdated": "متن رضایت تغییر کرده است. متن جدید را بخوانید و دوباره انتخاب کنید.",
+    "content_reports.message_not_found": "این پاسخ هوش مصنوعی پیدا نشد."
   }
 }

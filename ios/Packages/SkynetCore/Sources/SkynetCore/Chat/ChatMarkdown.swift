@@ -30,6 +30,8 @@ public struct ChatMarkdownBlock<Block: Equatable & Sendable>: Equatable, Sendabl
     public let block: Block
     /// The first block of its text.
     public let isFirst: Bool
+    /// The stored message of an answer, for a report about it.
+    public internal(set) var messageID: Int?
 }
 
 /// The rows of one Markdown text. It gives the document only the new text, and it makes only the rows of the
@@ -42,6 +44,7 @@ struct ChatMarkdownRows<Document: ChatMarkdownDocument> {
 
     private let id: String
     private let kind: ChatMarkdownBlock<Block>.Text
+    private var messageID: Int?
     private var text = ""
     private var isStreaming = false
     /// Nil when the text does not grow any more.
@@ -71,6 +74,17 @@ struct ChatMarkdownRows<Document: ChatMarkdownDocument> {
         if !isStreaming { (document, sections, counts) = (nil, [], []) }
     }
 
+    /// The id of an answer comes when the server stored it, and the text is then often the same.
+    mutating func setMessage(_ id: Int?) {
+        guard id != messageID else { return }
+        messageID = id
+        for index in items.indices {
+            guard case .markdown(let row, var block) = items[index] else { continue }
+            block.messageID = id
+            items[index] = .markdown(id: row, block)
+        }
+    }
+
     private mutating func show(_ new: [Document.Section]) {
         let same = zip(new, sections).prefix { $0 == $1 }.count
         counts.removeSubrange(same...)
@@ -81,7 +95,7 @@ struct ChatMarkdownRows<Document: ChatMarkdownDocument> {
                 items.append(
                     .markdown(
                         id: isFirst ? id : "\(id)#\(block.id)",
-                        ChatMarkdownBlock(text: kind, block: block, isFirst: isFirst)))
+                        ChatMarkdownBlock(text: kind, block: block, isFirst: isFirst, messageID: messageID)))
             }
             counts.append(section.blocks.count)
         }

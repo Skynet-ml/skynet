@@ -21,6 +21,8 @@ public struct ChatRow: Sendable, Equatable, Identifiable {
 
     public let id: String
     public let content: Content
+    /// The stored message of an answer. Nil while only this phone knows the answer.
+    public var messageID: Int?
 }
 
 /// Why a turn has no whole answer.
@@ -271,7 +273,9 @@ struct ChatRowBuilder {
             let key = keys[index]
             let isLast = isNewest && index == messages.count - 1
             func add(_ name: String, _ content: ChatRow.Content) {
-                rows.append(ChatRow(id: "\(key)/\(name)", content: content))
+                var row = ChatRow(id: "\(key)/\(name)", content: content)
+                if case .answer = content { row.messageID = message.id }
+                rows.append(row)
             }
             if let compaction = message.compaction { add("compaction", .compaction(compaction)) }
             if message.role == .user {

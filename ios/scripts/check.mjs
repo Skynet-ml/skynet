@@ -107,6 +107,8 @@ async function main() {
         ...["-parallel-testing-enabled", "NO"],
       ]);
     await run("bash", ["scripts/generate.sh"]);
+    // No Linux check can run them: they need the types that generate.sh writes.
+    await run("swift", ["test", "--package-path", "Packages/SkynetAPI"]);
     await xcodebuild("build-for-testing");
     log(`tests on ${simulator.name}, ${simulator.udid}`);
     if (!simulator.open) {

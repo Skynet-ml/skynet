@@ -641,7 +641,10 @@ struct ChatModelTests {
         clock.wake()
         await chatEventually("nothing new") { clock.sleeps == [15, 15] }
         #expect(server.requests.suffix(1) == ["GET /agent/conversations/c-1?limit=1"])
-        run(ChatFixture.named("text"))
+        let fixture = ChatFixture.named("text")
+        run(fixture)
+        // Without the end of the turn. The whole log ends the work at once, and a busy machine never sees it live.
+        server.log = Array(fixture.log.prefix(4))
         server.version += 1
         clock.wake()
         await chatEventually("live") { model.state.isWorking && model.state.connection == .live }

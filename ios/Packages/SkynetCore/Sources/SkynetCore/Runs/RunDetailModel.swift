@@ -53,6 +53,8 @@ public final class RunDetailModel {
         didSet { onChange?(state) }
     }
     public var onChange: ((State) -> Void)?
+    /// Runs before a resume. Nil asks nothing.
+    public var requireConsent: RunConsent?
 
     public let runID: String
     private let me: String
@@ -149,15 +151,22 @@ public final class RunDetailModel {
             return
         }
         state.busy = control
-        do {
-            try await client.send(control, to: runID)
-        } catch {
-            state.notice = RunControlNotice(runID: runID, control: control, problem: .init(RunFailure(error)))
+        defer { state.busy = nil }
+        let outcome = await client.send(control, to: runID, consent: requireConsent) {
+            state.run?.controls.contains(control) == true
+        }
+        switch outcome {
+        case .sent: break
+        case .notNow: return
+        case .stateChanged:
+            state.notice = RunControlNotice(runID: runID, control: control, problem: .stateChanged)
+            return
+        case .failed(let failure):
+            state.notice = RunControlNotice(runID: runID, control: control, problem: .init(failure))
         }
         // Only the server says which state the run has now. Answers from before the control are dropped.
         restart()
         await loadTask?.value
-        state.busy = nil
     }
 
     // MARK: Parts that load on demand

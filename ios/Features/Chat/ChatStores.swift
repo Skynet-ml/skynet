@@ -49,6 +49,8 @@ final class ChatStore {
     private(set) var isEmpty = true
     var showsDetail = false
     private(set) var detail: Detail?
+    /// The answer that the person reports.
+    var reportTarget: ContentReportTarget?
 
     @ObservationIgnored let model: ChatModel
     /// Sends the newest message again. Nil until the composer sets it; the row of a failed turn then has no button.
