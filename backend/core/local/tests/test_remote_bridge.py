@@ -2347,6 +2347,32 @@ async def test_compact_is_only_for_a_waiting_chat_on_a_skynet_model(world: World
     assert calls[0] == (USER, CHAT, "skynet-model")
 
 
+async def test_a_compaction_does_not_hold_the_other_commands_of_the_phone(world: World) -> None:
+    """A compaction can take two minutes, and the phone still opens its chats and gets its own result."""
+    phone = await world.phone()
+    await world.desk().task
+    await until(lambda: not live_turns.running(CHAT))
+    began, go = asyncio.Event(), asyncio.Event()
+
+    async def compact(_username: str, _chat_id: str, _chosen: TurnSettings) -> str:
+        """Wait for the test."""
+        began.set()
+        await go.wait()
+        return ""
+
+    world.bridge.attach_agent(replace(world.bridge._agent_routes(), compact=compact))
+    controls = world.bridge.handlers["controls"]
+    replace_part(controls, "settings", lambda _chat: TurnSettings(model="skynet-model"))
+    compaction = phone.command("chats.compact", chat=CHAT)
+    await began.wait()
+    try:
+        assert (await phone.ask("chats.open", chat=CHAT))["code"] == "ok"
+        assert (await phone.ask("chats.compact", chat=CHAT))["reason"] == "busy"
+    finally:
+        go.set()
+    assert (await phone.result(compaction))["code"] == "ok"
+
+
 async def waiting_approval(world: World, phone: FakePhone) -> dict[str, Any]:
     """Start a desk turn that asks, and read the request on the phone.
 

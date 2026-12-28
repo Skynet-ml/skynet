@@ -792,6 +792,8 @@ class Handler(GroupHandler):
             return failed("not_for_cli", FixedText("This CLI compacts its own chat."))
         try:
             with self._working(chat_id):
+                # It can take two minutes. The chat is busy now, so no later command can start a turn in it.
+                context.leave_lane()
                 code = await self.services.agent().compact(context.username, chat_id, context.settings)
         finally:
             self.topics.refresh_chat(chat_id)

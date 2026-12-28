@@ -1228,7 +1228,7 @@ class Bridge:
                 result = Result(Code.NOT_ALLOWED, reason="busy", message=busy)
             else:
                 await turn.come()
-                result = await self._checked(session, command, running, then)
+                result = await self._checked(session, command, running, then, turn)
         except LimitError as error:
             logger.info("The limit %s refused %s of a phone", error.reason, command.type)
             result = self.handlers[command.spec.group].limit_refused(error, command)
@@ -1260,7 +1260,12 @@ class Bridge:
         return result
 
     async def _checked(
-        self, session: PhoneSession, command: Command, running: _Running, then: list[Callable[[], None]]
+        self,
+        session: PhoneSession,
+        command: Command,
+        running: _Running,
+        then: list[Callable[[], None]],
+        turn: _Lane,
     ) -> Result:
         """Check the limits, and call the handler.
 
@@ -1269,6 +1274,7 @@ class Bridge:
             command: The command.
             running: Gets the context, so that a later change of a limit can stop the command.
             then: Gets what runs after the result.
+            turn: Its place between the commands of its group.
 
         Returns:
             The result.
@@ -1279,7 +1285,7 @@ class Bridge:
         run = self._commands.get(command.type)
         if run is None:
             return Result(Code.NOT_SUPPORTED)
-        context = await asyncio.to_thread(self._context, session, command, then)
+        context = await asyncio.to_thread(self._context, session, command, then, turn)
         running.context = context
         # A change that came during the first check found no context, so it could not cancel this command.
         await asyncio.to_thread(self._check_again, context)
@@ -1293,13 +1299,16 @@ class Bridge:
         assert isinstance(found, Result)
         return found
 
-    def _context(self, session: PhoneSession, command: Command, then: list[Callable[[], None]]) -> CommandContext:
+    def _context(
+        self, session: PhoneSession, command: Command, then: list[Callable[[], None]], turn: _Lane
+    ) -> CommandContext:
         """Check the limits, and collect what the handler needs. It runs in a worker thread.
 
         Args:
             session: The session.
             command: The command.
             then: Gets what runs after the result.
+            turn: Its place between the commands of its group.
 
         Returns:
             The context.
@@ -1335,6 +1344,7 @@ class Bridge:
             settings=turn_settings,
             commit=lambda mode=None: self._commit(context, mode),
             then=then.append,
+            leave_lane=turn.leave,
             session=session,
         )
         return context
