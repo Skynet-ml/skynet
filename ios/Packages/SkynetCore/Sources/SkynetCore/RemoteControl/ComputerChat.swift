@@ -1,0 +1,219 @@
+/// The permission mode of a chat, from the narrowest to the widest.
+public enum ComputerChatMode: String, CaseIterable, Comparable, Sendable {
+    case supervised
+    case autoAcceptEdits = "auto_accept_edits"
+    case auto
+    case fullAccess = "full_access"
+
+    /// Reads a mode name. An older computer can still send an old name.
+    public init?(name: String) {
+        switch name {
+        case "ask": self = .supervised
+        case "auto_safe": self = .auto
+        case "yolo": self = .fullAccess
+        default: self.init(rawValue: name)
+        }
+    }
+
+    public static func < (left: Self, right: Self) -> Bool {
+        allCases.firstIndex(of: left)! < allCases.firstIndex(of: right)!
+    }
+}
+
+/// A group of commands that a computer can support and allow.
+public enum ComputerCommandGroup: String, CaseIterable, Sendable {
+    case chats, controls, changes, tasks, attachments, terminal, files, git, route
+    case newChat = "new_chat"
+}
+
+/// The limits that the computer sends. They only shape the screens: the computer always checks again.
+public struct ComputerPolicy: Equatable, Sendable {
+    /// A folder that the person approved for the phone.
+    public struct Folder: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public var highestMode: ComputerChatMode
+    public var supportedGroups: Set<ComputerCommandGroup>
+    public var allowedGroups: Set<ComputerCommandGroup>
+    public var folders: [Folder]
+    /// "Allow for this session" is on.
+    public var allowsSessionApproval: Bool
+
+    public init(
+        highestMode: ComputerChatMode, supportedGroups: Set<ComputerCommandGroup>,
+        allowedGroups: Set<ComputerCommandGroup>, folders: [Folder] = [], allowsSessionApproval: Bool = false
+    ) {
+        self.highestMode = highestMode
+        self.supportedGroups = supportedGroups
+        self.allowedGroups = allowedGroups
+        self.folders = folders
+        self.allowsSessionApproval = allowsSessionApproval
+    }
+}
+
+/// An approval that waits. The hash of an answer covers this value, so the value on the screen
+/// is the value that the person approves.
+public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
+    public enum Kind: String, CaseIterable, Sendable {
+        case command, other
+        case fileChange = "file_change"
+        case fileRead = "file_read"
+        case mcpTool = "mcp_tool"
+    }
+
+    /// What "Allow for this session" covers: this one action, or each request of this kind.
+    public enum Reach: String, Sendable {
+        case action, kind
+    }
+
+    /// The call id.
+    public let id: String
+    public let turnID: String
+    public let kind: Kind
+    public let tool: String
+    /// The full arguments. Nothing when the computer did not send all of them.
+    public let command: String?
+    /// The id of an approved folder. `ComputerPolicy.folders` has its name.
+    public let folder: String
+    /// The choices that the request offers. The hash covers them.
+    public let choices: [String]
+    /// The name of the subagent that asks. It is empty when the computer knows no name.
+    public let subagent: String?
+    /// Nothing when the request does not offer "Allow for this session".
+    public let sessionReach: Reach?
+
+    public init(
+        id: String, turnID: String, kind: Kind, tool: String, command: String?, folder: String,
+        choices: [String] = [], subagent: String? = nil, sessionReach: Reach? = nil
+    ) {
+        self.id = id
+        self.turnID = turnID
+        self.kind = kind
+        self.tool = tool
+        self.command = command
+        self.folder = folder
+        self.choices = choices
+        self.subagent = subagent
+        self.sessionReach = sessionReach
+    }
+}
+
+/// Questions that wait for one answer.
+public struct ComputerChatQuestion: Identifiable, Equatable, Sendable {
+    public struct Option: Equatable, Sendable {
+        public let label: String
+        public let details: String
+
+        public init(label: String, details: String = "") {
+            self.label = label
+            self.details = details
+        }
+    }
+
+    public struct Item: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let text: String
+        public let options: [Option]
+        public let allowsSeveral: Bool
+        public let isOptional: Bool
+
+        public init(
+            id: String, text: String, options: [Option], allowsSeveral: Bool = false, isOptional: Bool = false
+        ) {
+            self.id = id
+            self.text = text
+            self.options = options
+            self.allowsSeveral = allowsSeveral
+            self.isOptional = isOptional
+        }
+    }
+
+    /// The call id.
+    public let id: String
+    public let turnID: String
+    public let items: [Item]
+
+    public init(id: String, turnID: String, items: [Item]) {
+        self.id = id
+        self.turnID = turnID
+        self.items = items
+    }
+}
+
+public struct ComputerChatQueuedMessage: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
+/// Everything around the transcript: what runs, what waits, and in which mode.
+public struct ComputerChatStatus: Equatable, Sendable {
+    public var mode: ComputerChatMode
+    /// The id of the approved folder of the chat. Nothing when the computer does not send it.
+    public var folderID: String?
+    public var title: String?
+    /// Nothing when no turn runs.
+    public var turnID: String?
+    public var approvals: [ComputerChatApproval]
+    public var questions: [ComputerChatQuestion]
+    public var queue: [ComputerChatQueuedMessage]
+    /// The name of the device that answered a request, by call id.
+    public var answeredBy: [String: String]
+
+    public init(
+        mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
+        approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
+        queue: [ComputerChatQueuedMessage] = [], answeredBy: [String: String] = [:]
+    ) {
+        self.mode = mode
+        self.folderID = folderID
+        self.title = title
+        self.turnID = turnID
+        self.approvals = approvals
+        self.questions = questions
+        self.queue = queue
+        self.answeredBy = answeredBy
+    }
+
+    /// The call ids of all requests that wait.
+    public var waitingIDs: [String] { approvals.map(\.id) + questions.map(\.id) }
+}
+
+/// A text of the person with the ids of files that are on the computer.
+public struct ComputerChatText: Equatable, Sendable {
+    public let text: String
+    public let mediaIDs: [String]
+
+    public init(_ text: String, mediaIDs: [String] = []) {
+        self.text = text
+        self.mediaIDs = mediaIDs
+    }
+}
+
+public enum ComputerChatAction: Equatable, Sendable {
+    /// Starts a turn.
+    case send(ComputerChatText)
+    /// Goes into the turn that runs.
+    case steer(ComputerChatText)
+    /// Waits for the end of the turn that runs.
+    case queue(ComputerChatText)
+    case takeBack(messageID: String)
+    case stop(turnID: String)
+    case compact
+    /// Approves one time. It has the full request, because the signature covers its hash.
+    case approve(ComputerChatApproval)
+    case deny(ComputerChatApproval)
+    /// Gives the picked labels or the typed text for each question id.
+    case answer(ComputerChatQuestion, [String: [String]])
+}

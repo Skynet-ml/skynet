@@ -13,6 +13,8 @@ final class ComputerUnlock {
     private var timer: Task<Void, Never>?
     private var locks = 0
     private var questions = 0
+    /// The question that is open now.
+    private var asking: (computerID: String, answer: Task<Void, any Error>)?
 
     init(
         key: any ComputerKeyUnlocking,
@@ -30,13 +32,29 @@ final class ComputerUnlock {
         return now() < open.end
     }
 
-    /// Asks the person, but not when the key is still open.
+    /// Asks the person, but not when the key is still open. A call during an open question for the
+    /// same computer waits for its answer.
     func unlock(_ computerID: String) async throws {
         if isOpen(computerID) { return }
-        lock()
-        let before = locks
-        questions += 1
-        let question = questions
+        let answer: Task<Void, any Error>
+        if let asking, asking.computerID == computerID {
+            answer = asking.answer
+        } else {
+            lock()
+            questions += 1
+            answer = Task { [question = questions, before = locks] in
+                defer { if question == questions { asking = nil } }
+                try await ask(computerID, question: question, before: before)
+            }
+            asking = (computerID, answer)
+        }
+        try await answer.value
+        // The phone can lock between the answer and this call.
+        guard isOpen(computerID) else { throw UnlockFailure.cancelled }
+    }
+
+    private func ask(_ computerID: String, question: Int, before: Int) async throws {
+        guard before == locks else { throw UnlockFailure.cancelled }
         // The time counts from the question, so that the key is never open for longer.
         let end = now().advanced(by: Self.lifetime)
         try await key.unlock(computerID)
@@ -57,6 +75,7 @@ final class ComputerUnlock {
         locks += 1
         timer?.cancel()
         open = nil
+        asking = nil
         key.lock()
     }
 }

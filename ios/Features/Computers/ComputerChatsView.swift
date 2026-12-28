@@ -12,18 +12,8 @@ struct ComputerChatsView: View {
         Group {
             switch model.access {
             case .open: list
-            case .locked:
-                ContentUnavailableView {
-                    Label("mobile.computers.locked.title", systemImage: "lock")
-                } description: {
-                    Text("mobile.computers.locked.text")
-                } actions: {
-                    Button("mobile.computers.locked.unlock") { Task { await model.open() } }
-                }
-            case .noPasscode:
-                ContentUnavailableView(
-                    "mobile.computers.locked.title", systemImage: "lock",
-                    description: Text("mobile.computers.locked.no_passcode"))
+            case .locked: ComputerLockedView(reason: .cancelled) { await model.open() }
+            case .noPasscode: ComputerLockedView(reason: .noPasscode) { await model.open() }
             }
         }
         .navigationTitle(Text(verbatim: model.computer.name))
