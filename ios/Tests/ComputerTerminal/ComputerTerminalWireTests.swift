@@ -1,8 +1,8 @@
 import Foundation
-import SkynetCore
 import Testing
 
 @testable import Skynet
+@testable import SkynetCore
 
 /// A computer behind the relay client. It keeps each command, and a test sends the output.
 @MainActor
