@@ -1602,7 +1602,9 @@ class AcpChatProvider:
         self._waiters[rpc_id] = future
         try:
             await self._send({"id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, wait)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(wait):
+                return await future
         except AcpError as exc:
             exc.method = method
             raise
