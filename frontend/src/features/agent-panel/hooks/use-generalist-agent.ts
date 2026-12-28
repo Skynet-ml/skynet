@@ -89,7 +89,7 @@ import {
   withSideCents,
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
-import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
+import { endComputerChat, endComputerTurn, reportWorkingChat, startComputerTurn } from "../lib/computer-state";
 import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation, type ConversationDetail } from "../lib/conversation-api";
@@ -755,6 +755,47 @@ function isChatGone(code: string | undefined): boolean {
   return code === CHAT_DELETED || code === "agent.conversation.not_found";
 }
 
+/** Whether a busy chat's turn only waits for the person. It works when a call runs that no open request explains. */
+function onlyWaits(session: SessionView): boolean {
+  const asks = [
+    ...session.pendingApprovals.map((card) => ({ ...card, questions: null })),
+    ...requestsIn(session.inputs, "open").map((ask) => ({ ...ask, id: ask.requestId, arguments: null, detail: null })),
+  ];
+  // A steer cuts the turn into more replies.
+  const start = session.messages.findLastIndex((m) => m.role === "user" && !m.steer);
+  const turn = session.messages.slice(Math.max(0, start));
+  if (asks.length === 0 || leftRunning(turn).length > 0) return false;
+  const calls = new Map(
+    turn.flatMap((m) => m.toolCalls ?? []).filter((c) => c.status === "running").map((c) => [c.id, c]),
+  );
+  const waiting = new Set<string>();
+  for (const ask of asks) {
+    // The request of a local CLI has another id than its call. Codex names the call; each other CLI sends the same
+    // arguments, or only the command.
+    const own = [...calls.values()].find((call) => {
+      if (waiting.has(call.id)) return false;
+      if (call.id === ask.id) return true;
+      const given = (call.payload?.arguments ?? {}) as Record<string, unknown>;
+      if (ask.questions) {
+        const shown = Array.isArray(given.questions) ? (given.questions as Array<{ question?: unknown }>) : [];
+        const texts = shown.map((q) => String(q?.question).trim());
+        return texts.length > 0 && JSON.stringify(texts) === JSON.stringify(ask.questions.map((q) => q.question));
+      }
+      if (ask.arguments?.itemId) return ask.arguments.itemId === call.id;
+      if (Object.keys(given).length === 0) return false;
+      return JSON.stringify(given) === JSON.stringify(ask.arguments) || (!!ask.detail && given.command === ask.detail);
+    });
+    // A subagent waits for its call, and the agent that started it waits for the subagent.
+    for (let id of [own?.id, ask.parentId] as unknown[]) {
+      while (typeof id === "string" && calls.has(id) && !waiting.has(id)) {
+        waiting.add(id);
+        id = calls.get(id)?.payload?.parentId;
+      }
+    }
+  }
+  return waiting.size === calls.size;
+}
+
 /** The ids of the calls whose work still runs after the call itself ended. */
 function leftRunning(messages: readonly AgentMessage[]): string[] {
   const agents = listSubagents(messages).filter((s) => worksInBackground(s.call));
@@ -787,6 +828,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const runtimesRef = React.useRef(new Map<string, SessionRuntime>());
   // The subagent calls that the user asked to stop and that have not ended yet.
   const stopAskedRef = React.useRef(new Set<string>());
+  // The approvals that the server says are answered, also those that a phone answered.
+  const resolvedApprovalsRef = React.useRef(new Set<string>());
   const streamingKeysRef = React.useRef(new Set<string>());
   const queueRef = React.useRef<string[]>([]);
 
@@ -1361,6 +1404,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           notices: [...(last.notices ?? []), { ...notice, at: Date.now() }],
         }));
 
+      // The card of an approval or a question goes away, so this line says who answered it.
+      const pushAnsweredBy = (device: string | undefined) => {
+        if (device)
+          pushNotice({
+            level: "info",
+            kind: "answered_by",
+            message: msg("agent.phone.answered", { name: `\u2068${device}\u2069` }),
+            retryInS: null,
+          });
+      };
+
       const releaseSlot = () => {
         rt.controller = null;
         rt.leftTurn = rt.turnId;
@@ -1381,13 +1435,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = run.clientTurnId;
       const steerQueue = steerQueueFor(key);
-      const applySteer = ({ ids, text, modelParts, message_id }: SteerApplied) => {
+      const applySteer = ({ ids, text, modelParts, message_id, from_device }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
         if (!text.trim()) return;
         const message: AgentMessage = {
           role: "user", content: text, steer: true, createdAt: Date.now(),
           ...(modelParts?.length ? { modelParts } : {}),
           ...(message_id !== undefined ? { id: message_id } : {}),
+          ...(from_device ? { fromDevice: from_device } : {}),
         };
         const previousAnchor = steerAnchor;
         steerAnchor = message;
@@ -1578,10 +1633,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, ev),
               });
               const messageId = ev.user_message_id;
-              if (messageId !== undefined) {
+              if (messageId !== undefined || ev.from_device) {
+                const saved = {
+                  ...(messageId !== undefined ? { id: messageId } : {}),
+                  ...(ev.from_device ? { fromDevice: ev.from_device } : {}),
+                };
                 patchMessages(key, (prev) =>
                   prev[run.userIndex]?.role === "user"
-                    ? prev.map((m, i) => (i === run.userIndex ? { ...m, id: messageId } : m))
+                    ? prev.map((m, i) => (i === run.userIndex ? { ...m, ...saved } : m))
                     : prev,
                 );
               }
@@ -1653,8 +1712,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               ]);
               patchSession(key, { statusLabel: waitLabel() });
             },
-            onUserInputResolved: (requestId, expired) => {
+            onUserInputResolved: (requestId, expired, answeredBy) => {
               if (ended()) return;
+              pushAnsweredBy(answeredBy);
               // With no answer the user may still give one, or be in the middle of it, so the card stays.
               patchInputs(key, (inputs) => [
                 ...inputs.filter((entry) => entry.request.requestId !== requestId),
@@ -1807,6 +1867,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onPendingApproval: (ev) => {
               if (ended()) return;
               if (ev.auto_review) markAutoReviewDenied(key, ev.id, true);
+              resolvedApprovalsRef.current.delete(ev.id);
               // A CLI can ask several approvals at once; a repeat of one id replaces it.
               patchApprovals(key, (prev) => [...prev.filter((pa) => pa.id !== ev.id), ev]);
               patchSession(key, {
@@ -1815,6 +1876,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onApprovalResolved: (ev) => {
               if (ended()) return;
+              resolvedApprovalsRef.current.add(ev.id);
+              pushAnsweredBy(ev.answered_by);
               if (ev.approved && ev.scope === "conversation") rt.chatAllowedTools.add(ev.tool);
               // "Approve anyway" runs the call, so it no longer counts as denied.
               patchMessages(key, (prev) => withApprovalResolved(prev, ev));
@@ -3069,7 +3132,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     };
   }, [activeKey, activeSteerQueue, patchSession, steerSnapshot]);
 
-  /** Send an approval answer; false when it did not arrive and the card is back. */
+  /** Send an approval answer; false when it did not arrive and the card is back. True also when a phone answered first. */
   const sendApproval = React.useCallback(
     async (callId: string, approved: boolean, choice?: ApprovalChoice) => {
       const key = activeKeyRef.current;
@@ -3080,6 +3143,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const source = runtime?.source ?? "local";
       const turn = runtime?.controller;
       const resolved = await confirmGeneralistApproval(pa.id, approved, source, choice);
+      // The event came while this answer was on its way, and its line names the phone.
+      if (resolved !== true && resolvedApprovalsRef.current.has(pa.id)) return true;
+      if (resolved === "answered") {
+        toast.info(msg("agent.phone.answered_elsewhere"));
+        return true;
+      }
       if (!resolved) {
         // The confirm never reached the stream's process (network blip or a
         // different replica) — silently dropping it leaves the tool hanging
@@ -3241,6 +3310,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchEntry(null);
         return true;
       }
+      if (outcome === "answered") {
+        // The event that names the phone did not come yet, or its turn is over.
+        patchEntry(null);
+        toast.info(msg("agent.phone.answered_elsewhere"));
+        return true;
+      }
       const stopped = asked.state === "open" && turn?.signal.aborted;
       if (outcome === "gone" && !stopped) {
         patchEntry(null);
@@ -3277,6 +3352,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     }
     return out;
   }, [sessions]);
+
+  const workingChatsRef = React.useRef<ReadonlySet<string>>(new Set());
+  const reportWorkingChats = React.useCallback((next: ReadonlySet<string>) => {
+    for (const id of workingChatsRef.current) if (!next.has(id)) reportWorkingChat(id, false);
+    for (const id of next) if (!workingChatsRef.current.has(id)) reportWorkingChat(id, true);
+    workingChatsRef.current = next;
+  }, []);
+  React.useEffect(() => {
+    const working = new Set<string>();
+    for (const session of sessions.values()) {
+      if (session.conversationId && isBusy(session) && !onlyWaits(session)) working.add(session.conversationId);
+    }
+    reportWorkingChats(working);
+  }, [reportWorkingChats, sessions]);
+  React.useEffect(() => () => reportWorkingChats(new Set()), [reportWorkingChats]);
 
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.

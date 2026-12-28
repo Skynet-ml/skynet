@@ -114,6 +114,8 @@ export interface SteerApplied {
   text: string;
   modelParts?: ModelParts;
   message_id?: number;
+  /** The paired phone that sent the message. */
+  from_device?: string;
 }
 
 /** One write of the chat by this turn, so the tab knows which saved state it shows. */
@@ -129,6 +131,8 @@ interface ConversationMetaPayload extends SavedTimes {
   title: string;
   /** The saved row of the turn's user message. */
   user_message_id?: number;
+  /** The paired phone that sent the turn's user message. */
+  from_device?: string;
   /** The server ran a turn by itself just before this one, and this tab may not show it. */
   after_wake?: boolean;
   /** The id with which a client follows a detached turn again. */
@@ -198,8 +202,11 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
-  onUserInputResolved?: (requestId: string, expired: boolean) => void;
+  /**
+   * The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer.
+   * `answeredBy` is the phone that gave the answers; none when this desk did.
+   */
+  onUserInputResolved?: (requestId: string, expired: boolean, answeredBy?: string) => void;
   /** The user answered these questions, but the CLI could no longer take the answers. */
   onUserInputUndelivered?: (ev: {
     questions: UserInputQuestion[];
@@ -666,13 +673,13 @@ async function streamAgentRoute(
   }
 }
 
-/** Resolve a pending approval via the companion confirm endpoint. */
+/** Resolve a pending approval via the companion confirm endpoint. `answered`: a phone answered it first. */
 export async function confirmGeneralistApproval(
   callId: string,
   approved: boolean,
   source: ApiSource = "local",
   choice: ApprovalChoice = {},
-): Promise<boolean> {
+): Promise<boolean | "answered"> {
   let res: Response;
   try {
     res = await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/confirm", source), {
@@ -689,8 +696,8 @@ export async function confirmGeneralistApproval(
     return false;
   }
   if (!res.ok) return false;
-  const data = (await res.json().catch(() => ({ resolved: false }))) as { resolved?: boolean };
-  return Boolean(data.resolved);
+  const data = (await res.json().catch(() => ({}))) as { resolved?: boolean };
+  return data.resolved === false ? "answered" : Boolean(data.resolved);
 }
 
 /**
@@ -771,14 +778,14 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
 
 /**
  * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
- * waits for them. `failed`: the answers may not have arrived. A lost response asks
+ * waits for them. `answered`: a phone answered first. `failed`: the answers may not have arrived. A lost response asks
  * once more: the server takes the same answers for one request id only once.
  */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
-): Promise<"sent" | "gone" | "failed"> {
+): Promise<"sent" | "gone" | "answered" | "failed"> {
   const body = JSON.stringify({ call_id: requestId, answers });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -794,6 +801,7 @@ export async function submitUserInput(
       );
       if (res.ok) return "sent";
       if (res.status === 404) return "gone";
+      if (res.status === 409) return "answered";
       if (res.status < 500) return "failed";
     } catch {
       // The answers may have arrived all the same.

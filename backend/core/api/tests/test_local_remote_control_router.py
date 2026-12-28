@@ -98,7 +98,9 @@ def engine() -> Engine:
     """
     made = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     names = ["agent_conversations", *(f"remote_control_{name}" for name in ("limits", "folders", "chats", "phones"))]
-    Base.metadata.create_all(made, tables=[Base.metadata.tables[name] for name in (*names, "remote_control_commands")])
+    Base.metadata.create_all(
+        made, tables=[Base.metadata.tables[name] for name in (*names, "remote_control_commands", "user_connectors")]
+    )
     with Session(made) as session, session.begin():
         session.add(AgentConversationModel(id="chat-1", username=_USER, title="My\u202e chat"))
         session.add(AgentConversationModel(id="chat-2", username="other", title="Hidden"))

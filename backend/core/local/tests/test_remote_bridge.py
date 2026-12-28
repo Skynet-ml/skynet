@@ -62,7 +62,7 @@ from ...remote_control.protocol import (
     approval_hash,
 )
 from ...service_gateway.agents import cli_turn, generalist
-from ...service_gateway.agents.chat_stop import TurnEnd
+from ...service_gateway.agents.chat_stop import TurnEnd, turn_runs
 from ...service_gateway.tests.test_cli_turn import _FakeFactory, _FakeProvider, _program
 from ...storage.models import (
     AgentApprovalModel,
@@ -82,10 +82,13 @@ from ..chat_providers import registry
 from ..chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
+    BackgroundEnded,
     InputOption,
     InputQuestion,
     SessionConfig,
     TextDelta,
+    ToolFinished,
+    ToolStarted,
     TurnCompleted,
     UserInputRequested,
 )
@@ -429,7 +432,12 @@ async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
         session.add(RemoteControlFolderModel(username=USER, path=str(project.resolve()), kind="folder"))
         session.add(RemoteControlLimitsModel(username=USER, enabled=True))
     ConnectorVault(engine).save(
-        USER, hosted_link.PROVIDER, access_token="skyl_at_test", auth_method="desktop_link", account_label=base.ACCOUNT
+        USER,
+        hosted_link.PROVIDER,
+        access_token="skyl_at_test",
+        auth_method="desktop_link",
+        account_label=base.ACCOUNT,
+        scopes=f"{hosted_link.SCOPES} remote",
     )
     key = base.COMPUTER_KEY.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
     computer_key._store(engine, USER, computer_key._SIGNING, key)
@@ -815,6 +823,153 @@ async def test_an_unknown_mode_is_the_narrowest_one(world: World) -> None:
     assert (await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT))["code"] == "ok"
     await until(lambda: len(world.messages()) == 4)
     assert (world.calls[0]["trust_mode"], world.calls[0]["model_config"].name) == ("supervised", MODEL)
+
+
+async def test_a_turn_that_waits_for_the_person_does_not_keep_the_computer_awake(world: World) -> None:
+    """Nobody can answer for days, so such a turn counts only until it asks, and again after the answer."""
+    release = asyncio.Event()
+
+    async def script(config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[Any]:
+        """Ask for one command, and work on after the answer."""
+        async for event in asks(config, provider):
+            if isinstance(event, TextDelta):
+                await release.wait()
+            yield event
+
+    world.script = script
+
+    async def runs() -> bool:
+        """Read what the desktop app reads for its awake lock."""
+        return (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"]
+
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT)
+    turn = await world.turn()
+    await until(lambda: turn.approvals)
+    assert await runs() is False
+    call_id = next(iter(turn.approvals))
+    status, _ = await desk_answers(
+        world.app, "/optimizations/generalist-agent/confirm", {"call_id": call_id, "approved": True}
+    )
+    assert status == 200
+    await until(lambda: not turn.approvals)
+    assert await runs() is True
+    release.set()
+    await until(lambda: not live_turns.running(CHAT))
+    assert await runs() is False
+
+
+RM = {"command": "rm -rf build"}
+ASKS_RM = ApprovalRequested("r1", "command", "", "rm -rf build", RM)
+WHICH = InputQuestion(id="q", question="Which one?")
+
+
+@pytest.mark.parametrize(
+    ("events", "is_working"),
+    [
+        # The CLI shows the call before it asks for it, so this open call does no work.
+        ([ToolStarted("c1", "Bash", "", RM, "command"), ASKS_RM], False),
+        # Codex names the call.
+        (
+            [
+                ToolStarted("c1", "commandExecution", "ls", {"command": "ls", "cwd": "/"}, "command"),
+                ApprovalRequested("r1", "command", "", "ls", {"itemId": "c1", "command": "ls"}),
+            ],
+            False,
+        ),
+        (
+            [
+                ToolStarted("c1", "AskUserQuestion", "", {"questions": [{"question": "Which one? "}]}, "other"),
+                UserInputRequested("r1", (WHICH,)),
+            ],
+            False,
+        ),
+        # The subagent waits for the call, and the main agent waits for the subagent.
+        (
+            [
+                ToolStarted("s1", "Agent", "", {}, "subagent"),
+                ToolStarted("c1", "Bash", "", RM, "command", "s1"),
+                ASKS_RM,
+            ],
+            False,
+        ),
+        (
+            [
+                ToolStarted("s1", "Agent", "", {}, "subagent"),
+                ToolStarted("s2", "Agent", "", {}, "subagent"),
+                ToolStarted("c1", "Bash", "", RM, "command", "s1"),
+                ASKS_RM,
+            ],
+            True,
+        ),
+        # The same command two times, and one request.
+        (
+            [
+                ToolStarted("c1", "Bash", "", RM, "command"),
+                ToolStarted("c2", "Bash", "", RM, "command"),
+                ASKS_RM,
+            ],
+            True,
+        ),
+        (
+            [
+                ToolStarted("b1", "Bash", "", {"command": "npm test"}, "command"),
+                ToolFinished("b1", "", background=True),
+                ToolStarted("c1", "Bash", "", RM, "command"),
+                ASKS_RM,
+            ],
+            True,
+        ),
+        (
+            [
+                ToolStarted("b1", "Bash", "", {"command": "npm test"}, "command"),
+                ToolFinished("b1", "", background=True),
+                BackgroundEnded("b1", "completed"),
+                UserInputRequested("r1", (WHICH,)),
+            ],
+            False,
+        ),
+        # Nothing tells which call the request is for.
+        (
+            [
+                ToolStarted("c1", "edit", "", {"path": "a"}, "file_change"),
+                ApprovalRequested("r1", "file_change", "edit", "a", {"patterns": ["a"]}),
+            ],
+            True,
+        ),
+    ],
+)
+async def test_a_turn_waits_only_when_nothing_else_in_it_works(
+    world: World, events: list[Any], is_working: bool
+) -> None:
+    """An open request does not end the work of the other parts of the turn, and a doubt counts as work."""
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[Any]:
+        """Send the events, and wait."""
+        for event in events:
+            yield event
+        await asyncio.Event().wait()
+
+    world.script = script
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT)
+    turn = await world.turn()
+    await until(lambda: turn.approvals or turn.questions)
+    _, state = await desk_answers(world.app, "/local/remote-control", method="GET")
+    assert state["turn_running"] is is_working
+
+
+async def test_a_request_whose_time_ended_does_not_wait(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI works on after the limit, also when no event closes the request."""
+    world.script = asks
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT)
+    turn = await world.turn()
+    await until(lambda: turn.approvals)
+    monkeypatch.setattr(turns_module, "APPROVAL_TIMEOUT_SECONDS", 0.0)
+    _, state = await desk_answers(world.app, "/local/remote-control", method="GET")
+    assert turn.approvals
+    assert state["turn_running"] is True
 
 
 async def test_a_closed_window_does_not_end_the_turn(world: World) -> None:
@@ -2279,9 +2434,13 @@ async def test_stop_says_when_the_cli_still_works(world: World, monkeypatch: pyt
         assert (opened["chat"]["state"], opened["turn"]["turn_id"]) == ("working", turn.id)
         refused = await phone.ask("chats.send", {"client_turn_id": "2", "text": "x"}, chat=CHAT)
         assert refused["reason"] == "turn_running"
+        # The computer stays awake for the CLI, also after the stream of the turn ended.
+        await until(lambda: not turn_runs())
+        assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"] is True
     finally:
         done.set()
     await until(lambda: not live_turns.running(CHAT))
+    assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"] is False
     # Nothing lives any more, so the wish of the person is true.
     assert (await phone.ask("chats.stop", chat=CHAT, turn=turn_id))["body"] == {"state": "stopped"}
 
@@ -2987,6 +3146,97 @@ async def test_a_restart_gives_each_open_thing_an_end(
     assert (await phone.ask("chats.send", {"client_turn_id": "n", "text": "new"}, chat=CHAT))["code"] == "ok"
     await until(lambda: len(world.messages()) == 4 and not live_turns.running(CHAT))
     assert "ended" not in (await phone.ask("chats.open", chat=CHAT))["body"]
+
+
+async def test_a_missing_approval_of_the_server_shows_in_the_settings(world: World) -> None:
+    """A person removed the computer on the web. The next tries keep the reason, and a new approval ends it."""
+    await until(lambda: world.bridge.connection == "online")
+    real, seen = world.relay.frames, set()
+
+    async def refuses() -> AsyncIterator[Any]:
+        """Refuse the connection, as the server does without the scope."""
+        world.relay.connections += 1
+        seen.add(world.bridge.connection)
+        raise relay_module.RelayError("desktop.scope_missing", final=True)
+        yield
+
+    vars(world.relay)["frames"] = refuses
+    world.relay.frames_in.put_nowait(None)
+    before = world.relay.connections
+    await until(lambda: world.relay.connections >= before + 3)
+    _, state = await desk_answers(world.app, "/local/remote-control", method="GET")
+    assert (state["connection"], seen) == ("unapproved", {"connecting", "unapproved"})
+    vars(world.relay)["frames"] = real
+    await until(lambda: world.bridge.connection == "online")
+
+
+async def test_a_sign_in_without_the_approval_never_looks_ready(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings say it before the server answers, and a new approval connects with no long wait."""
+    await until(lambda: world.bridge.connection == "online")
+
+    async def connection() -> str:
+        """Read what the settings show."""
+        return (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["connection"]
+
+    def link(scope: str) -> None:
+        """Save a link of the same account."""
+        pair = {"access_token": "skyl_at_n", "refresh_token": "skyl_rt_n", "expires_in": 3600, "scope": scope}
+        hosted_link._save_pair(world.engine, USER, {**pair, "account": {"email": base.ACCOUNT}})
+
+    await on_thread(link, hosted_link.SCOPES)
+    world.relay.is_down = True
+    monkeypatch.setattr(world.bridge.relay, "_first_delay", 60.0)
+    world.relay.frames_in.put_nowait(None)
+    await until(lambda: world.bridge.connection == "offline")
+    assert await connection() == "unapproved"
+    monkeypatch.setattr(hosted_link, "_OTHER_ACCOUNT", {USER})
+    assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["other_account"] is True
+    await on_thread(link, f"{hosted_link.SCOPES} remote")
+    world.relay.is_down = False
+    assert await connection() == "offline"
+    await on_thread(world.bridge._new_link, USER)
+    await until(lambda: world.bridge.connection == "online")
+    assert await connection() == "online"
+    await world.change(enabled=False)
+    await on_thread(link, hosted_link.SCOPES)
+    assert await connection() == "off"
+
+
+async def test_an_early_retry_does_not_skip_a_later_wait(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An approval that comes during a try is used up when that try connects."""
+    await until(lambda: world.bridge.connection == "online")
+    relay = world.bridge.relay
+    keep = world.bridge.paired_ids
+
+    def approved() -> list[str]:
+        """Hear of the approval just before the connection is up."""
+        relay.retry()
+        return keep()
+
+    monkeypatch.setattr(world.bridge, "paired_ids", approved)
+    world.relay.frames_in.put_nowait(None)
+    before = world.relay.connections
+    await until(lambda: world.relay.connections > before and world.bridge.connection == "online")
+    monkeypatch.setattr(relay, "_first_delay", 60.0)
+    count = world.relay.connections
+    world.relay.frames_in.put_nowait(None)
+    await until(lambda: world.bridge.connection == "offline")
+    await asyncio.sleep(0.2)
+    assert (world.relay.connections, world.bridge.connection) == (count, "offline")
+
+
+async def test_a_held_queue_does_not_keep_the_computer_awake(world: World) -> None:
+    """A message that waits for the person is no work."""
+    phone = await world.phone()
+    world.script = holding(asyncio.Event())
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    turn = await world.turn()
+    assert (await phone.ask("chats.queue", {"client_turn_id": "2", "text": "two"}, chat=CHAT))["code"] == "ok"
+    assert (await phone.ask("chats.stop", chat=CHAT, turn=turn.id))["code"] == "ok"
+    await until(lambda: not live_turns.running(CHAT))
+    queue = (await phone.ask("chats.open", chat=CHAT))["body"]["queue"]
+    assert (queue["held"], len(queue["messages"])) == (True, 1)
+    assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"] is False
 
 
 async def test_a_normal_end_leaves_no_open_request(world: World) -> None:
@@ -4170,6 +4420,71 @@ async def test_a_pairing_needs_phone_control(world: World) -> None:
         dialog_proof.read(USER, change_id)
     with pytest.raises(policy.LimitError):
         await on_thread(world.bridge.start_pairing)
+    assert world.rows(RemoteControlPhoneModel) == []
+
+
+async def test_no_code_is_made_when_phone_control_goes_off_first(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The screen asks for a code while phone control is on, and it is off when the code would be made."""
+    await until(lambda: world.bridge.connection == "online")
+    on_loop = world.bridge.on_loop
+
+    def off_first(call: Callable[..., Any], *arguments: Any) -> Any:
+        """Turn phone control off in the gap."""
+        world.limits(enabled=False)
+        world.bridge.limits_changed()
+        return on_loop(call, *arguments)
+
+    monkeypatch.setattr(world.bridge, "on_loop", off_first)
+    with pytest.raises(policy.LimitError):
+        await on_thread(world.bridge.start_pairing)
+    # No offer went to the relay either, so no phone finds this computer.
+    assert (world.bridge.pairings.open_id, world.relay.offers) == ("", {})
+
+
+@pytest.mark.parametrize(
+    "way", ["off", "off while a change is applied", "off and on at once", "sign out", "other account"]
+)
+async def test_an_open_code_is_dead_after_phone_control_was_off(world: World, way: str) -> None:
+    """Off and a sign-out end the open code, and it does not work again after phone control goes on."""
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    request = phone_pairing(code).request(offer)
+    if way == "off":
+        await desk_answers(world.app, "/local/remote-control/switches/enabled", {"on": False}, "PUT")
+    elif way == "off while a change is applied":
+        async with world.bridge._applying:
+            # The off waits behind another change, and phone control is on again before its turn comes.
+            off = asyncio.create_task(world.change(enabled=False))
+            await until(lambda: world.bridge._limits is not None and not world.bridge._limits.enabled)
+            await asyncio.sleep(0.05)
+            on = asyncio.create_task(world.change(enabled=True))
+            await until(lambda: world.bridge._limits is not None and world.bridge._limits.enabled)
+        await asyncio.gather(off, on)
+    elif way == "off and on at once":
+        # Both changes are read before the event loop has a turn for the first one.
+        for enabled in (False, True):
+            world.limits(enabled=enabled)
+            world.bridge.limits_changed()
+        assert world.bridge._limits is not None
+        assert world.bridge._limits.enabled
+    elif way == "sign out":
+        await on_thread(hosted_link.clear_link, world.engine, USER)
+    else:
+        pair = {"access_token": "skyl_at_x", "refresh_token": "skyl_rt_x", "expires_in": 60, "scope": ""}
+        other = {**pair, "account": {"email": "other-test-account"}}
+        await on_thread(hosted_link._save_pair, world.engine, USER, other)
+    await world.change(enabled=True)
+    status, view = await desk_answers(world.app, f"/local/remote-control/pairing/{code['id']}", method="GET")
+    assert (status, view["state"]) == (200, "failed")
+    # The relay forgets the offer, so a phone that asks for it later gets none, also after a new connection.
+    await until(lambda: world.relay.closed_offers == [code["id"]])
+    world.relay.offers.clear()
+    world.bridge.pairings.reopen()
+    world.relay.frames_in.put_nowait(PairingText(code["id"], LINK, request))
+    await asyncio.sleep(0.1)
+    assert world.relay.offers == {}
+    assert world.bridge.pairings.view(code["id"])["state"] == "failed"
+    assert world.relay.posted[LINK].empty()
     assert world.rows(RemoteControlPhoneModel) == []
 
 

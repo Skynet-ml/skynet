@@ -20,10 +20,12 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, StrictBool
 
 from ...config import settings
+from ...local import hosted_link
 from ...local.chat_providers.base import ChatMode
 from ...local.remote import command_log, dialog_proof, policy
 from ...local.remote.bridge import Bridge
 from ...local.remote.dialog_proof import WaitingChange
+from ...local.remote.turns import live_turns
 from ...service_gateway.agents.chat_stop import turn_runs
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -118,6 +120,22 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
         # At each start, so old rows also go away when nobody uses phone control any more.
         command_log.clean_up(engine)
 
+    def connection(username: str, is_on: bool) -> str:
+        """Return the state of the connection to the phones.
+
+        Args:
+            username: The local user.
+            is_on: Whether phone control is on.
+
+        Returns:
+            A ``RelayState``. A sign-in without the scope of phone control is ``unapproved`` before the server says so.
+        """
+        now = bridge.connection if bridge else "off"
+        link = hosted_link.link_status(engine, username) if is_on and now != "online" else None
+        if link is not None and hosted_link.REMOTE_SCOPE not in (link.scopes or "").split():
+            return "unapproved"
+        return now
+
     def state(username: str) -> dict[str, Any]:
         """Read the limits as JSON.
 
@@ -126,9 +144,12 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
 
         Returns:
             Each limit, the folders, the chosen chats and the phones without their keys. Then the state of the
-            connection, and ``turn_running``, which the desktop app reads for its awake lock.
+            connection, and ``turn_running``, which the desktop app reads for its awake lock. A turn that waits for
+            the person does not count.
         """
         limits = policy.read_limits(engine, username)
+        # Such a turn can wait for days, and the computer must not stay awake for it.
+        waiting = [turn.end for turn in live_turns.all_running() if turn.waits()]
         return {
             "enabled": limits.enabled,
             "all_chats": limits.all_chats,
@@ -143,9 +164,11 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
                 for phone in limits.phones
             ],
             "supported_groups": bridge.supported_groups if bridge else [],
-            "connection": bridge.connection if bridge else "off",
+            "connection": connection(username, limits.enabled),
+            "other_account": hosted_link.was_other_account(username),
             "connected": bridge.connected() if bridge else [],
-            "turn_running": turn_runs(),
+            # The CLI of a stopped turn can still work after the stream of the turn ended.
+            "turn_running": turn_runs(but_not=waiting) or any(turn.is_stopping() for turn in live_turns.all_running()),
         }
 
     def apply() -> None:

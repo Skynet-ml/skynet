@@ -334,6 +334,7 @@ class Bridge:
         self.relay = RelayConnection(self._transport, self, first_delay=self._first_delay)
         self.pairings = Pairings(self._engine, self.relay, self._after_pairing)
         hosted_link.on_sign_out(self._signed_out)
+        hosted_link.on_new_link(self._new_link)
         try:
             await asyncio.to_thread(self._read_state)
         except Exception as error:
@@ -347,6 +348,7 @@ class Bridge:
     async def stop(self) -> None:
         """Close each connection when the app stops. The limits and the phones stay."""
         hosted_link.on_sign_out(None)
+        hosted_link.on_new_link(None)
         self._is_quitting = True
         with self._gate:
             self._limits = None
@@ -367,6 +369,16 @@ class Bridge:
         except Exception as error:
             # Nothing is allowed now, and the sign-out must go on.
             logger.warning("The limits for phones were not read (%s)", type(error).__name__)
+
+    def _new_link(self, username: str) -> None:
+        """Learn that the person approved this computer in the browser. It runs in any thread.
+
+        Args:
+            username: The local user.
+        """
+        loop = self._loop
+        if username == self.username and loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self.relay.retry)
 
     def limits_changed(self) -> None:
         """Apply a change of the limits or of the phones. Call it from any thread, after the change is stored.
@@ -422,7 +434,12 @@ class Bridge:
                 self._limits = None
                 raise
             finally:
-                self._turns.set_user(self.username if self._limits and self._limits.enabled else None)
+                is_on = self._limits is not None and self._limits.enabled
+                self._turns.set_user(self.username if is_on else None)
+                loop = self._loop
+                if not is_on and loop is not None and not loop.is_closed():
+                    # At each read, because phone control can be on again before the change is applied.
+                    loop.call_soon_threadsafe(self.pairings.end, "failed", self.pairings.open_id)
                 for phone_id, phone in list(self._phones.items()):
                     if not self._is_paired_id(phone_id):
                         for session in list(phone.sessions.values()):
@@ -430,6 +447,9 @@ class Bridge:
 
     async def _apply(self) -> None:
         """Bring the connections, sessions and commands in line with the limits."""
+        if self._limits is None:
+            # The app stops, or nobody can read the limits.
+            self.pairings.end("failed")
         async with self._applying:
             limits = self._limits
             is_on = limits is not None and limits.enabled
@@ -459,7 +479,6 @@ class Bridge:
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
             elif not is_on and self._on:
-                self.pairings.end("failed")
                 for task in self._on:
                     task.cancel()
                 await asyncio.gather(*self._on, return_exceptions=True)
@@ -1554,12 +1573,17 @@ class Bridge:
             LimitError: Phone control is off.
         """
         self._read_state()
-        limits, account = self._limits, self._account
-        if limits is None or not limits.enabled:
-            raise LimitError("off")
-        if not account:
-            return None
-        return self.on_loop(self.pairings.start, self.username, public_key_bytes(self._key), account)
+
+        def start() -> dict[str, Any] | None:
+            """Make the code, unless another thread read "off" before this step."""
+            with self._gate:
+                if self._limits is None or not self._limits.enabled:
+                    raise LimitError("off")
+                if not self._account:
+                    return None
+                return self.pairings.start(self.username, public_key_bytes(self._key), self._account)
+
+        return self.on_loop(start)
 
     def change_confirmed(self, change: Change) -> None:
         """Apply a change that the person allowed. Call it after ``policy.confirm`` returned.

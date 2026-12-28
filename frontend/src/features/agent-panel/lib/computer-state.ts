@@ -97,6 +97,22 @@ export function endComputerTurn(chat: string | null | undefined, started: boolea
 }
 
 /**
+ * Tell the desktop app that a chat's agent works, or stopped to work, for its "keep awake" setting.
+ *
+ * Args:
+ *   chat: The chat's id.
+ *   working: False also while the turn waits for the user.
+ */
+export function reportWorkingChat(chat: string, working: boolean): void {
+  if (typeof window === "undefined") return;
+  type Desktop = {
+    phoneControl?: { setWorking?: (chat: string, working: boolean) => Promise<void> };
+  };
+  const desktop = (window as unknown as { skynetDesktop?: Desktop }).skynetDesktop;
+  void desktop?.phoneControl?.setWorking?.(chat, working).catch(() => {});
+}
+
+/**
  * Tell the desktop app that a chat closed or is deleted: all its computer access ends.
  *
  * Args:

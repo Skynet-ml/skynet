@@ -163,9 +163,16 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         device_name = (body.device_name if body else None) or _mac_name()
         provider = body.provider if body else None
         # A new sign-in while phone control is on needs the scope again.
+        # An approval keeps the account. Without a link it is a normal sign-in.
+        link = hosted_link.link_status(engine, user.username) if body is not None and body.remote else None
         remote = (body is not None and body.remote) or policy.read_limits(engine, user.username).enabled
         url = hosted_link.start_link(
-            user.username, device_name=device_name, device_hash=_device_hash(), provider=provider, remote=remote
+            user.username,
+            device_name=device_name,
+            device_hash=_device_hash(),
+            provider=provider,
+            remote=remote,
+            account=link.account_label if link is not None else None,
         )
         return {"authorize_url": url}
 

@@ -39,6 +39,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   ApiError,
@@ -60,6 +61,7 @@ import { cn } from "@/shared/lib/utils";
 import { PairedPhonesSection, prefetchPairedPhones } from "@/features/desktop-link";
 import { ConnectedAccounts } from "./ConnectedAccounts";
 import { LoadingArea } from "@/shared/ui/loading-area";
+import { PhoneControlSection } from "./PhoneControlSection";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
 
 /** Whether the server refused the typed authenticator or recovery code itself. */
@@ -85,16 +87,22 @@ const readSecurity = timedRead(SECURITY_KEY, getSecurityStatus);
 
 /** Start the security read before the tab opens, so the tab shows it at once. */
 export function prefetchSecurity(): void {
+  if (isLocalMode()) return;
   void prefetchResource(SECURITY_KEY, readSecurity).catch(() => undefined);
   prefetchLinkedMacs();
   prefetchPairedPhones();
 }
 
 /**
- * Settings → Security: authenticator-app two-factor enrollment and passkey
- * management.
+ * Settings → Security. The local user of the desktop app is a placeholder with no
+ * sign-in of its own, so there the tab holds only phone control.
  */
 export function SecurityTab() {
+  return isLocalMode() ? <PhoneControlSection formatDate={formatDate} /> : <AccountSecurity />;
+}
+
+/** Authenticator-app two-factor enrollment and passkey management. */
+function AccountSecurity() {
   const {
     data: status,
     failed: loadFailed,

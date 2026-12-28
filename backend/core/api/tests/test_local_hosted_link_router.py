@@ -51,6 +51,7 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> FakeHosted:
     monkeypatch.setattr(settings, "hosted_api_url", API_ORIGIN)
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     monkeypatch.setattr(hosted_link, "_TRANSPORT", fake.transport())
+    monkeypatch.setattr(hosted_link, "_OTHER_ACCOUNT", set())
     hosted_link.clear_used_states()
     return fake
 
@@ -481,6 +482,14 @@ def test_start_asks_for_phone_control_only_when_it_is_on(
 
     assert "remote" not in scopes({})
     assert "remote" in scopes({"remote": True})
+    # An approval while a link is there takes only the same account.
+    finish = "/local/hosted-link/finish"
+    for body, email, status in (({}, "a@example.test", 200), ({"remote": True}, "b@example.test", 400)):
+        hosted.email = email
+        url = client.post("/local/hosted-link/start", json=body).json()["authorize_url"]
+        _redirect, code, state = hosted.authorize(url)
+        assert client.post(finish, json={"code": code, "state": state}).status_code == status
+        assert client.get("/local/hosted-link/status").json()["account_email"] == "a@example.test"
     with Session(engine) as session, session.begin():
         session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
     assert "remote" in scopes({})
