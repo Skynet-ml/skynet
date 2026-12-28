@@ -1962,7 +1962,8 @@ async def _run_with_phone_control(response: _TurnStreamingResponse, live: LiveTu
     """
     try:
         if live.stop_wanted and live.take_back is not None:
-            # The person removed the phone after the store of its message.
+            # The person removed the phone after the store of its message. No turn ran, so no phone gets a push.
+            live.is_silent = True
             await response.close()
             await asyncio.to_thread(live.take_back)
             return

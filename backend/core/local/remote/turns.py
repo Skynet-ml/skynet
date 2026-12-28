@@ -188,8 +188,9 @@ class LiveTurn:
     last_event: str | None = None
     # The answer is complete. The turn can still wait for late thinking labels.
     is_answered: bool = False
-    # The CLI started this turn by itself, and such a turn can end with no reply.
+    # The CLI started this turn by itself.
     is_wake: bool = False
+    # The turn has nothing for the person: a self-started turn with no reply, or a message that did not run.
     is_silent: bool = False
     # The memory of the texts, in bytes.
     size: int = 0

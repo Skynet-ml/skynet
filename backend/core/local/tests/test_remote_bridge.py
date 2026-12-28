@@ -3105,8 +3105,13 @@ async def test_a_chat_that_goes_after_the_store_gets_the_true_answer(
 
 
 async def test_a_removal_after_the_store_takes_the_message_back(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The text of a removed phone does not run, and its message goes away."""
+    """The text of a removed phone does not run, its message goes away, and no phone gets a push."""
     phone = await world.phone()
+    ends: list[Any] = []
+    listener: Any = SimpleNamespace(
+        started=lambda *_: None, answered=lambda *_: None, ended=lambda *found: ends.append(found[-1])
+    )
+    world.bridge.push = listener
     after_the_commit(world, monkeypatch, lambda: policy.remove_phone(world.engine, USER, phone.id))
     phone.command("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
     [row] = await until(lambda: [row for row in world.rows(RemoteControlCommandModel) if row.finished_at])
@@ -3115,6 +3120,7 @@ async def test_a_removal_after_the_store_takes_the_message_back(world: World, mo
     assert (world.messages(), world.calls) == ([], [])
     chat = next(row for row in world.rows(AgentConversationModel) if row.id == CHAT)
     assert not chat_turns.may_run(chat)
+    assert ends == [None]
 
 
 @pytest.mark.parametrize("moment", ["before the handler", "in the handler", "before the answer"])
