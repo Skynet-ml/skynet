@@ -4541,6 +4541,28 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     assert (await FakePhone(world.relay).connect()).ready["limits"]["all_chats"] is True
 
 
+async def test_a_phone_pairs_when_a_new_code_opens_right_after_allow(world: World) -> None:
+    """The person allows a phone and opens the next code before the computer told the server about the phone."""
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    phone = phone_pairing(code)
+    world.relay.frames_in.put_nowait(PairingText(code["id"], LINK, phone.request(offer)))
+    change_id = (await state_of(world, code["id"], "asking"))["change_id"]
+    posted = world.relay.posted[LINK]
+    phone.digits(await asyncio.wait_for(posted.get(), 10))
+    path = f"/local/remote-control/changes/{change_id}/confirm"
+    async with world.bridge._applying:
+        # The answer waits behind another change, after the phone is stored.
+        allow = asyncio.create_task(desk_answers(world.app, path, {"proof": prove(change_id)}))
+        await until(lambda: world.rows(RemoteControlPhoneModel))
+        second, _ = await start_pairing(world)
+        assert world.relay.added == []
+    assert (await allow)[0] == 200
+    phone.finish(await asyncio.wait_for(posted.get(), 10), digits_confirmed=True)
+    assert [added.name for added in world.relay.added] == ["New phone"]
+    assert (await state_of(world, second["id"], "waiting"))["change_id"] is None
+
+
 async def test_an_offer_comes_again_after_a_new_connection(world: World) -> None:
     """The server can lose an offer with the connection, so the same one goes out again, until a phone answered."""
     await until(lambda: world.bridge.connection == "online")
