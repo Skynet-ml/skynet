@@ -253,7 +253,7 @@ A PR merges into `staging` only when **all** of these gates pass:
 3. The diff touches only the files in the issue's `## Files` list.
 4. Batch CI: the PR's approved head goes into a batch branch made from the
    latest `staging`, and the full CI passes on the batch (see "PR tests and
-   batch CI").
+   batch CI", which also has the exception for test fixes).
 5. After the merge, the staging deploy and the staging smoke test pass. If
    one fails, the orchestrator finds the PR in the batch that causes the
    failure. Open a revert PR right away (`git revert -m 1 <merge commit>`).
@@ -402,13 +402,28 @@ A manual hold on a change or on a promotion still stops it.
      --match-head-commit <sha>`).
 - The `staging merge gates` ruleset requires no status check. So the
   orchestrator must check the green local run itself before the merge. A new
-  batch commit needs a new local run.
+  batch commit needs a new local run, except for a test fix.
+- **Test fixes run only the failed groups again (Gilad, 2026-12-29).** This
+  applies when CI groups fail on a batch and the fix changes only test
+  files. A change to product code, dependencies or CI config still needs a
+  full run.
+  - The fix still needs its own approved PR head: one fresh review with 0
+    findings. It may then join the same batch.
+  - Run only the failed groups once on the new batch head. If they pass,
+    the batch CI is green. The other groups keep their result from the
+    earlier batch commit.
+  - If the fix changes a shared test helper or fixture, also run the groups
+    that use it.
+  - Between the two commits, the batch may change only by this fix. In the
+    batch PR, name both commits and the groups that ran on each.
+  - The batch stays open for this fix. The rules in this file that remove a
+    PR from the batch, or stop the batch, for a CI failure do not apply.
 - **No unreviewed code on the batch branch.**
   - Some PRs cause a problem: a conflict the orchestrator cannot resolve, a
-    CI failure, or a bug. Remove each such PR from the batch, as "Merging
-    into staging" says. Fix it in the PR's own branch. After a new
-    approval, the PR returns to **Ready to Merge** and goes into a later
-    batch.
+    CI failure that needs more than a test fix, or a bug. Remove each such
+    PR from the batch, as "Merging into staging" says. Fix it in the PR's
+    own branch. After a new approval, the PR returns to **Ready to Merge**
+    and goes into a later batch.
   - A rebuild uses a new branch (`batch/<date>-<n+1>`) and a new batch PR.
     Close the old batch PR and delete its branch.
   - A merge conflict between PRs: the orchestrator may resolve it in the
@@ -418,8 +433,9 @@ A manual hold on a change or on a promotion still stops it.
   batch run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
   that causes a red batch run leaves the batch and gets its fix in its own
-  branch. Do not promote `staging` to `main` while the latest batch run or
-  the promotion run is red.
+  branch. A test fix may join the same batch (see "Test fixes" above). Do
+  not promote `staging` to `main` while the latest batch run or the
+  promotion run is red.
 
 ### Merging into staging (batch flow 2026-11-10, no window 2026-11-18)
 
@@ -452,17 +468,19 @@ A manual hold on a change or on a promotion still stops it.
   (see "PR tests and batch CI"). A PR branch does not need a merge from
   `staging`, because the batch starts from current `staging`.
 - Some PRs leave the batch. Such a PR has a conflict the batch cannot
-  resolve, causes a CI failure, or has a bug. For each such PR, the
-  orchestrator moves its issue back to **In Progress** and removes the
-  `ready-to-merge` label. It sets the `agent-review/ready-to-merge` status
-  on that head to failure, with the reason. It puts the reason in the PR
-  and in Linear, and delegates the fix in the existing worktree and branch.
-  The PR goes into a later batch only after a fix and a new approval.
+  resolve, causes a CI failure that needs more than a test fix, or has a
+  bug. For each such PR, the orchestrator moves its issue back to **In
+  Progress** and removes the `ready-to-merge` label. It sets the
+  `agent-review/ready-to-merge` status on that head to failure, with the
+  reason. It puts the reason in the PR and in Linear, and delegates the fix
+  in the existing worktree and branch. The PR goes into a later batch only
+  after a fix and a new approval.
 - A CI failure that no PR in the batch causes (a flaky test, a red
-  `staging`) follows section 3 (Urgent issue). The PRs stay in **Ready to
-  Merge**. The orchestrator stops the current batch: it closes the batch PR
-  and deletes the `batch/` branch. The next batch starts with the Urgent fix
-  PR, then the PRs in **Ready to Merge**.
+  `staging`) follows section 3 (Urgent issue). For a test fix, the batch
+  stays open (see "Test fixes" in "PR tests and batch CI"). Otherwise, the
+  PRs stay in **Ready to Merge**. The orchestrator stops the current batch:
+  it closes the batch PR and deletes the `batch/` branch. The next batch
+  starts with the Urgent fix PR, then the PRs in **Ready to Merge**.
 - After GitHub confirms the batch merge, move each included issue to Done
   and attach the batch merge commit. Exception: the reopened issue of a
   revert PR (gate 5) goes back to **Todo** for the real fix, not to Done.
