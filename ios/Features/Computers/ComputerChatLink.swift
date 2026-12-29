@@ -18,6 +18,12 @@ protocol ComputerChatLink<Transcript> {
     func reload() async -> Int
     /// Gives the answer of the computer, or nothing when only the state of the command is known.
     func send(_ action: ComputerChatAction) async throws -> Data?
+    /// The exact command of an action, so that the phone can keep it before it goes.
+    func command(for action: ComputerChatAction) throws -> RemoteCommand
+    /// Sends this command. The computer runs an id one time.
+    func send(_ command: RemoteCommand) async throws -> Data?
+    /// Asks what became of a command. False when nobody knows. It throws when the computer did not do it.
+    func isDone(_ command: RemoteCommand) async throws -> Bool
     /// After `.answerLost`, returns when the computer says that it did the take-back.
     /// The command went over this link, but its connection can be closed. The question goes over `relay`.
     func waitForLostTakeBack(_ action: ComputerChatAction, over relay: any ComputerRelay) async throws

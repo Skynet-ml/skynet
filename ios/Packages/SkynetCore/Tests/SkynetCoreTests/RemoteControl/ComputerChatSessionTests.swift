@@ -303,6 +303,46 @@ struct ComputerChatSessionTests {
         #expect(relay.commands.filter { $0.type == .chatsSend }.count == 1)
     }
 
+    @Test func aKeptTextGoesAgainWithTheSameIdAndBody() async throws {
+        let reader = await open()
+        await eventually("snapshot") { reader.texts == [] }
+        let command = try session.command(for: .send(ComputerChatText("hello")))
+        let kept = try JSONDecoder().decode(RemoteCommand.self, from: JSONEncoder().encode(command))
+        try await session.send(command)
+        try await session.send(kept)
+        let sent = relay.commands.filter { $0.type == .chatsSend }
+        #expect(sent.map(\.id) == [command.id, command.id])
+        #expect(sent.map(\.body) == [command.body, command.body])
+    }
+
+    @Test func onlyATextCanBeReadBack() throws {
+        let stop = try RemoteCommand(.chatsStop, chatID: "chat", turnID: "t1", body: Data("{}".utf8))
+        let data = try JSONEncoder().encode(stop)
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(RemoteCommand.self, from: data) }
+    }
+
+    @Test(arguments: [
+        (Self.done, true), (#"{"state":"not_known"}"#, false), (#"{"state":"done","code":"result_unknown"}"#, false),
+    ])
+    func theStateOfATextIsAskedWithoutASend(_ status: String, _ isDone: Bool) async throws {
+        let reader = await open()
+        await eventually("snapshot") { reader.texts == [] }
+        relay.status = status
+        let command = try session.command(for: .send(ComputerChatText("hello")))
+        #expect(try await session.isDone(command) == isDone)
+        #expect(!relay.commands.contains { $0.type == .chatsSend })
+    }
+
+    @Test func theStateOfARefusedTextIsItsReason() async throws {
+        let reader = await open()
+        await eventually("snapshot") { reader.texts == [] }
+        relay.status = Self.started
+        let command = try session.command(for: .send(ComputerChatText("hello")))
+        await #expect(throws: RelayFailure.refused(code: "failed", reason: "already_started")) {
+            try await session.isDone(command)
+        }
+    }
+
     private static let done = #"{"state":"done","code":"ok"}"#
     private static let running = #"{"state":"running"}"#
     private static let started = #"{"state":"refused","code":"failed","reason":"already_started"}"#

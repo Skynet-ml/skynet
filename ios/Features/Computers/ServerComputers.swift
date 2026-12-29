@@ -319,6 +319,9 @@ private final class RelayChatLink: ComputerChatLink {
 
     func reload() async -> Int { await session.reload() }
     func send(_ action: ComputerChatAction) async throws -> Data? { try await session.send(action) }
+    func command(for action: ComputerChatAction) throws -> RemoteCommand { try session.command(for: action) }
+    func send(_ command: RemoteCommand) async throws -> Data? { try await session.send(command) }
+    func isDone(_ command: RemoteCommand) async throws -> Bool { try await session.isDone(command) }
     func waitForLostTakeBack(_ action: ComputerChatAction, over relay: any ComputerRelay) async throws {
         try await session.waitForLostTakeBack(action, over: relay)
     }
@@ -367,7 +370,10 @@ extension ComputerServices {
     ) -> ComputerServices {
         // The computer signs the email of its own sign-in as the account.
         let routes = ComputerRouteStore(defaults: defaults)
-        let saved = SavedComputers(item: item, account: account.email, maker: maker, routes: routes)
+        let unanswered = UnansweredCommands(
+            account: account.email, folder: .applicationSupportDirectory.appending(path: "UnansweredCommands"))
+        let saved = SavedComputers(
+            item: item, account: account.email, maker: maker, routes: routes, unanswered: unanswered)
         var last: ServerComputerPairing?
         return ComputerServices(
             directory: ServerComputerDirectory(server: server), store: saved, camera: SystemCameraPermission(),
@@ -387,6 +393,6 @@ extension ComputerServices {
                         routes.save(record, computer.id)
                     }
                 }
-            })
+            }, unanswered: unanswered)
     }
 }

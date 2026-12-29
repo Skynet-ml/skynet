@@ -202,7 +202,7 @@ struct ComputerChatModelTests {
         model.draft = "a"
         await beforeTheAnswer({ await model.sendDraft(.queue) }) {
             await write(model) { $0.questions = [] }
-            #expect(model.draft == "a\nC")
+            #expect(model.draft == "a")
         }
         #expect(model.draft == "C")
     }

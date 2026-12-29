@@ -82,7 +82,7 @@ final class ComputerChatsModel {
         kept?.move(to: link)
         let model = kept ?? ComputerChatModel(
             computer: computer, chatID: chat.id, title: chat.title, link: link, unlock: services.unlock,
-            hasConsent: hasConsent)
+            hasConsent: hasConsent, unanswered: services.unanswered)
         model.hasConsent = hasConsent
         shown = model
         return model

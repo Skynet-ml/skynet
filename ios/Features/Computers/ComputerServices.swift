@@ -90,12 +90,16 @@ struct ComputerServices {
     /// The computers of one account share it, and it stays when the open computer changes.
     let drafts = ComputerDrafts()
 
+    /// `store` deletes from it. The default keeps nothing on the disk.
+    let unanswered: UnansweredCommands
+
     init(
         directory: any ComputerDirectory, store: any ComputerPairingStore, camera: any CameraPermission,
         unlock: ComputerUnlock, routeSettings: any ComputerRouteSettings,
         makePairing: @escaping () -> any ComputerPairing,
         connect: @escaping (SavedComputer) -> any ComputerConnection,
-        newChatMemory: any ComputerNewChatMemory = ComputerNewChatDefaults()
+        newChatMemory: any ComputerNewChatMemory = ComputerNewChatDefaults(),
+        unanswered: UnansweredCommands = UnansweredCommands()
     ) {
         self.directory = directory
         self.store = ComputerPairingStoreWithMemory(store: store, memory: newChatMemory)
@@ -105,5 +109,6 @@ struct ComputerServices {
         self.makePairing = makePairing
         self.connect = connect
         self.newChatMemory = newChatMemory
+        self.unanswered = unanswered
     }
 }

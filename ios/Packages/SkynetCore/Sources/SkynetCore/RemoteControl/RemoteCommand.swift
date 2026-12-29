@@ -135,7 +135,7 @@ public struct RemoteCommand: Sendable {
     public let type: RemoteCommandType
     let idBytes: Data
     let chatID: String
-    let turnID: String
+    public let turnID: String
     let callID: String
     let body: Data
     let feature: String?
@@ -174,7 +174,7 @@ public struct RemoteCommand: Sendable {
             callID: approval.callID, body: JSONEncoder().encode(["request_hash": approval.hash]), idBytes: newID())
     }
 
-    /// Only tests choose the id and the exact body.
+    /// Only tests and a kept text choose the id and the exact body.
     init(
         _ type: RemoteCommandType, chatID: String, turnID: String, callID: String, body: Data, idBytes: Data,
         feature: String? = nil
@@ -234,5 +234,36 @@ public struct RemoteCommand: Sendable {
                 ("signature", .string(signature.base64URL)),
             ])
         return Data(head.utf8) + [UInt8(ascii: "\n")] + body
+    }
+}
+
+/// The phone can keep a text of the person, so that it goes again with the same id and the same body.
+/// The computer runs an id one time. No other command can be read back.
+extension RemoteCommand: Codable {
+    private enum Key: String, CodingKey {
+        case type, id, chat, turn, body, feature
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: Key.self)
+        try fields.encode(type.rawValue, forKey: .type)
+        try fields.encode(idBytes, forKey: .id)
+        try fields.encode(chatID, forKey: .chat)
+        try fields.encode(turnID, forKey: .turn)
+        try fields.encode(body, forKey: .body)
+        try fields.encodeIfPresent(feature, forKey: .feature)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        let type = RemoteCommandType(rawValue: try fields.decode(String.self, forKey: .type))
+        let idBytes = try fields.decode(Data.self, forKey: .id)
+        guard let type, [.chatsSend, .chatsSteer, .chatsQueue].contains(type), idBytes.count == 16 else {
+            throw RemoteControlError.malformed
+        }
+        try self.init(
+            type, chatID: fields.decode(String.self, forKey: .chat), turnID: fields.decode(String.self, forKey: .turn),
+            callID: "", body: fields.decode(Data.self, forKey: .body), idBytes: idBytes,
+            feature: fields.decodeIfPresent(String.self, forKey: .feature))
     }
 }

@@ -70,7 +70,26 @@ struct ComputerChatNotices<Transcript: Sendable>: View {
     let model: ComputerChatModel<Transcript>
 
     var body: some View {
-        if model.isResultUnknown {
+        ForEach(model.unanswered) { entry in
+            VStack(alignment: .leading) {
+                Text("mobile.computer_chat.not_confirmed").bold()
+                Text("mobile.computer_chat.not_confirmed.detail")
+                Text(verbatim: entry.text).lineLimit(3).textSelection(.enabled).foregroundStyle(.secondary)
+                HStack {
+                    if entry.resends < UnansweredCommands.maxResends {
+                        Button("mobile.composer.again.action") { Task { await model.sendAgain(entry) } }
+                            .disabled(!model.canSendAgain(entry))
+                    }
+                    Spacer()
+                    Button("mobile.computer_chat.not_confirmed.dismiss") { model.dismiss(entry) }
+                }
+                .frame(minHeight: 44)
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+        }
+        if model.showsResultUnknown {
             row(Localized.text("mobile.computers.error.answer_lost")) { model.isResultUnknown = false }
         }
         if let notice = model.notice {
