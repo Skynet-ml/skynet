@@ -9,8 +9,11 @@ Rules for this file:
 - The repository is public. Put no address, login, password, phone number or
   code of the review account here. They go only in App Store Connect.
 - **Owner confirms** marks a decision or a legal answer of the owner.
-- **Check on the release build** marks a statement about code. The code did
-  not exist when this text was written. Check it on the build that you submit.
+- **Check on the release build** marks a statement about the app. We compared
+  this text with the app source in `staging` on 2026-12-29. We did not test a
+  release build. Check each mark on the build that you submit.
+- **In the source** marks a statement that the source confirms. Check it again
+  only if that code changes.
 - A statement goes in the review notes only after its mark is resolved.
 - Keep screenshots and videos outside the repository.
 
@@ -29,40 +32,55 @@ Resolve each row before the first external TestFlight build.
 | # | Item | Who |
 | -- | -- | -- |
 | 1 | Minimum age. Both legal pages now use 18. The privacy page said 16 before. The terms say "at least 18 years old, or the age of majority in your jurisdiction". The words after "or" can permit a lower age in some places. Confirm 18, and decide if these words must go. Ask a lawyer if age laws need the Declared Age Range API. | Owner confirms |
-| 2 | The privacy page describes the iPhone app. Publish it with the app, not weeks before. | Owner confirms |
-| 3 | The privacy page says that Skynet never writes to GitHub (`legal.privacy.github_data.b1`). This is wrong today: Skynet can push a branch and open a pull request (`backend/core/connectors/github_publish.py`). Correct it before the submission. | Owner confirms |
+| 2 | The privacy page describes the iPhone app. The owner decided on 2026-12-29 to publish it before the app release. | Done |
+| 3 | The privacy page said that Skynet never writes to GitHub. The text now says when Skynet writes, and with whose approval (`legal.privacy.github_data.b1`). | Done |
 | 4 | Encryption answer (section 5). | Owner confirms |
 | 5 | EU trader status (section 6). | Owner confirms |
 | 6 | Support answers a report in a stated time. No time exists yet. | Owner confirms |
 | 7 | Support URL. Apple wants a page with real contact information. No such page exists. `/terms` and `/privacy` show an email address, but they are not support pages. | Owner confirms |
 | 8 | Retention of crash reports. The privacy page names no number, because the Sentry plan sets it. Read the period in the Sentry plan. | Owner confirms |
+| 9 | The privacy manifest lists only Crash Data (`ios/App/Resources/PrivacyInfo.xcprivacy`). Section 3 lists more types. Make them agree in a separate change. | Open |
+| 10 | The camera text (`NSCameraUsageDescription` in `ios/project.yml`) names only the pairing code. The camera also takes photos to attach to a computer chat. Correct the text in a separate change. | Open |
+| 11 | A run that another person shared can cause a notification and can open in the app. Decide the answer for User-Generated Content (section 4) and the sentence in the review notes (section 7). | Owner confirms |
 
-The privacy page also makes these statements about the app. Check each one on
-the release build and on the production server:
+The privacy page also makes these statements about the app. A checked box
+means that the source confirms it. Test the open boxes on the release build or
+on the production server:
 
-- [ ] Sign-out, removal of the phone, account deletion and an answer from
-      Apple that the token is not valid each delete the device token.
-- [ ] After 30 days without use, or 365 days, the server sends nothing. It
+- [x] Sign-out, removal of the phone, account deletion and an answer from
+      Apple that the token is not valid each delete the device token
+      (`backend/core/api/routers/notifications.py`, `desktop_link.py`,
+      `backend/core/notifications/apns.py`).
+- [x] After 30 days without use, or 365 days, the server sends nothing. It
       deletes the token before the next send.
-- [ ] A notification has no prompt, answer, code, command or error text.
-- [ ] A crash report has no prompt, code, token, email address or message text.
-- [ ] The server refuses new AI work from a phone with no consent. Consent
-      can be taken back in the Account tab.
-- [ ] The relay content ends after 10 minutes. The production cache keeps
+- [x] A notification has no prompt, answer, code, command or error text
+      (`backend/core/notifications/catalog.py`).
+- [x] The app sends a report only for a crash. A filter keeps only permitted
+      technical fields (`ios/App/Telemetry/CrashReportFilter.swift`).
+- [ ] Cause a test crash on the release build. Read the report in Sentry.
+- [x] The server refuses new AI work from a phone with no consent
+      (`backend/core/api/phone_auth.py`). The person can take consent back in
+      the Account tab. The server then deletes the consent record.
+- [x] The relay content ends after 10 minutes. The production cache keeps
       daily snapshots for 3 days (`infra/terraform/modules/environment/data.tf`),
       so the page names 3 days for an encrypted copy.
-- [ ] The command log is deleted after 90 days. It has no text, code, chat
-      title or folder name.
-- [ ] A cloud chat that is not pinned ends after 30 days with no activity
-      (`STALE_CONVERSATION_THRESHOLD_DAYS`, default 30). Check that production
-      does not set another value.
-- [ ] The app writes no chat or run content to disk.
-- [ ] The app removes the location from each photo, not only from HEIC files.
-- [ ] A computer chat on Skynet credit sends its model requests through our
+- [ ] The live production cache has the same snapshot period.
+- [x] The command log is deleted after 90 days. It has no text, code, chat
+      title or folder name (`backend/core/remote_control/registry.py`).
+- [x] A cloud chat that is not pinned ends after 30 days with no activity
+      (`STALE_CONVERSATION_THRESHOLD_DAYS`, default 30).
+- [ ] Production does not set another value for it.
+- [x] The app keeps no copy of chats or runs on the iPhone. One exception: a
+      message to a computer that got no answer stays for at most 30 days
+      (`ios/Features/Computers/UnansweredCommands.swift`). The privacy page
+      says this.
+- [x] The app removes the location from each photo, not only from HEIC files
+      (`ChatPhoto.swift`).
+- [x] A computer chat on Skynet credit sends its model requests through our
       server, and the server can read them
       (`backend/core/api/routers/managed_inference.py`). The consent screen
-      must say this too. "Our server cannot read it" is true only for the
-      messages between phone and computer.
+      says this too (`mobile.consent.computer_balance`). "Our server cannot
+      read it" is true only for the messages between phone and computer.
 
 ## 2. Store fields
 
@@ -79,7 +97,7 @@ the release build and on the production server:
 | Copyright | Year and legal name of the owner | Owner confirms |
 | Keywords (100 bytes) | `agent,coding,developer,code,terminal,git,repository,prompt,llm,remote` | Owner confirms |
 | Content rights | The app shows the person's own content and AI answers | Owner confirms |
-| Devices | iPhone only. An iPad runs the iPhone layout. | Check on the release build |
+| Devices | iPhone only, iOS 18.0 or later. An iPad runs the iPhone layout. | In the source (`ios/project.yml`) |
 
 Do not add a keyword with the name of another company or app. Apple wants more
 than two characters in each keyword.
@@ -158,12 +176,11 @@ Declare these types. The purpose is **App Functionality** for each. Add
 | Name | Yes | Display name of the account and the name of the phone | Check on the release build |
 | User ID | Yes | Account id | |
 | Device ID | Yes | APNs device token, phone public keys | Owner confirms |
-| Photos or Videos | Yes | Photos that the person attaches | Check on the release build |
+| Photos or Videos | Yes | Photos that the person takes or attaches | In the source |
 | Other User Content | Yes | Prompts, answers, code, files, run content | |
 | Customer Support | Yes | Report of an AI answer: reason and note | Owner confirms |
 | Other Usage Data | Yes | Command type and time, AI consent, last use | Owner confirms |
-| Crash Data | No, if the event has no account id | Sentry, only when a DSN is set | Check on the release build |
-| Performance Data | No, if the event has no account id | Sentry traces, only when they are on | Check on the release build |
+| Crash Data | No. The event has no account id. | Sentry, only when a DSN is set | In the source |
 | Other Diagnostic Data | No, if the event has no account id | Technical data of a Sentry event | Check on the release build |
 | Other Data Types | Yes | A provider key that the person adds | Owner confirms |
 
@@ -174,6 +191,9 @@ Do not declare these types. Check on the release build that each stays true:
 - Precise and Coarse Location. The app asks for no location and removes it
   from photos.
 - Audio Data. The app has no microphone use. Keyboard dictation is part of iOS.
+  A person can attach an audio file (`ChatAttachments.swift`). Owner confirms
+  that Other User Content covers it.
+- Performance Data. Sentry traces are off (`ios/App/Telemetry/CrashReporter.swift`).
 - Product Interaction. Declare it if the app sends taps or screen views.
 - Search History. Declare it if a search text goes to our server and stays there.
 - Contacts, Health, Fitness, Browsing History, Sensitive Info, Advertising
@@ -183,7 +203,8 @@ Face ID gives the app only yes or no, so it is not collected data. The
 messages between phone and computer are encrypted, but the types above
 already cover their content.
 
-The labels, `PrivacyInfo.xcprivacy` and the privacy page must agree.
+The labels, `PrivacyInfo.xcprivacy` and the privacy page must agree. Today the
+manifest lists only Crash Data (row 9 of section 1).
 
 ## 4. Age rating answers
 
@@ -191,8 +212,8 @@ The labels, `PrivacyInfo.xcprivacy` and the privacy page must agree.
 | -- | -- | -- |
 | Parental Controls | No | |
 | Age Assurance | No | Change it if the owner adds the Declared Age Range API |
-| Unrestricted Web Access | No | Links open in the system browser. Check on the release build that there is no in-app browser. |
-| User-Generated Content | No | Apple means broad distribution. v1 shows only the person's own content. |
+| Unrestricted Web Access | No | The app has no address field and no browser of its own. A web link opens in the Safari view of iOS inside the app (`ContentBrowser.swift`). Owner confirms that "No" is right with this view. |
+| User-Generated Content | No | Apple means broad distribution. The app has no public content. A run that another person shared can open (row 11 of section 1). Owner confirms. |
 | Social Media | No | |
 | Messaging and Chat | No | Apple means people who talk to each other. The chat here is with an AI agent. Say this in the notes. |
 | Shared Location, Advertising | No | |
@@ -209,10 +230,17 @@ must override it. Our terms ask for 18. Owner confirms with blocker 1.
 
 ## 5. Privacy manifest and encryption answer
 
-`ios/` is not in this branch. No step here ran yet. Do them on the exported
-`.app` of the release archive, not on the source.
+No step here ran on a release build yet. Do them on the exported `.app` of the
+release archive, not on the source.
 
 ### Privacy manifest
+
+The source manifest is `ios/App/Resources/PrivacyInfo.xcprivacy`. It sets
+tracking to false and names no tracking domain. It declares the reasons
+`CA92.1`, `35F9.1` and `C617.1`. It lists only Crash Data.
+
+The libraries in the source are Sentry, SwiftTerm, swift-crypto, swift-asn1,
+swift-openapi-runtime and swift-http-types.
 
 ```bash
 APP="<path to the exported .app>"
@@ -252,7 +280,8 @@ choose it.
 
 ### Encryption answer
 
-The first answer covered HTTPS only. The app now also encrypts content
+`ios/project.yml` sets `ITSAppUsesNonExemptEncryption` to `false`. The first
+answer covered HTTPS only. The app now also encrypts content
 between phone and computer (SKY-1727: P-256, HKDF with SHA-256, AES-GCM or
 ChaCha20-Poly1305). So answer again.
 
@@ -264,11 +293,11 @@ Apple's table on 2026-12-27:
 | A standard algorithm that is not from the Apple operating system | French encryption declaration, if the app is sold in France |
 | A proprietary algorithm | US CCATS, and the French declaration for France |
 
-- [ ] The app target and `SkynetCore` use CryptoKit, Security and the Secure
+- [x] The app target and `SkynetCore` use CryptoKit, Security and the Secure
       Enclave for all encryption on iOS.
-- [ ] `swift-crypto` uses CryptoKit on Apple systems. Its extra modules can
-      bring BoringSSL. Prove that the app has none:
-      `grep -i boringssl` on `Package.resolved`, and
+- [x] `SkynetCore` links `swift-crypto` only on Linux
+      (`ios/Packages/SkynetCore/Package.swift`).
+- [ ] Prove that the app has no BoringSSL:
       `nm "$APP/<binary>" | grep -ci boringssl` gives 0. Do the same for each
       framework in the `.app`.
 - [ ] No library brings its own TLS or cipher (OpenSSL, libsodium, SQLCipher).
@@ -312,7 +341,7 @@ in the notes, in App Store Connect only. Replace each `[...]`.
 
 ```text
 WHAT THE APP IS
-Skynet is a client for AI agents and code optimization runs. Agents and code run on our servers or on the person's own computer. The app downloads no code and runs none. Pages that an agent writes show as text or open in the system browser.
+Skynet is a client for AI agents and code optimization runs. Agents and code run on our servers or on the person's own computer. The app downloads no code and runs none. Web links open in the Safari view of iOS.
 
 COMPUTERS SECTION
 This app is not a remote desktop client. It shows native chat text and sends signed commands to a computer that the person owns and paired. It streams no screen, window, pointer or sound of the computer. It also has a text terminal, a file reader and Git actions. Each is off until the person allows it on the computer.
@@ -321,7 +350,7 @@ PAYMENT
 The app sells nothing. It shows a prepaid balance as a number.
 
 AI AND CONTENT
-Before AI work starts, the app names the AI providers and asks for permission. Take it back in Account. Chat is only with an AI agent. v1 shows only the person's own content, so there is no other user to block. Model providers filter unsafe requests. We can close an account that breaks our terms.
+Before AI work starts, the app names the AI providers and asks for permission. Take it back in Account. Chat is only with an AI agent. The app has no public content and no messages between people. [Shared runs: use the text that the owner confirms.] Model providers filter unsafe requests. We can close an account that breaks our terms.
 Report an answer: long press it, then Report. In a computer chat, Report opens an email to support. Support answers in [time].
 Delete the account: Account > Delete account. The app asks for a new email code.
 
@@ -333,14 +362,14 @@ SIGN IN
 STEPS
 Runs: open the finished run. See the score and the result. To start a run, use the sample repository.
 Chat: open the sample chat, or start one: "Explain this repository". Allow AI when asked. Approve or deny an action if the agent asks.
-Inbox: allow notifications after the first message. Lock the phone. A notification comes when the agent needs you. Tap it.
+Inbox: allow notifications when the app asks, after the first message or when a run is active. Lock the phone. A notification comes when the agent needs you. Tap it.
 Account: balance, language, AI permission, export, delete.
 
 COMPUTER (optional)
 Video of a paired computer: [URL]
 1. Install Skynet on a Mac or Windows computer: [download URL]. Sign in with the same account.
 2. On the computer: Settings > Security > Phone control > on, then Pair a phone.
-3. In the app: Chat > Computers > Add a computer. Scan the code.
+3. In the app: Chat > Computers > Add a computer. Scan the code or type it.
 4. Compare the 6 digits, then choose Allow on the computer.
 5. Open a chat of the computer. Terminal, files and Git have their own switches in Phone control.
 
@@ -352,16 +381,16 @@ CONTACT
 
 | Statement | Mark |
 | -- | -- |
-| The app downloads no code and runs none (2.5.2) | Check on the release build: no JavaScript engine for content, no download of code |
-| Agent pages show as text or open in the system browser | Check on the release build |
+| The app downloads no code and runs none (2.5.2) | In the source: no JavaScript engine and no web view of our own |
+| Web links open in the Safari view of iOS | In the source: `ContentBrowser.swift` |
 | No stream of screen, window, pointer or sound | Check on the release build |
-| Terminal, files and Git are off by default | Check on the desktop release |
+| Terminal, files and Git are off by default | In the source: `RemoteControlLimitsModel` in `backend/core/storage/models.py` |
 | The app sells nothing and has no pointer to pay | Check on the release build, also with an empty balance and in agent answers |
-| v1 shows only the person's own content | Check on the release build: no shared chat, run or page |
+| The app has no public content and no messages between people | Owner confirms with row 11. The Inbox has a "shared" event, and a run that another person shared can open. |
 | Model providers filter unsafe requests (1.2) | Owner confirms. We found no filter of our own for chat text. Not each model has a filter. |
 | We can close an account that breaks the terms | Owner confirms that a tested way exists. We found no suspend function in the code. |
 | Support answers in the stated time | Owner confirms |
-| Report, consent and deletion paths have these names | Check on the release build |
+| Report, consent and deletion paths have these names | In the source: "Report this answer", Account > "Outside AI services", Account > "Delete account" |
 | The Windows installer works for a reviewer. It is not signed today. | Owner confirms |
 
 ### Guidelines that can cause a question
@@ -374,7 +403,7 @@ Do not hide a feature or a payment screen from the reviewer.
 | 3.1.1 In-App Purchase | A balance from the web unlocks work in the app | No sale and no pointer to pay. If Apple refuses, credit purchase in the app becomes a v1 blocker. |
 | 3.1.3(b) Multiplatform Services | Items from the web are permitted when they are also in-app purchases. Ours are not. | Same as above |
 | 3.1.3(f) Free Stand-alone Apps | It names only VoIP, cloud storage, email and web hosting | **Do not use it as an argument** |
-| 1.2 User-Generated Content | It names AI content creation apps. It asks for a filter, reports, a block and contact information. | Report button, support contact, own content only |
+| 1.2 User-Generated Content | It names AI content creation apps. It asks for a filter, reports, a block and contact information. | Report button, support contact, no public content |
 | 5.1.2(i) Data Use and Sharing | Clear text and permission before data goes to third-party AI | Consent screen, and the server refuses work without it |
 | 5.1.1(v) Account Sign-In | Deletion in the app | Account > Delete account |
 | 4.8 Login Services | Only for apps with a social login | v1 has only our own email code. GitHub is a connection, not a sign-in. |
@@ -429,7 +458,8 @@ If Apple refuses **only the Computers section**:
 1. Submit a build with the section compiled out. **Never** hide it behind a
    server switch (guideline 2.5.19).
 2. Prove it: the section, its screens and its strings are not in the binary.
-   Remove the camera and Face ID texts if nothing else uses them.
+   Remove the camera and Face ID texts. In the source, only this section uses
+   them.
 3. Change the description, screenshots, notes, labels and encryption answer
    to match this build. Change the iPhone section of the privacy page too.
 4. Appeal for the section at the same time. Use the text of section 7.
