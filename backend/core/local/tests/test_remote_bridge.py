@@ -1438,6 +1438,7 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
         await remove()
     else:
         real = asyncio.to_thread
+        removed = asyncio.Event()
 
         async def slow(call: Any, *args: Any, **named: Any) -> Any:
             """Remove the phone after the post, before the handler knows the id."""
@@ -1445,11 +1446,12 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
             if getattr(call, "__name__", "") == "post" and turn.steer_device(MARKER):
                 monkeypatch.setattr(asyncio, "to_thread", real)
                 await remove()
+                removed.set()
             return found
 
         monkeypatch.setattr(asyncio, "to_thread", slow)
         phone.command("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id)
-        await until(lambda: turn.steer_device(MARKER))
+        await asyncio.wait_for(removed.wait(), 10)
     await until(lambda: turn.steer_device(MARKER) is None)
     left, _ = store.withdraw(USER, turn.steer_key, None)
     assert left == list(turn.steer_ids)
@@ -2955,10 +2957,14 @@ async def test_a_held_queue_does_not_keep_the_computer_awake(world: World) -> No
     turn = await world.turn()
     assert (await phone.ask("chats.queue", {"client_turn_id": "2", "text": "two"}, chat=CHAT))["code"] == "ok"
     assert (await phone.ask("chats.stop", chat=CHAT, turn=turn.id))["code"] == "ok"
-    await until(lambda: not live_turns.running(CHAT))
+    # The bridge holds the queue a moment after the turn leaves the list.
+    handler: Any = world.bridge.handlers["chats"]
+    await until(lambda: not live_turns.running(CHAT) and not handler._busy.get(CHAT))
     queue = (await phone.ask("chats.open", chat=CHAT))["body"]["queue"]
     assert (queue["held"], len(queue["messages"])) == (True, 1)
-    assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"] is False
+    async with asyncio.timeout(10):
+        while (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"]:  # noqa: ASYNC110 - no event tells it
+            await asyncio.sleep(0.01)
 
 
 async def test_a_normal_end_leaves_no_open_request(world: World) -> None:
