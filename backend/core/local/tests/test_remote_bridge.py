@@ -843,6 +843,50 @@ async def test_a_text_keeps_the_model_and_the_mode_of_the_chat(world: World) -> 
     assert [message["from_device"] for message in detail["messages"]] == [None, None, phone.name, None]
 
 
+async def test_only_a_turn_of_the_phone_gets_the_balance_rule(world: World) -> None:
+    """A paired phone's turn is a phone turn for the agent, and the desktop's turns before and after it are not."""
+    phone = await world.phone()
+    await world.desk().task
+    assert (await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT))["code"] == "ok"
+    await until(lambda: len(world.messages()) == 4 and not live_turns.running(CHAT))
+    await world.desk().task
+    assert [call["phone"] for call in world.calls] == [False, True, False]
+
+
+@pytest.mark.parametrize("by_cli", [True, False])
+@pytest.mark.parametrize("from_phone", [True, False])
+async def test_a_turn_that_starts_by_itself_keeps_the_balance_rule_of_the_turn_before_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, from_phone: bool, by_cli: bool
+) -> None:
+    """The phone also shows the reply that background work starts, so that turn is a phone turn too.
+
+    Args:
+        world: The computer.
+        monkeypatch: Lets background work end after the turn.
+        from_phone: Whether the phone or the desktop sent the message.
+        by_cli: Whether the kept CLI begins the turn, or Skynet for the result of a late subagent.
+    """
+    monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", AsyncMock(return_value=[]))
+    phone = await world.phone()
+    if from_phone:
+        assert (await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT))["code"] == "ok"
+    else:
+        await world.desk().task
+    await until(lambda: len(world.messages()) == 2 and not live_turns.running(CHAT))
+    if by_cli:
+        monkeypatch.setattr(agent_mod, "_cli_began_a_turn", lambda _chat: True)
+        await world.calls[0]["cli_settings"].on_wake()
+    else:
+        end = SimpleNamespace(call_id="c", state="done")
+        monkeypatch.setattr(agent_mod, "_chat_helpers", lambda *_, **__: ((), (end,)))
+        monkeypatch.setattr(agent_mod, "wake_permit", lambda *_: "allowed")
+        order = agent_mod._turn_order_lock(CHAT)
+        await order.acquire()
+        await world.calls[0]["late"].wake.start(order)
+    await until(lambda: len(world.calls) == 2)
+    assert [call["phone"] for call in world.calls] == [from_phone, from_phone]
+
+
 async def test_a_shared_chat_and_a_fork_never_name_the_phone(world: World) -> None:
     """Only the owner sees who sent and who answered. A share link and a copy of the chat do not have it."""
     phone = await world.phone(FakePhone(world.relay, "Phone of Dana"))

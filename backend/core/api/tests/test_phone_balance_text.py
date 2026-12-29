@@ -29,7 +29,9 @@ from ...service_gateway import agents as agents_package
 from ...service_gateway.agents import attachment_sandbox, chat_box_hold, pi_react, subagents
 from ...service_gateway.agents import generalist as generalist_module
 from ...service_gateway.agents.chat_box_hold import PHONE_BALANCE_RULE, BoxUnpaidError, phone_balance_text
+from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ...service_gateway.agents.generalist import ApprovalRegistry, WizardState, chat_instructions
+from ...service_gateway.agents.model_text import split_model_text
 from ...service_gateway.tests.test_generalist_agent import _FakeSession, _ScriptedLM
 from ...service_gateway.tests.test_pi_react import _simulated_pi
 from ...storage.models import BillingCustomerModel
@@ -196,6 +198,109 @@ async def test_only_a_phone_turn_changes_the_prompt() -> None:
     assert phone_system.count(PHONE_BALANCE_RULE) == 1
     assert web.requests[0]["tools"] == phone.requests[0]["tools"]
     assert web_events[0] == phone_events[0]
+
+
+async def _cli_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    folder: Path,
+    message: str,
+    wizard_state: WizardState | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """Run one turn of the Mac app on Claude Code, and return what the CLI gets.
+
+    Args:
+        monkeypatch: Replaces the CLI turn.
+        folder: The CLI's folder.
+        message: The user's message.
+        wizard_state: The wizard's state, or ``None`` for a chat.
+        **options: More options of the turn, such as ``phone``.
+
+    Returns:
+        The arguments of the CLI turn.
+    """
+    got: dict[str, Any] = {}
+
+    async def cli_turn(_react: Any, **kwargs: Any) -> str:
+        """Record the arguments.
+
+        Args:
+            _react: Ignored.
+            **kwargs: The arguments.
+
+        Returns:
+            The reply.
+        """
+        got.update(kwargs)
+        return "ok"
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda _state, _target: (folder, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=wizard_state or WizardState(),
+        chat_history=[],
+        user_message=message,
+        trust_mode="full_access",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+        command_variables=True,
+        **options,
+    )
+    return got
+
+
+async def test_a_cli_gets_the_rule_with_the_message_of_the_phone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The prompt stays the desktop's, because Claude Code ends its background work when its prompt changes."""
+    # The prompt of a stored chat holds the artifact rule, which names the advice.
+    monkeypatch.setattr(
+        generalist_module, "chat_instructions", lambda _tools: generalist_module.GENERALIST_SYSTEM_PROMPT
+    )
+
+    desktop = await _cli_turn(monkeypatch, tmp_path, "Run it.")
+    phone = await _cli_turn(monkeypatch, tmp_path, "Run it.", phone=True)
+
+    assert phone["system_prompt"] == desktop["system_prompt"]
+    assert PHONE_BALANCE_RULE not in json.dumps([desktop["system_prompt"], desktop["fields"]])
+    assert desktop["fields"]["user_message"] == "Run it."
+    text, by_model = split_model_text(phone["fields"]["user_message"])
+    [[start, end]] = by_model
+    assert (start, text[end:]) == (0, "\n\nRun it.")
+    assert text.startswith(PHONE_BALANCE_RULE)
+    assert PHONE_BALANCE_RULE in phone["subagent_prompt"]
+
+
+async def test_a_command_of_the_phone_keeps_the_prompt_of_the_desktop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Claude Code ends its background work when its prompt changes, so a command and a CLI's own turn get no rule."""
+    monkeypatch.setattr(
+        generalist_module, "chat_instructions", lambda _tools: generalist_module.GENERALIST_SYSTEM_PROMPT
+    )
+
+    desktop = await _cli_turn(monkeypatch, tmp_path, "/review")
+    command = await _cli_turn(monkeypatch, tmp_path, "/review", phone=True)
+    wake = await _cli_turn(monkeypatch, tmp_path, "x", phone=True, cli_settings=CliTurnSettings(wake=True))
+
+    assert command["fields"]["user_message"] == "/review"
+    assert command["system_prompt"] == desktop["system_prompt"]
+    assert PHONE_BALANCE_RULE not in wake["system_prompt"] + wake["fields"]["user_message"]
+
+
+async def test_a_screen_turn_of_the_phone_gets_the_rule_in_its_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A screen turn keeps the prefix of its automatic message, so the rule goes into the prompt."""
+    phone = await _cli_turn(monkeypatch, tmp_path, "Run it.", WizardState(wizard_screen="data"), phone=True)
+
+    assert phone["fields"]["user_message"] == "Run it."
+    assert phone["system_prompt"].count(PHONE_BALANCE_RULE) == 1
 
 
 def test_the_artifact_rule_of_the_prompt_changes_for_a_phone() -> None:
