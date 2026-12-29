@@ -1737,10 +1737,13 @@ class Bridge:
         Args:
             change: The change that is stored now.
         """
-        self.limits_changed()
-        if change.action == "allow_phone" and self._loop is not None:
-            phone_id = dict(change.fields)["phone_id"]
-            asyncio.run_coroutine_threadsafe(self.pairings.confirmed(phone_id), self._loop)
+        try:
+            self.limits_changed()
+        finally:
+            # Also after an error: the phone is stored, so the server and the phone must learn it.
+            if change.action == "allow_phone" and self._loop is not None:
+                phone_id = dict(change.fields)["phone_id"]
+                asyncio.run_coroutine_threadsafe(self.pairings.confirmed(phone_id), self._loop)
 
     def _after_pairing(self) -> None:
         """See the phones again after a pairing."""
