@@ -46,7 +46,9 @@ private actor FakeAttachmentRelay: ComputerRelay {
     ) throws -> (ComputerPanels, ComputerAttachmentUploads) {
         let panels = ComputerPanels(
             context: ComputerPanelContext(
-                computer: World.studio, chatID: "chat", relay: relay, unlock: world.unlock, hasConsent: true))
+                computer: World.studio, chatID: "chat", relay: relay, unlock: world.unlock, hasConsent: true),
+            // The controls panel reads its state on its own and would take an answer of the test.
+            make: { $0 == .attachments ? ComputerPanels.entry($0, $1) : FakePanel(context: $1) })
         panels.update(
             policy: ComputerPolicy(
                 highestMode: .supervised, supportedGroups: groups, allowedGroups: groups))
