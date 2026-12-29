@@ -4591,6 +4591,130 @@ async def test_a_phone_pairs_when_the_limits_are_not_read_after_allow(
     await until(lambda: world.bridge.connection == "online")
 
 
+def fail_times(monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, times: int) -> list[int]:
+    """Let the first calls of a function fail as a database without an answer does.
+
+    Args:
+        monkeypatch: The fixture.
+        owner: The module or object of the function.
+        name: The name of the function.
+        times: The number of calls that fail.
+
+    Returns:
+        A list that gets one entry for each call.
+    """
+    real = getattr(owner, name)
+    calls: list[int] = []
+
+    def fail(*arguments: Any, **named: Any) -> Any:
+        """Fail, or answer as the real function."""
+        calls.append(1)
+        if len(calls) <= times:
+            raise OSError("no database")
+        return real(*arguments, **named)
+
+    monkeypatch.setattr(owner, name, fail)
+    return calls
+
+
+@pytest.mark.parametrize("times", [1, 3])
+async def test_the_connection_returns_after_the_limits_were_not_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    """A failed read ends all connections. The computer comes back alone, without another change by the person."""
+    monkeypatch.setattr(bridge_module, "HOUSEKEEPING_SECONDS", 0.05)
+    await until(lambda: world.bridge.connection == "online")
+    calls = fail_times(monkeypatch, bridge_module.hosted_link, "link_status", times)
+    with pytest.raises(OSError, match="no database"):
+        await on_thread(world.bridge.limits_changed)
+    assert await until(lambda: len(calls) > times and world.bridge.connection == "online")
+    assert world.bridge._limits is not None
+
+
+async def test_phone_control_goes_on_after_a_start_without_the_database(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first read of a new process fails. Phone control still goes on, without the person."""
+    monkeypatch.setattr(bridge_module, "HOUSEKEEPING_SECONDS", 0.05)
+    await until(lambda: world.bridge.connection == "online")
+    await world.bridge.stop()
+    fail_times(monkeypatch, bridge_module.hosted_link, "link_status", 1)
+    await world.restart()
+    assert world.bridge.connection != "online"
+    await until(lambda: world.bridge.connection == "online")
+
+
+async def test_phone_control_goes_on_after_an_error_while_it_turns_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limits are read, but the next work with the database fails. The computer tries it again."""
+    monkeypatch.setattr(bridge_module, "HOUSEKEEPING_SECONDS", 0.05)
+    await until(lambda: world.bridge.connection == "online")
+    await world.bridge.stop()
+    calls = fail_times(monkeypatch, bridge_module, "end_lost_turns", 2)
+    await world.restart()
+    await until(lambda: world.bridge.connection == "online")
+    assert len(calls) == 3
+
+
+async def test_nothing_is_read_again_after_the_app_stops(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop during the time without the database ends the new tries, and nothing goes on later."""
+    monkeypatch.setattr(bridge_module, "HOUSEKEEPING_SECONDS", 0.05)
+    await until(lambda: world.bridge.connection == "online")
+    calls = fail_times(monkeypatch, bridge_module.hosted_link, "link_status", 1000)
+    with pytest.raises(OSError, match="no database"):
+        await on_thread(world.bridge.limits_changed)
+    await until(lambda: len(calls) >= 3)
+    await world.bridge.stop()
+    count = len(calls)
+    await asyncio.sleep(0.3)
+    assert len(calls) == count
+    assert world.bridge._on == []
+
+
+async def test_a_read_that_ends_after_the_stop_allows_nothing(world: World) -> None:
+    """A worker thread can still read the limits while the app stops."""
+    await until(lambda: world.bridge.connection == "online")
+    await world.bridge.stop()
+    await asyncio.to_thread(world.bridge._read_state)
+    assert world.bridge._limits is None
+
+
+@pytest.mark.parametrize("is_kept", [False, True])
+async def test_a_pairing_ends_after_any_error_of_the_server_call(
+    world: World, monkeypatch: pytest.MonkeyPatch, is_kept: bool
+) -> None:
+    """The token comes from the database, so the call can fail with another error than one of the relay.
+
+    The phone leaves the list again. When that fails too, the person still sees the end and can remove the phone.
+    """
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    phone = phone_pairing(code)
+    world.relay.frames_in.put_nowait(PairingText(code["id"], LINK, phone.request(offer)))
+    change_id = (await state_of(world, code["id"], "asking"))["change_id"]
+    phone.digits(await asyncio.wait_for(world.relay.posted[LINK].get(), 10))
+    monkeypatch.setattr(world.relay, "add_phone", AsyncMock(side_effect=OSError("no database")))
+    if is_kept:
+        monkeypatch.setattr(policy, "remove_phone", Mock(side_effect=OSError("no database")))
+    path = f"/local/remote-control/changes/{change_id}/confirm"
+    status, _ = await desk_answers(world.app, path, {"proof": prove(change_id)})
+    assert status == 200
+    await state_of(world, code["id"], "failed")
+    assert len(world.rows(RemoteControlPhoneModel)) == is_kept
+
+
+async def test_an_offer_goes_out_after_an_error_of_the_database(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first call for a code fails before it reaches the server. The next one gives the offer."""
+    await until(lambda: world.bridge.connection == "online")
+    opened = AsyncMock(side_effect=[OSError("no database"), None])
+    monkeypatch.setattr(world.relay, "open_offer", opened)
+    status, code = await desk_answers(world.app, "/local/remote-control/pairing")
+    assert status == 200
+    await until(lambda: opened.await_count == 2)
+    assert (await state_of(world, code["id"], "waiting"))["state"] == "waiting"
+
+
 async def test_an_offer_comes_again_after_a_new_connection(world: World) -> None:
     """The server can lose an offer with the connection, so the same one goes out again, until a phone answered."""
     await until(lambda: world.bridge.connection == "online")

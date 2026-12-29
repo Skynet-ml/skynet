@@ -255,6 +255,8 @@ class Bridge:
         self._told: Limits | None = None
         self._told_phones: set[str] = set()
         self._is_quitting = False
+        # Reads the limits again after an error: without them no connection is open, and nothing else would do it.
+        self._retry: asyncio.Task[None] | None = None
         self._agent: AgentRoutes | None = None
         self.relay: RelayConnection
         self.pairings: Pairings
@@ -356,7 +358,7 @@ class Bridge:
         try:
             await asyncio.to_thread(self._read_state)
         except Exception as error:
-            # The app must start without it. The person turns phone control off and on again.
+            # The app must start without it. The limits are read again soon.
             logger.warning("Phone control did not start (%s)", type(error).__name__)
         try:
             await self._apply()
@@ -368,6 +370,9 @@ class Bridge:
         hosted_link.on_sign_out(None)
         hosted_link.on_new_link(None)
         self._is_quitting = True
+        if self._retry is not None:
+            self._retry.cancel()
+            self._retry = None
         with self._gate:
             self._limits = None
         self._turns.set_user(None)
@@ -447,7 +452,8 @@ class Bridge:
                 now = time.monotonic()
                 pairings = [(phone.phone_id, phone.paired_at) for phone in limits.phones]
                 self._paired_at = {pairing: self._paired_at.get(pairing, now) for pairing in pairings}
-                self._limits = limits
+                # A worker thread can still read while the app stops.
+                self._limits = None if self._is_quitting else limits
             except Exception:
                 self._limits = None
                 raise
@@ -482,7 +488,37 @@ class Bridge:
             await asyncio.to_thread(listener.stop)
 
     async def _apply(self) -> None:
-        """Bring the connections, sessions and commands in line with the limits."""
+        """Bring the connections, sessions and commands in line with the limits. After an error, try again soon."""
+        try:
+            await self._bring_in_line()
+        except Exception:
+            self._try_again()
+            raise
+        if self._limits is None:
+            self._try_again()
+
+    def _try_again(self) -> None:
+        """Read the limits again soon, unless the app stops or a task does it already."""
+        if self._is_quitting or (self._retry is not None and not self._retry.done()):
+            return
+        self._retry = self._run(self._read_again())
+
+    async def _read_again(self) -> None:
+        """Read and apply the limits every few seconds until it works."""
+        while not self._is_quitting:
+            await asyncio.sleep(HOUSEKEEPING_SECONDS)
+            try:
+                await asyncio.to_thread(self._read_state)
+                await self._apply()
+            except Exception as error:
+                logger.warning("Phone control did not go on (%s)", type(error).__name__)
+                continue
+            # No other work can run between this check and the end of the task, so no failed read gets lost.
+            if self._limits is not None:
+                return
+
+    async def _bring_in_line(self) -> None:
+        """Do the work of :meth:`_apply`, one call at a time."""
         if self._limits is None:
             # The app stops, or nobody can read the limits.
             self.pairings.end("failed")
@@ -575,7 +611,8 @@ class Bridge:
         try:
             async with asyncio.timeout(_TURN_OFF_SECONDS):
                 await self._transport.turn_off()
-        except (RelayError, TimeoutError) as error:
+        except Exception as error:
+            # The token comes from the database, so other errors than the ones of the relay can come too.
             logger.info("The server did not hear that phone control is off (%s)", type(error).__name__)
 
     async def _tell_phones(self) -> None:
@@ -585,7 +622,7 @@ class Bridge:
         """
         try:
             await self._transport.keep_phones(self.paired_ids())
-        except (RelayError, LimitError) as error:
+        except Exception as error:
             logger.info("The server did not take the list of phones (%s)", type(error).__name__)
 
     async def _stop_refused(self) -> None:
