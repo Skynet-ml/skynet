@@ -2091,7 +2091,9 @@ class AcpChatProvider:
             return
         if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with the option.
+                async with asyncio.timeout(_LATE_MODEL_OPTION_SECONDS):
+                    await self._options_changed.wait()
         option = find_config_option(self._config_options, "model")
         if option is not None and model in {str(v.get("value")) for v in _select_values(option)}:
             if self.always_set_model or option.get("currentValue") != model:
@@ -2607,7 +2609,9 @@ class AcpChatProvider:
                     self._take_session_state(result, True)
                     if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
                         with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
+                            # Python 3.11's ``wait_for`` loses a cancel that comes together with the option.
+                            async with asyncio.timeout(_LATE_MODEL_OPTION_SECONDS):
+                                await self._options_changed.wait()
                     return await self._with_efforts(session_models(self._config_options, self._models))
                 finally:
                     # Windows removes no folder that a live process works in.

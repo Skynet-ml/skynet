@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import signal
@@ -439,3 +440,47 @@ def test_a_step_clears_only_old_folders_that_no_step_uses(work: Path, monkeypatc
     # Nobody holds it now, as after a SIGKILL.
     cli_reaper.clear_old(turns)
     assert not live.exists()
+
+
+@pytest.mark.parametrize("steps", range(4))
+async def test_a_stop_that_comes_with_the_default_model_ends_the_turn(
+    steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop ends the turn, also when the CLI names its default model at the same moment.
+
+    Args:
+        steps: The loop steps between the answer and the stop.
+        monkeypatch: Keeps the default model out of the other tests.
+    """
+    monkeypatch.setattr(cli_turn_runner, "_defaults", {})
+    asked = asyncio.Event()
+    answered = asyncio.Event()
+
+    async def list_models() -> list[Any]:
+        """Hold the model list until the test answers.
+
+        Returns:
+            The default model.
+        """
+        asked.set()
+        await answered.wait()
+        return [SimpleNamespace(id="m", default=True)]
+
+    factory: Any = SimpleNamespace(provider_id="fake", label="Fake", list_models=list_models)
+
+    async def run() -> None:
+        """Read the model, and then go on with the turn."""
+        await cli_turn_runner._default_model(factory, "")
+        await asyncio.Event().wait()
+
+    turn = asyncio.create_task(run())
+    async with asyncio.timeout(5):
+        await asked.wait()
+    answered.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    turn.cancel()
+    await asyncio.wait({turn}, timeout=0.2)
+    ended = turn.cancelled()
+    turn.cancel()
+    assert ended

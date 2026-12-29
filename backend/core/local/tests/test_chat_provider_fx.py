@@ -11,6 +11,7 @@ import textwrap
 import time
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1293,3 +1294,20 @@ async def test_fx_gets_only_the_commands_it_listed(tmp_path: Path, fake_fx: Path
     assert [call["prompt"] for call in _calls(tmp_path, "session/prompt")] == [
         [{"type": "text", "text": "/deploy prod"}]
     ]
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = fx.FxChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request("initialize", {}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
