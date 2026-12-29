@@ -266,11 +266,12 @@ def test_a_path_that_is_not_plain_is_refused_on_every_system(computer: Computer,
     assert _refused_everywhere(computer, path) == {"private"}
 
 
-@pytest.mark.parametrize("path", WINDOWS_FORMS)
+# No system can hold a name with a zero byte, and a path from the root is not in the project.
+@pytest.mark.parametrize("path", [form for form in WINDOWS_FORMS if "\0" not in form and form[0] != "/"])
 def test_a_real_file_with_a_windows_form_is_refused(computer: Computer, path: str) -> None:
     """On a system that allows such a name, the file stays out of the read, the list and the search."""
-    if "\0" in path or path.startswith("/") or os.name == "nt":
-        pytest.skip("No system can hold this name.")
+    if os.name == "nt":
+        pytest.skip("Windows cannot hold this name.")
     _write(computer.root, {path: "secret"})
     assert _refusal(lambda: computer.read(path)) == "private"
     first, _, last = path.rpartition("/")
