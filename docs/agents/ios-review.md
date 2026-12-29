@@ -283,7 +283,7 @@ choose it.
 
 `ios/project.yml` sets `ITSAppUsesNonExemptEncryption` to `false`. The first
 answer covered HTTPS only. The app now also encrypts content
-between phone and computer (SKY-1727: P-256, HKDF with SHA-256, AES-GCM or
+between phone and computer (SKY-1727: P-256, HKDF with SHA-256,
 ChaCha20-Poly1305). So answer again.
 
 Apple's table on 2026-12-27:
