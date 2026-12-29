@@ -239,8 +239,9 @@ The source manifest is `ios/App/Resources/PrivacyInfo.xcprivacy`. It sets
 tracking to false and names no tracking domain. It declares the reasons
 `CA92.1`, `35F9.1` and `C617.1`. It lists only Crash Data.
 
-The libraries in the source are Sentry, SwiftTerm, swift-crypto, swift-asn1,
-swift-openapi-runtime and swift-http-types.
+The libraries in the app are Sentry, SwiftTerm, swift-cmark, PhosphorSwift,
+swift-openapi-runtime and swift-http-types. The app does not link swift-crypto
+and swift-asn1; only the Linux builds use them.
 
 ```bash
 APP="<path to the exported .app>"
