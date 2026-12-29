@@ -222,7 +222,7 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   that causes a red batch run leaves the batch and gets its fix in its own
   branch. Exception: a reviewed fix that changes only test files may join the
   same batch. Then only the failed CI groups run again, once (Gilad,
-  2026-12-29).
+  2026-12-29). Limits: "Test fixes" in the `skynet-pr-workflow` skill.
 
 ## Test accounts and environments (MANDATORY)
 

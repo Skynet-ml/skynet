@@ -414,6 +414,9 @@ A manual hold on a change or on a promotion still stops it.
     earlier batch commit.
   - If the fix changes a shared test helper or fixture, also run the groups
     that use it.
+  - If the fix adds, deletes or renames a test file under `backend/core/`,
+    or changes `test_durations.json`, run all `backend-core-*` groups and
+    `backend-run-once`. Such a change moves tests between these groups.
   - Between the two commits, the batch may change only by this fix. In the
     batch PR, name both commits and the groups that ran on each.
   - The batch stays open for this fix. The rules in this file that remove a
