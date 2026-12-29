@@ -171,20 +171,43 @@ class ChatQueues:
     async def load(self) -> None:
         """Read the queues when phone control starts, and hold each one: the turn before it did not end here."""
 
-        def read() -> dict[str, Queue]:
-            """Read the rows in a worker thread."""
-            with Session(self._engine) as session, session.begin():
-                rows = session.scalars(
-                    select(RemoteControlQueueModel).where(RemoteControlQueueModel.username == self._username)
-                ).all()
-                for row in rows:
-                    row.held = True
-                return {
-                    row.conversation_id: Queue(True, tuple(QueuedMessage.read(message) for message in row.messages))
-                    for row in rows
-                }
+        def find() -> set[str]:
+            """Find the chats with a queue in a worker thread."""
+            with Session(self._engine) as session:
+                return set(
+                    session.scalars(
+                        select(RemoteControlQueueModel.conversation_id).where(
+                            RemoteControlQueueModel.username == self._username
+                        )
+                    )
+                )
 
-        self._queues = await asyncio.to_thread(read)
+        def read(chat_id: str) -> Queue:
+            """Hold and read one queue in a worker thread.
+
+            Args:
+                chat_id: The chat.
+            """
+            with Session(self._engine) as session, session.begin():
+                row = session.scalar(
+                    select(RemoteControlQueueModel).where(
+                        RemoteControlQueueModel.conversation_id == chat_id,
+                        RemoteControlQueueModel.username == self._username,
+                    )
+                )
+                if row is None:
+                    return Queue()
+                row.held = True
+                return Queue(True, tuple(QueuedMessage.read(message) for message in row.messages))
+
+        for chat_id in await asyncio.to_thread(find) | set(self._queues):
+            # Phone control can start again in the same process, while a queue changes.
+            async with self._locks[chat_id]:
+                queue = await asyncio.to_thread(read, chat_id)
+                if queue.messages:
+                    self._queues[chat_id] = queue
+                else:
+                    self._queues.pop(chat_id, None)
 
     async def change(
         self,

@@ -512,11 +512,12 @@ class Bridge:
                     if turn.phone_id is not None and turn.phone_id not in paired:
                         turn.stop()
             if is_on and not self._on:
-                self._turns.listener = self._topics
                 self._turns.find_folder = self._find_folder
                 self._turns.name_card = self._name_card
                 self._turns.desk_message = self._desk_message
                 self._turns.keep_open = partial(keep_open, self._engine)
+                for turn in self._turns.listen(self._topics, self.username):
+                    self._chats.turn_ended(turn, is_late=True)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
             elif not is_on and self._on:

@@ -203,6 +203,8 @@ class LiveTurn:
     steer_ids: dict[str, Any] = field(default_factory=dict, repr=False)
     # One at a time takes the unread texts of the ended turn, because a text can come while another one does it.
     unread_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    # The ids of the texts that nobody can read from the turn any more, but that have no other place yet.
+    taken_back: set[str] = field(default_factory=set, repr=False)
     # The queued messages that were unread texts of the turn. A later unread text goes behind them.
     requeued: set[str] = field(default_factory=set, repr=False)
     # The requests that ended with no answer event, because their call was cancelled.
@@ -324,6 +326,8 @@ class LiveTurns:
         self._phone_answers: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._username: str | None = None
         self.listener: TurnListener | None = None
+        # The ended turns with texts that no queue has yet.
+        self._left: list[LiveTurn] = []
         # Finds the approved folder of a chat, and names the subagent that a request comes from. Both may block.
         self.find_folder: Callable[[str], tuple[str, str]] | None = None
         self.name_card: Callable[[LiveTurn, dict[str, Any]], dict[str, Any]] | None = None
@@ -343,6 +347,32 @@ class LiveTurns:
             True while phone control is on.
         """
         return self._username == username
+
+    def listen(self, listener: TurnListener, username: str) -> list[LiveTurn]:
+        """Start to tell a listener about the turns.
+
+        Args:
+            listener: The listener.
+            username: The local user.
+
+        Returns:
+            The turns of the user that ended before, and that still have texts which they did not read.
+        """
+        with self._lock:
+            self.listener = listener
+            left = [turn for turn in self._left if turn.username == username]
+            self._left = [turn for turn in self._left if turn.username != username]
+        return left
+
+    def keep_left(self, turn: LiveTurn) -> None:
+        """Keep an ended turn whose texts did not get into a queue, for the next :meth:`listen`.
+
+        Args:
+            turn: The ended turn.
+        """
+        with self._lock:
+            if turn not in self._left:
+                self._left.append(turn)
 
     def set_user(self, username: str | None) -> None:
         """Turn the following on for a user, or off. A turn that runs already keeps its state.
@@ -581,11 +611,15 @@ class LiveTurns:
                 self._phone_answers[turn.username, call_id] = device
             while len(self._phone_answers) > _ENDED_KEPT:
                 self._phone_answers.popitem(last=False)
+            # Under the lock, so that a listener that comes now gets the turn in one of the two ways.
+            listener = self.listener
+            if listener is None and turn.steer_ids:
+                self._left.append(turn)
         turn.texts.clear()
         turn.size = 0
         turn.over.set()
-        if self.listener is not None:
-            self.listener.turn_ended(turn)
+        if listener is not None:
+            listener.turn_ended(turn)
 
     def running(self, chat_id: str) -> tuple[LiveTurn, ...]:
         """Return the turns of a chat that run now.
