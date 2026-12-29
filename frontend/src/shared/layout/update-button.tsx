@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { formatTimeLeft } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -53,15 +54,6 @@ function formatMegabytes(bytes: number, locale: string): string {
     unit: "megabyte",
     maximumFractionDigits: 0,
   }).format(bytes / 1_000_000);
-}
-
-/** "2 min" or "15 sec": whole minutes from one minute up, else seconds rounded up to five. */
-export function formatTimeLeft(seconds: number, locale: string): string {
-  const [value, unit] =
-    seconds >= 60
-      ? [Math.ceil(seconds / 60), "minute"]
-      : [Math.max(5, Math.ceil(seconds / 5) * 5), "second"];
-  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(value);
 }
 
 /** The tooltip while the update downloads, for example "Downloading update: 12 MB of 40 MB (30%) · about 2 min left". */

@@ -97,6 +97,7 @@ import {
   CloudArrowUpBold,
   DesktopBold,
   DeviceMobileBold,
+  DeviceMobileFill,
   DevicesBold,
   DiceFiveBold,
   DotsSixVerticalBold,
@@ -292,6 +293,7 @@ import {
   WarningBold,
   WarningCircleBold,
   WarningOctagonBold,
+  WindowsLogoBold,
   WrenchBold,
   XBold,
   XCircleBold,
@@ -426,7 +428,7 @@ export const Cloud = /* @__PURE__ */ bold("Cloud", CloudBold);
 export const CloudArrowDown = /* @__PURE__ */ bold("CloudArrowDown", CloudArrowDownBold);
 export const CloudArrowUp = /* @__PURE__ */ bold("CloudArrowUp", CloudArrowUpBold);
 export const Desktop = /* @__PURE__ */ bold("Desktop", DesktopBold);
-export const DeviceMobile = /* @__PURE__ */ bold("DeviceMobile", DeviceMobileBold);
+export const DeviceMobile = /* @__PURE__ */ fillable("DeviceMobile", DeviceMobileBold, DeviceMobileFill);
 export const Devices = /* @__PURE__ */ bold("Devices", DevicesBold);
 export const DiceFive = /* @__PURE__ */ bold("DiceFive", DiceFiveBold);
 export const DotsSixVertical = /* @__PURE__ */ bold("DotsSixVertical", DotsSixVerticalBold);
@@ -618,6 +620,7 @@ export const Wallet = /* @__PURE__ */ bold("Wallet", WalletBold);
 export const Warning = /* @__PURE__ */ bold("Warning", WarningBold);
 export const WarningCircle = /* @__PURE__ */ bold("WarningCircle", WarningCircleBold);
 export const WarningOctagon = /* @__PURE__ */ bold("WarningOctagon", WarningOctagonBold);
+export const WindowsLogo = /* @__PURE__ */ bold("WindowsLogo", WindowsLogoBold);
 export const Wrench = /* @__PURE__ */ bold("Wrench", WrenchBold);
 export const X = /* @__PURE__ */ still("X", XBold);
 export const XCircle = /* @__PURE__ */ still("XCircle", XCircleBold, XCircleFill);

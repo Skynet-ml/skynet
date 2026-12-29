@@ -4,12 +4,14 @@ import * as React from "react";
 import { Spinner } from "@/shared/ui/spinner";
 import { motion, useReducedMotion } from "motion/react";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { ListChecks, X } from "@/shared/ui/icons";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -73,6 +75,12 @@ export function HooksCard({ provider, folder, account, onClose }: HooksCardProps
     };
   }, [query, request]);
   const loaded = answer?.request === request ? answer : null;
+  const wait = useWait({
+    key: `cli-hooks:${provider}`,
+    subject: request,
+    active: !loaded,
+    failed: loaded?.hooks === null,
+  });
   return (
     <motion.section
       ref={ref}
@@ -101,7 +109,9 @@ export function HooksCard({ provider, folder, account, onClose }: HooksCardProps
           <X className="size-3.5" />
         </Button>
       </div>
-      {!loaded ? (
+      {wait ? (
+        <WaitProgress wait={wait} label={msg("share.loading")} />
+      ) : !loaded ? (
         <p role="status" className="flex items-center gap-2 text-muted-foreground">
           <Spinner size="xs" />
           {msg("share.loading")}

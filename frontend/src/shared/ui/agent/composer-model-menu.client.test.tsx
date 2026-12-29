@@ -3,7 +3,7 @@
  * through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -56,6 +56,7 @@ Object.assign(globalThis, { matchMedia });
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
@@ -140,12 +141,13 @@ async function mount(
   accounts?: ModelMenuAccounts,
   cliModels?: ModelMenuCliModels,
   start: string | null = (models ?? WEB)[0]!.value,
+  keyModels?: CatalogModel[],
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  function ControlledMenu() {
+  function ControlledMenu({ cliModels }: { cliModels?: ModelMenuCliModels }) {
     const [value, setValue] = React.useState<string | null>(start);
     const [level, setLevel] = React.useState(effort);
     const [fast, setFast] = React.useState(false);
@@ -175,6 +177,7 @@ async function mount(
           }}
           models={models ?? undefined}
           allModels={allModels}
+          keyModels={keyModels}
           onAddProvider={onAddProvider}
           side={side}
           accounts={accounts}
@@ -184,7 +187,7 @@ async function mount(
     );
   }
   await React.act(async () => {
-    root.render(<ControlledMenu />);
+    root.render(<ControlledMenu cliModels={cliModels} />);
   });
   const trigger = container.querySelector<HTMLButtonElement>("button")!;
   await React.act(async () => {
@@ -193,6 +196,8 @@ async function mount(
   return {
     calls,
     trigger,
+    setCliModels: (next: ModelMenuCliModels) =>
+      React.act(async () => root.render(<ControlledMenu cliModels={next} />)),
     unmount: async () => {
       await React.act(async () => root.unmount());
       container.remove();
@@ -1033,6 +1038,70 @@ void test("the user can cancel the Antigravity sign-in that a pick started", asy
   }
 });
 
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+/** The times that the menu's lists show. */
+const listTimes = () =>
+  [...document.querySelectorAll('[role="menu"] [role="progressbar"]')].map((el) => el.textContent?.trim());
+
+void test("a slow CLI list shows its time, and only a list that loads teaches the next", async (t) => {
+  const pass = clock(t);
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+  const onRetry = () => {};
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, { state: "loading", onRetry });
+  try {
+    await pass(8000);
+    assert.deepEqual(listTimes(), ["0:08"]);
+    assert.equal(notice(), "Loading the CLI models…", "the time is not in the live region");
+    await m.setCliModels({ state: "failed", onRetry });
+    assert.deepEqual(listTimes(), []);
+    await m.setCliModels({ state: "loading", onRetry });
+    await pass(20_000);
+    assert.deepEqual(listTimes(), ["0:20"]);
+    await m.setCliModels({ state: "ready", onRetry });
+    await m.setCliModels({ state: "loading", onRetry });
+    await pass(6000);
+    assert.match(listTimes()[0] ?? "", /% about 15 sec left/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an Antigravity list that the user stops teaches no time", async (t) => {
+  const pass = clock(t);
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+  const ready: ModelMenuCliModels = { state: "ready", onRetry: () => {} };
+  const runs: ModelMenuCliModels = { ...ready, onCancelAntigravity: () => {} };
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, runs);
+  try {
+    await pass(20_000);
+    assert.deepEqual(listTimes(), ["0:20"]);
+    await click([...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Cancel")!);
+    await m.setCliModels(ready);
+    await m.setCliModels(runs);
+    await pass(12_000);
+    assert.deepEqual(listTimes(), ["0:12"], "the stopped one gives no estimate");
+    await m.setCliModels(ready);
+    await m.setCliModels(runs);
+    await pass(3000);
+    assert.match(listTimes()[0] ?? "", /about 10 sec left/, "the one that ends gives it");
+  } finally {
+    await m.unmount();
+  }
+});
+
 const LOADS_CLIS = "Loading the CLI models…";
 const NO_CLIS = "Could not load the CLI models.";
 const NO_ROWS = "No matching modelsTry another name or provider.";
@@ -1083,3 +1152,75 @@ for (const side of ["local", "web"] as const)
         }
       });
     }
+
+const KEY_ROW: CatalogModel = {
+  ...LISTED[0]!,
+  value: "openai::openai/gpt-5.5",
+  provider: "openai",
+  byok_provider: "openai",
+  featured: false,
+};
+const webMenu = (start: string | null, keys?: CatalogModel[]) =>
+  mount(null, null, undefined, undefined, undefined, undefined, undefined, start, keys);
+const sources = () =>
+  [...document.querySelectorAll<HTMLElement>(".model-view-toggle button, .model-view-toggle [role=radio]")].map(
+    (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+  );
+
+void test("a hosted chat lists the saved keys next to Skynet credit, and each row names who pays", async () => {
+  const m = await webMenu(null, [KEY_ROW]);
+  try {
+    await click(document.querySelector('button[aria-label^="Choose a model:"]')!);
+    assert.match(sources().join("|"), /Skynet credit/);
+    assert.match(sources().join("|"), /Your keys/);
+    assert.ok(menuRows().every((row) => row.includes("Skynet credit pays")), menuRows().join("|"));
+    const keys = [...document.querySelectorAll(".model-view-toggle button")].find((el) =>
+      /Your keys/.test(`${el.getAttribute("aria-label")}${el.textContent}`),
+    )!;
+    await click(keys);
+    assert.equal(menuRows().length, 1);
+    assert.match(menuRows()[0]!, /GPT-5\.5.*Your OpenAI key pays/);
+    // The payer follows the page's direction, and the model id stays left to right.
+    const payer = [...document.querySelectorAll('[role="menuitem"] span')].find(
+      (el) => el.textContent === "Your OpenAI key pays",
+    )!;
+    assert.equal(payer.getAttribute("dir"), "auto");
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), KEY_ROW.value);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a hosted chat without a saved key shows no key group and no payer", async () => {
+  const m = await webMenu(null, []);
+  try {
+    await click(document.querySelector('button[aria-label^="Choose a model:"]')!);
+    assert.doesNotMatch(document.body.textContent ?? "", /Your keys|key pays|credit pays/);
+    assert.doesNotMatch(sources().join("|"), /Your keys/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a hosted pick of a deleted key stays, so the next message does not run on credit", async () => {
+  for (const keys of [[], [{ ...KEY_ROW, value: "groq::groq/llama", byok_provider: "groq" }]]) {
+    const m = await webMenu(KEY_ROW.value, keys);
+    try {
+      assert.deepEqual(m.calls.model, []);
+      assert.match(m.trigger.textContent ?? "", /gpt-5\.5/i);
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("saved keys alone never become the model of a chat with no pick", async () => {
+  const m = await webMenu(null, [{ ...KEY_ROW, is_default: true }]);
+  try {
+    assert.doesNotMatch(m.trigger.textContent ?? "", /key/);
+    assert.deepEqual(m.calls.model, []);
+  } finally {
+    await m.unmount();
+  }
+});

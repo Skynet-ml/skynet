@@ -413,7 +413,9 @@ async def _default_model(factory: ProviderFactory, account_id: str) -> str:
         by_account = getattr(factory, "list_account_models", None)
         listing = by_account(account_id) if by_account else factory.list_models()
         try:
-            models = await asyncio.wait_for(listing, _DEFAULT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_DEFAULT_SECONDS):
+                models = await listing
         except TimeoutError:
             models = []
         found = next((model.id for model in models if model.default), None)
@@ -440,7 +442,7 @@ def default_model(cli: str) -> str | None:
     try:
         # No turn can run there, so the CLI does not start for its models either.
         cli_sandbox.refuse_on_windows()
-        return sync_bridge.run(_default_model, registry.PROVIDERS[cli], cli_accounts.choose(cli).id)
+        return sync_bridge.run(_default_model, registry.PROVIDERS[cli], _account_id(cli))
     except (_TurnError, cli_accounts.AccountError, cli_sandbox.CliSandboxError) as exc:
         raise ValueError(_failure(cli, exc)) from exc
 
@@ -465,6 +467,24 @@ async def _model_id(factory: ProviderFactory, model: str | None, account_id: str
         return await _default_model(factory, account_id)
     by_word = factory.provider_id in _DEFAULT_WORD or factory.provider_id.startswith("acp:")
     return "default" if by_word else ""
+
+
+def _account_id(cli: str) -> str:
+    """Return the account that a turn of a run uses.
+
+    A turn of OpenCode has a private data folder with the sign-ins of the first account. An added account
+    would need a copy of its sign-in there, and Skynet never copies one, so a run always uses the first account.
+
+    Args:
+        cli: The chat provider id.
+
+    Returns:
+        The account's id.
+
+    Raises:
+        AccountError: When the CLI's account cannot be used.
+    """
+    return cli_accounts.FIRST if cli == "opencode" else cli_accounts.choose(cli).id
 
 
 def _account_env(factory: ProviderFactory, account_id: str) -> dict[str, str]:
@@ -754,8 +774,8 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
     if cli == "antigravity" and not await asyncio.to_thread(chat_sign_in, cli):
         raise _TurnError("Antigravity is signed out. Sign in to it in Skynet's settings.")
     command = await _program(factory, provider)
-    account = await asyncio.to_thread(cli_accounts.choose, cli)
-    model = await _model_id(factory, request.model, account.id)
+    account_id = await asyncio.to_thread(_account_id, cli)
+    model = await _model_id(factory, request.model, account_id)
     if factory.provider_id in _NEEDS_MODEL:
         outcome.model = model
     temp, launcher_folder = root / "temp", root / "launcher"
@@ -772,9 +792,9 @@ async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) ->
     # Claude Code runs the files of ``session-env/<session>``, so the turn gets the folder of its own session only.
     session = str(uuid.uuid4()) if cli == "claude-code" else None
     args = (*options.args, *(["--session-id", session] if session else []))
-    with cli_accounts.using(cli, account.id), _cache_folders(f"{root.name}-mac") as caches:
+    with _cache_folders(f"{root.name}-mac") as caches:
         env = {
-            **await asyncio.to_thread(_account_env, factory, account.id),
+            **await asyncio.to_thread(_account_env, factory, account_id),
             **options.env,
             # Claude Code uses a shared folder in ``/tmp`` without its own variable.
             **dict.fromkeys(("TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"), str(temp)),

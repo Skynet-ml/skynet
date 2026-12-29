@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import dspy
 import litellm
@@ -2734,6 +2734,53 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
     assert rules[CONTINUE_TOOL] is None
 
 
+@pytest.mark.parametrize("phone", [True, False])
+async def test_the_model_reads_what_a_phone_turn_saved(monkeypatch: pytest.MonkeyPatch, phone: bool) -> None:
+    """The model and the chat get the same ``setup_draft``; any other turn's result stays as the tool gave it."""
+    patch = {"job_name": "Run", "input_fields": ["q"]}
+    raw = json.dumps({"wizard_state": patch}, indent=1)
+    answer = {"revision": 3, "fields": ["job_name"], "skipped": ["input_fields"], "note": "Tell the person."}
+    save = AsyncMock(return_value=answer)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(
+        dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name, return_value=raw))
+    )
+    lm = _ScriptedLM([("update_wizard_state", {"job_name": "Run"}), ("submit", {"assistant_message": "Done."})])
+    events: list[dict] = []
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="full_access",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        save_setup=save if phone else None,
+        command_variables=True,
+    )
+
+    shown = next(event["data"]["result"] for event in events if event["event"] == "tool_end")
+    text = json.dumps(lm.requests[-1]["messages"])
+    assert shown.get("setup_draft") == (answer if phone else None)
+    assert (json.dumps(json.dumps({"setup_draft": answer, "wizard_state": patch}))[1:-1] in text) is phone
+    assert (json.dumps(raw)[1:-1] in text) is not phone
+    assert save.await_args_list == [((patch,),)] * phone
+
+
 async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2996,7 +3043,7 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
         Returns:
             The config.
         """
-        return SimpleNamespace(name=picked)
+        return SimpleNamespace(name=picked, extra={})
 
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)

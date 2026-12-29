@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,7 +21,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..storage.models import NotificationModel
-from .catalog import INBOX, URGENT_EVENTS
+from .apns import PUSH_TTL_SECONDS, send_push
+from .catalog import (
+    ANSWER_READY,
+    APPROVAL_NEEDED,
+    CHAT_PATH,
+    COMPUTER_DONE,
+    COMPUTER_FAILED,
+    COMPUTER_MORE,
+    COMPUTER_NEEDS_YOU,
+    INBOX,
+    IOS,
+    QUESTION,
+    URGENT_EVENTS,
+)
 from .channels import Delivery, get_channel
 from .preferences import NotificationSettings, delivery_channels, notification_engine, notification_settings
 
@@ -29,6 +42,16 @@ logger = logging.getLogger(__name__)
 
 HOLD_SWEEP_INTERVAL_SECONDS = 30.0
 _HOLD_SWEEP_BATCH = 200
+
+# The chat events whose iPhone switch covers a signal of a computer. ``needs_you`` does not tell an approval
+# from a question, so one switch that is on is enough.
+_COMPUTER_EVENTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "needs_you": (COMPUTER_NEEDS_YOU, (APPROVAL_NEEDED, QUESTION)),
+    "done": (COMPUTER_DONE, (ANSWER_READY,)),
+    "failed": (COMPUTER_FAILED, (ANSWER_READY,)),
+}
+# An approval on the computer waits this long, and an older push helps nobody.
+_NEEDS_YOU_SECONDS = 900
 
 
 def run_link(optimization_id: str) -> str:
@@ -41,6 +64,32 @@ def run_link(optimization_id: str) -> str:
         A path such as ``/optimizations/<id>``.
     """
     return f"/optimizations/{optimization_id}"
+
+
+def chat_link(conversation_id: str) -> str:
+    """Return the app path that opens a chat, on the web and on a phone.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The path ``/chat?chat=<id>``.
+    """
+    return f"{CHAT_PATH}{conversation_id}"
+
+
+def chat_dedupe_key(event_type: str, conversation_id: str, key: str) -> str:
+    """Return the key with which the database keeps one row for each thing that a chat tells.
+
+    Args:
+        event_type: One of ``CHAT_EVENTS``.
+        conversation_id: The chat.
+        key: The tool call that waits, or the reply that is ready.
+
+    Returns:
+        The key, cut to its column.
+    """
+    return f"{event_type}:{conversation_id}:{key}"[:160]
 
 
 def _delivery(row: NotificationModel) -> Delivery:
@@ -138,6 +187,7 @@ def notify(
     title: str = "",
     link: str | None = None,
     dedupe_key: str | None = None,
+    settled: Callable[[Session], bool] | None = None,
     now: datetime | None = None,
 ) -> str | None:
     """Record one event for one user and route it to their channels.
@@ -154,6 +204,8 @@ def notify(
         title: The run's display name (or the news headline).
         link: App path the item opens; defaults to the run's page.
         dedupe_key: Makes a repeated emit for the same identity a no-op.
+        settled: Tells, in the transaction that stores the row, that the person needs it no more. What it locks
+            stays locked until the row is stored. Then nothing is recorded.
         now: Clock override for tests.
 
     Returns:
@@ -163,10 +215,110 @@ def notify(
     if engine is None or not username:
         return None
     try:
-        return _notify(engine, username, event_type, optimization_id, facts, title, link, dedupe_key, now)
+        return _notify(engine, username, event_type, optimization_id, facts, title, link, dedupe_key, settled, now)
     except Exception:
         logger.warning("Notification %s for %s failed", event_type, optimization_id, exc_info=True)
         return None
+
+
+def notify_chat(
+    username: str,
+    event_type: str,
+    conversation_id: str,
+    key: str,
+    *,
+    settled: Callable[[Session], bool] | None = None,
+) -> str | None:
+    """Tell one user that a chat waits or is done, at most once for each ``key``.
+
+    The only sender of the chat events. It takes no text on purpose: each channel shows the fixed text of
+    the event type, and a chat's title, prompt or answer has no way into a notification.
+
+    Args:
+        username: Whose turn it is.
+        event_type: One of ``CHAT_EVENTS``.
+        conversation_id: The chat, which the notification opens.
+        key: The tool call that waits, or the reply that is ready.
+        settled: As in :func:`notify`.
+
+    Returns:
+        The notification id, or ``None`` when nothing was recorded.
+    """
+    return notify(
+        username,
+        event_type,
+        link=chat_link(conversation_id),
+        dedupe_key=chat_dedupe_key(event_type, conversation_id, key),
+        settled=settled,
+    )
+
+
+def computer_push_wanted(username: str, signal: str) -> bool:
+    """Tell whether a user wants the pushes of a signal, by the switches of the chat events.
+
+    Args:
+        username: The account of the computer.
+        signal: ``needs_you``, ``done`` or ``failed``.
+
+    Returns:
+        True when an iPhone switch that covers the signal is on.
+    """
+    chosen = notification_settings(username)
+    return any(chosen.enabled(event_type, IOS) for event_type in _COMPUTER_EVENTS[signal][1])
+
+
+def notify_computer(
+    username: str,
+    signal: str,
+    link_ids: Collection[str],
+    *,
+    computer: str,
+    name: str,
+    chat_id: str,
+    event_id: str,
+    is_summary: bool = False,
+) -> None:
+    """Push one signal of a computer to its phones. It has no inbox row, because the server knows no such chat.
+
+    The caller checks :func:`computer_push_wanted` first.
+
+    Args:
+        username: The account of the computer.
+        signal: ``needs_you``, ``done`` or ``failed``.
+        link_ids: The sign-ins of the phones.
+        computer: The computer id.
+        name: The name of the computer.
+        chat_id: The opaque chat id.
+        event_id: The event. iOS names the notification after it, so that an answer can remove it.
+        is_summary: Say only that there is more, in place of this event and the later ones.
+    """
+    path = f"/computers/{computer}/chats/{chat_id}"
+    if is_summary:
+        send_push(username, COMPUTER_MORE, path, computer, name=name, link_ids=link_ids)
+        return
+    send_push(
+        username,
+        _COMPUTER_EVENTS[signal][0],
+        path,
+        chat_id,
+        name=name,
+        link_ids=link_ids,
+        collapse_id=event_id,
+        signal=signal,
+        ttl=_NEEDS_YOU_SECONDS if signal == "needs_you" else PUSH_TTL_SECONDS,
+    )
+
+
+def clear_computer(username: str, link_ids: Collection[str], *, chat_id: str, event_id: str) -> None:
+    """Remove the ``needs_you`` notification of an answered request from the phones, with a silent push.
+
+    Args:
+        username: The account of the computer.
+        link_ids: The sign-ins of the phones that got the notification.
+        chat_id: The opaque chat id.
+        event_id: The event of the ``needs_you``.
+    """
+    send_push(username, COMPUTER_NEEDS_YOU, "/", chat_id, link_ids=link_ids, answered=event_id)
 
 
 def _notify(
@@ -178,6 +330,7 @@ def _notify(
     title: str,
     link: str | None,
     dedupe_key: str | None,
+    settled: Callable[[Session], bool] | None,
     now: datetime | None,
 ) -> str | None:
     """Do the work of :func:`notify`; see it for the arguments.
@@ -191,6 +344,7 @@ def _notify(
         title: Display title.
         link: App path the item opens.
         dedupe_key: Idempotency key.
+        settled: Tells that the row is not needed.
         now: Clock override.
 
     Returns:
@@ -216,6 +370,8 @@ def _notify(
         hold_until=now + timedelta(minutes=settings.hold_minutes) if held else None,
     )
     with Session(engine) as session:
+        if settled is not None and settled(session):
+            return None
         session.add(row)
         try:
             session.commit()

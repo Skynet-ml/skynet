@@ -11,6 +11,7 @@ import textwrap
 import time
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -41,6 +42,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -290,6 +292,10 @@ _FAKE = textwrap.dedent(
                 sys.exit(3)
             elif scenario == "error":
                 send({"id": message["id"], "error": {"code": -32603, "message": "model failed"}})
+            elif scenario == "quota":
+                update(sessionUpdate="agent_message_chunk",
+                       content={"type": "text", "text": "HTTP 429: insufficient_quota, usage limit reached"})
+                send({"id": message["id"], "error": {"code": -32603, "message": "ModelError"}})
         else:
             send({"id": message["id"], "error": {"code": -32601, "message": "unknown"}})
     """
@@ -688,6 +694,22 @@ async def test_failed_prompt_ends_with_error(tmp_path: Path, fake_fx: Path) -> N
         await session.close()
     assert events[-1].stop_reason == "error"
     assert "model failed" in events[-1].error
+
+
+async def test_text_about_a_limit_is_no_usage_limit(tmp_path: Path, fake_fx: Path) -> None:
+    """fx gives a quota error no code of its own, so its text must not stop the account.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        events = await _run(session, _config(tmp_path, "quota"))
+    finally:
+        await session.close()
+    assert events[-1].error == "ModelError"
+    assert not any(isinstance(event, UsageLimitReached) for event in events)
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_fx: Path) -> None:
@@ -1272,3 +1294,20 @@ async def test_fx_gets_only_the_commands_it_listed(tmp_path: Path, fake_fx: Path
     assert [call["prompt"] for call in _calls(tmp_path, "session/prompt")] == [
         [{"type": "text", "text": "/deploy prod"}]
     ]
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = fx.FxChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request("initialize", {}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request

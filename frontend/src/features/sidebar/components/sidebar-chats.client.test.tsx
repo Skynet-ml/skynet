@@ -87,6 +87,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
 const { writeResourcePick } = await import("@/shared/lib/resource-mode");
+const { rememberLayout } = await import("@/shared/lib/layout-hint");
 // The same file that next/navigation resolves to in this run, so it holds the same pushes.
 const { pushes } = await import("./__fixtures__/next-navigation-mock");
 
@@ -677,6 +678,33 @@ void test("the Optimizations heading has its icon first", async () => {
     assert.ok(view.container.querySelector('button[aria-label="New optimization"]'));
   } finally {
     view.unmount();
+  }
+});
+
+void test("a slow first read of the chats shows its progress (SKY-1760)", async () => {
+  const real = globalThis.fetch;
+  const waiting: Array<() => void> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (!String(input).includes("/agent/conversations")) return new Response("null", { status: 404 });
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return new Response(JSON.stringify([rawChat("a", "Tune the prompt", null)]), { status: 200 });
+  }) as typeof fetch;
+  let now = performance.now();
+  mock.method(performance, "now", () => now);
+  const view = await mount(true);
+  try {
+    assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 0);
+    now += 3000;
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
+    assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 1);
+    for (const answer of waiting.splice(0)) answer();
+    await settle();
+    assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 0);
+    assert.match(view.container.textContent ?? "", /Tune the prompt/);
+  } finally {
+    view.unmount();
+    mock.restoreAll();
+    globalThis.fetch = real;
   }
 });
 
@@ -1477,6 +1505,26 @@ void test("a row menu opened at the pointer stays there while it closes, and the
     globalThis.getComputedStyle = realStyle;
     Reflect.deleteProperty(page, "clientWidth");
     Reflect.deleteProperty(page, "clientHeight");
+  }
+});
+
+void test("the bones of group headings get no extra space above them, and date bones keep it", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = () => new Promise<Response>(() => {});
+  try {
+    for (const heading of ["group", "date"] as const) {
+      rememberLayout("sidebar:chats", { heading, groups: [2] });
+      const view = await mount(true);
+      try {
+        const list = view.container.querySelector('[role="group"][aria-label="Chats"]')!;
+        assert.ok(list.querySelector(".react-loading-skeleton"), heading);
+        assert.equal(list.firstElementChild!.classList.contains("pt-2"), heading === "date");
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });
 

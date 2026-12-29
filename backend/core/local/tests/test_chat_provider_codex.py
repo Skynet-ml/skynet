@@ -14,7 +14,9 @@ import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -53,6 +55,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.cli_commands import CliHook
+from core.local.tests.test_cli_accounts import pause
 
 # The fake replays the app-server's JSON lines as T3's generated schema and a live
 # codex-cli 0.177.4 session show them: no "jsonrpc" field, integer ids.
@@ -121,6 +124,22 @@ _FAKE = textwrap.dedent(
                 if answer["result"]["decision"] == "cancel":
                     return
             done()
+        elif scenario == "wider":
+            network = {"protocol": "https", "host": "x.com"}
+            amendment = {"action": "allow", "host": "x.com"}
+            command = "item/commandExecution/requestApproval"
+            ask(110, command, itemId="c1", command="ls", cwd="/w")
+            ask(111, command, itemId="c2", command="ls", cwd="/w", networkApprovalContext=network)
+            ask(112, command, itemId="c3", command="ls", cwd="/w", proposedNetworkPolicyAmendments=[amendment])
+            ask(113, command, itemId="c4", command="ls", cwd="/w",
+                additionalPermissions={"network": {"enabled": True}})
+            ask(114, command, itemId="c5", command="ls", cwd="/w", networkApprovalContext=None,
+                proposedNetworkPolicyAmendments=None, additionalPermissions=None)
+            ask(115, "item/fileChange/requestApproval", itemId="f1", reason="edit")
+            ask(116, "item/fileChange/requestApproval", itemId="f2", reason="edit", grantRoot="/other")
+            ask(117, "applyPatchApproval", conversationId=T, callId="p1", fileChanges={}, grantRoot="/other")
+            ask(118, "item/fileChange/requestApproval", itemId="f3", reason="edit", grantRoot=None)
+            done()
         elif scenario == "file_change":
             ask(102, "item/fileChange/requestApproval", itemId="f1", reason="edit")
             ask(103, "applyPatchApproval", conversationId=T, callId="p1", fileChanges={})
@@ -129,6 +148,14 @@ _FAKE = textwrap.dedent(
             ask(200, "mcpServer/elicitation/request", serverName="skynet", message="Allow list_runs?",
                 mode="form", requestedSchema={"type": "object", "properties": {}, "required": []},
                 _meta={"codex_approval_kind": "mcp_tool_call", "tool_name": "list_runs", "persist": ["session"]})
+            done()
+        elif scenario == "plain_elicitation":
+            form = {"type": "object", "properties": {}, "required": []}
+            for rpc_id, more in ((201, {}), (202, {"_meta": {"codex_approval_kind": "mcp_tool_call"}}),
+                                 (203, {"_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": ""}}),
+                                 (204, {"_meta": {"tool_name": "list_runs"}})):
+                ask(rpc_id, "mcpServer/elicitation/request", serverName="files", message="Are you sure?",
+                    mode="form", requestedSchema=form, **more)
             done()
         elif scenario == "items":
             commentary = {"id": "m0", "type": "agentMessage", "text": "", "phase": "commentary"}
@@ -804,7 +831,24 @@ async def test_mcp_elicitation(tmp_path: Path, fake_codex: Path, decision: Appro
         await session.close()
     (approval,) = [event for event in events if isinstance(event, ApprovalRequested)]
     assert (approval.kind, approval.detail) == ("mcp_tool", "Allow list_runs?")
+    assert (approval.mcp_tool, approval.session_narrow) == ("list_runs", True)
     assert _answers(tmp_path) == {200: answer}
+
+
+async def test_an_mcp_question_with_no_tool_name_is_not_narrow(tmp_path: Path, fake_codex: Path) -> None:
+    """Two tools of a server can ask the same question, so an answer for the session would cover both.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "plain_elicitation"), ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    approvals = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert [(event.kind, event.session_narrow) for event in approvals] == [("mcp_tool", False)] * 4
 
 
 def test_elicitation_form_answers() -> None:
@@ -953,7 +997,7 @@ async def test_the_model_list_follows_the_chats_account(tmp_path: Path, monkeypa
     """
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     work, team = (cli_accounts.add("codex-cli").id for _ in range(2))
-    cli_accounts.update("codex-cli", team, default=True)
+    cli_accounts.reorder("codex-cli", [team, cli_accounts.FIRST, work])
     homes: list[str] = []
 
     async def start(_session: codex.CodexChatSession, _cwd: Path, env: dict[str, str]) -> None:
@@ -1347,6 +1391,37 @@ async def test_permissions_and_network_prompts(tmp_path: Path, fake_codex: Path)
         "need",
     )
     assert command.detail == "curl x\nnetwork https x.com"
+    assert (permissions.session_narrow, command.session_narrow) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("decision", "asked"),
+    [
+        (ApprovalDecision.ACCEPT, ["110", "111", "112", "113", "114", "115", "116", "117", "118"]),
+        # Only the plain requests 114 and 118 get their answer from the earlier one.
+        (ApprovalDecision.ACCEPT_FOR_SESSION, ["110", "111", "112", "113", "115", "116", "117"]),
+    ],
+)
+async def test_a_request_for_wider_access_is_no_kind_of_action(
+    tmp_path: Path, fake_codex: Path, decision: ApprovalDecision, asked: list[str]
+) -> None:
+    """A new folder, network access or added permissions always ask, and are never narrow for the session.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        decision: The user's answer to each request.
+        asked: The requests that the user must see.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "wider"), decision)
+    finally:
+        await session.close()
+    approvals = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert [event.request_id for event in approvals] == asked
+    narrow = [event.request_id for event in approvals if event.session_narrow]
+    assert narrow == [request for request in asked if request in ("110", "114", "115", "118")]
 
 
 async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
@@ -2081,6 +2156,7 @@ async def test_the_code_mode_switch_sets_one_key_of_the_thread(
                         "reason": "clean up",
                     },
                     reason="clean up",
+                    session_narrow=True,
                 ),
                 ApprovalRequested(
                     "101",
@@ -2097,6 +2173,7 @@ async def test_the_code_mode_switch_sets_one_key_of_the_thread(
                         "reason": "clean up",
                     },
                     reason="clean up",
+                    session_narrow=True,
                 ),
             ],
         ),
@@ -2808,8 +2885,8 @@ async def test_the_model_list_of_a_paused_account_stays_its_own(
     """A chat keeps a paused account, so its model list does not become the default's."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     work, team = (cli_accounts.add("codex-cli").id for _ in range(2))
-    cli_accounts.update("codex-cli", team, default=True)
-    cli_accounts.update("codex-cli", work, paused=True)
+    cli_accounts.reorder("codex-cli", [team, cli_accounts.FIRST, work])
+    pause("codex-cli", work)
     assert Path(cli_accounts.listing_env("codex-cli", work)["CODEX_HOME"]).name == work
 
 
@@ -2841,3 +2918,42 @@ async def test_a_sign_out_ends_only_the_codex_of_its_account(
     if added:
         await _until(lambda: bool(ends))
     assert ends == (lost if added else [])
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = codex.CodexChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request("initialize", {}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+
+@pytest.mark.parametrize("steps", range(4))
+async def test_a_cancel_that_comes_with_an_event_ends_the_watcher(steps: int) -> None:
+    """A cancel ends the watcher of a kept CLI, also while the watcher takes an event.
+
+    Args:
+        steps: The loop steps between the event and the cancel.
+    """
+    provider = codex.CodexChatSession()
+    provider._handed = {"c1": True}
+    entry: Any = SimpleNamespace(open_tasks={"c1"}, proc=SimpleNamespace(returncode=None))
+    watcher = asyncio.create_task(provider._watch("t1", entry))
+    await asyncio.sleep(0.01)
+    provider._events.put_nowait(object())
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    watcher.cancel()
+    await asyncio.wait({watcher}, timeout=0.2)
+    ended = watcher.cancelled()
+    watcher.cancel()
+    assert ended

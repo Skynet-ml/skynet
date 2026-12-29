@@ -110,7 +110,10 @@ export type PaneAction =
   | ({ type: "open" } & ArtifactOpen)
   | { type: "draft"; draft: ArtifactDraft }
   | ({ type: "draft_end" } & ArtifactDraftEnd)
-  | { type: "record"; action: ({ type: "open" } & ArtifactOpen) | { type: "draft"; draft: ArtifactDraft } }
+  | {
+      type: "record";
+      action: ({ type: "open" } & ArtifactOpen) | { type: "draft"; draft: ArtifactDraft };
+    }
   | { type: "close"; key: string }
   | { type: "select"; key: string }
   | { type: "title"; key: string; title: string }
@@ -157,7 +160,10 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
     if (replaces && has(replaces))
       return { ...state, closed: [...without(replaces), { callId, key, draft: content }] };
     if (has(callId))
-      return { ...state, closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)) };
+      return {
+        ...state,
+        closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)),
+      };
     if (!state.tabs.some((t) => t.key === key) && closed.some((c) => c.key === key)) {
       // The call's placeholder tab goes, as no later event of the call names it. As with a
       // row the turn takes away, the view goes back to Changes, not to another artifact.
@@ -180,7 +186,8 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
     return { ...state, closed: without(inner.callId) };
   } else if (inner.type === "close") {
     const tab = state.tabs.find((t) => t.key === inner.key);
-    if (tab?.writing && tab.callId) closed = [...closed, { callId: tab.callId, key: tab.key, draft: tab.draft }];
+    if (tab?.writing && tab.callId)
+      closed = [...closed, { callId: tab.callId, key: tab.key, draft: tab.draft }];
   }
   const next = reduceTabs(state, action);
   const tabs = lifted
@@ -190,7 +197,9 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
           : t,
       )
     : next.tabs;
-  return next === state && closed === state.closed ? state : { tabs, selected: next.selected, closed };
+  return next === state && closed === state.closed
+    ? state
+    : { tabs, selected: next.selected, closed };
 }
 
 /** Apply one change to the tabs and the selection; `paneReducer` keeps the closed calls. */
@@ -251,19 +260,28 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       const { draft } = action;
       const key = draft.artifactId ?? draftKey(draft.callId);
       const from = draft.replaces ? draftKey(draft.replaces) : null;
-      const placeholder = state.tabs.find((t) => t.key === from && t.writing && t.callId === draft.replaces);
+      const placeholder = state.tabs.find(
+        (t) => t.key === from && t.writing && t.callId === draft.replaces,
+      );
       if (placeholder) {
         // The started call takes the placeholder's place and keeps the user's selection.
         const tabs = state.tabs.some((t) => t.key === key)
           ? state.tabs.filter((t) => t !== placeholder)
           : state.tabs.map((t) => (t === placeholder ? { ...t, key, id: draft.artifactId } : t));
         const selected = state.selected === from ? key : state.selected;
-        const next = reduceTabs({ tabs, selected }, { type: "draft", draft: { ...draft, replaces: undefined } });
+        const next = reduceTabs(
+          { tabs, selected },
+          { type: "draft", draft: { ...draft, replaces: undefined } },
+        );
         return { ...next, selected };
       }
       const existing = state.tabs.find((t) => t.key === key);
       if (existing) {
-        if (existing.writing && existing.callId === draft.callId && existing.draft === draft.content)
+        if (
+          existing.writing &&
+          existing.callId === draft.callId &&
+          existing.draft === draft.content
+        )
           return state;
         // Only the draft's start selects the tab, so later chunks do not take the user back.
         const starts = !existing.writing;
@@ -330,7 +348,8 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
     case "record": {
       // A pane off screen keeps its tabs current, but its selection stays, so no tab comes to the front.
       const next = reduceTabs(state, action.action);
-      const kept = FIXED_TABS.has(state.selected) || next.tabs.some((t) => t.key === state.selected);
+      const kept =
+        FIXED_TABS.has(state.selected) || next.tabs.some((t) => t.key === state.selected);
       return { ...next, selected: kept ? state.selected : next.selected };
     }
     case "close": {
@@ -347,7 +366,10 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
       return { ...state, selected: action.key };
     case "title":
       // An edit's draft has no title, so the tab takes the loaded artifact's title.
-      if (!action.title || !state.tabs.some((t) => t.key === action.key && t.title !== action.title))
+      if (
+        !action.title ||
+        !state.tabs.some((t) => t.key === action.key && t.title !== action.title)
+      )
         return state;
       return {
         ...state,
@@ -374,19 +396,38 @@ let shown = false;
  *   False when no pane is on screen to show it.
  */
 export function openArtifact(open: ArtifactOpen): boolean {
+  if (open.callId) writeStarts.delete(open.callId);
   shown = false;
   window.dispatchEvent(new CustomEvent<ArtifactOpen>(ARTIFACT_OPEN_EVENT, { detail: open }));
   return shown;
 }
 
+// When each running call began to write. It outlives the pane and the card, so a view that
+// opens in the middle of a write still shows and learns the whole time.
+const writeStarts = new Map<string, number>();
+
+/** When a running artifact call began to write (`Date.now()`), or null for another call. */
+export function artifactWriteStart(callId: string | null): number | null {
+  return callId === null ? null : (writeStarts.get(callId) ?? null);
+}
+
 /** Show what a running artifact call writes, in the artifact's tab. */
 export function publishArtifactDraft(draft: ArtifactDraft): void {
+  if (!writeStarts.has(draft.callId)) {
+    const before = draft.replaces ? writeStarts.get(draft.replaces) : undefined;
+    writeStarts.set(draft.callId, before ?? Date.now());
+    if (draft.replaces) writeStarts.delete(draft.replaces);
+  }
   window.dispatchEvent(new CustomEvent<ArtifactDraft>(ARTIFACT_DRAFT_EVENT, { detail: draft }));
 }
 
 /** End a running artifact call's draft: a saved artifact reverts, a new one fails or closes. */
 export function endArtifactDraft(end: ArtifactDraftEnd): void {
-  window.dispatchEvent(new CustomEvent<ArtifactDraftEnd>(ARTIFACT_DRAFT_END_EVENT, { detail: end }));
+  // A started call whose card goes while it runs still writes. A placeholder id comes back each turn.
+  if (end.failed || end.callId.startsWith("pending:")) writeStarts.delete(end.callId);
+  window.dispatchEvent(
+    new CustomEvent<ArtifactDraftEnd>(ARTIFACT_DRAFT_END_EVENT, { detail: end }),
+  );
 }
 
 /**
@@ -497,7 +538,10 @@ export interface UiLibrary {
  */
 export function useUiLibrary(enabled = true): UiLibrary {
   // Each list keeps the renames that its rows already hold.
-  const [entryRead, setEntryRead] = React.useState({ rows: [] as LibraryEntry[], edits: NO_EDITS_IN_ROWS });
+  const [entryRead, setEntryRead] = React.useState({
+    rows: [] as LibraryEntry[],
+    edits: NO_EDITS_IN_ROWS,
+  });
   const [shares, setShares] = React.useState<readonly ReceivedShare[]>([]);
   const [artifactRead, setArtifactRead] = React.useState({
     rows: [] as ArtifactSummary[],
@@ -516,7 +560,11 @@ export function useUiLibrary(enabled = true): UiLibrary {
   const [artifactTick, setArtifactTick] = React.useState(0);
   const [done, setDone] = React.useState({ entries: false, shares: false, artifacts: false });
   // Each list keeps its own error, so a later good read of one list clears only that list's error.
-  const [failedLists, setFailedLists] = React.useState({ entries: false, shares: false, artifacts: false });
+  const [failedLists, setFailedLists] = React.useState({
+    entries: false,
+    shares: false,
+    artifacts: false,
+  });
   const reload = React.useCallback(() => {
     setFailedLists({ entries: false, shares: false, artifacts: false });
     setTick((n) => n + 1);
@@ -531,18 +579,24 @@ export function useUiLibrary(enabled = true): UiLibrary {
     if (!enabled) return;
     let live = true;
     const saved = artifactEdits.savedNow();
-    void listLibrary().then((list) => {
-      if (!live) return;
-      setEntryRead({ rows: list, edits: saved });
-      setDone((d) => (d.entries ? d : { ...d, entries: true }));
-      failed("entries", false);
-    }, () => live && failed("entries", true));
-    void listReceivedShares().then((list) => {
-      if (!live) return;
-      setShares(list);
-      setDone((d) => (d.shares ? d : { ...d, shares: true }));
-      failed("shares", false);
-    }, () => live && failed("shares", true));
+    void listLibrary().then(
+      (list) => {
+        if (!live) return;
+        setEntryRead({ rows: list, edits: saved });
+        setDone((d) => (d.entries ? d : { ...d, entries: true }));
+        failed("entries", false);
+      },
+      () => live && failed("entries", true),
+    );
+    void listReceivedShares().then(
+      (list) => {
+        if (!live) return;
+        setShares(list);
+        setDone((d) => (d.shares ? d : { ...d, shares: true }));
+        failed("shares", false);
+      },
+      () => live && failed("shares", true),
+    );
     return () => {
       live = false;
     };
@@ -551,12 +605,15 @@ export function useUiLibrary(enabled = true): UiLibrary {
     if (!enabled) return;
     let live = true;
     const saved = artifactEdits.savedNow();
-    void listWorkspaceArtifacts().then((list) => {
-      if (!live) return;
-      setArtifactRead({ rows: list, edits: saved });
-      setDone((d) => (d.artifacts ? d : { ...d, artifacts: true }));
-      failed("artifacts", false);
-    }, () => live && failed("artifacts", true));
+    void listWorkspaceArtifacts().then(
+      (list) => {
+        if (!live) return;
+        setArtifactRead({ rows: list, edits: saved });
+        setDone((d) => (d.artifacts ? d : { ...d, artifacts: true }));
+        failed("artifacts", false);
+      },
+      () => live && failed("artifacts", true),
+    );
     return () => {
       live = false;
     };

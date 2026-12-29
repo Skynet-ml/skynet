@@ -39,6 +39,8 @@ let readDown = false;
 let ids: string[] = [];
 let counts = { focused: 0, everything: 0 };
 let listDown = false;
+/** The cursor that the next list answers carry. */
+let nextCursor: string | null = null;
 /** Runs once, right after the server took the snapshot of the next answer. */
 let afterSnapshot: (() => void) | null = null;
 /** Holds the next counts answer until it resolves. */
@@ -96,7 +98,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       read_at: null,
       created_at: "2026-10-09T12:00:00Z",
     })),
-    next_cursor: null,
+    next_cursor: nextCursor,
   });
   snapshotTaken();
   const hold = holdList;
@@ -113,8 +115,11 @@ const { useInbox } = await import("./use-inbox");
 type Props = Parameters<typeof useInbox>[0];
 const CLOSED: Props = { account: "a@example.test", enabled: true, open: false, tab: "focused" };
 let inbox: ReturnType<typeof useInbox>;
+/** Each render: the tab it asked for, and the state and items it got. */
+let renders: string[] = [];
 function Probe(props: Props) {
   inbox = useInbox(props);
+  renders.push(`${props.tab} ${inbox.status} ${inbox.items.map((item) => item.id).join()}`.trim());
   return null;
 }
 
@@ -275,6 +280,46 @@ void test("a failed list read is repaired by the next poll", async () => {
   assert.deepEqual(await tick(), ["counts", "list"]);
   assert.deepEqual(shown(), ["two", "one"]);
   assert.deepEqual(await tick(), ["counts"]);
+});
+
+void test("a next page that fails says so, and a new try loads it", async () => {
+  nextCursor = "next";
+  try {
+    await render();
+    assert.equal(inbox.hasMore, true);
+    listDown = true;
+    await React.act(async () => inbox.loadMore());
+    await settle();
+    assert.equal(inbox.loadMoreFailed, true);
+    assert.equal(inbox.loadingMore, false);
+
+    listDown = false;
+    ids = ["two"];
+    nextCursor = null;
+    await React.act(async () => inbox.loadMore());
+    await settle();
+    assert.equal(inbox.loadMoreFailed, false);
+    assert.deepEqual(shown(), ["one", "two"]);
+  } finally {
+    nextCursor = null;
+  }
+});
+
+void test("the first read has a start, and a poll or an error has none", async () => {
+  let release = () => {};
+  holdList = new Promise((resolve) => (release = resolve));
+  await render();
+  assert.equal(inbox.loadingSince, start);
+  release();
+  await settle();
+  assert.equal(inbox.loadingSince, null);
+  await tick();
+  assert.equal(inbox.loadingSince, null);
+
+  listDown = true;
+  await render({ account: "b@example.test" });
+  assert.equal(inbox.status, "error");
+  assert.equal(inbox.loadingSince, null);
 });
 
 /** Show the messages next to the inbox, press "Clear all", and give the message back. */
@@ -441,6 +486,16 @@ void test("another tab or another account starts over, also with equal counts", 
   assert.deepEqual(shown(), ["theirs"]);
 });
 
+void test("no render shows the items of the last tab as the ready list of the new one", async () => {
+  await render();
+  assert.equal(renders.at(-1), "focused ready one");
+  renders = [];
+  ids = ["two"];
+  await render({ tab: "everything" });
+  assert.equal(renders.at(-1), "everything ready two");
+  assert.deepEqual([...new Set(renders)], ["everything loading", "everything ready two"]);
+});
+
 const unread = () => inbox.items.filter((item) => !item.read_at).map((item) => item.id);
 
 void test("a refused read puts back the dot and the count of only that item", async () => {
@@ -579,3 +634,26 @@ for (const action of ["markRead", "markAllRead"] as const) {
     assert.deepEqual(shown(), ["one"]);
   });
 }
+
+void test("a failed page keeps the same loadMore, so the sentinel does not ask again at once", async () => {
+  ids = ["a"];
+  nextCursor = "page-2";
+  try {
+    await render({ open: true });
+    const { loadMore } = inbox;
+    listDown = true;
+    await React.act(async () => loadMore());
+    assert.deepEqual(await settle(), ["list"]);
+    assert.equal(inbox.loadMore, loadMore);
+    assert.equal(inbox.loadingMore, false);
+    listDown = false;
+    nextCursor = null;
+    ids = ["b"];
+    await React.act(async () => inbox.loadMore());
+    assert.deepEqual(await settle(), ["list"]);
+    assert.deepEqual(shown(), ["a", "b"]);
+  } finally {
+    listDown = false;
+    nextCursor = null;
+  }
+});

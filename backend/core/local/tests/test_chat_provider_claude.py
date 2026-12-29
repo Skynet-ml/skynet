@@ -818,6 +818,7 @@ async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: Approva
         detail="ls -la",
         input={"command": "ls -la"},
         reason="Needs approval",
+        session_narrow=True,
     )
     assert finished == ToolFinished(call_id="toolu_1", output="file.txt")
     assert done == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
@@ -2053,6 +2054,31 @@ def test_offerable_suggestion() -> None:
     assert claude.offerable_suggestion("Delegated task done", "hi", False) is None
     assert claude.offerable_suggestion("update on pull request #3 (x)", "hi", False) is None
     assert claude.offerable_suggestion("hi", "hi", True) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "window"),
+    [
+        ("seven_day_opus", "seven_day_opus"),
+        ("seven_day_sonnet", "seven_day_sonnet"),
+        ("seven_day_overage_included", "seven_day_overage_included"),
+        ("five_hour", None),
+        ("seven_day", None),
+        ("overage", None),
+        ("new_window", None),
+        (None, None),
+    ],
+)
+async def test_a_limit_names_its_window_only_when_it_stops_one_model(kind: str | None, window: str | None) -> None:
+    """A window that Skynet does not know counts for the whole account.
+
+    Args:
+        kind: The window that the CLI names.
+        window: The window in the event.
+    """
+    session = claude.PROVIDER.create()
+    reached = session._limit_notice({"status": "rejected", "rateLimitType": kind, "resetsAt": 4102444800})
+    assert reached[1:] == [UsageLimitReached(4102444800.0, window)]
 
 
 def test_usage_limit_notice() -> None:
@@ -5192,3 +5218,28 @@ async def test_a_background_command_of_a_script_still_owes_a_reply_when_it_ends(
     session._end_asked(["tu_a"], "", is_error=False)
     await session._handle(_task_line("task_notification"))
     assert session._reply_due
+
+
+_RULE = {"type": "addRules", "behavior": "allow", "destination": "session"}
+
+
+@pytest.mark.parametrize(
+    ("suggestions", "narrow"),
+    [
+        (None, True),
+        ([{**_RULE, "rules": [{"toolName": "Bash", "ruleContent": "ls:*"}, {"toolName": "Bash"}]}], True),
+        ([{**_RULE, "rules": [{"toolName": "Read"}]}], False),
+        ([{**_RULE, "rules": [{"toolName": "Bash"}], "behavior": "deny"}], False),
+        ([{**_RULE, "rules": [{"toolName": "Bash"}]}, {"type": "setMode", "mode": "acceptEdits"}], False),
+        ([{"type": "addDirectories", "directories": ["/etc"]}], False),
+        (["unknown"], False),
+    ],
+)
+def test_only_allow_rules_of_the_asking_tool_are_narrow(suggestions: Any, narrow: bool) -> None:
+    """A mode change, a new folder or a rule of another tool gives more than the request shows.
+
+    Args:
+        suggestions: The CLI's suggestions.
+        narrow: Whether a session answer adds only rules of the tool.
+    """
+    assert claude._is_narrow("Bash", suggestions) is narrow

@@ -1147,3 +1147,39 @@ def test_a_failed_copy_reset_is_a_fetch_error(mac_repo: tuple[str, str], monkeyp
     monkeypatch.setattr(git_access.shutil, "rmtree", stuck)
     with pytest.raises(RepoFetchError, match="cannot prepare"):
         git_access.tree_entries("ssh", "acme/app", commit)
+
+
+@pytest.mark.parametrize(("draft", "flags"), [(True, [True]), (False, [False])])
+def test_open_pull_request_with_a_fixed_draft_choice_tries_one_time(
+    monkeypatch: pytest.MonkeyPatch, draft: bool, flags: list[bool]
+) -> None:
+    """A caller that names draft or regular gets that kind or an error (SKY-1715).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        draft: The choice.
+        flags: Whether each ``gh pr create`` has ``--draft``.
+    """
+    refused = _done(1, stderr="pull request create failed: Draft pull requests are not supported in this repository.")
+    fake = _FakeGh([], [refused])
+
+    with pytest.raises(RepoFetchError):
+        _open_pull(monkeypatch, fake, draft=draft)
+
+    assert ["--draft" in call for call in fake.calls[1:]] == flags
+
+
+def test_find_pull_request_ignores_forks_and_prefers_the_open_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newest own pull request counts only when none is open (SKY-1715).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    fork = {**_listed(9, cross=True, owner="other"), "state": "OPEN"}
+    merged = {**_listed(8, cross=False, owner="acme"), "state": "MERGED"}
+    opened = {**_listed(7, cross=False, owner="acme"), "state": "OPEN"}
+    for listed, number in (([fork, merged, opened], 7), ([fork, merged], 8), ([fork], None)):
+        monkeypatch.setattr(git_access.subprocess, "run", _FakeGh(listed, []))
+        found = git_access.find_pull_request("acme/app", "work")
+        assert (found and found["number"]) == number

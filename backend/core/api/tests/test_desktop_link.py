@@ -160,7 +160,7 @@ def harness() -> Any:
         """
         return {"username": user.username, "admin": is_admin(user)}
 
-    @app.get("/account/export")
+    @app.get("/account/export/status")
     def account_export(user: _SessionUserDep) -> dict[str, str]:
         """Stand in for a sensitive route that the allowlist excludes.
 
@@ -562,7 +562,7 @@ def test_sync_token_is_refused_on_excluded_routes(harness: Any) -> None:
     client, _, _ = harness
     pair = _link(client)
     client.app.dependency_overrides.clear()
-    response = client.get("/account/export", headers=_bearer(pair["access_token"]))
+    response = client.get("/account/export/status", headers=_bearer(pair["access_token"]))
     assert response.status_code == 401
     assert _code(response) == "auth.desktop_token_not_allowed"
 
@@ -621,7 +621,7 @@ def test_a_wake_token_stops_with_its_link(harness: Any, monkeypatch: pytest.Monk
         _bearer(session_token("alice@example.test", key, link_id=link_id))
         for link_id in (mine["link_id"], other["link_id"], None)
     )
-    paths = ("/session-only", "/optimizations", "/account/export")
+    paths = ("/session-only", "/optimizations", "/account/export/status")
     assert [client.get(path, headers=wake).status_code for path in paths] == [200, 200, 200]
     with Session(engine) as session, session.begin():
         link = session.get_one(DesktopLinkModel, mine["link_id"])
@@ -706,7 +706,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/secrets", False),
     ("/telemetry/summary", False),
     ("/account/byok-routing", False),
-    ("/account/export", False),
+    ("/account/export/status", False),
     ("/account/delete", False),
     ("/agent/protected-settings", False),
     ("/agent/pull-requests/{pull_request_id}/follow-up", False),
@@ -843,8 +843,8 @@ def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytes
     """Only the caller's own token decides who wrote a version, and a web switch does not change it (SKY-1407)."""
     client, engine, _ = harness
     store: Any = _Store(engine)
-    store.get_effective_user_storage_quota = lambda _username: 10**9
-    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    store.get_effective_user_storage_quota = lambda _username, connection=None: 10**9
+    store.compute_user_storage = lambda _username, connection=None: MagicMock(total=0)
     monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
     client.app.include_router(create_skills_router(job_store=store))
     pat = _bearer(client.post("/settings/api-token").json()["token"])
@@ -934,8 +934,8 @@ def test_only_a_web_session_writes_as_the_web(
     """Each other kind of token is refused, or the server names it, so no Mac trusts its version (SKY-1407)."""
     client, engine, _ = harness
     store: Any = _Store(engine)
-    store.get_effective_user_storage_quota = lambda _username: 10**9
-    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    store.get_effective_user_storage_quota = lambda _username, connection=None: 10**9
+    store.compute_user_storage = lambda _username, connection=None: MagicMock(total=0)
     monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
     key = secrets.token_hex(16)
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(key))
@@ -1378,7 +1378,7 @@ def test_linked_macs_list_and_remove(harness: Any) -> None:
     assert listed.status_code == 200
     rows = listed.json()
     assert {row["link_id"] for row in rows} == {first["link_id"], second["link_id"]}
-    assert set(rows[0]) == {"link_id", "device_name", "scopes", "created_at", "last_used_at"}
+    assert set(rows[0]) == {"link_id", "device_name", "scopes", "created_at", "last_used_at", "client_kind"}
 
     session_user.username = "mallory@example.test"
     assert client.get("/settings/desktop-links").json() == []
@@ -1638,6 +1638,7 @@ def test_account_export_lists_desktop_links_without_secrets(harness: Any) -> Non
         "last_used_at",
         "revoked_at",
         "absolute_expires_at",
+        "client_kind",
     }
     assert rows[first["link_id"]]["device_name"] == "Alice's MacBook Pro"
     assert rows[first["link_id"]]["scopes"] == ALL_SCOPES.split()
@@ -1738,6 +1739,19 @@ def _verify_email(client: TestClient, email: str, code: str, **extra: Any) -> tu
     }
     body.update(extra)
     return client.post("/desktop/link/email/verify", json=body), verifier
+
+
+def test_the_email_code_never_gives_the_remote_scope(harness: Any, mailbox: Mailbox) -> None:
+    """Phone control needs a browser approval. The refusal comes first, so the code still signs the Mac in."""
+    client, _, _ = harness
+    code = _start_email(client, mailbox, "alice@example.test")
+    for scope in ("remote", f"{ALL_SCOPES} remote"):
+        response, _ = _verify_email(client, "alice@example.test", code, scope=scope)
+        assert response.status_code == 403
+        assert _code(response) == "desktop.browser_approval_required"
+    response, verifier = _verify_email(client, "alice@example.test", code)
+    pair = _exchange(client, response.json()["code"], verifier, redirect_uri=APP_REDIRECT).json()
+    assert pair["scope"] == ALL_SCOPES
 
 
 def test_email_code_signs_in_an_existing_account(harness: Any, mailbox: Mailbox) -> None:

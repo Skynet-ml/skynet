@@ -28,8 +28,12 @@ const stubs: Record<string, string> = {
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' }; export const tI18n = (k) => k;",
   "@/shared/lib/user-error": "export const knownErrorCodeMessage = () => undefined;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
+  "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: 'http://api.test' });",
+  "./use-phone-chats":
+    "const none = { chats: new Map(), phoneOf: () => undefined, changePhone: () => false };" +
+    "export const usePhoneChats = () => none;",
   "@/shared/lib/api":
     "export const webPicked = () => false;" +
     "export const apiUrl = (path) => path;" +

@@ -2,9 +2,11 @@
 
 import { EmptyState } from "@/shared/ui/empty-state";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Bone, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import { useStepSlide } from "@/shared/ui/use-step-slide";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
+import { rememberLayout, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { toast } from "react-toastify";
 import {
@@ -202,8 +204,11 @@ export function ConnectorImportDialog({
   const [path, setPath] = React.useState<Crumb[]>([]);
   const [entries, setEntries] = React.useState<ConnectorEntry[]>([]);
   const [locationUrl, setLocationUrl] = React.useState<string | null>(null);
-  const [browsing, setBrowsing] = React.useState(false);
+  // True until the first listing: the list is not empty before the browse starts.
+  const [browsing, setBrowsing] = React.useState(true);
   const [browseFailed, setBrowseFailed] = React.useState(false);
+  // When the listing's request left, if a hover sent it before the folder opened.
+  const [browseStartedAt, setBrowseStartedAt] = React.useState<number | null>(null);
   const [query, setQuery] = React.useState("");
   const [attempt, setAttempt] = React.useState(0);
 
@@ -221,30 +226,62 @@ export function ConnectorImportDialog({
   );
   const [name, setName] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+  // Kept from the start: the selection can change while the import runs.
+  const [importSize, setImportSize] = React.useState<number | null>(null);
+  // Only a finished import teaches the estimate; a failed or closed one does not.
+  const [imported, setImported] = React.useState(false);
+  // Counts the closes, so an import that ends after its dialog closed leaves the next one alone.
+  const closes = React.useRef(0);
   // Tied to the entry that failed, so picking another entry clears it.
   const [failure, setFailure] = React.useState<(ImportFailure & { ref: string }) | null>(null);
 
   const location = path.at(-1)?.ref ?? "";
   const trimmedQuery = query.trim();
+  // Only the root listing is searched server-side; inside a folder the
+  // listing is small enough to filter locally, so the query is not resent.
+  const serverQuery = location ? "" : trimmedQuery;
+
+  const browseWait = useWait({
+    key: `connector:browse:${provider}`,
+    subject: `${location}\n${serverQuery}`,
+    startedAt: browseStartedAt,
+    active: open && selected === null && (!connected || browsing),
+    failed: !open || selected !== null || browseFailed,
+    typicalMs: 2000,
+  });
+  const previewWait = useWait({
+    key: `connector:preview:${provider}`,
+    subject: selected?.ref,
+    active: selected !== null && previewLoading,
+    failed: selected === null || !preview?.columns.length,
+    typicalMs: 3000,
+  });
+  const importWait = useWait({
+    key: `connector:import:${provider}`,
+    active: importing,
+    failed: !imported,
+    size: importSize,
+    typicalMs: 10_000,
+  });
 
   // Listings are kept for the life of the dialog so going back, or into a
   // folder already hovered, shows its contents without waiting on the server.
   const listings = React.useRef(new Map<string, CachedListing>());
-  const inflight = React.useRef(new Map<string, Promise<Listing>>());
+  const inflight = React.useRef(new Map<string, { request: Promise<Listing>; at: number }>());
   const prefetchTimer = React.useRef<number | undefined>(undefined);
 
   const loadListing = React.useCallback(
     (at: string, search: string): Promise<Listing> => {
       const key = listingKey(provider, at, search);
       const pending = inflight.current.get(key);
-      if (pending) return pending;
+      if (pending) return pending.request;
       const request = browseConnector(provider, at, search)
         .then((listing) => {
           listings.current.set(key, { listing, at: Date.now() });
           return listing;
         })
         .finally(() => inflight.current.delete(key));
-      inflight.current.set(key, request);
+      inflight.current.set(key, { request, at: Date.now() });
       return request;
     },
     [provider],
@@ -281,6 +318,7 @@ export function ConnectorImportDialog({
       setPath([]);
       setEntries([]);
       setLocationUrl(null);
+      setBrowsing(true);
       setBrowseFailed(false);
       setQuery("");
       setSelected(null);
@@ -290,15 +328,16 @@ export function ConnectorImportDialog({
       setImporting(false);
       setFailure(null);
     }
+    return () => {
+      closes.current += 1;
+    };
   }, [open]);
 
-  // Only the root listing is searched server-side; inside a folder the
-  // listing is small enough to filter locally, so the query is not resent.
   React.useEffect(() => {
     if (!open || !connected || selected) return;
     let cancelled = false;
-    const search = location ? "" : trimmedQuery;
-    const cached = listings.current.get(listingKey(provider, location, search));
+    const listing = listingKey(provider, location, serverQuery);
+    const cached = listings.current.get(listing);
     setBrowseFailed(false);
     if (cached) {
       setEntries(cached.listing.entries);
@@ -307,14 +346,19 @@ export function ConnectorImportDialog({
       if (attempt === 0 && Date.now() - cached.at < LISTING_FRESH_MS) return;
     } else {
       setBrowsing(true);
+      setBrowseStartedAt(inflight.current.get(listing)?.at ?? null);
     }
     const delay = location || cached ? 0 : SEARCH_DEBOUNCE_MS;
     const handle = window.setTimeout(() => {
-      loadListing(location, search)
+      loadListing(location, serverQuery)
         .then((res) => {
           if (cancelled) return;
           setEntries(res.entries);
           setLocationUrl(res.location_url ?? null);
+          // The dialog opens on the root with no search, so only that answer helps its skeleton.
+          if (!location && !serverQuery && res.entries.length > 0) {
+            rememberLayout(`connector-browse:${provider}`, res.entries.length);
+          }
         })
         .catch(() => {
           // A stale listing on screen beats an error for a background refresh.
@@ -328,7 +372,7 @@ export function ConnectorImportDialog({
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [open, connected, selected, provider, location, trimmedQuery, attempt, loadListing]);
+  }, [open, connected, selected, provider, location, serverQuery, attempt, loadListing]);
 
   React.useEffect(() => {
     if (!selected) return;
@@ -354,8 +398,7 @@ export function ConnectorImportDialog({
     };
   }, [provider, selected]);
 
-  const boneRows = Math.min(useSkeletonRows("connector-browse", 48, 6), 8);
-  useRememberedCount("connector-browse", entries.length > 0 ? entries.length : null);
+  const boneRows = Math.min(useSkeletonRows(`connector-browse:${provider}`, 48, 6), 8);
   const listBones = (
     <RowsSkeleton
       rows={boneRows}
@@ -407,7 +450,10 @@ export function ConnectorImportDialog({
       onOpenChange(false);
       return;
     }
+    const opened = closes.current;
     setImporting(true);
+    setImportSize(selected.size ?? null);
+    setImported(false);
     setFailure(null);
     try {
       const res = await importConnectorRef(provider, selected.ref, name.trim() || undefined);
@@ -417,12 +463,16 @@ export function ConnectorImportDialog({
           : msg("connector_import.toast.imported"),
       );
       onImported?.(res.dataset);
+      if (opened !== closes.current) return;
+      setImported(true);
       onOpenChange(false);
     } catch (err) {
       const shown = importFailure(err, msg("connector_import.toast.failed"));
-      if (shown) setFailure({ ...shown, ref: selected.ref });
+      if (!shown) return;
+      if (opened === closes.current) setFailure({ ...shown, ref: selected.ref });
+      else toast.error(shown.message);
     } finally {
-      setImporting(false);
+      if (opened === closes.current) setImporting(false);
     }
   };
 
@@ -456,11 +506,15 @@ export function ConnectorImportDialog({
 
         {!connected ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
-            <div className="mb-3 flex h-8 items-center ps-2 text-xs" aria-hidden="true">
-              <Skeleton width={110} containerClassName="leading-none" />
+            <div className="mb-3 flex items-center gap-1.5 text-xs" aria-hidden="true">
+              <IconButtonBone />
+              <Skeleton width={110} containerClassName="ps-1.5 leading-none" />
             </div>
-            <Skeleton height={36} borderRadius={10} containerClassName="block leading-none" />
-            <div className="mt-3 max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>
+            <Bone className={cn(TOUCH_FIELD, "rounded-[10px]")} />
+            <div className="relative mt-3 flex min-h-0 flex-col">
+              <WaitProgress floating wait={browseWait} label={msg("share.loading")} />
+              <div className="max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>
+            </div>
           </div>
         ) : selected === null ? (
           <div key="list" className={cn("flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4", slide)}>
@@ -576,61 +630,72 @@ export function ConnectorImportDialog({
               busy={browsing}
             />
 
-            <div className="mt-3 max-h-[min(24rem,55vh)] min-h-0 overflow-y-auto">
-              {browseFailed ? (
-                <div className="flex flex-col items-center gap-2 px-1 py-6 text-center text-sm text-muted-foreground">
-                  {msg("connector_import.browse_error")}
-                  <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
-                    {msg("connectors.retry")}
-                  </Button>
-                </div>
-              ) : !browsing && visibleEntries.length === 0 ? (
-                <EmptyState variant="list" title={msg("connector_import.empty")} />
-              ) : visibleEntries.length > 0 ? (
-                <ul className={BROWSE_LIST_CLASS}>
-                  {visibleEntries.map((entry) => {
-                    const detail = entryDetail(entry);
-                    const EntryIcon = entry.kind === "folder" ? Folder : FileText;
-                    return (
-                      <li key={entry.ref}>
-                        <button
-                          type="button"
-                          onClick={() => openEntry(entry)}
-                          onPointerEnter={() => prefetchFolder(entry)}
-                          onPointerLeave={cancelPrefetch}
-                          onFocus={() => prefetchFolder(entry)}
-                          className={BROWSE_ROW_CLASS}
-                        >
-                          <EntryIcon
-                            className="size-4 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                          <span
-                            dir="ltr"
-                            className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+            <div className="relative mt-3 flex min-h-0 flex-col">
+              <WaitProgress floating wait={browseWait} label={msg("share.loading")} />
+              <div className="max-h-[min(24rem,55vh)] min-h-0 overflow-y-auto">
+                {browseFailed ? (
+                  <div className="flex flex-col items-center gap-2 px-1 py-6 text-center text-sm text-muted-foreground">
+                    {msg("connector_import.browse_error")}
+                    <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                      {msg("connectors.retry")}
+                    </Button>
+                  </div>
+                ) : !browsing && visibleEntries.length === 0 ? (
+                  <EmptyState variant="list" title={msg("connector_import.empty")} />
+                ) : visibleEntries.length > 0 ? (
+                  <ul
+                    aria-busy={browsing}
+                    className={cn(
+                      BROWSE_LIST_CLASS,
+                      "transition-opacity duration-150 motion-reduce:transition-none",
+                      // The rows answer the last search until the new ones come.
+                      browsing && "opacity-60",
+                    )}
+                  >
+                    {visibleEntries.map((entry) => {
+                      const detail = entryDetail(entry);
+                      const EntryIcon = entry.kind === "folder" ? Folder : FileText;
+                      return (
+                        <li key={entry.ref}>
+                          <button
+                            type="button"
+                            onClick={() => openEntry(entry)}
+                            onPointerEnter={() => prefetchFolder(entry)}
+                            onPointerLeave={cancelPrefetch}
+                            onFocus={() => prefetchFolder(entry)}
+                            className={BROWSE_ROW_CLASS}
                           >
-                            {entry.name}
-                          </span>
-                          {detail && (
-                            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                              {detail}
+                            <EntryIcon
+                              className="size-4 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span
+                              dir="ltr"
+                              className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                            >
+                              {entry.name}
                             </span>
-                          )}
-                          <CaretRight
-                            className={cn(
-                              BROWSE_CARET_CLASS,
-                              entry.kind !== "folder" && "invisible",
+                            {detail && (
+                              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                                {detail}
+                              </span>
                             )}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                listBones
-              )}
+                            <CaretRight
+                              className={cn(
+                                BROWSE_CARET_CLASS,
+                                entry.kind !== "folder" && "invisible",
+                              )}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  listBones
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -666,8 +731,13 @@ export function ConnectorImportDialog({
                 </div>
               )}
 
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="relative flex flex-col gap-1.5">
+                <WaitProgress
+                  floating
+                  wait={importing ? importWait : previewWait}
+                  label={msg(importing ? "connector_import.importing" : "share.loading")}
+                />
+                <div className="flex min-h-4 items-center justify-between gap-2">
                   <span className="min-w-0 truncate text-xs font-medium text-foreground">
                     {previewRows?.rows.length ? msg("datasets.detail.row_reader.hint") : null}
                   </span>

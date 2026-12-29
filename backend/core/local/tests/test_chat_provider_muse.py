@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -39,6 +40,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -120,6 +122,10 @@ _FAKE = textwrap.dedent(
             note("approval/requested", approvalId="a1", turnId=state["turn"], toolName="shell", rawArgs="{}",
                  currentRequirementId="req-1", availableChoices=[CHOICES[0], CHOICES[3]],
                  subject={"kind": "shell", "command": "rm x"})
+        elif scenario == "amend":
+            note("approval/requested", approvalId="a1", turnId=state["turn"], toolName="shell", rawArgs="{}",
+                 currentRequirementId="req-1", availableChoices=[CHOICES[0], CHOICES[1], CHOICES[3]],
+                 subject={"kind": "shell", "command": "rm x"})
         elif scenario in ("child", "child-fail"):
             note("approval/requested", approvalId="a1", turnId="child-run", toolName="shell", rawArgs="{}",
                  currentRequirementId="req-1", availableChoices=CHOICES, subagentOrigin={"runId": "child-run"},
@@ -198,7 +204,8 @@ _FAKE = textwrap.dedent(
             item("item/started", "m1", "agentMessage")
             note("item/delta", itemId="m1", delta="working")
         elif scenario == "error":
-            done("failed", reason="provider_error", error={"message": "model does not exist"})
+            done("failed", reason="provider_error", error={"message": "model does not exist",
+                 **json.loads(os.environ.get("FAKE_MUSE_ERROR", "{}"))})
         elif scenario == "crash":
             sys.stderr.write("boom: sign-in expired\\n")
             sys.stderr.flush()
@@ -528,13 +535,35 @@ async def test_approval_round_trip(
     finally:
         await session.close()
     assert events[0] == ApprovalRequested(
-        "a1", "command", "rm x", '{"command": "rm x"}', {"command": "rm x"}, options=tuple(ApprovalDecision)
+        "a1",
+        "command",
+        "rm x",
+        '{"command": "rm x"}',
+        {"command": "rm x"},
+        options=tuple(ApprovalDecision),
+        session_narrow=True,
     )
     decided = _calls(tmp_path, "approval/decide")
     assert [(d["approvalId"], d["requirementId"], d["choiceId"]) for d in decided] == [("a1", "req-1", choice)]
     assert {"jsonrpc": "2.0", "id": "srv-1", "result": {}} in _log(tmp_path)
     assert events[-1].stop_reason == stop
     assert bool(_calls(tmp_path, "turn/interrupt")) is (decision is ApprovalDecision.CANCEL)
+
+
+async def test_a_policy_amendment_for_the_session_is_not_narrow(tmp_path: Path, fake_muse: Path) -> None:
+    """The desktop still offers the amendment, but the event does not call it a kind of action.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "amend"), ApprovalDecision.ACCEPT_FOR_SESSION)
+    finally:
+        await session.close()
+    assert (events[0].session_scope, events[0].session_narrow) == (True, False)
+    assert _calls(tmp_path, "approval/decide")[0]["choiceId"] == "c-amend"
 
 
 async def test_unoffered_decision_raises_and_keeps_request(tmp_path: Path, fake_muse: Path) -> None:
@@ -1165,3 +1194,50 @@ async def test_a_skill_goes_out_as_its_own_input_part(tmp_path: Path, fake_muse:
     ]
     assert len(parts) == 3
     assert parts[2]["text"] == "/usr/bin is a path"
+
+
+@pytest.mark.parametrize(
+    ("error", "limits"),
+    [
+        ({"quota": {"limitKind": "weekly", "resetsAtMs": 1_800_000_000_000}}, [UsageLimitReached(1_800_000_000.0)]),
+        ({"quota": {"limitKind": "weekly"}}, [UsageLimitReached()]),
+        ({"kind": "rate_limit", "retryable": True, "quota": None}, []),
+    ],
+)
+async def test_only_a_quota_is_a_usage_limit(
+    tmp_path: Path, fake_muse: Path, error: dict[str, Any], limits: list[UsageLimitReached]
+) -> None:
+    """A failed turn with a quota is a used-up plan; one without it is a normal error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        error: More fields of the turn's error.
+        limits: The limit events before the end.
+    """
+    config = _config(tmp_path, "error")
+    config.env["FAKE_MUSE_ERROR"] = json.dumps(error)
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, config)
+    finally:
+        await session.close()
+    assert events[:-1] == limits
+    assert events[-1].stop_reason == "error"
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = muse.MuseChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request("initialize", {}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request

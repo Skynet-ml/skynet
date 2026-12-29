@@ -19,7 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Engine, Text, cast, delete, exists, func, literal, select
+from sqlalchemy import Connection, Engine, Text, cast, delete, exists, func, literal, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import ScalarSelect
 
@@ -42,6 +42,7 @@ from .models import (
     JobModel,
     LogEntryModel,
     ProgressEventModel,
+    RemoteControlQueueModel,
     RunCallModel,
     SetupDraftModel,
     TreeObjectModel,
@@ -197,32 +198,50 @@ def _run_call_bytes(dialect_name: str):
 UNSENT_MEDIA_RETENTION = timedelta(days=1)
 
 
-def sweep_unsent_chat_media(engine: Engine, username: str) -> None:
+def queued_chat_media(session: Session, username: str) -> list[str]:
+    """Return the ids of the files that a message of a phone uses while it waits for its turn (SKY-1734).
+
+    No chat holds these files yet, so their rows look unsent.
+
+    Args:
+        session: An open session.
+        username: The owner, already normalized.
+    """
+    waiting = session.scalars(
+        select(RemoteControlQueueModel.messages).where(RemoteControlQueueModel.username == username)
+    )
+    return [media_id for messages in waiting for message in messages for media_id, _name in message["media"]]
+
+
+def sweep_unsent_chat_media(engine: Engine | Connection, username: str) -> None:
     """Delete the user's chat files that no chat sent within the retention time.
 
     Every storage measure runs this first, so a stale unsent file never
     counts in the meter or blocks an upload with the quota.
 
     Args:
-        engine: The shared SQLAlchemy engine.
+        engine: The shared SQLAlchemy engine, or a connection whose open transaction does the work.
         username: The owner, already normalized.
     """
     with Session(engine) as session:
+        queued = queued_chat_media(session, username) if settings.local_mode else []
         session.execute(
             delete(ChatMediaModel).where(
                 ChatMediaModel.username == username,
                 ChatMediaModel.conversation_id.is_(None),
                 ChatMediaModel.created_at < datetime.now(UTC) - UNSENT_MEDIA_RETENTION,
+                ChatMediaModel.id.not_in(queued),
             )
         )
         session.commit()
 
 
-def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None = None) -> StorageUsage:
+def compute_user_storage(engine: Engine | Connection, username: str, shards: ShardMap | None = None) -> StorageUsage:
     """Sum every byte the user owns across the database into one budget figure.
 
     Args:
-        engine: The shared SQLAlchemy engine all storage tables live on.
+        engine: The shared SQLAlchemy engine all storage tables live on, or a
+            connection of it whose open transaction does the reads.
         username: The owner whose footprint is measured; matched
             case-insensitively against the lowercased owner columns.
         shards: The step log shard map over ``engine``, whose shards hold
@@ -239,7 +258,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         # The main database alone would leave out the trees on the other shards.
         if settings.step_log_shards:
             raise ValueError("pass the step log shard map: STEP_LOG_SHARDS names shards")
-        shards = ShardMap(engine)
+        shards = ShardMap(engine.engine)
     normalized = (username or "").strip().lower()
     empty = StorageUsage(
         total=0,

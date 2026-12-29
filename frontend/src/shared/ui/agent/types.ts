@@ -41,6 +41,8 @@ export interface StartStep {
   savedCopy?: boolean;
   /** Why the step failed; a setup script's output. */
   problem?: string;
+  /** When this device saw the step begin (`Date.now()`); a replayed or saved step has none. */
+  startedAt?: number;
 }
 
 export interface AgentMessage {
@@ -57,6 +59,8 @@ export interface AgentMessage {
   steer?: boolean;
   /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
   scheduled?: { title: string };
+  /** The name of the paired phone that sent this user message. */
+  fromDevice?: string;
   /** A user turn that the server refused for a scheduled run. It is the last message, and it goes before any later one. */
   unsent?: boolean;
   /** The saved message that an unsent edit replaces: its text, and how many earlier user messages have that text. */
@@ -137,6 +141,8 @@ export interface TodoList {
 
 /** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
 export interface AccountLimit {
+  /** Names this limit in every window; empty in a notice of an older version. */
+  id: string;
   /** The CLI's provider id. */
   provider: string;
   account: { id: string; name: string };

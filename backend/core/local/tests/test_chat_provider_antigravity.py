@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -225,3 +227,24 @@ def test_auto_selects_agys_own_auto_mode_only_when_it_offers_it(
     monkeypatch.setattr(provider, "_set_config", set_config)
     asyncio.run(provider.apply_mode(ChatMode.AUTO))
     assert calls == sent
+
+
+@pytest.mark.parametrize("steps", range(4))
+async def test_a_cancel_that_comes_with_an_event_ends_the_watcher(steps: int) -> None:
+    """A cancel ends the watcher of a kept CLI, also while the watcher takes an event.
+
+    Args:
+        steps: The loop steps between the event and the cancel.
+    """
+    provider = _provider()
+    entry: Any = SimpleNamespace(open_tasks={"c1"}, proc=SimpleNamespace(returncode=None))
+    watcher = asyncio.create_task(provider._watch("t1", entry))
+    await asyncio.sleep(0.01)
+    provider._events.put_nowait(object())
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    watcher.cancel()
+    await asyncio.wait({watcher}, timeout=0.2)
+    ended = watcher.cancelled()
+    watcher.cancel()
+    assert ended

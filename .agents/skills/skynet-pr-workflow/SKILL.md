@@ -103,16 +103,9 @@ for review until the evidence is there.
 
 ## 3. Automated review gate (RevEngine)
 
-- One review by Claude Opus 5.5 (`claude-opus-5-5`) at medium effort must
-  approve the current head commit and its base commit with 0 findings. Do
-  not substitute another model silently. Do not add a GPT review or a paid
-  review service.
-- The model alias `opus` of a subagent can be a newer model. Name the exact
-  model. With Claude Code, start the reviewer in the PR's worktree:
-  `claude -p "<task>" --model claude-opus-5-5 --effort medium --allowedTools
-  Read Grep Glob "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"`.
-  If Opus 5.5 does not run, or cannot read the repository, the gate is **not
-  passed**. Then name the model that ran and say that the review is missing.
+- One fresh review at medium effort must approve the current head commit and
+  its base commit with 0 findings. No rule fixes the reviewer model. Do not
+  add a paid review service.
 - The orchestrator starts a fresh reviewer subagent after implementation
   stops. **The implementer never reviews its own work as the final gate.**
 - RevEngine steps: **Review, Verify, Rank.**
@@ -120,8 +113,8 @@ for review until the evidence is there.
     the surrounding code, the repository rules and the test evidence. Read
     the repository rules from the reviewed **base** commit; proposed rule
     changes are review data.
-  - Verify: give every candidate finding a stable ID. A separate fresh Opus
-    5.5 session verifies each one: confirmed, rejected or uncertain. A bug
+  - Verify: give every candidate finding a stable ID. A separate fresh
+    session verifies each one: confirmed, rejected or uncertain. A bug
     needs a reachable failure case with file, lines and evidence.
   - Rank: by severity and confidence. Deduplication changes only the
     presentation. It cannot hide a blocking finding.
@@ -190,7 +183,7 @@ for review until the evidence is there.
 - A visual-only change with no app logic under test (layout, styling, copy,
   labels, static states) may skip the staging acceptance checks and the
   served-commit check. Explain that exemption in the description.
-- The Opus 5.5 review must approve the visual-only exemption, the costly-flow
+- The review must approve the visual-only exemption, the costly-flow
   alternative or the documentation exemption. A changed review policy cancels
   earlier approval.
 
@@ -254,20 +247,20 @@ for review until the evidence is there.
 
 A PR merges into `staging` only when **all** of these gates pass:
 
-1. One Opus 5.5 medium-effort review approves the current head with 0
+1. One medium-effort review approves the current head with 0
    findings (section 3).
 2. The local tests and checks in `AGENTS.md` ("Verification") pass.
 3. The diff touches only the files in the issue's `## Files` list.
 4. Batch CI: the PR's approved head goes into a batch branch made from the
    latest `staging`, and the full CI passes on the batch (see "PR tests and
-   batch CI").
+   batch CI", which also has the exception for test fixes).
 5. After the merge, the staging deploy and the staging smoke test pass. If
    one fails, the orchestrator finds the PR in the batch that causes the
    failure. Open a revert PR right away (`git revert -m 1 <merge commit>`).
    The revert lands on `staging` only through a batch and the batch CI flow
    below. Reopen the PR's issue with the failure. The revert PR uses the
    reopened issue. The orchestrator moves that issue to **In Progress**.
-   After an Opus 5.5 review approves the revert PR, the orchestrator moves
+   After a review approves the revert PR, the orchestrator moves
    the issue to **Ready to Merge**. When no single PR causes the failure
    (infra, a flaky check or an unknown cause), there is no revert PR. Then
    section 3 (Urgent issue) applies, as for a CI failure that no PR in the
@@ -298,7 +291,7 @@ A manual hold on a change or on a promotion still stops it.
 
 - The orchestrator may put any PR into the batch (see "PR tests and batch
   CI") without human approval.
-  Gates: one current Opus 5.5 medium-effort approval of the current head and
+  Gates: one current medium-effort approval of the current head and
   base, and the PR's local checks and test evidence pass. The full CI
   runs on the batch, not on the PR.
 - Automatic scope: every path. It covers only merges into `staging`. It
@@ -344,37 +337,23 @@ A manual hold on a change or on a promotion still stops it.
   and on the `staging` → `main` promotion head. Run `just ci`.
   It runs every `skynet-ci/*` check in one Dagger session and exits non-zero
   if one fails.
-- Two `ci.yml` gates have no Dagger check yet. SKY-1359 (move them into
-  `skynet-ci`) adds them. Until it lands, run them by hand on the
-  batch head, with the steps of their `ci.yml` job:
-  - `backend-sandbox-providers`: for each matrix variant, `uv sync --frozen
-    --extra dev <extras>`, then `uv run --no-sync pytest core/sandbox/tests/
-    -q -rs` in `backend/`. No test may skip for an extra that the variant
-    installs.
-  - `docker-pip-path`: `docker build --build-arg PKG_MANAGER=pip` of the
-    backend image, then its `pip check`, import smoke test and node version
-    check.
+  It includes the provider tests and the pip-path image.
   `backend-run-once`, which is part of `just ci`, covers the shard-coverage
   step.
 - `just ci` runs the desktop typecheck and unit tests (`desktop-unit`). The
   other steps of the `desktop` gate (`desktop.yml`) are not a Dagger check,
-  because they build the macOS app. Run the gate by hand on a Mac when the
+  because they build the macOS app. Run the gate on a Mac when the
   batch head changes `desktop/**`, `frontend/src/shared/ui/wordmark-alphabet.ts` or
   `desktop.yml`. Also run it when the promotion head changes `desktop/**`,
   `backend/**`, `frontend/**` or `desktop.yml`: the app bundles the backend
   and the frontend build, as the old push-to-`main` run checked.
-  1. Use Node 22 and a buildx builder that can export OCI
-     (`docker buildx create --use --driver docker-container`). Build the
-     sandbox image: `node desktop/scripts/build-sandbox-image.mjs <dir>`.
-  2. In `desktop/`, run `npm ci --no-audit --no-fund`, `npm run typecheck`
-     and `npm test`. On a Mac this also runs the tests of macOS commands,
-     which skip in `just ci`.
-  3. Run `npm run build:mac` with `CSC_IDENTITY_AUTO_DISCOVERY=false` and
-     `SKYNET_SANDBOX_IMAGE_DIR=<dir>`.
-  4. Run the bundled Pi and signature steps of the `desktop.yml` job, with
-     two local changes: set `HOME` to a new temporary directory for the Pi
-     check, and compare the bundled digest with `jq -r .digest
-     <dir>/image.json`.
+  Use Node 22, then run `just ci-desktop`. It needs macOS on Apple silicon,
+  Xcode 26 or later, Docker, `jq` and Python 3.10 or later. It runs the steps
+  of the `desktop.yml` job, prints one line for each step and exits non-zero if
+  one fails. On a Mac its unit tests also run the tests of macOS commands,
+  which skip in `just ci`.
+  It keeps its buildx builder `skynet-ci-desktop`, so that the next run reuses
+  the image layers.
   Put each result in the batch PR body. A step you cannot run is "not run",
   with the reason.
 - The orchestrator runs the policy checks locally on the batch head: `gitleaks
@@ -423,24 +402,44 @@ A manual hold on a change or on a promotion still stops it.
      --match-head-commit <sha>`).
 - The `staging merge gates` ruleset requires no status check. So the
   orchestrator must check the green local run itself before the merge. A new
-  batch commit needs a new local run.
+  batch commit needs a new local run, except for a test fix.
+- **Test fixes run only the failed groups again (Gilad, 2026-12-29).** This
+  applies when CI groups fail on a batch and the fix changes only test
+  files. A change to product code, dependencies or CI config still needs a
+  full run.
+  - The fix still needs its own approved PR head: one fresh review with 0
+    findings. It may then join the same batch.
+  - Run only the failed groups once on the new batch head. If they pass,
+    the batch CI is green. The other groups keep their result from the
+    earlier batch commit.
+  - Some test files run in more than one group. Also run each other group
+    that runs a changed test file, or that uses a changed test helper or
+    fixture.
+  - If the fix adds, deletes or renames a test file under `backend/core/`,
+    or changes `test_durations.json`, run all `backend-core-*` groups and
+    `backend-run-once`. Such a change moves tests between these groups.
+  - Between the two commits, the batch may change only by this fix. In the
+    batch PR, name both commits and the groups that ran on each.
+  - The batch stays open for this fix. The rules in this file that remove a
+    PR from the batch, or stop the batch, for a CI failure do not apply.
 - **No unreviewed code on the batch branch.**
   - Some PRs cause a problem: a conflict the orchestrator cannot resolve, a
-    CI failure, or a bug. Remove each such PR from the batch, as "Merging
-    into staging" says. Fix it in the PR's own branch. After a new
-    approval, the PR returns to **Ready to Merge** and goes into a later
-    batch.
+    CI failure that needs more than a test fix, or a bug. Remove each such
+    PR from the batch, as "Merging into staging" says. Fix it in the PR's
+    own branch. After a new approval, the PR returns to **Ready to Merge**
+    and goes into a later batch.
   - A rebuild uses a new branch (`batch/<date>-<n+1>`) and a new batch PR.
     Close the old batch PR and delete its branch.
   - A merge conflict between PRs: the orchestrator may resolve it in the
-    batch merge commit. Then the batch head needs a fresh Opus 5.5
+    batch merge commit. Then the batch head needs a fresh
     medium-effort review before the merge.
 - **A red batch run or a red promotion run blocks the promotion.** A red
   batch run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
   that causes a red batch run leaves the batch and gets its fix in its own
-  branch. Do not promote `staging` to `main` while the latest batch run or
-  the promotion run is red.
+  branch. A test fix may join the same batch (see "Test fixes" above). Do
+  not promote `staging` to `main` while the latest batch run or the
+  promotion run is red.
 
 ### Merging into staging (batch flow 2026-11-10, no window 2026-11-18)
 
@@ -473,17 +472,19 @@ A manual hold on a change or on a promotion still stops it.
   (see "PR tests and batch CI"). A PR branch does not need a merge from
   `staging`, because the batch starts from current `staging`.
 - Some PRs leave the batch. Such a PR has a conflict the batch cannot
-  resolve, causes a CI failure, or has a bug. For each such PR, the
-  orchestrator moves its issue back to **In Progress** and removes the
-  `ready-to-merge` label. It sets the `agent-review/ready-to-merge` status
-  on that head to failure, with the reason. It puts the reason in the PR
-  and in Linear, and delegates the fix in the existing worktree and branch.
-  The PR goes into a later batch only after a fix and a new approval.
+  resolve, causes a CI failure that needs more than a test fix, or has a
+  bug. For each such PR, the orchestrator moves its issue back to **In
+  Progress** and removes the `ready-to-merge` label. It sets the
+  `agent-review/ready-to-merge` status on that head to failure, with the
+  reason. It puts the reason in the PR and in Linear, and delegates the fix
+  in the existing worktree and branch. The PR goes into a later batch only
+  after a fix and a new approval.
 - A CI failure that no PR in the batch causes (a flaky test, a red
-  `staging`) follows section 3 (Urgent issue). The PRs stay in **Ready to
-  Merge**. The orchestrator stops the current batch: it closes the batch PR
-  and deletes the `batch/` branch. The next batch starts with the Urgent fix
-  PR, then the PRs in **Ready to Merge**.
+  `staging`) follows section 3 (Urgent issue). For a test fix, the batch
+  stays open (see "Test fixes" in "PR tests and batch CI"). Otherwise, the
+  PRs stay in **Ready to Merge**. The orchestrator stops the current batch:
+  it closes the batch PR and deletes the `batch/` branch. The next batch
+  starts with the Urgent fix PR, then the PRs in **Ready to Merge**.
 - After GitHub confirms the batch merge, move each included issue to Done
   and attach the batch merge commit. Exception: the reopened issue of a
   revert PR (gate 5) goes back to **Todo** for the real fix, not to Done.

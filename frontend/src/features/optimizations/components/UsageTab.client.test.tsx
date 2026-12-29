@@ -3,7 +3,7 @@
  * jiti inside `npm run test:unit`. The strings render as their message keys.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
@@ -53,6 +53,7 @@ after(() => {
 
 const { createRoot } = await import("react-dom/client");
 const { UsageTab } = await import("./UsageTab");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
 const row = (role: string, over: Record<string, unknown>) => ({
   role,
@@ -139,4 +140,53 @@ void test("a reader who does not get the own-key cost sees no column for it", as
   assert.ok(!head.some((label) => label.includes(OWN_KEY)), JSON.stringify(head));
   assert.ok(!body.flat().includes(UNKNOWN), JSON.stringify(body));
   assert.ok(body.at(-1)!.includes("77"), JSON.stringify(body));
+});
+
+void test("a long first read shows its wait outside the status, and only a good one teaches its time", async () => {
+  const plain = globalThis.fetch;
+  let answer = (_status: number) => {};
+  globalThis.fetch = (() =>
+    new Promise<Response>((resolve) => {
+      answer = (status) =>
+        resolve(
+          Response.json({ rows: [], settling: false, proposer: true, own_key: true }, { status }),
+        );
+    })) as typeof fetch;
+  let now = 0;
+  const clock = mock.method(performance, "now", () => now);
+  localStorage.clear();
+  try {
+    for (const [status, learned] of [
+      [404, null],
+      [200, 3000],
+    ] as const) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await React.act(async () =>
+        root.render(
+          <TooltipProvider>
+            <UsageTab job={{ optimization_id: `run-wait-${status}`, status: "success" } as never} />
+          </TooltipProvider>,
+        ),
+      );
+      now += 3000;
+      // A tick of the wait shows its line.
+      await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
+      const line = container.querySelector('[role="progressbar"]');
+      assert.ok(line, "the bones show no wait line");
+      assert.equal(line.closest('[role="status"]'), null);
+      await React.act(async () => {
+        answer(status);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      assert.equal(container.querySelector('[role="progressbar"]'), null);
+      assert.equal(expectedWait("run-usage"), learned, `status ${status}`);
+      await React.act(async () => root.unmount());
+      container.remove();
+    }
+  } finally {
+    clock.mock.restore();
+    globalThis.fetch = plain;
+  }
 });

@@ -62,7 +62,7 @@ class ApiTokenModel(Base):
 
 
 class DesktopLinkModel(Base):
-    """One Mac app linked to a hosted account (SKY-124).
+    """One Mac app or phone linked to a hosted account (SKY-124).
 
     A link owns its desktop tokens. ``scopes`` is space-separated, in the
     OAuth ``scope`` form. Removing a link sets ``revoked_at``; it is never
@@ -84,6 +84,11 @@ class DesktopLinkModel(Base):
     # Hashed hardware id of the Mac (SKY-1302): a new sign-in from the same Mac
     # revokes the older link. Null for Mac apps that send no hash.
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ``desktop`` or ``phone`` (SKY-1709). The server sets it one time, from the link code.
+    client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
+    # The one open challenge for the computer key (SKY-1736), stored as its hash. A use clears both.
+    remote_challenge_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    remote_challenge_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DesktopTokenModel(Base):
@@ -93,7 +98,10 @@ class DesktopTokenModel(Base):
     retried refresh can replace the pair it minted. ``used_at`` marks a
     refresh token as rotated; a later use of it is the theft signal.
     ``superseded_at`` marks a refresh token whose pair a retry replaced; any
-    use of it is also the theft signal.
+    use of it is also the theft signal. On a phone's access token, ``used_at``
+    marks the first call, so a refresh retry can tell that the pair was not
+    lost. ``refresh_id_hash`` is the hash of the id that a phone sent when it
+    rotated this refresh token (SKY-1709).
     """
 
     __tablename__ = "desktop_tokens"
@@ -108,6 +116,7 @@ class DesktopTokenModel(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refresh_id_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class DesktopLinkCodeModel(Base):
@@ -128,6 +137,74 @@ class DesktopLinkCodeModel(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     link_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
+
+
+class RemoteComputerModel(Base):
+    """A computer on which a person turned on phone control (SKY-1736).
+
+    ``id`` comes from the public key of the computer, so another key is another
+    computer. ``link_id`` is the desktop link that proved the key last.
+    """
+
+    __tablename__ = "remote_computers"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    # Random. It names the computer in a removal, so a phone that is not paired never gets ``id``.
+    removal_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The last removal by a person. A link that was approved before it cannot bring the computer back.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemotePhoneModel(Base):
+    """One pairing of a phone with a computer (SKY-1736).
+
+    ``link_id`` is the phone link of the session that paired. The pairing ends
+    with ``removed_at`` or with that link. The row stays after the end, so a
+    removed device key can never pair again.
+    """
+
+    __tablename__ = "remote_phones"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The id that both devices make from the two keys of the phone (contracts/remote-control). ``id`` names the pairing.
+    phone_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    command_public_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set only when the computer says that it deleted the phone.
+    removal_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemoteAuditModel(Base):
+    """One phone control action, kept for 90 days (SKY-1736).
+
+    It never holds a text, code, an argument, a chat title or a folder name.
+    ``actor`` is ``web``, ``computer``, the id of a :class:`RemotePhoneModel` or the link id of a phone.
+    """
+
+    __tablename__ = "remote_audit"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String(40), nullable=False)
+    computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    command_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class McpOAuthClientModel(Base):
@@ -456,6 +533,29 @@ class PushSubscriptionModel(Base):
     p256dh: Mapped[str] = mapped_column(String(255), nullable=False)
     auth: Mapped[str] = mapped_column(String(255), nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MobileDeviceModel(Base):
+    """One iPhone that gets push notifications, owned by one phone link (SKY-1737).
+
+    Each registration makes a new row, so ``created_at`` is the time when the
+    phone last registered its token. ``token`` addresses the phone at Apple;
+    never log or export it.
+    """
+
+    __tablename__ = "mobile_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    locale: Mapped[str] = mapped_column(String(35), nullable=False)
+    app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2158,9 +2258,11 @@ class AccountSkillModel(Base):
     """A skill that a user added for the web chat (SKY-1404).
 
     ``name_key`` is the case-folded name, so two names cannot meet in one
-    folder on a Mac. ``archive`` is a gzip tar that the backend built from the
-    checked files, ``SKILL.md`` included. ``digest`` names the paths and the
-    contents of those files. ``listed`` is false for a skill that only the
+    folder on a Mac. ``storage_key`` names the object that holds a gzip tar,
+    which the backend built from the checked files, ``SKILL.md`` included.
+    ``archive`` holds the same tar for a skill that is not moved out of the
+    database yet, and it wins when both are set (SKY-1756). ``digest`` names
+    the paths and the contents of those files. ``listed`` is false for a skill that only the
     user may start. ``written_by`` names who wrote these files: ``web``
     for the web session, the link of a Mac, or ``api_token``. Null is not
     known, and the Mac sync asks its user about such files (SKY-1407).
@@ -2176,7 +2278,8 @@ class AccountSkillModel(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
-    archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    archive: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
     written_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -2205,6 +2308,35 @@ class AccountSkillDeletionModel(Base):
     deleted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class AccountExportModel(Base):
+    """The one saved data export of an account, or the build of it (SKY-1756).
+
+    ``id`` names one attempt, so an attempt that lost its row cannot finish
+    another one. ``state`` is ``building``, ``ready`` or ``failed``. The build
+    renews ``beat_at``; an old beat means that its server stopped.
+    ``storage_key`` is set before the object exists, so the orphan sweep never
+    takes a file that is still being written. A failed build names no object.
+    ``link_hash`` is the SHA-256 hash
+    of the token of a local download link. A bucket signs its own links.
+    """
+
+    __tablename__ = "account_exports"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), nullable=False)
+    format: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    byte_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    beat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    link_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.
@@ -2257,6 +2389,49 @@ class AgentFeedbackReportModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("conversation_id", "user_message_id", name="uq_agent_feedback_reports_message"),)
+
+
+class AiConsentModel(Base):
+    """The consent of one account to send its content to outside AI providers from a phone (SKY-1740).
+
+    One row for each account: a newer text version replaces it, and an account
+    that takes the consent back has no row.
+    """
+
+    __tablename__ = "ai_consent"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    text_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ContentReportModel(Base):
+    """One report of a person about a bad AI answer in a chat (SKY-1740).
+
+    The unique key keeps it to one report for each person and message.
+    ``message_id`` has no foreign key on purpose, as in
+    :class:`AgentFeedbackReportModel`: a regenerate deletes the message, and
+    the report must stay. Deleting the chat deletes its reports.
+    """
+
+    __tablename__ = "content_reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "message_id", name="uq_content_reports_person_message"),)
 
 
 # A chat with no environment works in its scratch files, as a Claude Code
@@ -2351,11 +2526,24 @@ class AgentMessageModel(Base):
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
     tool_schema_hashes: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)
     router_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # On a user row, the id that the client gave the send. The index below makes a repeated send find this row,
+    # so it never starts a second turn. A copied row does not keep it.
+    client_turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
     )
 
-    __table_args__ = (Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),
+        Index(
+            "uq_agent_messages_conv_client_turn",
+            "conversation_id",
+            "client_turn_id",
+            unique=True,
+            postgresql_where=text("client_turn_id IS NOT NULL"),
+            sqlite_where=text("client_turn_id IS NOT NULL"),
+        ),
+    )
 
 
 class ConversationEmbeddingModel(Base):
@@ -3198,3 +3386,126 @@ class TokenCountCheckModel(Base):
     last_gap: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     warned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RemoteControlLimitsModel(Base):
+    """What a paired phone may do on this computer (SKY-1739). No row means that each limit is at its lowest value.
+
+    ``max_mode`` is never ``full_access``: that mode has its own switch. ``all_chats`` is false when
+    the person chose single chats. The other switches name command groups.
+    """
+
+    __tablename__ = "remote_control_limits"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    all_chats: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    max_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="supervised")
+    full_access: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    terminal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    files: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    git: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    route: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    session_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class RemoteControlFolderModel(Base):
+    """A folder that the person approved for the phone. ``path`` is its real path at that time.
+
+    ``kind`` is ``folder``, or ``clones`` for the folder with the repositories that Skynet clones.
+    """
+
+    __tablename__ = "remote_control_folders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="folder")
+
+
+class RemoteControlGitProgramsModel(Base):
+    """The Git hooks and other programs that the person approved for a phone (SKY-1715).
+
+    ``digest`` covers them all. ``place`` is the SHA-256 of ``path``, the top folder of a repository. The programs in
+    the settings of the user belong to each repository: there ``path`` is empty and ``place`` is the digest.
+    """
+
+    __tablename__ = "remote_control_git_programs"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    place: Mapped[str] = mapped_column(String(64), primary_key=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RemoteControlChatModel(Base):
+    """The person's choice for one chat: ``allowed`` puts it on the phone, false takes it out."""
+
+    __tablename__ = "remote_control_chats"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class RemoteControlQueueModel(Base):
+    """The messages of phones that wait for the end of a turn in one chat, in their order (SKY-1706).
+
+    They are here so that a restart of the app loses none. ``held`` means that nothing starts before the person says so.
+    """
+
+    __tablename__ = "remote_control_queues"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    held: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    messages: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False)
+
+
+class RemoteControlPhoneModel(Base):
+    """A paired phone. The keys are public P-256 points in the 65-byte uncompressed form."""
+
+    __tablename__ = "remote_control_phones"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    phone_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    device_public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    command_public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    paired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RemoteControlCommandModel(Base):
+    """The local log of one phone command, which also stops a second run of the same command.
+
+    It never holds the text of a message, an answer or a file. ``content_hash`` tells if a repeat has the same
+    content. It is an HMAC, so nobody can guess a short text from it. ``run_id`` names the backend process that
+    accepted the command: a row with no ``finished_at`` from another process has an unknown result. There is no
+    foreign key, so the log stays when the chat or the phone goes away.
+    """
+
+    __tablename__ = "remote_control_commands"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    phone_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    command_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    command: Mapped[str] = mapped_column(String(64), nullable=False)
+    # As long as the longest id that the protocol allows, because the phone chooses it.
+    conversation_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    run_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Only a fixed sentence of the app.
+    message: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    ids: Mapped[dict[str, str]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    detail: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)

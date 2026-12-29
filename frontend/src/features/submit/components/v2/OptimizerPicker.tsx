@@ -8,6 +8,8 @@ import { msg } from "@/shared/lib/messages";
 import type { DataMode } from "@/shared/types/unified-run";
 import { OPTIMIZER_NAMES } from "@/shared/lib/optimizer-names";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { useWait } from "@/shared/hooks/use-wait";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
 import {
@@ -48,13 +50,21 @@ export function OptimizerPicker({
   mode: DataMode;
   plain?: boolean;
 }) {
-  const { state, patchOptimizer, optimizerCatalog, optimizerCatalogLoading, guided } = useWizardV2();
+  const { state, patchOptimizer, optimizerCatalog, optimizerCatalogLoading, runSource, guided } =
+    useWizardV2();
   const t = (key: string, params?: Record<string, string>) => v2Msg(key, guided, params);
   const choice = state.optimizer.choice;
   const options = optimizerOptions({ mode, catalog: optimizerCatalog, guided, choice });
   const issue = optimizerChoiceIssue({ mode, catalog: optimizerCatalog, choice });
   const selectedIndex = options.findIndex((option) => option.id === choice);
   const catalog = optimizerCatalog?.data_mode === mode ? optimizerCatalog : null;
+  const checking = optimizerCatalogLoading && !catalog;
+  const checkWait = useWait({
+    key: "optimizer-catalog",
+    active: checking,
+    subject: `${runSource}:${mode}`,
+    failed: !catalog,
+  });
   // Roving tabindex: the checked card takes the Tab stop, else the first.
   const focusIndex = selectedIndex >= 0 ? selectedIndex : 0;
   const groupRef = useRef<HTMLDivElement>(null);
@@ -152,10 +162,16 @@ export function OptimizerPicker({
         </div>
       </div>
 
-      {optimizerCatalogLoading && !catalog && (
-        <p className="text-xs text-muted-foreground" role="status">
-          {msg("submit.blackbox.engines.checking")}
-        </p>
+      {checking && (
+        <div>
+          <p
+            className={checkWait ? "sr-only" : "text-xs text-muted-foreground"}
+            role="status"
+          >
+            {msg("submit.blackbox.engines.checking")}
+          </p>
+          <WaitProgress wait={checkWait} label={msg("submit.blackbox.engines.checking")} />
+        </div>
       )}
 
       {catalog && !catalog.sandbox_available && (

@@ -6,7 +6,7 @@
 // success and ``null`` on any failure, and the caller decides whether the
 // missing data is fatal (drawer empty) or silent (no-op).
 
-import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentToolCall, ProviderNotice } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import type { NarrationPart } from "@/shared/lib/narration";
@@ -28,6 +28,7 @@ import {
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
+import { noticeWords } from "./notice-words";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { noteGuestChat } from "./guest-chats";
 import { hideKickoffs } from "./screen-agent";
@@ -35,7 +36,7 @@ import { noteTools } from "./known-tools";
 import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
-import { storedNotices, storedTodos } from "./stream-events";
+import { noteRunningTurn, storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
 // and freezes the build-time localhost fallback. See shared/lib/api.ts.
@@ -72,6 +73,8 @@ export type ConversationActivity = "idle" | "working" | "waiting";
 
 export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
+  /** The saved-key model that the last reply ran on, when the reader sent that turn; else null. */
+  keyPick: string | null;
 }
 
 interface RawSummary {
@@ -112,6 +115,8 @@ interface RawMessage {
   media?: unknown;
   model_tags?: unknown;
   scheduled?: { title?: unknown } | null;
+  from_device?: unknown;
+  answers?: unknown;
   steer?: boolean | null;
   model_parts?: unknown;
   id?: number | null;
@@ -120,13 +125,17 @@ interface RawMessage {
 
 interface RawDetail extends RawSummary {
   owned?: unknown;
+  /** The turn that runs now; null when none runs or the reader does not own the chat. */
+  turn_id?: string | null;
+  own_key_model?: string | null;
   messages: RawMessage[];
   tool_names?: string[];
 }
 
-/** Read a chat's messages, and note the tools that its text names. */
+/** Read a chat's messages, and note the tools that its text names and the turn that runs. */
 function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage[] {
   noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
+  noteRunningTurn(sourceKey(source, raw.id), raw.turn_id ?? null);
   return toMessages(raw.messages);
 }
 
@@ -154,6 +163,44 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
   };
 }
 
+/**
+ * The "Answered on" lines of a saved reply, as the live turn shows them: after the call that the answer allowed.
+ * An answer with no call of its own has no place, so those are one line for each phone.
+ */
+function phoneAnswers(raw: unknown, calls: readonly AgentToolCall[]): ProviderNotice[] {
+  const lines = new Map<string, ProviderNotice>();
+  for (const answer of Array.isArray(raw) ? raw : []) {
+    const { id, answered_by: name } = (answer ?? {}) as { id?: unknown; answered_by?: unknown };
+    if (typeof name !== "string" || !name) continue;
+    const call = calls.find((c) => c.id === id);
+    lines.set(JSON.stringify([name, call?.id]), {
+      level: "info",
+      kind: "answered_by",
+      message: msg("agent.phone.answered", { name: `\u2068${name}\u2069` }),
+      retryInS: null,
+      ...(call ? { at: call.startedAt + 1 } : {}),
+    });
+  }
+  return [...lines.values()];
+}
+
+/** The requests of a turn that ended with the app. The server keeps them on the user row, because the turn has no reply. */
+function lostRequests(raw: unknown): ProviderNotice[] {
+  const lost = (Array.isArray(raw) ? raw : []) as Array<{ title?: unknown; outcome?: unknown } | null>;
+  return lost.flatMap((request) =>
+    request?.outcome === "expired" && typeof request.title === "string" && request.title
+      ? [
+          {
+            level: "info",
+            kind: "lost_request",
+            message: msg("agent.phone.lost_request", { title: `\u2068${request.title}\u2069` }),
+            retryInS: null,
+          },
+        ]
+      : [],
+  );
+}
+
 function toMessage(raw: RawMessage): AgentMessage {
   const toolCalls = Array.isArray(raw.tool_calls)
     ? raw.tool_calls.map(rawToToolCall).filter((tc): tc is AgentToolCall => tc !== null)
@@ -164,10 +211,10 @@ function toMessage(raw: RawMessage): AgentMessage {
   const modelTags =
     role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
-  const notices = storedNotices(raw.notices, {
-    compaction: msg("agent.cli.compacted"),
-    wakes_paused: msg("agent.subagent.wakes_paused"),
-  });
+  const notices = [
+    ...(storedNotices(raw.notices, noticeWords()) ?? []),
+    ...(role === "assistant" ? phoneAnswers(raw.answers, toolCalls ?? []) : []),
+  ];
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
     ? raw.narration.filter(
@@ -185,7 +232,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     plan: typeof raw.plan === "string" && raw.plan.trim() ? raw.plan : undefined,
     ...(raw.proposed_plan === true ? { proposedPlan: true } : {}),
     thinkingSegments: parseThinkingRows(raw.thinking),
-    ...(notices ? { notices } : {}),
+    ...(notices.length ? { notices } : {}),
     ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
     ...(narration.length ? { narration } : {}),
     ...(todos ? { todos } : {}),
@@ -196,6 +243,9 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(modelParts ? { modelParts } : {}),
     ...(role === "user" && typeof raw.scheduled?.title === "string"
       ? { scheduled: { title: raw.scheduled.title } }
+      : {}),
+    ...(role === "user" && typeof raw.from_device === "string" && raw.from_device
+      ? { fromDevice: raw.from_device }
       : {}),
     ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
@@ -218,6 +268,8 @@ function toMessages(rows: RawMessage[]): AgentMessage[] {
       if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
       messages.push(message);
     }
+    const notices = message.role === "user" ? lostRequests(row.answers) : [];
+    if (notices.length) messages.push({ role: "assistant", content: "", notices });
     const saved = message.role === "user" ? parseStartSteps(row.start_steps) : [];
     startSteps = saved.length ? saved : undefined;
   }
@@ -373,7 +425,11 @@ export async function loadConversation(
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     noteGuestChat(conversationId, raw.owned);
     return {
-      detail: { ...toSummary(raw, source), messages: readMessages(raw, source) },
+      detail: {
+        ...toSummary(raw, source),
+        messages: readMessages(raw, source),
+        keyPick: raw.own_key_model ?? null,
+      },
       missing: false,
     };
   } catch {
@@ -556,6 +612,7 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       conversation: {
         ...toSummary(raw.conversation),
         messages: hideKickoffs(readMessages(raw.conversation)),
+        keyPick: null,
       },
     };
   } catch {

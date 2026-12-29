@@ -56,7 +56,13 @@ REPLY_SECONDS = 30.0
 BEGIN_SECONDS = 5.0
 
 # The variable that points a CLI at the folder of an added account, by provider id.
-_ACCOUNT_VARIABLES = {"claude-code": "CLAUDE_CONFIG_DIR", "codex-cli": "CODEX_HOME"}
+_ACCOUNT_VARIABLES = {
+    "claude-code": "CLAUDE_CONFIG_DIR",
+    "codex-cli": "CODEX_HOME",
+    "pi": "PI_CODING_AGENT_DIR",
+    "opencode": "XDG_DATA_HOME",
+    "fx": "FX_HOME",
+}
 
 
 def account_folder(provider_id: str, env: Mapping[str, str]) -> str:
@@ -283,7 +289,9 @@ async def stop_cli(proc: asyncio.subprocess.Process, grace: float) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGTERM)
         try:
-            await asyncio.wait_for(proc.wait(), grace)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the CLI's exit.
+            async with asyncio.timeout(grace):
+                await proc.wait()
         except TimeoutError:
             kill_tree(proc)
             await proc.wait()

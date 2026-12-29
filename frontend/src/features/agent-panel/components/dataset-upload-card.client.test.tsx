@@ -6,7 +6,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -801,4 +801,63 @@ void test("a second dataset reopens the first tool card, and Send reopens nothin
   await React.act(async () => live.setDraft(""));
   assert.deepEqual(released, ["call-1"], "a sent dataset keeps its tool card confirmed");
   await unmount();
+});
+
+/** A clock that the test moves, for the progress of a long wait. */
+function clock(t: TestContext) {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(performance, "now", () => now);
+  return (ms: number) =>
+    React.act(async () => {
+      now += ms;
+      t.mock.timers.tick(ms);
+    });
+}
+
+void test("the loading toast of a large file shows the time from the reads before it", async (t) => {
+  const { toast } = await import("react-toastify");
+  const pass = clock(t);
+  let content: React.ReactNode = null;
+  t.mock.method(toast, "loading", (shown: React.ReactNode) => {
+    content = shown;
+    return "";
+  });
+  let finish: () => void = () => {};
+  const slow = new File(["q\nhi\n"], "slow.csv", { type: "text/csv" });
+  slow.text = () =>
+    new Promise((resolve) => {
+      finish = () => resolve("q\nhi\n");
+    });
+  let attached = 0;
+  let attach: (file: File) => void = () => {};
+  function Probe() {
+    attach = useComposerDatasetAttach("a", () => (attached += 1));
+    return null;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const toastBox = document.createElement("div");
+  const toastRoot = createRoot(toastBox);
+  const settle = () => React.act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  try {
+    await React.act(async () => root.render(<Probe />));
+    attach(slow);
+    await React.act(async () => toastRoot.render(content));
+    await pass(6000);
+    assert.doesNotMatch(toastBox.textContent ?? "", /%/, "no read before this one");
+    finish();
+    await settle();
+    assert.equal(attached, 1);
+
+    attach(slow);
+    await React.act(async () => toastRoot.render(content));
+    await pass(3000);
+    assert.match(toastBox.textContent ?? "", /\d+%/);
+    finish();
+    await settle();
+  } finally {
+    await React.act(async () => root.unmount());
+    await React.act(async () => toastRoot.unmount());
+  }
 });

@@ -575,6 +575,13 @@ class AntigravityChatProvider(AcpChatProvider):
     mcp_over_http = True
     # T3 AntigravityAdapter: agy takes HTTP MCP entries without advertising mcpCapabilities.http.
     accepts_unadvertised_http_mcp = True
+    # agy's texts for a used-up plan. ``RATE_LIMIT_EXCEEDED`` and ``MODEL_CAPACITY_EXHAUSTED`` pass after a short time.
+    limit_texts = (
+        "QUOTA_EXHAUSTED",
+        "individual quota reached",
+        "Individual quota reached",
+        "You have exhausted your quota on this model.",
+    )
     opening_seconds = _SIGN_IN_SECONDS
     reopens = True
 
@@ -841,7 +848,9 @@ class AntigravityChatProvider(AcpChatProvider):
         """
         while entry.open_tasks:
             try:
-                event = await asyncio.wait_for(self._events.get(), _EXIT_POLL_SECONDS)
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with an event.
+                async with asyncio.timeout(_EXIT_POLL_SECONDS):
+                    event = await self._events.get()
             except TimeoutError:
                 # A command can hold stdout open after agy died, and then no end of file comes.
                 if entry.proc.returncode is None:

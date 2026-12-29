@@ -683,3 +683,30 @@ void it("only the tasks that a turn started count as its running tasks", () => {
   assert.equal(tab.runningTasks(source, [old, now]), 4);
   assert.equal(tab.runningTasks(source, []), 0);
 });
+
+void it("an empty Background list is unknown until the runs load, and a failed read says so", async () => {
+  let retries = 0;
+  const list = (loaded: boolean, error: boolean) => (
+    <tab.subagentsTab.Body
+      ctx={
+        {
+          chatKey: "chat-1",
+          background: { runs: [], loaded, error, refresh: () => (retries += 1) },
+        } as never
+      }
+      tab={registry.openTab(registry.EMPTY_TABS, { kind: "subagents", ref: null, preview: false }).tabs[0]!}
+      active
+    />
+  );
+  publish([]);
+  const none = formatMsg("artifacts.tab_empty", { tab: msg("agent.background.tab") });
+  const waiting = await mount(list(false, false));
+  assert.ok(waiting.querySelector(".react-loading-skeleton"));
+  assert.ok(!waiting.textContent!.includes(none));
+  const failed = await mount(list(false, true));
+  assert.ok(failed.textContent!.includes(msg("artifacts.jobs_tab.load_failed")));
+  await click(failed.querySelector("button"));
+  assert.equal(retries, 1);
+  const empty = await mount(list(true, false));
+  assert.ok(empty.textContent!.includes(none));
+});

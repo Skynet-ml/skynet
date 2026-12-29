@@ -67,6 +67,7 @@ test("the bar under the box shows context, permissions and the model, in the set
     agent: { contextUsage: usage },
     contextCompact,
     inPlanMode: false,
+    openingChat: false,
     trustMode: "auto",
     chatModes: [],
     setTrustMode: () => {},
@@ -86,6 +87,26 @@ test("the bar under the box shows context, permissions and the model, in the set
   );
   assert.deepEqual(meterProps, [{ usage, compact: contextCompact }]);
   assert.equal((meterProps[0] as { usage: unknown }).usage, usage, "the chat's own report");
+  // While a picked chat loads, the numbers and the plan mode are of the chat before it.
+  const opening = { ...context, openingChat: true, inPlanMode: true };
+  assert.equal(
+    renderToStaticMarkup(
+      new Function(...Object.keys(opening), `return ${code}`)(...Object.values(opening)),
+    ),
+    '<span data-mode=""></span><span data-model-menu=""></span>',
+  );
+  // The mode of a chat that a phone set is of the chat before it too, and a pick would save to that chat.
+  const phoneOpening = {
+    ...opening,
+    agent: { contextUsage: usage, phoneMode: "auto", setPhoneMode: () => {} },
+    BarBone: () => React.createElement("span", { "data-bone": "" }),
+  };
+  assert.equal(
+    renderToStaticMarkup(
+      new Function(...Object.keys(phoneOpening), `return ${code}`)(...Object.values(phoneOpening)),
+    ),
+    '<span data-bone=""></span><span data-model-menu=""></span>',
+  );
 });
 
 test("the plain web chat, and no other chat, shows the cloud cost notice for its own workspace", () => {

@@ -45,13 +45,16 @@ from sqlalchemy.pool import StaticPool
 from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
 from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, anonymized_username, local_customer_id
 from ...config import app_env, settings
+from ...local.remote import dialog_proof, policy
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
 from ...service_gateway.agents import chat_stop, chat_workspace
 from ...service_gateway.agents.web_skills import delete_skill, read_upload, store_skill
 from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
+from ...storage.account_files import EXPORT_PREFIX, SKILL_PREFIX, account_store
 from ...storage.models import (
+    AccountExportModel,
     AccountSkillDeletionModel,
     AccountSkillModel,
     AgentCodeStateModel,
@@ -59,6 +62,7 @@ from ...storage.models import (
     AgentFeedbackReportModel,
     AgentMessageModel,
     AgentStepModel,
+    AiConsentModel,
     ApiTokenModel,
     AppThemePreferenceModel,
     Base,
@@ -69,6 +73,7 @@ from ...storage.models import (
     ChatPullRequestModel,
     ChatScheduleModel,
     ChatWorkspaceModel,
+    ContentReportModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     DatasetModel,
@@ -81,10 +86,18 @@ from ...storage.models import (
     JobModel,
     LogEntryModel,
     McpCallApprovalModel,
+    MobileDeviceModel,
     NotificationModel,
     NotificationPreferenceModel,
     ProgressEventModel,
     PushSubscriptionModel,
+    RemoteControlChatModel,
+    RemoteControlCommandModel,
+    RemoteControlFolderModel,
+    RemoteControlGitProgramsModel,
+    RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
+    RemoteControlQueueModel,
     RunCallModel,
     RunCandidateModel,
     ScheduleRunModel,
@@ -113,6 +126,7 @@ from ..errors import DomainError
 from ..routers import account_data as account_data_mod
 from ..routers.account_data import create_account_data_router
 from ..routers.accounts import create_accounts_router
+from .export_rig import download_export
 
 _SECRET = "test-internal-secret"
 _AUTH_HEADER = {"X-Internal-Auth": _SECRET}
@@ -171,6 +185,14 @@ def _seed_user_data(engine: Any, username: str, stripe_id: str) -> None:
                     endpoint=f"https://fcm.googleapis.com/fcm/send/secret-{username}",
                     p256dh="p256dh-key",
                     auth="auth-secret",
+                ),
+                MobileDeviceModel(
+                    username=username,
+                    token=f"feed{username.encode().hex()}",
+                    environment="production",
+                    locale="de",
+                    app_version="1.0.0",
+                    link_id=f"dl_{username[:30]}",
                 ),
                 SlackConnectionModel(
                     username=username,
@@ -249,7 +271,7 @@ def test_export_returns_owned_data_without_secrets(harness: SimpleNamespace) -> 
     Args:
         harness: The test client and its engine.
     """
-    resp = harness.client.get("/account/export")
+    resp = download_export(harness.client)
     assert resp.status_code == 200
     assert "attachment" in resp.headers["content-disposition"]
     body = resp.json()
@@ -282,7 +304,7 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
     Args:
         harness: The test client and its engine.
     """
-    body = harness.client.get("/account/export").json()
+    body = download_export(harness.client).json()
     assert body["app_theme"] is None
     assert body["mods"] == []
 
@@ -301,7 +323,7 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
                 )
             )
         session.commit()
-    body = harness.client.get("/account/export").json()
+    body = download_export(harness.client).json()
     assert body["app_theme"]["theme"] == {"label": _EMAIL}
     assert body["app_theme"]["mod"] == "ocean"
     [mod] = body["mods"]
@@ -309,7 +331,7 @@ def test_export_carries_the_custom_theme_and_the_look_mods(harness: SimpleNamesp
     assert mod["description"] == f"Look of {_EMAIL}"
     assert mod["look"] == look
     for export_format in EXPORT_FORMATS:
-        assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
+        assert download_export(harness.client, export_format).status_code == 200
 
 
 def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace) -> None:
@@ -330,6 +352,124 @@ def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace
     with Session(harness.engine) as session:
         assert session.scalars(select(AppThemePreferenceModel.username)).all() == [_OTHER]
         assert session.scalars(select(UserModModel.username)).all() == [_OTHER]
+
+
+def _seed_phone_control(engine: Engine, username: str) -> None:
+    """Turn phone control on for an account, with one row in each of its tables.
+
+    Args:
+        engine: The test database.
+        username: The account.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session, session.begin():
+        session.add(AgentConversationModel(id=f"phone-chat-{username}"[:36], username=username, title="t"))
+        session.flush()
+        session.add_all(
+            [
+                RemoteControlLimitsModel(username=username, enabled=True, full_access=True),
+                RemoteControlFolderModel(username=username, path=f"/code/{username}"),
+                RemoteControlGitProgramsModel(
+                    username=username, place="p", path="/code", digest="d", approved_at=datetime.now(UTC)
+                ),
+                RemoteControlChatModel(conversation_id=f"phone-chat-{username}"[:36], username=username, allowed=False),
+                RemoteControlQueueModel(
+                    conversation_id=f"phone-chat-{username}"[:36],
+                    username=username,
+                    held=True,
+                    messages=[{"text": "t"}],
+                ),
+                RemoteControlPhoneModel(
+                    username=username,
+                    phone_id="phone-1",
+                    name=f"Phone of {username}",
+                    device_public_key=b"device-key-bytes",
+                    command_public_key=b"command-key-bytes",
+                    paired_at=now,
+                ),
+                RemoteControlCommandModel(
+                    username=username,
+                    phone_id="phone-1",
+                    command_id="command-1",
+                    content_hash="content-hash",
+                    phone_name=f"Phone of {username}",
+                    command="files.read",
+                    run_id="run",
+                    received_at=now,
+                    expires_at=now,
+                    finished_at=now,
+                    result="ok",
+                    detail={"path": "src/a.py"},
+                ),
+            ]
+        )
+
+
+def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> None:
+    """The export holds the account's own limits, phones and log, but no key (SKY-1739).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    empty = {"limits": None, "folders": [], "chats": [], "phones": [], "commands": [], "queues": []}
+    assert download_export(harness.client).json()["phone_control"] == empty
+    for username in (_EMAIL, _OTHER):
+        _seed_phone_control(harness.engine, username)
+    body = download_export(harness.client)
+    control = body.json()["phone_control"]
+    assert (control["limits"]["enabled"], control["limits"]["max_mode"]) == (True, "supervised")
+    assert control["folders"] == [{"path": f"/code/{_EMAIL}", "kind": "folder"}]
+    assert control["chats"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "allowed": False}]
+    assert control["queues"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "messages": [{"text": "t"}]}]
+    [phone] = control["phones"]
+    assert phone.keys() == {"phone_id", "name", "paired_at"}
+    [command] = control["commands"]
+    assert (command["command"], command["result"], command["detail"]) == ("files.read", "ok", {"path": "src/a.py"})
+    for hidden in ("public_key", "key-bytes", "content-hash", f"Phone of {_OTHER}"):
+        assert hidden not in body.text
+    for export_format in EXPORT_FORMATS:
+        assert download_export(harness.client, export_format).status_code == 200
+
+
+def test_delete_turns_phone_control_off_and_removes_the_phones(
+    harness: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The local user keeps its name after a deletion, so no phone, limit or open dialog may stay (SKY-1739).
+
+    Args:
+        harness: The test client and its engine.
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest fixture used to name the secrets file.
+    """
+    file = tmp_path / "stack-secrets.json"
+    file.write_text(json.dumps({dialog_proof.SECRET_KEY: "ab" * 32}), encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
+    for username in (_EMAIL, _OTHER):
+        _seed_phone_control(harness.engine, username)
+    waiting = [
+        dialog_proof.ask(username, dialog_proof.Change("turn_on", (("switch", "enabled"),)))
+        for username in (_EMAIL, _OTHER)
+    ]
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    limits = policy.read_limits(harness.engine, _EMAIL)
+    assert (limits.enabled, limits.full_access, limits.phones, limits.folders) == (False, False, (), ())
+    with Session(harness.engine) as session:
+        for model in (
+            RemoteControlLimitsModel,
+            RemoteControlFolderModel,
+            RemoteControlGitProgramsModel,
+            RemoteControlChatModel,
+            RemoteControlQueueModel,
+            RemoteControlPhoneModel,
+            RemoteControlCommandModel,
+        ):
+            assert session.scalars(select(model.username)).all() == [_OTHER], model.__tablename__
+    with pytest.raises(dialog_proof.ChangeEndedError):
+        dialog_proof.read(_EMAIL, waiting[0].id)
+    assert dialog_proof.read(_OTHER, waiting[1].id) == waiting[1]
+    dialog_proof.drop_all(_OTHER)
 
 
 def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
@@ -356,7 +496,7 @@ def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
             ]
         )
         session.commit()
-    keys = sorted(harness.client.get("/account/export").json()["provider_keys"], key=lambda key: key["last4"])
+    keys = sorted(download_export(harness.client).json()["provider_keys"], key=lambda key: key["last4"])
     assert [(key["last4"], key["deleted_at"] is None) for key in keys] == [("1111", True), ("2222", False)]
     assert all("secret_ciphertext" not in key for key in keys)
 
@@ -392,11 +532,11 @@ def test_export_carries_each_chat_saved_setup_draft_until_it_is_deleted(harness:
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.get("/account/export").json()["setup_drafts"] == []
+    assert download_export(harness.client).json()["setup_drafts"] == []
     _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
     _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
 
-    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    drafts = download_export(harness.client).json()["setup_drafts"]
     assert [draft["conversation_id"] for draft in drafts] == ["chat-1", "chat-2"]
     assert drafts[0]["values"] == {"goal": "goal of chat-1"}
     assert drafts[0]["chat"]["messages"][0]["content"] == "set up chat-1"
@@ -407,7 +547,7 @@ def test_export_carries_each_chat_saved_setup_draft_until_it_is_deleted(harness:
         assert row is not None
         row.deleted = True
         session.commit()
-    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    drafts = download_export(harness.client).json()["setup_drafts"]
     assert [draft["conversation_id"] for draft in drafts] == ["chat-2"]
 
 
@@ -607,7 +747,7 @@ def test_export_carries_each_chat_feedback_reports(harness: SimpleNamespace) -> 
     _seed_feedback_report(harness.engine, _EMAIL)
     _seed_feedback_report(harness.engine, _OTHER)
 
-    [chat] = harness.client.get("/account/export").json()["agent_conversations"]
+    [chat] = download_export(harness.client).json()["agent_conversations"]
 
     [report] = chat["feedback_reports"]
     assert set(report) == {"tool_name", "user_quote", "summary", "created_at"}
@@ -644,7 +784,7 @@ def test_export_carries_the_pull_requests_of_each_chat(harness: SimpleNamespace)
             )
             session.commit()
 
-    [chat] = harness.client.get("/account/export").json()["agent_conversations"]
+    [chat] = download_export(harness.client).json()["agent_conversations"]
 
     [pull] = chat["pull_requests"]
     assert pull.pop("created_at")
@@ -681,6 +821,50 @@ def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace
     assert owners == [_OTHER]
 
 
+def test_export_and_delete_include_the_ai_consent_and_the_content_reports(harness: SimpleNamespace) -> None:
+    """The person gets and loses their own consent and reports; other people keep theirs (SKY-1740).
+
+    A report also goes with its chat, whoever wrote it.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        for owner in (_EMAIL, _OTHER):
+            session.add(AiConsentModel(username=owner, text_version=1, accepted_at=now))
+            session.add(AgentConversationModel(id=f"chat-{owner}", username=owner, title="t"))
+        session.flush()
+        for message_id, (chat, person) in enumerate(
+            [(_EMAIL, _EMAIL), (_OTHER, _EMAIL), (_EMAIL, _OTHER), (_OTHER, _OTHER)], 1
+        ):
+            session.add(
+                ContentReportModel(
+                    username=person,
+                    conversation_id=f"chat-{chat}",
+                    message_id=message_id,
+                    reason="harmful",
+                    note=f"by {person}",
+                    created_at=now + timedelta(seconds=message_id),
+                )
+            )
+        session.commit()
+
+    exported = download_export(harness.client).json()
+    assert exported["ai_consent"]["text_version"] == 1
+    assert exported["ai_consent"]["accepted_at"]
+    assert [(r["conversation_id"], r["message_id"], r["reason"], r["note"]) for r in exported["content_reports"]] == [
+        (f"chat-{_EMAIL}", 1, "harmful", f"by {_EMAIL}"),
+        (f"chat-{_OTHER}", 2, "harmful", f"by {_EMAIL}"),
+    ]
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AiConsentModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ContentReportModel.message_id)).all() == [4]
+
+
 @pytest.mark.parametrize(
     ("filename", "kind", "mime"),
     [("shot.png", "image", "image/png"), ("brief.pdf", "document", "application/pdf")],
@@ -711,7 +895,7 @@ def test_export_lists_and_delete_removes_the_chat_media(
             )
         session.commit()
 
-    exported = harness.client.get("/account/export").json()["chat_media"]
+    exported = download_export(harness.client).json()["chat_media"]
     assert [(m["filename"], m["kind"], m["byte_size"]) for m in exported] == [(filename, kind, 4)]
     assert "data" not in exported[0]
 
@@ -809,7 +993,7 @@ def test_delete_drops_only_the_account_sandbox_images(
                 )
             )
         session.commit()
-    exported = harness.client.get("/account/export").json()
+    exported = download_export(harness.client).json()
 
     assert harness.client.post("/account/delete").status_code == 200
 
@@ -838,9 +1022,16 @@ def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) 
     store_skill(harness.engine, _EMAIL, upload, written_by="web")
     store_skill(harness.engine, _OTHER, upload, written_by="web")
 
-    (skill,) = harness.client.get("/account/export").json()["skills"]
+    (skill,) = download_export(harness.client).json()["skills"]
+    link = harness.client.post("/account/export/link").json()["url"]
+    assert [len(account_store().list(prefix)) for prefix in (SKILL_PREFIX, EXPORT_PREFIX)] == [2, 1]
     assert harness.client.post("/account/delete").status_code == 200
 
+    # The stored files of the account go with it, and an open link stops.
+    with Session(harness.engine) as session:
+        assert account_store().list("") == [session.scalar(select(AccountSkillModel.storage_key))]
+        assert session.scalars(select(AccountExportModel)).all() == []
+    assert harness.client.get(link).status_code == 404
     assert (skill["name"], skill["enabled"]) == ("ברכה", True)
     assert skill["files"] == [{"path": "SKILL.md", "text": "Say שלום."}, {"path": "logo.bin", "base64": "/wA="}]
     with Session(harness.engine) as session:
@@ -857,7 +1048,7 @@ def test_export_and_delete_include_the_deleted_skills(harness: SimpleNamespace) 
     for owner in (_EMAIL, _OTHER):
         delete_skill(harness.engine, owner, store_skill(harness.engine, owner, upload, written_by="web"))
 
-    (deletion,) = harness.client.get("/account/export").json()["skill_deletions"]
+    (deletion,) = download_export(harness.client).json()["skill_deletions"]
     assert harness.client.post("/account/delete").status_code == 200
 
     assert set(deletion) == {"skill_id", "deleted_at"}
@@ -1630,15 +1821,25 @@ def test_export_includes_channels_and_connectors_without_secrets(harness: Simple
     Args:
         harness: The test client and its engine.
     """
-    body = harness.client.get("/account/export").json()
+    body = download_export(harness.client).json()
     raw = json.dumps(body)
 
     assert body["export_format"] == "skynet-account-export/v2"
     assert [item["title"] for item in body["notifications"]] == ["Run finished"]
     assert body["push_subscriptions"][0]["push_service"] == "fcm.googleapis.com"
+    device = body["mobile_devices"][0]
+    assert (len(body["mobile_devices"]), device["locale"], device["environment"]) == (1, "de", "production")
+    assert "token" not in device
     assert body["slack"]["team_name"] == "NOVA"
     assert body["connectors"][0]["account_label"] == "octocat"
-    for secret in ("secret-", "auth-secret", "p256dh-key", "encrypted-bot-token", "encrypted-token"):
+    for secret in (
+        "secret-",
+        "auth-secret",
+        "p256dh-key",
+        f"feed{_EMAIL.encode().hex()}",
+        "encrypted-bot-token",
+        "encrypted-token",
+    ):
         assert secret not in raw
 
 
@@ -1650,7 +1851,7 @@ def test_export_renders_every_format(harness: SimpleNamespace, export_format: st
         harness: The test client and its engine.
         export_format: The export format to download.
     """
-    resp = harness.client.get("/account/export", params={"format": export_format})
+    resp = download_export(harness.client, export_format)
     assert resp.status_code == 200
     disposition = resp.headers["content-disposition"]
     assert "attachment" in disposition
@@ -1687,7 +1888,7 @@ def test_export_rejects_unknown_format(harness: SimpleNamespace) -> None:
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.get("/account/export", params={"format": "docx"}).status_code == 422
+    assert harness.client.post("/account/export/start", params={"format": "docx"}).status_code == 422
 
 
 def test_delete_removes_channels_and_connectors(harness: SimpleNamespace) -> None:
@@ -1698,7 +1899,13 @@ def test_delete_removes_channels_and_connectors(harness: SimpleNamespace) -> Non
     """
     assert harness.client.post("/account/delete").status_code == 200
     with Session(harness.engine) as session:
-        for model in (NotificationModel, PushSubscriptionModel, SlackConnectionModel, UserConnectorModel):
+        for model in (
+            NotificationModel,
+            PushSubscriptionModel,
+            MobileDeviceModel,
+            SlackConnectionModel,
+            UserConnectorModel,
+        ):
             owners = set(session.scalars(select(model.username)))
             assert _EMAIL not in owners
             assert _OTHER in owners

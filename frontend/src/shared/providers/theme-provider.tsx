@@ -14,6 +14,7 @@ import {
   readColorTheme,
   resolveColorTheme,
   watchSystemColorScheme,
+  watchTabIcon,
   writeColorTheme,
   type ColorTheme,
   type ResolvedColorTheme,
@@ -111,6 +112,8 @@ function useColorThemeState(): ColorThemeContextValue {
     if (theme !== "system" || only) return;
     return watchSystemColorScheme(apply);
   }, [theme, loaded, only]);
+
+  React.useEffect(() => watchTabIcon(), []);
 
   // Another tab changed the choice: follow it.
   React.useEffect(() => {

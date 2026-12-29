@@ -6,12 +6,13 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowsInLineVertical } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { estimatedProgress } from "@/shared/lib/wait-estimate";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { formatSpan } from "@/shared/ui/agent/turn-activity";
 import type { AgentMessage, ChatCompaction } from "@/shared/ui/agent/types";
 
 import { chatWindow, compactionSnippets } from "../lib/compaction";
-import { compactionEstimateMs, compactionProgress } from "../lib/compaction-progress";
+import { compactionEstimateMs } from "../lib/compaction-progress";
 
 // The live row cycles short snippets of the messages it condenses, inside
 // the composer's travelling light, with a percent at its end; the done
@@ -75,8 +76,10 @@ export function CompactionHold({
   }, [snippets.length, reduce]);
   const snippet = snippets.length ? snippets[index % snippets.length] : null;
   const elapsed = now - startedAt;
-  const progress = compactionProgress(elapsed, expectedMs);
-  const percent = new Intl.NumberFormat(getActiveIntlLocale(), { style: "percent" }).format(progress);
+  const progress = estimatedProgress(elapsed, expectedMs);
+  const percent = new Intl.NumberFormat(getActiveIntlLocale(), { style: "percent" }).format(
+    progress,
+  );
   return (
     <motion.div
       initial={{ opacity: 0 }}

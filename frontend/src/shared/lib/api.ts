@@ -39,8 +39,10 @@ import {
   hostedRouteOpen,
   isHostedPath,
   resolveSource,
+  sourceKey,
 } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { ChatMode } from "@/shared/lib/chat-mode";
 // A cycle (use-linked-account imports this module), safe because both sides
 // only call each other at request time, never while the modules load.
 import { wasLinked } from "@/shared/hooks/use-linked-account";
@@ -1012,16 +1014,63 @@ export interface DesktopLinkInfo {
   scopes: string[];
   created_at: string;
   last_used_at: string | null;
+  client_kind: "desktop" | "phone";
 }
 
-/** List the Macs that are linked to the caller's account now. */
+/** List the Macs and iPhones that are linked to the caller's account now. */
 export function listDesktopLinks() {
   return request<DesktopLinkInfo[]>("/settings/desktop-links");
 }
 
-/** Remove a linked Mac. The Mac signs out on its next request. */
+/** Remove a linked Mac or iPhone. It signs out on its next request. */
 export function removeDesktopLink(linkId: string) {
   return request<void>(`/settings/desktop-links/${encodeURIComponent(linkId)}`, {
+    method: "DELETE",
+  });
+}
+
+/** A phone that is paired with a computer for phone control. */
+export interface PairedPhone {
+  id: string;
+  name: string;
+  created_at: string;
+  /** True after a removal that the computer did not confirm yet. */
+  removed: boolean;
+  /** True when nobody removed the phone, but its sign-in ended. */
+  signed_out: boolean;
+}
+
+/** A computer with phone control and its paired phones. */
+export interface PhoneControlComputer {
+  id: string;
+  /** Names the computer in a removal. */
+  removal_id: string;
+  name: string;
+  platform: "mac" | "windows";
+  enabled: boolean;
+  /** True when the sign-in of the computer ended. */
+  signed_out: boolean;
+  /** True for a removed computer that did not confirm the end of its pairings. It leaves the list after 24 hours. */
+  removed: boolean;
+  last_seen_at: string;
+  phones: PairedPhone[];
+}
+
+/** List the computers with phone control of the caller, each with its paired phones. */
+export function listPhoneControlComputers() {
+  return request<PhoneControlComputer[]>("/remote-control/devices");
+}
+
+/** Remove a computer from phone control. It ends all its pairings; the computer stays signed in. */
+export function removePhoneControlComputer(removalId: string) {
+  return request<void>(`/remote-control/computers/${encodeURIComponent(removalId)}`, {
+    method: "DELETE",
+  });
+}
+
+/** Remove a paired phone. The server stops it at once; the computer confirms it later. */
+export function removePairedPhone(phoneId: string) {
+  return request<void>(`/remote-control/phones/${encodeURIComponent(phoneId)}`, {
     method: "DELETE",
   });
 }
@@ -1125,11 +1174,17 @@ export type NotificationEventType =
   | "new_best"
   | "stuck"
   | "shared"
-  | "product_news";
-export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
+  | "approval_needed"
+  | "question"
+  | "answer_ready"
+  | "product_news"
+  | "phone_paired";
+/** An event with a row in the preference grid. A paired phone is a security notice, so it has no switch. */
+export type NotificationGridEvent = Exclude<NotificationEventType, "phone_paired">;
+export type NotificationChannel = "inbox" | "email" | "chrome" | "slack" | "ios";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
-type NotificationGrid = Record<NotificationEventType, Record<NotificationChannel, boolean>>;
+type NotificationGrid = Record<NotificationGridEvent, Record<NotificationChannel, boolean>>;
 
 export interface NotificationPreferences {
   /** Event type -> channel -> on. */
@@ -1140,11 +1195,13 @@ export interface NotificationPreferences {
   held_channels: NotificationHeldChannel[];
   stuck_fraction: number;
   budget_alert_fraction: number;
+  /** Whether the server can send to an iPhone; an older server does not say. */
+  ios_configured?: boolean;
 }
 
 export interface NotificationPreferencesPatch {
   /** Only the cells to change. */
-  grid?: Partial<Record<NotificationEventType, Partial<Record<NotificationChannel, boolean>>>>;
+  grid?: Partial<Record<NotificationGridEvent, Partial<Record<NotificationChannel, boolean>>>>;
   hold_minutes?: number;
   held_channels?: NotificationHeldChannel[];
 }
@@ -1164,9 +1221,9 @@ export function updateNotificationPreferences(patch: NotificationPreferencesPatc
 
 export interface LocalNotificationChannels {
   /** Delivery channel -> whether this Mac can deliver on it now. */
-  channels: Record<NotificationHeldChannel | "macos", boolean>;
+  channels: Record<Exclude<NotificationHeldChannel, "ios"> | "macos", boolean>;
   /** Event type -> whether it shows as a macOS notification. */
-  macos: Record<NotificationEventType, boolean>;
+  macos: Record<NotificationGridEvent, boolean>;
   /** Whether non-urgent macOS notifications wait the hold. */
   macos_held: boolean;
 }
@@ -1196,7 +1253,7 @@ export async function getLocalNotificationChannels(): Promise<LocalNotificationC
 }
 
 /** Change macOS cells in the Mac app; untouched cells keep their value. */
-export function updateLocalMacosCells(grid: Partial<Record<NotificationEventType, boolean>>) {
+export function updateLocalMacosCells(grid: Partial<Record<NotificationGridEvent, boolean>>) {
   return request<LocalNotificationChannels>("/local/notifications/macos", {
     method: "PATCH",
     body: JSON.stringify({ grid }),
@@ -1242,6 +1299,166 @@ export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
 }
 
+/** A group of phone commands that has its own switch. */
+export type RemoteGroup = "terminal" | "files" | "git" | "route";
+export type RemoteSwitch = "enabled" | "all_chats" | "full_access" | "session_approval" | RemoteGroup;
+/** The modes that the limit can have. `full_access` has its own switch. */
+export type RemoteMode = "supervised" | "auto_accept_edits" | "auto";
+
+/** The settings of a chat that a phone changed. The next message names `change`, the last change that it shows. */
+export interface PhoneChatSettings {
+  change: number;
+  model: string | null;
+  effort: string | null;
+  fast: boolean;
+  ultrafast: boolean;
+  mode: ChatMode;
+  plan: boolean;
+}
+
+/** The limits of phone control on this computer, and which phones use it now. */
+export interface RemoteControlState extends Record<RemoteSwitch, boolean> {
+  max_mode: RemoteMode;
+  folders: Array<{ id: string; path: string; kind: "folder" | "clones" }>;
+  /** The chats with an own choice. Every other chat follows `all_chats`. */
+  chats: Record<string, boolean>;
+  phones: Array<{ phone_id: string; name: string; paired_at: string }>;
+  // A backend that cannot answer a phone yet sends none of these.
+  supported_groups?: string[];
+  connection?: "off" | "connecting" | "online" | "offline" | "unapproved";
+  /** The last approval came from another account, so the computer did not take it. */
+  other_account?: boolean;
+  connected?: Array<{ phone_id: string; name: string; conversation_id: string | null }>;
+  /** The chats whose settings a phone changed, by id. */
+  chat_settings?: Record<string, PhoneChatSettings>;
+}
+
+/** The answer to a change. `change` waits for the person in a dialog of the desktop app; null is done. */
+export interface RemoteControlAnswer {
+  change: { id: string } | null;
+}
+
+export interface RemotePairing {
+  id: string;
+  qr_text: string;
+  typing_code: string;
+}
+
+export interface RemotePairingState {
+  state: "waiting" | "asking" | "paired" | "refused" | "expired" | "failed";
+  change_id: string | null;
+}
+
+export interface RemoteCommandEntry {
+  command_id: string;
+  command: string;
+  phone_name: string;
+  received_at: string;
+  state: "running" | "done" | "unknown";
+  result: string | null;
+}
+
+const REMOTE = "/local/remote-control";
+
+/** Read the limits of phone control. Null from a backend with no phone control. */
+export async function getRemoteControl(): Promise<RemoteControlState | null> {
+  try {
+    return await request<RemoteControlState>(REMOTE);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** Turn a switch off, or ask to turn it on. */
+export function setRemoteSwitch(name: RemoteSwitch, on: boolean) {
+  return request<RemoteControlAnswer>(`${REMOTE}/switches/${name}`, {
+    method: "PUT",
+    body: JSON.stringify({ on }),
+  });
+}
+
+/** Lower the highest permission mode, or ask to raise it. */
+export function setRemoteMode(mode: RemoteMode) {
+  return request<RemoteControlAnswer>(`${REMOTE}/max-mode`, {
+    method: "PUT",
+    body: JSON.stringify({ mode }),
+  });
+}
+
+/** Take a chat off the phone, or ask to put it on the phone. */
+export function setRemoteChat(conversationId: string, on: boolean) {
+  return request<RemoteControlAnswer>(`${REMOTE}/chats/${encodeURIComponent(conversationId)}`, {
+    method: "PUT",
+    body: JSON.stringify({ on }),
+  });
+}
+
+/** Ask to allow a folder. Null means the repositories that Skynet clones. */
+export function addRemoteFolder(path: string | null) {
+  return request<RemoteControlAnswer>(`${REMOTE}/folders`, {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
+}
+
+export function removeRemoteFolder(id: string) {
+  return request<RemoteControlAnswer>(`${REMOTE}/folders/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function removeRemotePhone(id: string) {
+  return request<RemoteControlAnswer>(`${REMOTE}/phones/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+/** Close the live session of a phone. The phone stays paired. */
+export function disconnectRemotePhone(id: string) {
+  return request<unknown>(`${REMOTE}/phones/${encodeURIComponent(id)}/disconnect`, {
+    method: "POST",
+  });
+}
+
+/** Make a new pairing code. It ends the code before it. */
+export function startRemotePairing() {
+  return request<RemotePairing>(`${REMOTE}/pairing`, { method: "POST" });
+}
+
+export function getRemotePairing(id: string) {
+  return request<RemotePairingState>(`${REMOTE}/pairing/${encodeURIComponent(id)}`);
+}
+
+export function endRemotePairing(id: string) {
+  return request<unknown>(`${REMOTE}/pairing/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export interface RemoteTerminal {
+  id: string;
+  phone_id: string;
+  phone_name: string;
+  folder_name: string;
+  opened_at: string;
+}
+
+/** Read the open terminals of the phones. */
+export function getRemoteTerminals() {
+  return request<RemoteTerminal[]>(`${REMOTE}/terminals`);
+}
+
+/** End a terminal of a phone, with everything that runs in it. */
+export function endRemoteTerminal(id: string) {
+  return request<unknown>(`${REMOTE}/terminals/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Read the newest commands of the phones. */
+export function getRemoteCommands() {
+  return request<{ commands: RemoteCommandEntry[] }>(`${REMOTE}/log?limit=100`).then(
+    (r) => r.commands,
+  );
+}
+
 /** One side of the skills sync. */
 type SkillsSyncSide = "mac" | "web";
 
@@ -1255,6 +1472,14 @@ export type LocalSkillVersion = {
   /** The digest of the files it replaces on this Mac: "" without them, null when an item such as a link is in the way. */
   replaces: string | null;
 };
+
+/** What a sync button switches: all, the plugins only, one own skill (its folder) or one plugin (its id). */
+export type SkillsSyncTarget =
+  | { kind: "all" | "plugins" }
+  | { kind: "skill" | "plugin"; name: string };
+
+/** An MCP server of a plugin with a plain address, so it can go to the account. */
+export type SkillsSyncServer = { name: string; url: string };
 
 /** The skills sync of this Mac (SKY-1407), as the local API reports it. */
 export type LocalSkillsSync = {
@@ -1278,9 +1503,28 @@ export type LocalSkillsSync = {
       error: "offline" | "failed" | "folder" | null;
       /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
       waiting: Array<
-        { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
+        | { name: string; digest: string; side: "mac"; plugin?: string; secret?: boolean }
+        | (LocalSkillVersion & { side: "web" })
       >;
-      skipped: Array<{ name: string; reason: string }>;
+      skipped: Array<{ name: string; reason: string; plugin?: string }>;
+      /** The user's choices: a skill or plugin without an own choice follows `all` or `all_plugins`. */
+      choice: {
+        all: boolean;
+        skills: Record<string, boolean>;
+        all_plugins: boolean;
+        plugins: Record<string, boolean>;
+      };
+      /** The plugins that sync, by id. */
+      plugins: Record<
+        string,
+        {
+          name: string;
+          total: number;
+          synced: number;
+          waiting: number;
+          servers: SkillsSyncServer[];
+        }
+      >;
     }
 );
 
@@ -1289,12 +1533,23 @@ export function getLocalSkillsSync() {
   return request<LocalSkillsSync>("/local/skills-sync");
 }
 
-/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
-export function previewLocalSkillsSync() {
+/**
+ * List what goes to the account when the user switches `target` on; `secret` marks a possible key.
+ * Without a target it lists what is on now and still needs an approval.
+ */
+export function previewLocalSkillsSync(target?: SkillsSyncTarget) {
+  const query = target ? `?${new URLSearchParams(target)}` : "";
   return request<{
     send: Array<{ name: string; digest: string; secret: boolean }>;
     skipped: Array<{ name: string; reason: string }>;
-  }>("/local/skills-sync/preview");
+    plugins: Array<{
+      id: string;
+      name: string;
+      servers: SkillsSyncServer[];
+      send: Array<{ name: string; digest: string; secret: boolean }>;
+      skipped: Array<{ name: string; reason: string }>;
+    }>;
+  }>(`/local/skills-sync/preview${query}`);
 }
 
 /**
@@ -1314,14 +1569,15 @@ export function getLocalSkillVersionFiles(id: string, digest: string) {
   }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
 }
 
-/** Turn the skills sync on or off, or approve the exact versions that wait. */
+/** Turn the skills sync, or only `target`, on or off; `approved` holds the exact versions the user agreed to. */
 export function updateLocalSkillsSync(
   on: boolean,
   approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
+  target?: SkillsSyncTarget,
 ) {
   return request<LocalSkillsSync>("/local/skills-sync", {
     method: "PUT",
-    body: JSON.stringify({ on, approved }),
+    body: JSON.stringify({ on, approved, target }),
   });
 }
 
@@ -1403,6 +1659,8 @@ export interface PluginServer {
   name: string;
   type: "http" | "stdio";
   address: string | null;
+  /** True for a web server of a copy that is on. The sync still leaves out one that needs a key. */
+  can_sync: boolean;
 }
 
 /** A plugin of one or more CLIs on this Mac; it is on when one of its copies is on. */
@@ -1414,7 +1672,8 @@ export interface InstalledPlugin {
   has_logo: boolean;
   enabled: boolean;
   copies: PluginCopy[];
-  skills: PluginSkill[];
+  /** The sync reads only the copies that are on, and it does not send a command. */
+  skills: Array<PluginSkill & { can_sync: boolean }>;
   servers: PluginServer[];
 }
 
@@ -1542,6 +1801,8 @@ interface NotificationFacts {
   /** A share's kind: an invite, a role change or an ownership transfer. */
   kind?: "invite" | "role" | "transfer" | null;
   role?: string | null;
+  /** The name of a phone that was paired. */
+  phone?: string | null;
 }
 
 export interface NotificationItem {
@@ -1570,7 +1831,8 @@ export interface NotificationUnreadCounts {
 
 /** One page of the inbox, newest first. Never cached: it is polled. */
 export function listNotifications(tab: NotificationTab, cursor?: string | null) {
-  const q = new URLSearchParams({ tab });
+  // The server hides the chat events from a Mac app that does not say that it can show them.
+  const q = new URLSearchParams({ tab, chat_events: "true" });
   if (cursor) q.set("cursor", cursor);
   const source = inboxSource();
   return inboxRequest<NotificationPage>(`/notifications?${q.toString()}`, undefined, source).then(
@@ -1579,9 +1841,12 @@ export function listNotifications(tab: NotificationTab, cursor?: string | null) 
       return {
         ...page,
         items: page.items.map((item) => {
-          if (!item.link?.startsWith("/optimizations/")) return item;
+          if (!item.link) return item;
           const link = new URL(item.link, "https://skynet.invalid");
-          link.searchParams.set("source", "hosted");
+          const chat = link.pathname === "/chat" ? link.searchParams.get("chat") : null;
+          if (chat) link.searchParams.set("chat", sourceKey("hosted", chat));
+          else if (item.link.startsWith("/optimizations/")) link.searchParams.set("source", "hosted");
+          else return item;
           return { ...item, link: `${link.pathname}${link.search}${link.hash}` };
         }),
       };
@@ -1590,7 +1855,7 @@ export function listNotifications(tab: NotificationTab, cursor?: string | null) 
 }
 
 export function getNotificationUnreadCount() {
-  return inboxRequest<NotificationUnreadCounts>("/notifications/unread-count");
+  return inboxRequest<NotificationUnreadCounts>("/notifications/unread-count?chat_events=true");
 }
 
 export function markNotificationRead(id: string) {
@@ -1879,35 +2144,30 @@ export function updateSetupBilling(settings: SetupBillingSettings) {
 
 export type AccountExportFormat = "json" | "csv" | "xlsx" | "parquet" | "feather" | "pkl";
 
-/**
- * Download every record the caller owns in `format` and hand the file to the
- * browser. JSON and Pickle are one file, Excel is one workbook with a sheet per
- * table, and CSV, Parquet and Feather are a ZIP with one file per table. The
- * name is built here because a cross-origin response hides `Content-Disposition`.
- */
-export async function exportAccountData(format: AccountExportFormat): Promise<void> {
-  const res = await fetchWithAuthRetry(
-    `${apiBase()}/account/export?format=${encodeURIComponent(format)}`,
-    { method: "GET" },
+export interface AccountExportStatus {
+  state: "none" | "building" | "ready" | "failed";
+  format: AccountExportFormat | null;
+  /** When a ready file is deleted. */
+  expires_at: string | null;
+}
+
+/** Build a file with every record the caller owns, on the server. A running build is not started twice. */
+export function startAccountExport(format: AccountExportFormat) {
+  return request<AccountExportStatus>(
+    `/account/export/start?format=${encodeURIComponent(format)}`,
+    { method: "POST" },
   );
-  if (!res.ok) {
-    const parsed = parseError(await res.text().catch(() => ""));
-    throw new ApiError(
-      parsed.message ?? formatMsg("auto.shared.lib.api.template.1", { p1: res.status }),
-      { status: res.status, code: parsed.code, params: parsed.params },
-    );
-  }
-  const blob = await res.blob();
-  const stamp = new Date().toISOString().slice(0, 10);
-  const zipped = format === "csv" || format === "parquet" || format === "feather";
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `skynet-account-export_${stamp}${zipped ? `_${format}.zip` : `.${format}`}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** Read whether the caller's export is being built, is ready or failed. */
+export function getAccountExport() {
+  return request<AccountExportStatus>("/account/export/status");
+}
+
+/** Make a link that downloads the caller's ready export for a short time without a sign-in. */
+export async function createAccountExportLink(): Promise<string> {
+  const { url } = await request<{ url: string }>("/account/export/link", { method: "POST" });
+  return url.startsWith("/") ? `${apiBase()}${url}` : url;
 }
 
 /** Irreversibly delete the caller's account and all its data. */
@@ -2224,8 +2484,8 @@ export function retryHardeningJob(jobId: string) {
   });
 }
 
-export function getByokModels(source?: ApiSource) {
-  return request<ModelCatalogResponse>("/billing/byok/models", undefined, source);
+export function getByokModels(source?: ApiSource, chat = false) {
+  return request<ModelCatalogResponse>(`/billing/byok/models${chat ? "?chat=true" : ""}`, undefined, source);
 }
 
 /**

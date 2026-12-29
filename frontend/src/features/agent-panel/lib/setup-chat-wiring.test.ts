@@ -127,7 +127,7 @@ test("pruning keeps an idle chat with messages and no server id, which the serve
   ]);
   const prune = expression(hook, "pruneInactive", {
     isBusy: (s: any) => s.status === "streaming" || s.status === "queued",
-    steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
+    steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {}, phoneOf: () => undefined,
   });
   prune(sessions, "other");
   assert.deepEqual([...sessions.keys()], ["setup"]);
@@ -139,7 +139,7 @@ test("an account pick that no turn sent keeps its idle chat, and the next empty 
   const saved = { ...blankSession("saved"), conversationId: "c1", cliAccounts: { "claude-code": "work" } };
   const sessions = new Map<string, any>([["draft", picked], ["saved", saved], ["idle", blankSession("idle")]]);
   const pruneInactive = expression(hook, "pruneInactive", {
-    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
+    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {}, phoneOf: () => undefined,
   });
   pruneInactive(sessions, "other");
   assert.deepEqual([...sessions.keys()], ["draft", "saved"]);
@@ -169,8 +169,8 @@ test("a setup chat that loads its saved messages keeps the account pick and thei
   const picks = { "claude-code": "work" };
   const opened = { id: "c1", messages: [] };
   const chat = setupChat({ live: { ...opened, picks } });
-  chat.settleSetupLoad(opened, { detail: { messages: tab, updatedAt: "t1" }, missing: false });
-  assert.deepEqual(chat.moves, [{ cliAccounts: picks, savedAt: "t1" }]);
+  chat.settleSetupLoad(opened, { detail: { messages: tab, updatedAt: "t1", keyPick: "openai::gpt" }, missing: false });
+  assert.deepEqual(chat.moves, [{ cliAccounts: picks, savedAt: "t1", keyPick: "openai::gpt" }]);
 });
 
 test("openConversation with no id shows the messages with no server id", () => {
@@ -663,8 +663,8 @@ test("only a 404 marks a conversation as gone", async () => {
   assert.deepEqual(await load(async () => ({ ok: false, status: 502 })), { detail: null, missing: false });
   assert.deepEqual(await load(async () => { throw new Error("offline"); }), { detail: null, missing: false });
   assert.deepEqual(
-    await load(async () => ({ ok: true, status: 200, json: async () => ({ id: "c1", messages: server }) })),
-    { detail: { id: "c1", messages: server }, missing: false },
+    await load(async () => ({ ok: true, status: 200, json: async () => ({ id: "c1", messages: server, own_key_model: "openai::gpt" }) })),
+    { detail: { id: "c1", messages: server, keyPick: "openai::gpt" }, missing: false },
   );
   // Only a load that answers notes the chat's pane tabs (SKY-1150).
   assert.deepEqual(noted, [["c1", undefined, "mark"]]);
@@ -1380,7 +1380,11 @@ test("a prompt from another feature and a picked folder take the picks of a late
     sendWithPicks,
     window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
   };
-  runEffect("takeQueuedAgentPrompt", { ...scope, AGENT_PROMPT_EVENT: "prompt", takeQueuedAgentPrompt: () => "ask" });
+  const queued = { ...scope, AGENT_PROMPT_EVENT: "prompt", takeQueuedAgentPrompt: () => "ask" };
+  // While a picked chat loads, the prompt waits: it must not go to the chat before it.
+  runEffect("takeQueuedAgentPrompt", { ...queued, openingChat: true });
+  assert.deepEqual([sent, listeners.prompt], [[], undefined]);
+  runEffect("takeQueuedAgentPrompt", { ...queued, openingChat: false });
   runEffect("FOLDER_PICKED_EVENT", {
     ...scope,
     FOLDER_PICKED_EVENT: "folder",
@@ -1598,11 +1602,12 @@ test("the panel shows a ready kickoff or a held move as one working turn (SKY-12
     const start = text.indexOf(`<${tag}\n`);
     assert.ok(start >= 0, tag);
     const props = text.slice(start, start + text.slice(start).search(/\n\s*\/?>\n/));
-    return props.match(/\sstreaming=\{(\w+)\}/)?.[1];
+    return props.match(/\sstreaming=\{([^}]+)\}/)?.[1];
   };
-  assert.equal(streamingProp("AgentThread"), "shownStreaming");
+  // While a picked chat loads, the thread shows its skeleton and not the old chat's turn.
+  assert.equal(streamingProp("AgentThread"), "shownStreaming && !openingChat");
   assert.equal(streamingProp("ChatTranscript"), "shownStreaming");
-  assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
+  assert.match(text, /<PresenceStrip active=\{shownStreaming && !openingChat\}/);
 });
 
 function paneMove(options: {
@@ -2033,7 +2038,7 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
-  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound;/);
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound \|\| openingChat;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 

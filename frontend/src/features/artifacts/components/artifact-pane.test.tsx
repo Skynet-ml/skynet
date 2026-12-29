@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, it } from "node:test";
+import { after, it, mock } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { show } from "@/shared/ui/agent/__fixtures__/written";
@@ -492,6 +492,13 @@ void it("each new open of the pane shows an Overview tab first, and the open tab
 });
 
 const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
+
+// The frame hashes its content on another thread, so one flush can end before the build starts.
+const settle = async (done: (host: HTMLElement) => boolean, host: HTMLElement) => {
+  for (let i = 0; i < 500 && !done(host); i++) await flush();
+};
+const building = (host: HTMLElement) =>
+  !!host.textContent?.includes(msg("artifacts.runtime.building"));
 
 async function mount(node: React.ReactNode) {
   const host = document.createElement("div");
@@ -2303,7 +2310,7 @@ void it("a built app shows its bundle in a srcdoc frame with scripts and no same
     const view = await mount(
       <AppFrame artifactId="a1" content="{}" title="App" onError={() => {}} />,
     );
-    for (let i = 0; i < 50 && !view.host.querySelector("iframe"); i++) await flush();
+    await settle((host) => !!host.querySelector("iframe"), view.host);
     const frame = view.host.querySelector("iframe");
     assert.ok(frame, "the pane shows the built bundle");
     assert.deepEqual(calls, ["open", "status"]);
@@ -2948,4 +2955,142 @@ void it("a save keeps the saved tabs of a kind that this client does not know", 
   await flush();
   assert.deepEqual(saves.at(-1), { tabs: [tab("setup", null), future], active: "setup" });
   await view.unmount();
+});
+
+void it("a long app build shows one progress line in place of its caption", async () => {
+  respond = (url: string) =>
+    url.includes("/runtime/")
+      ? Promise.resolve(
+          Response.json({
+            state: "building",
+            version: 1,
+            network: false,
+            error_code: null,
+            log_tail: null,
+            frame_path: null,
+            entry_html: null,
+          }),
+        )
+      : RESPOND(url);
+  let now = performance.now();
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  const view = await mount(<AppFrame artifactId="a1" content='{"long":1}' title="App" onError={() => {}} />);
+  try {
+    await settle(building, view.host);
+    assert.ok(!view.host.querySelector('[role="progressbar"]'));
+    now += 3000;
+    await act(async () => mock.timers.tick(3000));
+    assert.equal(view.host.querySelectorAll('[role="progressbar"]').length, 1);
+    assert.equal(view.host.querySelectorAll('[role="status"]').length, 1);
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+    await view.unmount();
+    respond = RESPOND;
+  }
+});
+
+/** Replace the wait clocks; `pass` moves them and lets the wait lines tick. */
+function waitClock() {
+  let now = performance.now();
+  let date = Date.now();
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  mock.method(Date, "now", () => date);
+  return {
+    pass: async (ms: number) => {
+      now += ms;
+      date += ms;
+      await act(async () => mock.timers.tick(ms));
+    },
+    restore: () => {
+      mock.timers.reset();
+      mock.restoreAll();
+    },
+  };
+}
+
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
+
+void it("a failed edit of a saved artifact teaches no write time", async () => {
+  const clock = waitClock();
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  try {
+    await act(async () => openArtifact({ id: "a1", title: "One", kind: "markdown" }));
+    const draft = { callId: "c-bad", artifactId: "a1", title: "", kind: null, content: null };
+    await act(async () => publishArtifactDraft(draft));
+    await clock.pass(5000);
+    await act(async () =>
+      endArtifactDraft({ callId: "c-bad", artifactId: "a1", failed: true }),
+    );
+    assert.equal(expectedWait("artifact-write"), null);
+  } finally {
+    clock.restore();
+    await view.unmount();
+  }
+});
+
+void it("a write that the user comes back to keeps its true start", async () => {
+  const clock = waitClock();
+  const draft = { callId: "c-long", artifactId: null, title: "Plan", kind: null, content: null };
+  const first = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => publishArtifactDraft(draft));
+  await clock.pass(60_000);
+  await act(async () => endArtifactDraft({ callId: "c-long", artifactId: null, failed: false }));
+  await first.unmount();
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  try {
+    await act(async () => publishArtifactDraft(draft));
+    await clock.pass(3000);
+    await act(async () =>
+      openArtifact({ id: "a1", title: "Plan", kind: "markdown", callId: "c-long" }),
+    );
+    assert.equal(Math.round((expectedWait("artifact-write") ?? 0) / 1000), 63);
+  } finally {
+    clock.restore();
+    await view.unmount();
+  }
+});
+
+void it("a pane that joins a running build shows its whole time and teaches nothing", async () => {
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms?: number) =>
+    realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
+  let built = false;
+  respond = (url: string) =>
+    url.includes("/runtime/")
+      ? Promise.resolve(
+          Response.json({
+            state: built ? "built" : "building",
+            version: 1,
+            network: false,
+            error_code: null,
+            log_tail: null,
+            frame_path: built ? "/artifacts/a1/runtime/frame/t/" : null,
+            entry_html: built ? "<p>app</p>" : null,
+          }),
+        )
+      : RESPOND(url);
+  const clock = waitClock();
+  const app = <AppFrame artifactId="a1" content='{"join":1}' title="App" onError={() => {}} />;
+  const first = await mount(app);
+  await settle(building, first.host);
+  await clock.pass(60_000);
+  await first.unmount();
+  const view = await mount(app);
+  try {
+    await settle(building, view.host);
+    await clock.pass(500);
+    assert.ok(view.host.querySelector('[role="progressbar"]'), "the wait is already long");
+    built = true;
+    await settle((host) => !!host.querySelector("iframe"), view.host);
+    assert.ok(view.host.querySelector("iframe"));
+    assert.equal(expectedWait("artifact-build"), null);
+  } finally {
+    clock.restore();
+    await view.unmount();
+    globalThis.setTimeout = realTimeout;
+    respond = RESPOND;
+  }
 });

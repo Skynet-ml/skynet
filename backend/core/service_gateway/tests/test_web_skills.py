@@ -22,6 +22,7 @@ from core.service_gateway.agents.attachment_sandbox import chat_skill_loader
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
 from core.service_gateway.agents.web_skills import WEB_SKILLS_PROMPT, account_skill_key, account_skills
+from core.storage.account_files import account_store
 from core.storage.models import AccountSkillModel
 
 from .chat_repo_rig import RepoChat
@@ -553,12 +554,62 @@ def test_a_skill_that_cannot_be_copied_keeps_the_sandbox_working(
     row_id = _store(chat.engine, "greet", "Run it.", **{"hi.sh": b"echo hi\n"})
     with Session(chat.engine) as session:
         row = session.get_one(AccountSkillModel, row_id)
-        good, row.archive = row.archive, b"damaged"
+        row.archive = b"damaged"
         session.commit()
     folder = _load(chat, "greet")
     assert "alive" in chat.run("echo alive")
     with Session(chat.engine) as session:
-        session.get_one(AccountSkillModel, row_id).archive = good
+        session.get_one(AccountSkillModel, row_id).archive = None
         session.commit()
     _load(chat, "greet")
     assert "hi" in chat.run(f"sh {folder}/hi.sh")
+
+
+@pytest.mark.parametrize("workspace", ["chat", "repository"])
+@pytest.mark.parametrize("error", ["missing", "store"])
+def test_an_unreadable_archive_keeps_the_workspace_and_the_other_skills(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, workspace: str, error: str
+) -> None:
+    """Check that one failed read closes neither workspace, and that a second load tries it again."""
+    ids = [_store(chat.engine, name, "Run it.", **{"hi.sh": b"echo hi\n"}) for name in ("greet", "other")]
+    with Session(chat.engine) as session:
+        # The archives are read in the order of the folder names, so the first one fails.
+        key = session.get_one(AccountSkillModel, min(ids)).storage_key
+        names = [session.get_one(AccountSkillModel, row_id).name for row_id in sorted(ids)]
+    assert key is not None
+    if workspace == "chat":
+        chat.runner.set_workspace(None)
+    else:
+        chat.select("dev")
+    store = account_store()
+    archive = store.get(key)
+    read = type(store).get
+
+    def fail(self: Any, wanted: str, *args: Any) -> bytes:
+        """Fail for one archive.
+
+        Args:
+            wanted: The object.
+            *args: The byte range.
+
+        Returns:
+            The bytes of each other object.
+
+        Raises:
+            OSError: For the archive.
+        """
+        if wanted == key:
+            raise OSError("the store is gone")
+        return read(self, wanted, *args)
+
+    with monkeypatch.context() as patch:
+        if error == "missing":
+            store.delete(key)
+        else:
+            patch.setattr(type(store), "get", fail)
+        folders = [_load(chat, name) for name in names]
+        assert "alive" in chat.run("echo alive")
+        assert "hi" in chat.run(f"sh {folders[1]}/hi.sh")
+    store.put(key, archive)
+    _load(chat, names[0])
+    assert "hi" in chat.run(f"sh {folders[0]}/hi.sh")

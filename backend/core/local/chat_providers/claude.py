@@ -234,6 +234,8 @@ _USAGE_LIMIT_WINDOWS = {
     "overage": "overage",
 }
 _OVERAGE_INCLUDED = "seven_day_overage_included"
+# These stop one model; the account still works with the other ones.
+_MODEL_WINDOWS = frozenset({"seven_day_opus", "seven_day_sonnet", _OVERAGE_INCLUDED})
 _INTERRUPT_MARKERS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 _CANCELLED = "User cancelled tool execution."
 # The levels ``claude --effort`` takes; it runs one that a model lacks at the nearest level.
@@ -378,6 +380,26 @@ def _session_permission_updates(tool_name: str, suggestions: Any) -> list[dict[s
     if updates:
         return updates
     return [{"type": "addRules", "rules": [{"toolName": tool_name}], "behavior": "allow", "destination": "session"}]
+
+
+def _is_narrow(tool_name: str, suggestions: Any) -> bool:
+    """Tell whether a session answer adds only allow rules for the tool that asks.
+
+    Args:
+        tool_name: The CLI's tool name.
+        suggestions: The request's ``permission_suggestions``, all of which a session answer applies.
+
+    Returns:
+        False for a mode change, a new folder, a rule of another tool, or a shape that Skynet does not know.
+    """
+    return all(
+        isinstance(item, dict)
+        and item.get("type") == "addRules"
+        and item.get("behavior") == "allow"
+        and isinstance(rules := item.get("rules"), list)
+        and all(isinstance(rule, dict) and rule.get("toolName") == tool_name for rule in rules)
+        for item in suggestions or []
+    )
 
 
 def permission_result(
@@ -3565,9 +3587,13 @@ class ClaudeCodeSession:
         self._announced_limits.add(key)
         message = _usage_limit_notice(info, time.time(), self._overage_included)
         resets_at = info.get("resetsAt")
+        window = info.get("rateLimitType")
         return [
             Notice(level="error", message=message, kind="rate_limit"),
-            UsageLimitReached(float(resets_at) if isinstance(resets_at, int | float) else None),
+            UsageLimitReached(
+                float(resets_at) if isinstance(resets_at, int | float) else None,
+                window if window in _MODEL_WINDOWS else None,
+            ),
         ]
 
     def _command_lifecycle(self, record: dict[str, Any]) -> list[ProviderEvent]:
@@ -3746,6 +3772,7 @@ class ClaudeCodeSession:
                 input=tool_input,
                 reason="" if reason == prompt else reason,
                 session_scope=suppress is not True and not once,
+                session_narrow=_is_narrow(tool_name, suggestions),
                 mcp_server=server,
                 mcp_tool=tool,
             )

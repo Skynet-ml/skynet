@@ -17,7 +17,10 @@ import { Spinner } from "@/shared/ui/spinner";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { CardRowsSkeleton } from "./CardRowsSkeleton";
 import { QRCodeSVG } from "qrcode.react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -36,6 +39,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   ApiError,
@@ -54,7 +58,10 @@ import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
+import { PairedPhonesSection, prefetchPairedPhones } from "@/features/desktop-link";
 import { ConnectedAccounts } from "./ConnectedAccounts";
+import { LoadingArea } from "@/shared/ui/loading-area";
+import { PhoneControlSection } from "./PhoneControlSection";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
 
 /** Whether the server refused the typed authenticator or recovery code itself. */
@@ -76,24 +83,33 @@ function formatDate(iso: string): string {
 }
 
 const SECURITY_KEY = "settings:security";
+const readSecurity = timedRead(SECURITY_KEY, getSecurityStatus);
 
 /** Start the security read before the tab opens, so the tab shows it at once. */
 export function prefetchSecurity(): void {
-  void prefetchResource(SECURITY_KEY, getSecurityStatus).catch(() => undefined);
+  if (isLocalMode()) return;
+  void prefetchResource(SECURITY_KEY, readSecurity).catch(() => undefined);
   prefetchLinkedMacs();
+  prefetchPairedPhones();
 }
 
 /**
- * Settings → Security: authenticator-app two-factor enrollment and passkey
- * management.
+ * Settings → Security. The local user of the desktop app is a placeholder with no
+ * sign-in of its own, so there the tab holds only phone control.
  */
 export function SecurityTab() {
+  return isLocalMode() ? <PhoneControlSection formatDate={formatDate} /> : <AccountSecurity />;
+}
+
+/** Authenticator-app two-factor enrollment and passkey management. */
+function AccountSecurity() {
   const {
     data: status,
     failed: loadFailed,
     loading,
     reload: refresh,
-  } = useCachedResource(SECURITY_KEY, getSecurityStatus);
+  } = useCachedResource(SECURITY_KEY, readSecurity);
+  const wait = useFirstLoadWait(SECURITY_KEY, !status && !loadFailed, loadFailed);
   const [totpSetup, setTotpSetup] = React.useState<TotpSetup | null>(null);
   const [totpCode, setTotpCode] = React.useState("");
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[] | null>(null);
@@ -101,9 +117,7 @@ export function SecurityTab() {
   const [disableCode, setDisableCode] = React.useState("");
   const totpError = useFieldError();
   const disableError = useFieldError();
-  // Two fixed rows (the authenticator app and passkeys), then one row for each passkey.
   const passkeyRows = useSkeletonRows("settings:passkeys", 56, 1);
-  const skeletonRows = 2 + passkeyRows;
   useRememberedCount("settings:passkeys", status ? status.passkeys.length : null);
   const [passkeyOpen, setPasskeyOpen] = React.useState(false);
   const [passkeyName, setPasskeyName] = React.useState("");
@@ -242,7 +256,57 @@ export function SecurityTab() {
       }
     />
   );
-  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />;
+  // The key keeps these sections, with the data they read, when the status comes.
+  const sections = (
+    <React.Fragment key="sections">
+      <ConnectedAccounts
+        identities={status ? (status.identities ?? []) : null}
+        onChange={refresh}
+      />
+      <LinkedMacsSection formatDate={formatDate} />
+      <PairedPhonesSection formatDate={formatDate} />
+    </React.Fragment>
+  );
+  if (!status) {
+    return (
+      loadError || (
+        <div className="space-y-1">
+          <LoadingArea wait={wait}>
+            <div className="space-y-1">
+              <SkeletonStatus>
+                <div className="space-y-1">
+                  <SettingsRow
+                    inline
+                    icon={IconBone}
+                    label={<TextBone>{msg("settings.security.totp.label")}</TextBone>}
+                    description={<TextBone>{msg("settings.security.totp.description")}</TextBone>}
+                  >
+                    <IconButtonBone />
+                  </SettingsRow>
+                  <SettingsRow
+                    inline
+                    icon={IconBone}
+                    label={<TextBone>{msg("settings.security.passkeys.label")}</TextBone>}
+                    description={
+                      <TextBone>
+                        {passkeysSupported
+                          ? msg("settings.security.passkeys.description")
+                          : msg("settings.security.passkeys.unsupported")}
+                      </TextBone>
+                    }
+                  >
+                    <IconButtonBone />
+                  </SettingsRow>
+                </div>
+              </SkeletonStatus>
+              {passkeyRows > 0 && <CardRowsSkeleton rows={passkeyRows} buttons={2} stacked />}
+            </div>
+          </LoadingArea>
+          {sections}
+        </div>
+      )
+    );
+  }
 
   return (
     <div className="space-y-1">
@@ -411,9 +475,7 @@ export function SecurityTab() {
         </RowList>
       )}
 
-      <ConnectedAccounts identities={status.identities ?? []} onChange={refresh} />
-
-      <LinkedMacsSection formatDate={formatDate} />
+      {sections}
 
       <Dialog open={totpSetup !== null} onOpenChange={(open) => !open && closeTotpDialog()}>
         <DialogContent

@@ -112,7 +112,9 @@ async def count_parts(build: Callable[[Counter], Parts], model: str) -> Parts:
     # that other work needs, and the app could not exit.
     threading.Thread(target=run, name="context-split", daemon=True).start()
     try:
-        return await asyncio.wait_for(asyncio.wrap_future(result), _COUNT_SECONDS)
+        # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+        async with asyncio.timeout(_COUNT_SECONDS):
+            return await asyncio.wrap_future(result)
     except (OSError, TimeoutError):
         return {}
 

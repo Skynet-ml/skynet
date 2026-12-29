@@ -70,6 +70,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -1203,6 +1204,8 @@ class AcpChatProvider:
     resume_method: Literal["load", "resume"] = "load"
     mcp_over_http = False
     accepts_unadvertised_http_mcp = False
+    # The agent's exact texts for a used-up plan; empty for an agent whose text is not known.
+    limit_texts: tuple[str, ...] = ()
     always_set_model = False
     auth_method: str | None = None
     model_option_arrives_late = False
@@ -1433,6 +1436,18 @@ class AcpChatProvider:
         """
         return None
 
+    def limit_reached(self, error: AcpError) -> bool:
+        """Tell whether a failed prompt met a usage limit of the plan, not an error or a short rate limit.
+
+        Args:
+            error: The ``session/prompt`` error.
+
+        Returns:
+            Whether the agent gave one of the flavor's :attr:`limit_texts`.
+        """
+        told = f"{error} {error.data or ''}"
+        return any(text in told for text in self.limit_texts)
+
     def prompt_failure(self, error: AcpError) -> str:
         """Describe a failed prompt, with the failure class where the flavor knows it.
 
@@ -1602,7 +1617,9 @@ class AcpChatProvider:
         self._waiters[rpc_id] = future
         try:
             await self._send({"id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, wait)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(wait):
+                return await future
         except AcpError as exc:
             exc.method = method
             raise
@@ -2074,7 +2091,9 @@ class AcpChatProvider:
             return
         if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with the option.
+                async with asyncio.timeout(_LATE_MODEL_OPTION_SECONDS):
+                    await self._options_changed.wait()
         option = find_config_option(self._config_options, "model")
         if option is not None and model in {str(v.get("value")) for v in _select_values(option)}:
             if self.always_set_model or option.get("currentValue") != model:
@@ -2275,6 +2294,8 @@ class AcpChatProvider:
             elif self._proc is not None and self._proc.returncode is None:
                 self._queue_closed_tools("failed")
                 failure = self._failure(self.prompt_failure(exc))
+                if self.limit_reached(exc):
+                    self._events.put_nowait(UsageLimitReached())
                 self._queue_end(TurnCompleted(self._session_id, "error", failure, signed_out=exc.signed_out))
             return
         usage = self.turn_usage(result)
@@ -2588,7 +2609,9 @@ class AcpChatProvider:
                     self._take_session_state(result, True)
                     if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
                         with contextlib.suppress(TimeoutError):
-                            await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
+                            # Python 3.11's ``wait_for`` loses a cancel that comes together with the option.
+                            async with asyncio.timeout(_LATE_MODEL_OPTION_SECONDS):
+                                await self._options_changed.wait()
                     return await self._with_efforts(session_models(self._config_options, self._models))
                 finally:
                     # Windows removes no folder that a live process works in.

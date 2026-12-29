@@ -21,7 +21,7 @@ import difflib
 import json
 import re
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -63,6 +63,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.chat_providers.kept_clis import kill_cli, record_cli, stop_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_accounts import listing_env
 from core.local.cli_commands import LiveCommands, acp_command_rows, command_word
 from core.local.cli_probe import cli_env
 from core.platform_compat import IS_WINDOWS, new_group_kwargs
@@ -855,7 +856,9 @@ class FxChatSession:
         self._waiters[rpc_id] = future
         try:
             await self._send({"id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, wait_seconds)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(wait_seconds):
+                return await future
         except TimeoutError as exc:
             raise FxRpcError(f"{method} timed out") from exc
         finally:
@@ -1579,14 +1582,18 @@ class FxChatSession:
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """List ``default`` and each signed-in backend's models (T3 ``status.ts``).
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The models; only ``default`` when no backend is signed in or the CLI is missing.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-fx-", ignore_cleanup_errors=True) as folder:
-            status = await self._probe(["status", "--json"], _env(), folder)
+            own = {**_env(), **(account_env or {})}
+            status = await self._probe(["status", "--json"], own, folder)
             saved = status.get("model")
             modes = [ChatMode.SUPERVISED, ChatMode.AUTO]
             # fx 0.0.13 has no full access mode and refuses the turn.
@@ -1598,7 +1605,7 @@ class FxChatSession:
             answers = {status.get("auth")}
             for backend, backend_name in _BACKENDS:
                 # FX_MODEL=default lets fx answer for a backend with no saved model.
-                env = {**_env(), "FX_PROVIDER": backend, "FX_MODEL": DEFAULT_MODEL}
+                env = {**own, "FX_PROVIDER": backend, "FX_MODEL": DEFAULT_MODEL}
                 auth = (await self._probe(["status", "--json"], env, folder)).get("auth")
                 answers.add(auth)
                 if auth in (None, "", "missing"):
@@ -1642,12 +1649,24 @@ class _FxFactory:
         return find_cli("fx") is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """Return fx's models.
+        """Return the models of fx's first account.
 
         Returns:
             The models.
         """
         return await FxChatSession().list_models()
+
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models.
+        """
+        env = await asyncio.to_thread(listing_env, PROVIDER_ID, account)
+        return await FxChatSession().list_models(env)
 
     def create(self) -> FxChatSession:
         """Return a new session.

@@ -38,6 +38,8 @@ class ApprovalChoice:
 
     scope: ApprovalScope = "once"
     note: str = ""
+    # A session approval that must not hold for a later request with more power than the one that the person read.
+    narrow: bool = False
 
 
 def approval_choice_key(call_id: str) -> str:
@@ -65,7 +67,9 @@ def clean_note(note: str | None) -> str:
     return _CONTROL_CHARS.sub("", note or "").strip()[:DECLINE_NOTE_MAX_CHARS].strip()
 
 
-def post_approval_choice(owner: str, call_id: str, scope: ApprovalScope, note: str | None) -> None:
+def post_approval_choice(
+    owner: str, call_id: str, scope: ApprovalScope, note: str | None, *, narrow: bool = False
+) -> None:
     """Store the extras of one decision for the tool that waits on it.
 
     A failed write only drops the extras: the decision itself still goes
@@ -77,12 +81,14 @@ def post_approval_choice(owner: str, call_id: str, scope: ApprovalScope, note: s
         scope: ``"conversation"`` asks to allow the tool for the rest of the chat;
             ``"cancel"`` declines a host CLI's request and stops its turn.
         note: The decline note, or ``None``.
+        narrow: Whether a session approval of a host CLI holds only for requests as narrow as this one.
     """
     text = clean_note(note)
     if scope == "once" and not text:
         return
+    value = {"scope": scope, "note": text, **({"narrow": True} if narrow else {})}
     try:
-        get_steer_store().post(owner, approval_choice_key(call_id), json.dumps({"scope": scope, "note": text}))
+        get_steer_store().post(owner, approval_choice_key(call_id), json.dumps(value))
     except Exception:
         # A storage error (also a database error) must never stop the
         # decision itself, which the confirm call resolves after this.
@@ -123,7 +129,9 @@ def take_approval_choice(owner: str | None, call_id: str) -> ApprovalChoice:
     raw = value.get("scope")
     scope: ApprovalScope = "conversation" if raw == "conversation" else "cancel" if raw == "cancel" else "once"
     note = value.get("note")
-    return ApprovalChoice(scope=scope, note=clean_note(note if isinstance(note, str) else None))
+    return ApprovalChoice(
+        scope=scope, note=clean_note(note if isinstance(note, str) else None), narrow=value.get("narrow") is True
+    )
 
 
 def approved_comment(tool: str, note: str) -> str:

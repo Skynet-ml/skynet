@@ -59,13 +59,18 @@ Object.assign(globalThis, {
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
   apiUrl: "https://api.example.test", localMode: true,
 };
+let reads = 0;
+let down = false;
 const puts: Array<{ body: unknown; reply: (status: number) => void }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input)).pathname;
   if (!path.endsWith("/account/setup-billing")) throw new Error(`unexpected request ${path}`);
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-  if (init?.method !== "PUT") return json({ from_wallet: true });
+  if (init?.method !== "PUT") {
+    reads += 1;
+    return down ? json({ detail: "down" }, 503) : json({ from_wallet: true });
+  }
   const body = JSON.parse(String(init.body)) as { from_wallet: boolean };
   return new Promise<Response>((done) => {
     puts.push({
@@ -104,6 +109,35 @@ void test("the switch reads the setting, saves a change and reverts a failed sav
     assert.deepEqual(puts[1]!.body, { from_wallet: true });
     await React.act(async () => puts[1]!.reply(500));
     assert.equal(toggle().getAttribute("aria-checked"), "false", "a failed save keeps the stored value");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a failed read offers a retry and shows no value for the switch", async () => {
+  down = true;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const toggle = () => container.querySelector('button[role="switch"]');
+  try {
+    await React.act(async () =>
+      root.render(
+        <SessionProvider
+          session={{ user: { email: "other@example.test" }, expires: "2099-01-01" }}
+          refetchOnWindowFocus={false}
+        >
+          <SetupBillingSetting />
+        </SessionProvider>,
+      ),
+    );
+    assert.equal(toggle(), null);
+    const before = reads;
+    down = false;
+    await React.act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+    assert.equal(reads, before + 1);
+    assert.equal(toggle()?.getAttribute("aria-checked"), "true");
   } finally {
     await React.act(async () => root.unmount());
     container.remove();

@@ -169,6 +169,8 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
 # app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
+# REMOTE_CONSENT_SECRET is not a setting, because a setting can also come from the environment
+# or a .env file: core/local/remote/dialog_proof.py reads it from the file only.
 SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
 
 
@@ -589,6 +591,22 @@ class Settings(BaseSettings):
         default=None,
         alias="VAPID_SUBJECT",
         description="VAPID contact claim, a mailto: or https: URL push services can reach the sender at. Unset falls back to APP_PUBLIC_URL.",
+    )
+    apns_private_key: SecretStr | None = Field(
+        default=None,
+        alias="APNS_PRIVATE_KEY",
+        description="Text of the APNs auth key (.p8 file) that signs iPhone pushes. Unset (or APNS_KEY_ID / APNS_TEAM_ID unset) turns the iPhone notification channel off.",
+    )
+    apns_key_id: str | None = Field(
+        default=None, alias="APNS_KEY_ID", description="10-character key id of the APNs auth key."
+    )
+    apns_team_id: str | None = Field(
+        default=None, alias="APNS_TEAM_ID", description="10-character Apple Developer team id that owns the key."
+    )
+    apns_topic: str = Field(
+        default="com.skynetml.ios",
+        alias="APNS_TOPIC",
+        description="Bundle id of the iPhone app that signs in to this server.",
     )
     slack_client_id: str | None = Field(
         default=None,
@@ -1038,6 +1056,13 @@ class Settings(BaseSettings):
         description="Private S3 bucket with the Mac app update manifests and zips. Empty answers every update "
         "check with no update.",
     )
+    # A malformed value stops the start, as for the other settings, so a wrong minimum never reaches an installed app.
+    mobile_min_app_version: str = Field(
+        default="",
+        pattern=r"^([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})?$",
+        alias="MOBILE_MIN_APP_VERSION",
+        description="Oldest iPhone app version that the server accepts, as MAJOR.MINOR.PATCH. Empty refuses no version.",
+    )
     step_log_flush_window_seconds: float = Field(
         default=0.5,
         gt=0,
@@ -1066,9 +1091,9 @@ class Settings(BaseSettings):
         alias="CONNECTOR_IMPORT_MAX_ROWS",
         description="Row cap for connectors that import records rather than files (database tables, LLM traces, Notion databases).",
     )
-    # Binary units match formatStorageSize, so the meter shows a round "500 MB".
+    # Binary units match formatStorageSize, so the meter shows a round "10 GB".
     user_storage_quota_bytes: int = Field(
-        default=500 * 1024 * 1024,
+        default=10 * 1024 * 1024 * 1024,
         ge=1,
         description="Per-user unified storage budget in bytes across all of their Skynet data",
     )
@@ -1656,6 +1681,21 @@ class Settings(BaseSettings):
             "Per-email cap on email sign-in requests (code send and code check) "
             "per rolling hour, enforced across replicas via Redis. 0 disables the cap."
         ),
+    )
+    remote_control_max_computers: int = Field(
+        default=5, ge=1, description="Computers with phone control that one account can have at one time."
+    )
+    remote_control_max_phones: int = Field(
+        default=5, ge=1, description="Paired phones that one account can have at one time."
+    )
+    remote_control_commands_per_minute: int = Field(
+        default=60, ge=1, description="Commands that one phone can send to a computer in a minute."
+    )
+    remote_control_max_batch_bytes: int = Field(
+        default=256 * 1024, ge=1, description="Largest batch of encrypted phone control messages, in bytes."
+    )
+    remote_control_pairing_tries: int = Field(
+        default=5, ge=1, description="Pairing tries that one pairing secret allows."
     )
     backend_auth_secret: SecretStr | None = Field(
         default=None,

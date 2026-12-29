@@ -385,6 +385,41 @@ async def test_a_command_after_a_lost_session_runs_alone(monkeypatch: pytest.Mon
     assert "provider_notice" in [event["event"] for event in events]
 
 
+async def test_the_chat_says_that_a_lost_session_restarted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A message that gets a new session with the history as text has one notice. The next message has none.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Lose session "s", and answer in a new one.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id == "s":
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield TurnCompleted(resume_id=config.resume_id or "new", stop_reason="end_turn")
+
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    history = [{"role": "user", "content": "first"}]
+    turns: list[list[dict[str, Any]]] = [[], [], []]
+    await _turn(_program(), tmp_path, turns[0], message="first")
+    factory.script = script
+    await _turn(_program(), tmp_path, turns[1], history=history, message="go on")
+    await _turn(_program(), tmp_path, turns[2], history=history, message="more")
+    kinds = [[e["data"]["kind"] for e in events if e["event"] == "provider_notice"] for events in turns]
+    assert kinds == [[], ["session_restarted"], []]
+    assert "<conversation>\nuser: first" in factory.sessions[2].prompts[0]
+
+
 async def test_an_unknown_command_ends_with_a_clear_error_and_keeps_the_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -805,7 +840,9 @@ async def test_native_approvals_wait_together_and_map_the_answer(
         Yields:
             The approval requests, then the end of the turn.
         """
-        yield ApprovalRequested("r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"})
+        yield ApprovalRequested(
+            "r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"}, session_narrow=True
+        )
         yield ApprovalRequested(
             "r2", "file_change", "edit a.py", "", {"path": "a.py"}, options=(ApprovalDecision.ACCEPT_FOR_SESSION,)
         )
@@ -855,6 +892,7 @@ async def test_native_approvals_wait_together_and_map_the_answer(
         "session_scope": True,
         "options": ["accept", "accept_for_session", "decline", "cancel"],
         "session_warning": "",
+        "x_session_cli": "fake",
     }
     assert asked[1]["options"] == ["accept_for_session"]
     assert len(asked) == 3

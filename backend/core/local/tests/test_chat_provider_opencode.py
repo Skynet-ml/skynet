@@ -12,6 +12,7 @@ import textwrap
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -41,6 +42,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -165,7 +167,8 @@ _FAKE = textwrap.dedent(
                  "multiple": True},
                 {"question": "", "header": "", "options": []}])
         elif scenario == "error":
-            emit("session.error", sessionID=S, error={"name": "APIError", "data": {"message": "quota gone"}})
+            emit("session.error", sessionID=S, error={"name": os.environ.get("FAKE_OC_ERROR", "APIError"),
+                 "data": {"message": "quota gone"}})
         elif scenario == "crash":
             os._exit(1)
 
@@ -1184,7 +1187,12 @@ async def test_approval_round_trip(
     approvals = [e for e in events if isinstance(e, ApprovalRequested)]
     assert approvals == [
         ApprovalRequested(
-            "per_1", "command", "bash", "rm x", {"permission": "bash", "patterns": ["rm x"], "metadata": {}}
+            "per_1",
+            "command",
+            "bash",
+            "rm x",
+            {"permission": "bash", "patterns": ["rm x"], "metadata": {}},
+            session_narrow=False,  # The tool call runs another command.
         )
     ]
     assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": reply}
@@ -1772,7 +1780,12 @@ async def test_with_the_switch_off_an_opencode_chat_is_the_same_as_before_the_sw
     assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == [
         ToolStarted("call_x", "execute", "execute", {"code": "await tools.bash()"}),
         ApprovalRequested(
-            "per_1", "file_change", "edit", "/w/a.py", {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}}
+            "per_1",
+            "file_change",
+            "edit",
+            "/w/a.py",
+            {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}},
+            session_narrow=False,
         ),
         ToolStarted("call_1", "bash", "rm", {"command": "ls"}, "command"),
         ToolFinished("call_1", "done"),
@@ -1872,3 +1885,275 @@ def test_a_script_with_unknown_call_data_keeps_its_plain_row(calls: Any) -> None
     part["state"]["metadata"]["toolCalls"] = calls
     events = session._on_tool(part, None)
     assert [event.call_id for event in events if isinstance(event, (ToolStarted, ToolFinished))] == ["x", "x"]
+
+
+@pytest.mark.parametrize(
+    ("name", "limited"),
+    [
+        ("provider.go-limit", True),
+        ("provider.free-limit", True),
+        ("provider.chatgpt-limit", True),
+        ("provider.chatgpt-workspace-limit", True),
+        ("provider.rate-limit", False),
+        ("APIError", False),
+    ],
+)
+async def test_only_a_named_plan_limit_is_a_usage_limit(
+    fake_opencode: Path, tmp_path: Path, name: str, limited: bool
+) -> None:
+    """The error's name tells a used-up plan from another error, and the text does not.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        name: The name of the error.
+        limited: Whether the plan is used up.
+    """
+    config = _config(tmp_path, "error")
+    config.env["FAKE_OC_ERROR"] = name
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, config)
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [
+        UsageLimitReached(window="opencode")
+    ] * limited
+
+
+@pytest.mark.parametrize("added", [False, True])
+async def test_an_added_account_does_not_use_the_users_own_server(
+    fake_opencode: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """The user's server is signed in to the first account, so an added account starts its own server.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: The patcher.
+        added: Whether the chat uses an added account.
+    """
+    monkeypatch.setattr(opencode.cli_settings, "value_for", lambda *_args: "http://127.0.0.1:9")
+    monkeypatch.setattr(opencode.cli_settings, "secret_for", lambda *_args: None)
+    joined = AsyncMock()
+    config = _config(tmp_path, "text")
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    monkeypatch.setattr(session, "_connect", joined)
+    env = {**config.env, **({"XDG_DATA_HOME": str(tmp_path / "account")} if added else {})}
+    try:
+        await session._start(tmp_path, env)
+        assert session._external is not added
+        [call] = joined.await_args_list
+        assert (call.args[0] == "http://127.0.0.1:9") is not added
+    finally:
+        await session.close()
+
+
+@pytest.mark.parametrize(
+    ("permission", "patterns", "tool_input", "whole"),
+    [
+        ("bash", ["make test"], {"command": "make test", "description": "Test", "timeout": 5}, True),
+        ("bash", ["make test"], {"command": "make test && rm x"}, False),
+        ("bash", ["make test", "rm x"], {"command": "make test && rm x"}, False),
+        ("bash", ["make test"], {"command": "make test", "workdir": "/etc"}, False),
+        ("bash", ["make test"], {}, False),
+        ("edit", ["/w/a.py"], {"filePath": "/w/a.py", "newString": "x"}, False),
+        ("docs_search", ["*"], {"query": "x"}, False),
+    ],
+)
+def test_only_a_full_shell_command_is_the_same_action(
+    permission: str, patterns: list[str], tool_input: dict[str, Any], whole: bool
+) -> None:
+    """The patterns of an edit, an MCP tool or a joined command leave out what the tool does.
+
+    Args:
+        permission: The request's permission name.
+        patterns: The request's patterns.
+        tool_input: The input of the tool call.
+        whole: Whether the patterns hold all of it.
+    """
+    assert opencode._is_whole_command(permission, patterns, tool_input) is whole
+
+
+async def test_a_cancel_that_comes_with_the_server_url_ends_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cancel in the same loop step as the server's URL still cancels the start.
+
+    Args:
+        monkeypatch: Replaces the server process and the client.
+        tmp_path: The chat's folder.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    waits: asyncio.Queue[asyncio.Future[str]] = asyncio.Queue()
+
+    async def read_output(_stream: Any, ready: asyncio.Future[str] | None) -> None:
+        """Keep the future that the start waits for.
+
+        Args:
+            _stream: The server's output.
+            ready: The future of the server's URL.
+        """
+        if ready is not None:
+            waits.put_nowait(ready)
+
+    process = SimpleNamespace(stdout=None, stderr=None)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    monkeypatch.setattr(opencode, "record_cli", lambda _proc: None)
+    monkeypatch.setattr(session, "_read_output", read_output)
+    monkeypatch.setattr(session, "_connect", AsyncMock())
+    start = asyncio.create_task(session._start(tmp_path, {}))
+    async with asyncio.timeout(5):
+        waiter = await waits.get()
+    waiter.set_result("http://127.0.0.1:1")
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+
+
+async def test_a_cancel_that_comes_with_the_event_connection_ends_the_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cancel in the same loop step as the event connection opens no session.
+
+    Args:
+        monkeypatch: Replaces the server.
+        tmp_path: The chat's folder.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    waits: asyncio.Queue[asyncio.Future[None]] = asyncio.Queue()
+
+    async def read_events(connected: asyncio.Future[None]) -> None:
+        """Keep the future that the turn waits for.
+
+        Args:
+            connected: The future of the event connection.
+        """
+        waits.put_nowait(connected)
+
+    opened = AsyncMock(side_effect=opencode.OpenCodeError("opened"))
+    monkeypatch.setattr(session, "_start", AsyncMock())
+    monkeypatch.setattr(session, "_read_events", read_events)
+    monkeypatch.setattr(session, "_open_session", opened)
+    turn = asyncio.ensure_future(anext(session.run_turn(_config(tmp_path, "text"), "hi")))
+    async with asyncio.timeout(5):
+        waiter = await waits.get()
+    waiter.set_result(None)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    opened.assert_not_called()
+
+
+@pytest.mark.parametrize("steps", range(4))
+@pytest.mark.parametrize("wait", ["events", "agents", "commands"])
+async def test_a_cancel_that_comes_with_a_server_answer_ends_the_wait(
+    wait: str, steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel ends a wait of the turn, also when the server answers with it.
+
+    Args:
+        wait: What the turn waits for.
+        steps: The loop steps between the answer and the cancel.
+        monkeypatch: Replaces the server.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    answered = asyncio.Event()
+
+    async def call(_method: str, _path: str) -> list[Any]:
+        """Answer with an empty list.
+
+        Args:
+            _method: Not used.
+            _path: Not used.
+
+        Returns:
+            The empty list.
+        """
+        await answered.wait()
+        return []
+
+    monkeypatch.setattr(session, "_call", call)
+    if wait == "events":
+        server: Any = SimpleNamespace(translate=AsyncMock(return_value=[]))
+        session._v2 = server
+
+    async def turn() -> None:
+        """Wait as the turn does, and then go on with the turn."""
+        if wait == "events":
+            await session._next_events()
+        elif wait == "agents":
+            await session._names_agent({"rev"})
+        else:
+            await anext(session._command_lists())
+        await asyncio.Event().wait()
+
+    waiting = asyncio.create_task(turn())
+    await asyncio.sleep(0.01)
+    session._events.put_nowait(object())
+    answered.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=0.2)
+    ended = waiting.cancelled()
+    waiting.cancel()
+    assert ended
+
+
+@pytest.mark.parametrize("steps", range(4))
+@pytest.mark.parametrize("wait", ["abort", "interrupt", "shells", "delete"])
+async def test_a_cancel_that_comes_with_an_answer_at_the_close_is_kept(
+    wait: str, steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new turn ends the old session in its own task, so a cancel there also ends the new turn.
+
+    Args:
+        wait: The answer that comes with the cancel.
+        steps: The loop steps between the answer and the cancel.
+        monkeypatch: Replaces the server.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    session._session_id = "s1"
+    asked = asyncio.Event()
+    answered = asyncio.Event()
+
+    async def answer(*_: Any) -> bool:
+        """Hold the answer until the test gives it.
+
+        Args:
+            _: Not used.
+
+        Returns:
+            True, for an agent that was busy.
+        """
+        asked.set()
+        await answered.wait()
+        return True
+
+    if wait in ("interrupt", "shells"):
+        server: Any = SimpleNamespace(interrupt=answer, stop_shells=answer)
+        session._v2 = server
+    else:
+        monkeypatch.setattr(session, "_call", answer)
+    if wait == "delete":
+        client: Any = AsyncMock()
+        session._client, session._discard = client, True
+
+    async def turn() -> None:
+        """End the old session, and then go on with the new turn."""
+        await (session.interrupt() if wait in ("abort", "interrupt") else session.close())
+        await asyncio.Event().wait()
+
+    waiting = asyncio.create_task(turn())
+    async with asyncio.timeout(5):
+        await asked.wait()
+    answered.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=0.2)
+    ended = waiting.cancelled()
+    waiting.cancel()
+    assert ended

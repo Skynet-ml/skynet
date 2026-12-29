@@ -3,6 +3,8 @@
 appId: com.skynetml.desktop
 productName: Skynet
 copyright: Copyright © Skynet maintainers
+# One name for the files of all platforms (README.md, Releases). Do not set another name for one platform.
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   output: dist
   buildResources: build
@@ -29,6 +31,9 @@ mac:
     - target: zip
       arch: [arm64]
   category: public.app-category.developer-tools
+  # A light and a dark icon for the closed app; macOS picks one by its icon style. Needs Xcode 26 or later.
+  # The open app sets its own Dock icon from the app theme (src/main/index.ts).
+  icon: build/Icon.icon
   # "-" is an ad-hoc signature, for local builds. Gatekeeper quarantines
   # downloaded copies; README.md explains the xattr step. The release command
   # (scripts/release-mac.mjs) passes the Developer ID from the keychain with
@@ -47,10 +52,8 @@ mac:
   # notarytool keychain profile. The release job of .github/workflows/desktop.yml
   # turns it on when the Apple secrets exist.
   notarize: false
-  artifactName: ${productName}-${version}-${arch}.${ext}
 dmg:
   sign: false
-  artifactName: ${productName}-${arch}.${ext}
 # The Windows app (SKY-1477): x64 only, not signed, and with no automatic update yet.
 win:
   target:
@@ -63,4 +66,3 @@ nsis:
   perMachine: false
   # The uninstaller keeps the user's data in %APPDATA%\Skynet and %LOCALAPPDATA%\Skynet.
   deleteAppDataOnUninstall: false
-  artifactName: ${productName}-Setup-${arch}.${ext}

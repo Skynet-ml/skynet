@@ -1,0 +1,40 @@
+id: 5f0c5f0c5f0c5f0c:1
+event: conversation_meta
+data: {"conversation_id": "c-detached", "title": "Count to three", "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101, "turn_id": "101"}
+
+id: 5f0c5f0c5f0c5f0c:2
+event: message_patch
+data: {"chunk": "one, "}
+
+id: 5f0c5f0c5f0c5f0c:3
+event: tool_start
+data: {"id": "i1", "tool": "read_file", "reason": "", "arguments": {}}
+
+id: 5f0c5f0c5f0c5f0c:4
+event: tool_end
+data: {"id": "i1", "tool": "read_file", "status": "ok", "result": "3"}
+
+id: 5f0c5f0c5f0c5f0c:5
+event: message_patch
+data: {"chunk": "two, "}
+
+id: 5f0c5f0c5f0c5f0c:4
+event: tool_end
+data: {"id": "i1", "tool": "read_file", "status": "ok", "result": "3"}
+
+id: 5f0c5f0c5f0c5f0c:5
+event: message_patch
+data: {"chunk": "two, "}
+
+id: 5f0c5f0c5f0c5f0c:6
+event: message_patch
+data: {"chunk": "three."}
+
+id: 5f0c5f0c5f0c5f0c:7
+event: done
+data: {"assistant_message": "one, two, three.", "model": "acme/large", "stats": {"input_tokens": 1200, "cached_input_tokens": null, "output_tokens": 80, "reasoning_tokens": null, "cents": 0.4, "own_key_usd": null, "cost_partial": false, "duration_ms": 4200, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}, "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:00+00:00"}
+
+id: 5f0c5f0c5f0c5f0c:8
+event: turn_end
+data: {}
+

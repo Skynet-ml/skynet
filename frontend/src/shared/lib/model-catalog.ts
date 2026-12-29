@@ -70,35 +70,44 @@ try {
   /* ignore parse errors */
 }
 
-const _ready: Promise<ModelCatalogResponse> =
-  typeof window === "undefined"
-    ? Promise.resolve(_cache ?? EMPTY_CATALOG)
-    : (async () => {
-        try {
-          const res = await fetch(`${apiBase()}/models`);
-          if (!res.ok) throw new Error(`Server error: ${res.status}`);
-          const data: unknown = await res.json();
-          if (!isModelCatalogResponse(data)) throw new Error("Invalid model catalog response");
-          _cache = data;
-          try {
-            localStorage.setItem(LS_KEY, JSON.stringify({ data, ts: Date.now() }));
-          } catch {}
-          refetchForSpeeds(_cache, async () => {
-            const again = await fetch(`${apiBase()}/models`);
-            const fresh: unknown = again.ok ? await again.json() : null;
-            if (!isModelCatalogResponse(fresh)) return;
-            _cache = fresh;
-            try {
-              localStorage.setItem(LS_KEY, JSON.stringify({ data: fresh, ts: Date.now() }));
-            } catch {}
-          });
-          return data;
-        } catch {
-          if (_cache) return _cache;
-          _cache = EMPTY_CATALOG;
-          return EMPTY_CATALOG;
-        }
-      })();
+let _ready: Promise<ModelCatalogResponse> | null = null;
+
+async function loadCatalog(): Promise<ModelCatalogResponse> {
+  try {
+    const res = await fetch(`${apiBase()}/models`);
+    if (!res.ok) throw new Error(`Server error: ${res.status}`);
+    const data: unknown = await res.json();
+    if (!isModelCatalogResponse(data)) throw new Error("Invalid model catalog response");
+    _cache = data;
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({ data, ts: Date.now() }));
+    } catch {}
+    refetchForSpeeds(_cache, async () => {
+      const again = await fetch(`${apiBase()}/models`);
+      const fresh: unknown = again.ok ? await again.json() : null;
+      if (!isModelCatalogResponse(fresh)) return;
+      _cache = fresh;
+      try {
+        localStorage.setItem(LS_KEY, JSON.stringify({ data: fresh, ts: Date.now() }));
+      } catch {}
+    });
+    return data;
+  } catch (err) {
+    // Reset, so the next ask can retry. With no earlier list, reject: an empty
+    // one would read as "no models".
+    _ready = null;
+    if (_cache) return _cache;
+    throw err;
+  }
+}
+
+export function getModelCatalog(): Promise<ModelCatalogResponse> {
+  if (typeof window === "undefined") return Promise.resolve(_cache ?? EMPTY_CATALOG);
+  return (_ready ??= loadCatalog());
+}
+
+// The first reader reports a failure of this early load.
+if (typeof window !== "undefined") getModelCatalog().catch(() => {});
 
 /** A tier's lowest and highest price, as multiples of the model's standard price. */
 export type PriceRange = readonly [number, number];
@@ -132,11 +141,7 @@ export async function getModelFastMode(model: string): Promise<ModelFastMode> {
   };
 }
 
-export function getModelCatalog(): Promise<ModelCatalogResponse> {
-  return _ready;
-}
-
-/** Synchronously inspect the cached catalog (returns null only before first fetch resolves). */
+/** Synchronously inspect the cached catalog (null before its first fetch resolves). */
 export function cachedCatalog(): ModelCatalogResponse | null {
   return _cache;
 }
@@ -191,13 +196,46 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
       if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
       _byokCache = supportedByokCatalog(data);
       return supportedByokCatalog(data);
-    } catch {
-      // Reset so a transient failure can retry on the next BYOK switch.
+    } catch (err) {
+      // Reset so a transient failure can retry on the next BYOK switch. With no
+      // earlier list, reject: an empty one would read as "no models".
       _byokReady = null;
-      return _byokCache ?? EMPTY_CATALOG;
+      if (_byokCache) return _byokCache;
+      throw err;
     }
   })();
   return _byokReady;
+}
+
+/**
+ * Whether a hosted chat's pick runs on a saved key of the person who sends the
+ * message: a `<provider>::<model>` id. The server never runs one on credit.
+ */
+export function isSavedKeyPick(pick: string | null | undefined): pick is string {
+  return !!pick && pick.includes("::");
+}
+
+/**
+ * The rows of the saved keys for a hosted chat. A key can list a model that
+ * credit also runs, so each row's id names its key, as the desktop app's do. A
+ * custom endpoint's row has such an id already.
+ */
+export function savedKeyRows(catalog: ModelCatalogResponse): CatalogModel[] {
+  return catalog.models
+    .filter((m) => m.available && !!m.byok_provider)
+    .map((m) => ({
+      ...m,
+      value: m.value.startsWith(`${m.byok_provider}::`) ? m.value : `${m.byok_provider}::${m.value}`,
+      featured: false,
+      is_default: false,
+    }));
+}
+
+/** Load the saved keys' catalog for a hosted chat, with the models of custom endpoints. */
+export async function getChatKeyCatalog(): Promise<ModelCatalogResponse> {
+  const data: unknown = await getByokModels(undefined, true);
+  if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
+  return data;
 }
 
 const _byokListeners = new Set<() => void>();

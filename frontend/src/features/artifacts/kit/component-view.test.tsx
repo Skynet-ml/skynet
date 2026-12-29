@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -1766,4 +1766,96 @@ void describe("the not-labeled filter and rows that have a label (SKY-1073)", ()
     assert.equal(shownRow(view.host), "first row", "the row just labeled stays under the cursor");
     view.unmount();
   });
+});
+
+/** Replace the wait clock; `pass` moves it and lets the wait line tick. */
+function waitClock() {
+  let now = performance.now();
+  let date = Date.now();
+  mock.timers.enable({ apis: ["setInterval"] });
+  mock.method(performance, "now", () => now);
+  mock.method(Date, "now", () => date);
+  return {
+    pass: async (ms: number) => {
+      now += ms;
+      date += ms;
+      await act(async () => mock.timers.tick(ms));
+    },
+    restore: () => {
+      mock.timers.reset();
+      mock.restoreAll();
+    },
+  };
+}
+
+void it("a long judge test shows how many rows it tested, once, and takes the line away at the end", async () => {
+  const api = fakeApi([
+    { id: 1, rev: "r1", values: { text: "a", label: "spam" } },
+    { id: 2, rev: "r2", values: { text: "b", label: "ham" } },
+  ]);
+  let answer: (value: unknown) => void = () => {};
+  api.modelAnswer = () =>
+    api.calls.length === 1
+      ? Promise.resolve({ text: '{"label": "spam"}', spent_cents: 1, cap_cents: 50 })
+      : new Promise((resolve) => (answer = resolve));
+  const view = await mount(api);
+  const clock = waitClock();
+  try {
+    await click(button(view.host, formatMsg("artifacts.kit.judge.test", { n: 2 })));
+    const label = formatMsg("artifacts.kit.judge.running", { done: 1, total: 2 });
+    const bar = () => view.host.querySelector(`[role="progressbar"][aria-label="${label}"]`);
+    assert.ok(!bar(), "a short test shows no line");
+    await clock.pass(2000);
+    assert.equal(bar()?.getAttribute("aria-valuenow"), "50", "the real share, not a guess");
+    await act(async () => answer({ text: '{"label": "ham"}', spent_cents: 2, cap_cents: 50 }));
+    assert.ok(!bar());
+  } finally {
+    clock.restore();
+    view.unmount();
+  }
+});
+
+void it("a long first read shows the rows it has, and a failed one shows only its error", async () => {
+  const api = fakeApi(ROWS);
+  const read = api.dataRead;
+  let fail: (error: unknown) => void = () => {};
+  api.dataRead = async (id, params) => {
+    if (params.offset > 0) return new Promise((_resolve, reject) => (fail = reject));
+    const page = await read(id, params);
+    return { ...page, rows: page.rows.slice(0, 1), total: 4 };
+  };
+  const clock = waitClock();
+  const view = await mount(api);
+  try {
+    await clock.pass(2000);
+    const bar = () => view.host.querySelector('[role="progressbar"]');
+    assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
+    await act(async () => fail({ status: 500, code: "internal" }));
+    assert.ok(!bar());
+    assert.ok(text(view.host).includes(msg("artifacts.kit.load_failed")));
+  } finally {
+    clock.restore();
+    view.unmount();
+  }
+});
+
+void it("a return to a row whose AI question still runs shows the question's whole time", async () => {
+  const api = fakeApi(ROWS);
+  api.modelAnswer = () => new Promise(() => {});
+  const view = await mount(api);
+  const clock = waitClock();
+  try {
+    const label = msg("artifacts.kit.ai.asking");
+    const bar = () => !!view.host.querySelector(`[role="progressbar"][aria-label="${label}"]`);
+    await click(button(view.host, msg("artifacts.kit.ai.suggest")));
+    await press(view.host, "j");
+    await clock.pass(5000);
+    assert.ok(!bar(), "the other row asked nothing");
+    await press(view.host, "k");
+    await clock.pass(500);
+    assert.ok(bar(), "the question is already 5 seconds old");
+  } finally {
+    clock.restore();
+    view.unmount();
+  }
 });

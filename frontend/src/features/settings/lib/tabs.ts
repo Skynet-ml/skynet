@@ -31,6 +31,7 @@ import { splitKeywords } from "@/shared/lib/app-pages";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { phoneControlBridge } from "@/shared/hooks/use-remote-control";
 
 type MessageKey = Parameters<typeof msg>[0];
 
@@ -74,6 +75,10 @@ export type SettingsTabMeta = {
   linkedRowKeys?: readonly MessageKey[];
   /** Titles that show only in some states, or that name data. The search finds the tab by them. */
   wordKeys?: readonly MessageKey[];
+  /** The keywords (in place of `keywordsKey`), `rowKeys` and `wordKeys` of phone control, only in the desktop app of macOS and Windows. */
+  phoneKeywordsKey?: MessageKey;
+  phoneRowKeys?: readonly MessageKey[];
+  phoneWordKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
@@ -125,6 +130,9 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "notifications.event.new_best",
       "notifications.event.stuck",
       "notifications.event.shared",
+      "notifications.event.approval_needed",
+      "notifications.event.question",
+      "notifications.event.answer_ready",
       "notifications.event.product_news",
     ],
     wordKeys: ["notifications.channel.slack", "settings.notifications.grid.label"],
@@ -191,7 +199,11 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.plugins",
     keywordsKey: "app.shell.search.kw.plugins",
     rowKeys: [],
-    macRowKeys: ["settings.plugins.title", "settings.plugins.directory"],
+    macRowKeys: [
+      "settings.plugins.title",
+      "settings.plugins.sync.label",
+      "settings.plugins.directory",
+    ],
     group: "workflows",
   },
   mods: {
@@ -205,11 +217,23 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: Lock,
     labelKey: "settings.tab.security",
     keywordsKey: "app.shell.search.kw.security",
-    rowKeys: [
+    webRowKeys: [
       "settings.security.totp.label",
       "settings.security.passkeys.label",
       "settings.security.connected.label",
       "settings.security.macs.label",
+    ],
+    phoneKeywordsKey: "app.shell.search.kw.phone_control",
+    phoneRowKeys: ["settings.phone.label", "settings.phone.awake.label", "settings.phone.log.label"],
+    phoneWordKeys: [
+      "settings.phone.pair.button",
+      "settings.phone.phones.label",
+      "settings.phone.all_chats.label",
+      "settings.phone.folders.label",
+      "settings.phone.mode.label",
+      "settings.phone.full_access.label",
+      "settings.phone.session_approval.label",
+      "settings.phone.login.label",
     ],
     group: "account",
   },
@@ -314,10 +338,11 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
  * The web leaves out the Mac-only tabs.
  */
 export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): SettingsTab[] {
-  return withoutHostedOnlyTabs(
-    SETTINGS_TAB_ORDER.filter((tab) => isAdmin || !SETTINGS_TABS[tab].adminOnly),
-    isLocalMode(),
-    hostedAvailable,
+  const usable = new Set(withoutHostedOnlyTabs(SETTINGS_TAB_ORDER, isLocalMode(), hostedAvailable));
+  // The desktop app has no account security, but phone control is in that tab.
+  if (phoneControlBridge()) usable.add("security");
+  return SETTINGS_TAB_ORDER.filter(
+    (tab) => usable.has(tab) && (isAdmin || !SETTINGS_TABS[tab].adminOnly),
   );
 }
 
@@ -334,6 +359,7 @@ export function settingsSearchEntries(
   isAdmin: boolean,
   hostedAvailable: boolean,
 ): SettingsSearchEntry[] {
+  const phone = phoneControlBridge() !== null;
   return visibleSettingsTabs(isAdmin, hostedAvailable).flatMap((tab) => {
     const meta = SETTINGS_TABS[tab];
     const label = msg(meta.labelKey);
@@ -341,6 +367,7 @@ export function settingsSearchEntries(
       ...(meta.rowKeys ?? []),
       ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
       ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
+      ...((phone ? meta.phoneRowKeys : undefined) ?? []),
     ];
     return [
       {
@@ -348,9 +375,11 @@ export function settingsSearchEntries(
         tab,
         label,
         description: msg("app.shell.search.settings_description"),
-        keywords: [meta.keywordsKey, ...(meta.wordKeys ?? [])].flatMap((key) =>
-          splitKeywords(msg(key)),
-        ),
+        keywords: [
+          (phone && meta.phoneKeywordsKey) || meta.keywordsKey,
+          ...(meta.wordKeys ?? []),
+          ...((phone ? meta.phoneWordKeys : undefined) ?? []),
+        ].flatMap((key) => splitKeywords(msg(key))),
       },
       ...rowKeys.map((key) => ({
         id: `${tab}-${key.replaceAll(".", "-")}`,

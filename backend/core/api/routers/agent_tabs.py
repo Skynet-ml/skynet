@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import json
 import time
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -43,6 +44,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import parse_overview
 from ..dataset_access import dataset_owner, resolve_effective_role
 from ..errors import DomainError
+from ..phone_setup import WIZARD_SCREEN_KEY, WIZARD_SESSION_KEY, check_phone_draft, phone_draft_values
 from . import setup_draft
 from ._helpers import load_job_for_user
 from .optimizations_meta import _sanitize_payload
@@ -51,9 +53,6 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 TAB_KINDS = ("setup", "data", "tasks", "optimizations", "changes", "library", "artifact")
 _REF_KINDS = ("data", "artifact")
-# The setup draft keys of ``frontend/src/features/submit/lib/session-state.ts``.
-WIZARD_SESSION_KEY = "skynet.wizard.session.v1"
-WIZARD_SCREEN_KEY = "skynet.wizard.screen.v1"
 _OPTIMIZER_CHOICES = ("auto", "gepa", "best_of_n", "autoresearch", "shinka_evolve")
 # The clone drops these proposer knobs: no run reads them now (SKY-1034, SKY-1105).
 _DROPPED_PROPOSER_KEYS = ("max_tool_calls", "max_no_eval_seconds", "max_candidates_per_iter")
@@ -538,7 +537,7 @@ def _names_metric_command(contract: str | None) -> bool:
     return isinstance(constraints.metric.entry, tuple)
 
 
-def missing_launch_fields(state: dict[str, Any]) -> list[str]:
+def missing_launch_fields(state: dict[str, Any], repo_contract: str | None = None) -> list[str]:
     """List what a setup still lacks before a launch, by the agent's field names.
 
     Mirrors the start slider's checks: an objective, a repository (or a local
@@ -547,10 +546,12 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     needs data and runs on input and output pairs. A task that needs no data
     ignores its inputs. The name is optional there, so it is not listed. The
     draft holds only the ``ascent.toml`` it changes: a metric command in the
-    repository's own file is not seen here, and ``metric_code`` is listed.
+    repository's own file is seen only through ``repo_contract``.
 
     Args:
         state: The wizard state of the chat's draft.
+        repo_contract: The repository's own ``ascent.toml`` text, when the
+            caller read it. The draft's file replaces it.
 
     Returns:
         The missing fields; empty when the setup can launch.
@@ -579,7 +580,8 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     cli_reflects = cli and optimizer.get("choice") != BLACKBOX_ENGINE_SHINKA_EVOLVE
     if not cli_reflects and not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
         missing.append("reflection_model_config")
-    if not _text(workspace.get("metricCode")) and not _names_metric_command(_text(files.get(CONSTRAINTS_FILE))):
+    contract = _text(files.get(CONSTRAINTS_FILE)) or repo_contract
+    if not _text(workspace.get("metricCode")) and not _names_metric_command(contract):
         missing.append("metric_code")
     return missing
 
@@ -743,6 +745,11 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
             ``{"status": "error", "code": ...}`` for a chat or a run the
             caller cannot read, a clone over a setup in progress without
             ``replace``, a full storage budget, or a setup too large to store.
+
+        Raises:
+            DomainError: 403 when a phone clones a run that uses a part of the
+                Mac app; 409 when a phone would write over the setup of an open
+                page, a web or Mac turn or a submit.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
@@ -769,6 +776,13 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                     # The chat's setup in progress stays as it is.
                     return _queued_tab("setup", preview=True)
                 draft = setup_draft_payload(user.username, state, previous)
+                if user.phone:
+                    row = session.get(SetupDraftModel, (user.username, req.conversation_id))
+                    if setup_draft.keeps_own_setup(setup_draft._holder(row, datetime.now(UTC))):
+                        raise DomainError("wizard.setup_draft.locked", status=409)
+                    # A run of the Mac app can hold parts that a phone may not add to a draft.
+                    draft["values"] = phone_draft_values(draft["values"])
+                    check_phone_draft(draft["values"], (previous or {}).get("values") or {})
                 setup_draft.save_chat_setup_draft(
                     session, user.username, req.conversation_id, draft, job_store=job_store
                 )

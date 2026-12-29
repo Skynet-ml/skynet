@@ -8,6 +8,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,8 +28,14 @@ from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...notifications import slack
-from ...storage.models import McpServerConnectionModel, UserConnectorModel
-from .. import hosted_link
+from ...storage.models import (
+    McpServerConnectionModel,
+    RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
+    UserConnectorModel,
+)
+from .. import hosted_link, hosted_proxy
+from ..remote import policy
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
 _USER = "local@skynet.local"
@@ -52,6 +59,7 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> FakeHosted:
     monkeypatch.setattr(settings, "hosted_api_url", API_ORIGIN)
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     monkeypatch.setattr(hosted_link, "_TRANSPORT", fake.transport())
+    monkeypatch.setattr(hosted_link, "_OTHER_ACCOUNT", set())
     hosted_link.clear_used_states()
     return fake
 
@@ -66,6 +74,8 @@ def engine() -> Engine:
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
     McpServerConnectionModel.metadata.tables[McpServerConnectionModel.__tablename__].create(eng)
+    for table in ("remote_control_limits", "remote_control_folders", "remote_control_chats", "remote_control_phones"):
+        UserConnectorModel.metadata.tables[table].create(eng)
     return eng
 
 
@@ -627,6 +637,7 @@ def test_unlink_waits_for_a_refresh_in_flight(
     """
     file_engine = create_engine(f"sqlite:///{tmp_path / 'local.db'}")
     UserConnectorModel.__table__.create(file_engine)
+    UserConnectorModel.metadata.tables["remote_control_limits"].create(file_engine)
     hosted.access_ttl = 120
     _link(file_engine, hosted)
     refresh_sent = threading.Event()
@@ -901,6 +912,7 @@ def test_parallel_callers_refresh_once(tmp_path: Path, hosted: FakeHosted) -> No
     """
     file_engine = create_engine(f"sqlite:///{tmp_path / 'local.db'}")
     UserConnectorModel.__table__.create(file_engine)
+    UserConnectorModel.metadata.tables["remote_control_limits"].create(file_engine)
     hosted.access_ttl = 120
     _link(file_engine, hosted)
     hosted.access_ttl = 3600
@@ -1221,3 +1233,220 @@ def test_mcp_proxy_url_needs_a_hosted_api_url(monkeypatch: pytest.MonkeyPatch) -
         hosted_link.mcp_proxy_url("c-1")
 
     assert exc.value.code == "hosted_link.not_configured"
+
+
+def test_the_scope_of_phone_control_is_asked_only_on_request(hosted: FakeHosted) -> None:
+    """A normal link never asks for ``remote``, and a turn-on of phone control does (SKY-1706).
+
+    Args:
+        hosted: The fake server.
+    """
+    assert hosted.reachable
+    normal = hosted_link.start_link(_USER, device_name="Test Mac")
+    remote = hosted_link.start_link(_USER, device_name="Test Mac", remote=True)
+    scopes = [parse_qs(urlsplit(url).query)["scope"][0] for url in (normal, remote)]
+    assert scopes == [hosted_link.SCOPES, f"{hosted_link.SCOPES} remote"]
+    assert "remote" not in hosted_link.SCOPES.split()
+
+
+def _phone_control(engine: Engine) -> tuple[bool, int]:
+    """Read whether phone control is on, and count the paired phones.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The switch and the count.
+    """
+    limits = policy.read_limits(engine, _USER)
+    return limits.enabled, len(limits.phones)
+
+
+@pytest.mark.parametrize("way", ["unlink", "revoked", "other account", "same account"])
+def test_the_phones_go_with_the_account(engine: Engine, hosted: FakeHosted, way: str) -> None:
+    """Each way out of the account removes the phones and tells the bridge; the same account keeps them (SKY-1706).
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        way: How the account changes.
+    """
+    _link(engine, hosted)
+    with Session(engine) as session, session.begin():
+        session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
+        session.add(
+            RemoteControlPhoneModel(
+                username=_USER,
+                phone_id="phone",
+                name="Phone",
+                device_public_key=b"d",
+                command_public_key=b"c",
+                paired_at=datetime.now(UTC),
+            )
+        )
+    told: list[str] = []
+    hosted_link.on_sign_out(told.append)
+    try:
+        if way == "unlink":
+            hosted_link.unlink(engine, _USER)
+        elif way == "revoked":
+            hosted.revoked = True
+            with pytest.raises(DomainError):
+                hosted_link.refresh_after(engine, _USER, stale_access_token=hosted_link.access_token(engine, _USER))
+        else:
+            hosted.email = "other@example.test" if way == "other account" else hosted.email
+            _link(engine, hosted)
+    finally:
+        hosted_link.on_sign_out(None)
+    kept = way == "same account"
+    assert _phone_control(engine) == ((True, 1) if kept else (False, 0))
+    assert told == ([] if kept else [_USER])
+
+
+@pytest.mark.parametrize("way", ["request", "proxy"])
+def test_an_approval_does_not_look_like_a_sign_out(
+    engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Hosted revokes the old link when it makes the new one. A call with the old token must not remove the phones.
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        monkeypatch: Pytest monkeypatch.
+        way: How the call goes to hosted.
+    """
+    _link(engine, hosted)
+    with Session(engine) as session, session.begin():
+        session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
+    old = hosted_link.access_token(engine, _USER)
+    handle, answers, calls = hosted._handle, [], []
+    refused = threading.Event()
+
+    def call() -> None:
+        """Call hosted while the new link is on its way."""
+        if way == "request":
+            answers.append(hosted_link.hosted_get(engine, _USER, "/desktop/v1/whoami")["email"])
+        else:
+            answer = hosted_proxy.forward(
+                engine, _USER, method="GET", path="desktop/v1/whoami", query="", headers={}, body=b""
+            )
+            answers.append(json.loads(b"".join(answer.chunks()))["email"])
+
+    def revoking(request: httpx.Request) -> httpx.Response:
+        """Refuse the old token from the exchange on, and hold the answer of the exchange."""
+        if request.headers.get("authorization") == f"Bearer {old}":
+            refused.set()
+            return hosted._problem(401, "desktop.link_revoked")
+        response = handle(request)
+        if request.url.path == "/desktop/link/token":
+            calls.append(threading.Thread(target=call))
+            calls[0].start()
+            assert refused.wait(5)
+            time.sleep(0.2)
+        return response
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(revoking))
+    told: list[str] = []
+    hosted_link.on_new_link(told.append)
+    try:
+        _link(engine, hosted)
+    finally:
+        hosted_link.on_new_link(None)
+    calls[0].join(5)
+    assert answers == [hosted.email]
+    assert hosted_link.link_status(engine, _USER) is not None
+    assert _phone_control(engine) == (True, 0)
+    assert told == [_USER]
+
+
+@pytest.mark.parametrize("is_reachable", [True, False])
+def test_an_approval_of_another_account_changes_nothing(
+    engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch, is_reachable: bool
+) -> None:
+    """The browser can be signed in to another account. The link, the phones and phone control stay (SKY-1710).
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        monkeypatch: Pytest monkeypatch.
+        is_reachable: Whether hosted takes the revoke of the link that nobody wants.
+    """
+    _link(engine, hosted)
+    with Session(engine) as session, session.begin():
+        session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
+    before = ConnectorVault(engine).resolve(_USER, hosted_link.PROVIDER)
+    own, hosted.email = hosted.email, "other@example.test"
+    handle, made = hosted._handle, []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Keep the pair of the other account, and answer its revoke."""
+        if request.url.path == "/desktop/link/revoke" and not is_reachable:
+            raise httpx.ConnectError("no network", request=request)
+        response = handle(request)
+        if request.url.path == "/desktop/link/token":
+            made.append(response.json())
+        return response
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(answer))
+
+    def approve() -> None:
+        """Approve phone control in the browser."""
+        url = hosted_link.start_link(_USER, device_name="Test Mac", remote=True, account=own)
+        _redirect, code, state = hosted.authorize(url)
+        hosted_link.finish_link(engine, code=code, state=state)
+
+    with pytest.raises(DomainError):
+        approve()
+    assert ConnectorVault(engine).resolve(_USER, hosted_link.PROVIDER) == before
+    assert _phone_control(engine) == (True, 0)
+    assert hosted.revoke_bodies == ([{"token": made[0]["refresh_token"]}] if is_reachable else [])
+    assert hosted_link.was_other_account(_USER)
+    # The next page of the same account ends it.
+    hosted.email, hosted.revoked = own, False
+    approve()
+    assert not hosted_link.was_other_account(_USER)
+    link = hosted_link.link_status(engine, _USER)
+    assert link is not None
+    assert link.account_label == own
+
+
+@pytest.mark.parametrize("way", ["request", "proxy"])
+def test_a_second_refusal_clears_the_dead_link(
+    engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Another call refreshed the pair, and hosted refuses the new token too.
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        monkeypatch: Pytest monkeypatch.
+        way: How the call goes to hosted.
+    """
+    _link(engine, hosted)
+    monkeypatch.setattr(hosted_link, "access_token", lambda *_args: "skyl_at_old")
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        """Say that the link is gone."""
+        return hosted._problem(401, "desktop.link_revoked")
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(refuse))
+    with pytest.raises(DomainError) as exc:
+        if way == "request":
+            hosted_link.hosted_get(engine, _USER, "/desktop/v1/whoami")
+        else:
+            hosted_proxy.forward(engine, _USER, method="GET", path="desktop/v1/whoami", query="", headers={}, body=b"")
+    assert exc.value.code == "hosted_link.revoked"
+    assert hosted_link.link_status(engine, _USER) is None
+
+
+def test_a_sign_out_without_phone_control_stores_nothing(engine: Engine, hosted: FakeHosted) -> None:
+    """A user who never used phone control gets no row at a sign-out (SKY-1706).
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+    """
+    _link(engine, hosted)
+    hosted_link.unlink(engine, _USER)
+    with Session(engine) as session:
+        assert session.query(RemoteControlLimitsModel).count() == 0

@@ -53,7 +53,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -73,8 +73,10 @@ from ...exceptions import ServiceError
 from ...local import cli_accounts, cli_busy
 from ...local.chat_providers import antigravity_sign_in, registry
 from ...local.chat_providers.base import (
+    APPROVAL_ENDED,
     COMMAND_WITHOUT_HISTORY,
     ROLLBACK_CAPABILITIES,
+    SESSION_RESTARTED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
@@ -195,6 +197,8 @@ _RUNNING_LOCK = threading.Lock()
 # (T3 ``acceptForSession`` holds for one thread in one runtime mode).
 # T3 keeps one CLI process for all turns; Skynet starts one for each turn, so the chat keeps them until the app stops.
 _SESSION_ALLOWED: dict[str, set[str]] = {}
+# The session allowances of each chat that no longer hold, by session file, and whether the chat said so.
+_SESSION_ENDED: dict[str, dict[str, bool]] = {}
 # One turn of a chat at a time: an edit sent while the stopped turn still ends must read the
 # session that turn leaves, and two turns must not resume one CLI session together.
 _CHAT_TURN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -1277,27 +1281,59 @@ def _decision(approved: bool, scope: str) -> ApprovalDecision:
 
     Args:
         approved: Whether the user approved.
-        scope: ``once``, ``conversation`` or ``cancel``.
+        scope: ``once``, ``conversation``, ``narrow`` or ``cancel``.
 
     Returns:
         ``accept``, ``accept_for_session``, ``decline`` or ``cancel``.
     """
     if not approved:
         return ApprovalDecision.CANCEL if scope == "cancel" else ApprovalDecision.DECLINE
-    return ApprovalDecision.ACCEPT_FOR_SESSION if scope == "conversation" else ApprovalDecision.ACCEPT
+    return ApprovalDecision.ACCEPT_FOR_SESSION if scope in ("conversation", "narrow") else ApprovalDecision.ACCEPT
 
 
-def _allow_key(provider: ChatProvider, event: ApprovalRequested) -> str:
+def _allow_key(provider: ChatProvider, event: ApprovalRequested, *, narrow: bool = False) -> str:
     """Name one exact action, so a session allowance covers only that action again.
 
     Args:
         provider: The turn's provider session.
         event: The CLI's request.
+        narrow: Whether the allowance holds only for requests with ``session_narrow``.
 
     Returns:
         The key.
     """
-    return json.dumps([provider.provider_id, event.kind, event.title, event.detail, event.mcp_server, event.mcp_tool])
+    action = [provider.provider_id, event.kind, event.title, event.detail, event.mcp_server, event.mcp_tool]
+    return json.dumps([*action, *(["narrow"] if narrow else [])])
+
+
+def end_allowances(state_file: str, keys: Iterable[str]) -> None:
+    """Note session allowances that no longer hold, so the chat says so when the CLI asks for one again.
+
+    Args:
+        state_file: The chat's session file.
+        keys: The allowances, as :func:`_allow_key` names them.
+    """
+    ended = _SESSION_ENDED.setdefault(state_file, {})
+    for key in keys:
+        ended.setdefault(key, False)
+
+
+def _session_allowances(state_file: Path, cwd: Path, mode: str) -> tuple[set[str], dict[str, bool]]:
+    """Read what the user allowed for a chat's session.
+
+    Args:
+        state_file: The chat's session file.
+        cwd: The chat's folder.
+        mode: The mode of the turn.
+
+    Returns:
+        The allowances that hold in this folder and mode, and the ones that ended.
+    """
+    session = json.dumps([str(state_file), str(cwd), mode])
+    for other, keys in _SESSION_ALLOWED.items():
+        if other != session and json.loads(other)[0] == str(state_file):
+            end_allowances(str(state_file), keys)
+    return _SESSION_ALLOWED.setdefault(session, set()), _SESSION_ENDED.setdefault(str(state_file), {})
 
 
 async def _answer(
@@ -1308,6 +1344,8 @@ async def _answer(
     waiting: set[str],
     allowed: set[str],
     cards: dict[str, str],
+    ended: dict[str, bool],
+    emit: Callable[[dict], None],
 ) -> None:
     """Ask the user about one native approval and send the answer to the CLI.
 
@@ -1319,19 +1357,25 @@ async def _answer(
         waiting: The ids of the cards that wait for the user; the card's id is in it while it waits.
         allowed: The actions the user allowed for the chat's session; an answer for the session adds one.
         cards: The card's id by the CLI's request id, so a withdrawn request can close its card.
+        ended: The allowances that no longer hold, and whether the chat said so.
+        emit: The SSE emitter.
     """
     key = _allow_key(provider, event)
     if _skynet_tool(event, tools):
         # Skynet's own approval wrapper gates the call with the same mode, so the user is not asked twice.
         decision = ApprovalDecision.ACCEPT
     elif (
-        key in allowed
+        (key in allowed or (event.session_narrow and _allow_key(provider, event, narrow=True) in allowed))
         and event.session_scope
         and ApprovalDecision.ACCEPT_FOR_SESSION in (event.options or ApprovalDecision)
     ):
         # A CLI can refuse a session answer it did not offer, so such a request asks the user again.
         decision = ApprovalDecision.ACCEPT_FOR_SESSION
     else:
+        lost = {key, _allow_key(provider, event, narrow=True)} if event.session_narrow else {key}
+        if any(ended.get(name) is False for name in lost - allowed):
+            ended.update(dict.fromkeys(lost & ended.keys(), True))
+            emit({"event": "provider_notice", "data": notice_data(APPROVAL_ENDED)})
         card_id = uuid.uuid4().hex[:12]
         pending = {
             "id": card_id,
@@ -1344,6 +1388,8 @@ async def _answer(
             "session_scope": event.session_scope,
             "options": [str(decision) for decision in event.options or ApprovalDecision],
             "session_warning": event.session_warning,
+            # The CLI that asks, which can be the CLI of a helper. Without it a phone gets no answer for the session.
+            **({"x_session_cli": provider.provider_id} if event.session_narrow else {}),
         }
         waiting.add(card_id)
         cards[event.request_id] = card_id
@@ -1352,7 +1398,9 @@ async def _answer(
         cards.pop(event.request_id, None)
         decision = _decision(*answer)
         if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
-            allowed.add(key)
+            new = _allow_key(provider, event, narrow=answer[1] == "narrow")
+            allowed.add(new)
+            ended.pop(new, None)
     try:
         await provider.respond(event.request_id, decision)
     except Exception:
@@ -1955,8 +2003,9 @@ async def _stream_turn(
     stop_owner: str | None = None,
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
+    ended: dict[str, bool] | None = None,
     on_title: Callable[[str], Awaitable[None]] | None = None,
-    limit_offer: Callable[[float | None], dict | None] | None = None,
+    limit_offer: Callable[[UsageLimitReached], dict | None] | None = None,
     trace: _SessionTrace | None = None,
     lost_reason: str = LOST_CLI_CLOSED,
     shown: str = "",
@@ -1980,8 +2029,9 @@ async def _stream_turn(
         stop_owner: The user who can stop the turn's subagents, or ``None`` when the provider cannot.
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
+        ended: The allowances of the chat that no longer hold, or ``None`` when it stores none.
         on_title: Saves the session title the CLI writes, or ``None``.
-        limit_offer: Makes the offer of another account at a usage limit, or ``None`` for no offer.
+        limit_offer: Saves a usage limit and makes the offer of another account, or ``None`` for no offer.
         trace: Gets what the events say about the CLI's session, also after a stop, or ``None``.
         lost_reason: Why work that is still open at the turn's end is lost.
         shown: Reply text of this turn that the chat already shows; the CLI's text goes on after it.
@@ -1999,6 +2049,7 @@ async def _stream_turn(
     """
     reply: list[str] = [shown] if shown else []
     session_allowed = set() if allowed is None else allowed
+    session_ended = {} if ended is None else ended
     # Text with no phase is the reply only when no tool call follows it.
     loose = bool(shown)
     plan = ""
@@ -2010,6 +2061,7 @@ async def _stream_turn(
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
+    offered = False
     # The CLI can send many usage snapshots in a turn; the chat gets one every few seconds, and the last one.
     usage: UsageUpdated | None = None
     usage_sent = time.monotonic()
@@ -2164,7 +2216,10 @@ async def _stream_turn(
                     moved.add(event.call_id)
                 emit({"event": "tool_end", "data": result})
             elif isinstance(event, ApprovalRequested):
-                ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
+                ask(
+                    event.request_id,
+                    _answer(provider, event, tools, approve, waiting, session_allowed, cards, session_ended, emit),
+                )
             elif isinstance(event, UserInputRequested):
                 ask(event.request_id, _answer_input(provider, event, ask_input, emit))
             elif isinstance(event, RequestWithdrawn):
@@ -2202,10 +2257,11 @@ async def _stream_turn(
                 if on_commands is not None:
                     on_commands(event)
             elif isinstance(event, UsageLimitReached):
-                # Several plan windows can block at once; one offer answers them all.
-                if limit_offer is not None and (offer := limit_offer(event.resets_at)) is not None:
+                # Several plan windows can block at once: each is saved, and one offer answers them all.
+                offer = limit_offer(event) if limit_offer is not None else None
+                if offer is not None and not offered:
                     emit(offer)
-                    limit_offer = None
+                    offered = True
             else:
                 if isinstance(event, ProposedPlan):
                     plan = event.markdown
@@ -2415,32 +2471,41 @@ def _keep_account(
         cli_accounts.remember(provider_id, account.id, chat)
 
 
-def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None) -> dict | None:
-    """Offer the user's other accounts of a CLI when the turn's account is at its limit.
+def _limit_offer(
+    factory: ProviderFactory, account: cli_accounts.CliAccount, reached: UsageLimitReached, *, subagent: bool
+) -> dict | None:
+    """Mark the turn's account as limited, and name the accounts that can take over, in the user's order.
 
-    Skynet never changes the account by itself: the user reads the offer and clicks. The chat stores
-    the offer, so it names each account only by its id, and the UI adds the emails.
+    An open chat continues with the first of them by itself. The chat stores the offer, so it names
+    each account only by its id, and the UI adds the emails.
 
     Args:
         factory: The CLI's provider factory.
         account: The account at its limit.
-        resets_at: When the limit resets, in epoch seconds, or ``None``.
+        reached: The limit. One that stops a single model leaves the account's other chats where they are.
+        subagent: Whether a subagent runs the turn; the parent then decides what comes next.
 
     Returns:
-        The ``provider_notice`` event, or ``None`` when the user has no other account to use.
+        The ``provider_notice`` event, or ``None`` when no other account can take over.
     """
     try:
-        listed = cli_accounts.accounts(factory.provider_id)
-    except AccountError:
+        listed = cli_accounts.mark_limited(factory.provider_id, account.id, reached.resets_at, reached.window)
+    except (AccountError, OSError):
         return None
-    others = [{"id": other.id} for other in listed if other.id != account.id and not other.paused]
-    if not others:
+    others = [
+        {"id": other.id}
+        for other in listed
+        if other.id != account.id and not other.paused and not other.limited_for(reached.window)
+    ]
+    if subagent or not others:
         return None
     limit = {
+        # Two windows can show one limit, and a later limit can have the same account and reset time.
+        "id": uuid.uuid4().hex,
         "provider": factory.provider_id,
         "account": {"id": account.id},
         "others": others,
-        "resets_at": resets_at,
+        "resets_at": reached.resets_at,
     }
     data = {"level": "warning", "kind": "account_limit", "message": "", "retry_in_s": None, "limit": limit}
     return {"event": "provider_notice", "data": data}
@@ -2538,23 +2603,22 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
     try:
         # The same account as the turn: the spare's environment is part of its key.
         account = await asyncio.to_thread(cli_accounts.choose, factory.provider_id, turn.account)
-        with cli_accounts.using(factory.provider_id, account.id):
-            env, generation = await asyncio.to_thread(_account_env, factory, account.id)
-            # The code mode also reads this mode, as in the turn: else the spare never fits.
-            mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
-            config = SessionConfig(
-                model=local_model,
-                cwd=Path.home(),
-                mode=mode,
-                mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
-                system_prompt="",
-                env=env,
-                options=_options(capabilities, turn),
-                interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
-                code_mode=_chat_code_mode(factory, turn, mode),
-                login_generation=generation,
-            )
-            return await prewarm(config)
+        env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+        # The code mode also reads this mode, as in the turn: else the spare never fits.
+        mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
+        config = SessionConfig(
+            model=local_model,
+            cwd=Path.home(),
+            mode=mode,
+            mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
+            system_prompt="",
+            env=env,
+            options=_options(capabilities, turn),
+            interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+            code_mode=_chat_code_mode(factory, turn, mode),
+            login_generation=generation,
+        )
+        return await prewarm(config)
     except AccountError:
         return False
 
@@ -2746,8 +2810,6 @@ async def run_host_cli_turn(
                 turn.account_chat or (state_file.parent if state_file is not None else None),
                 subagent=turn.subagent,
             )
-            # From here on the account cannot be removed, so its folder stays until the turn ends.
-            held.enter_context(cli_accounts.using(factory.provider_id, account.id))
             env, generation = await asyncio.to_thread(_account_env, factory, account.id)
             mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
             # A subagent only uses the chat's account; it never sets one.
@@ -3221,6 +3283,7 @@ async def _run_host_cli_turn(
             return "", None
         ended: TurnCompleted | None = None
         reopen = False
+        allowed, lost = _session_allowances(state_file, cwd, config.mode) if state_file else (None, None)
         try:
             said, ended = await _stream_turn(
                 provider,
@@ -3233,11 +3296,10 @@ async def _run_host_cli_turn(
                 steer_inbox=steer_inbox if "steer" in capabilities else None,
                 stop_owner=owner if "stop_subagent" in capabilities else None,
                 on_event=on_event,
-                allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), config.mode]), set())
-                if state_file
-                else None,
+                allowed=allowed,
+                ended=lost,
                 on_title=turn.on_title,
-                limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
+                limit_offer=partial(_limit_offer, factory, account, subagent=bool(turn.subagent)),
                 trace=trace,
                 lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
                 shown=shown if config.resume_id is None else "",
@@ -3292,6 +3354,8 @@ async def _run_host_cli_turn(
                     if owes_history and not resume:
                         emit({"event": "provider_notice", "data": notice_data(COMMAND_WITHOUT_HISTORY)})
                 else:
+                    if history and resume_id is not None and resume is None and not turn.subagent:
+                        emit({"event": "provider_notice", "data": notice_data(SESSION_RESTARTED)})
                     prompt = turn_prompt(missing, fields, inert=anywhere)
                 # A model wrote each part of a helper's task.
                 prompt = _user_text(prompt if typed_commands else model_text(prompt), anywhere)

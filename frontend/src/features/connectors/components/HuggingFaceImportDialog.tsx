@@ -1,9 +1,12 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { RowsSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { useStepSlide } from "@/shared/ui/use-step-slide";
+import { WaitProgress } from "@/shared/ui/wait-progress";
+import { useWait } from "@/shared/hooks/use-wait";
+import { rememberLayout, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
 import HuggingFace from "@lobehub/icons/es/HuggingFace";
@@ -110,17 +113,17 @@ export function HuggingFaceImportDialog({
   const [splitsLoading, setSplitsLoading] = React.useState(false);
   const [splitKey, setSplitKey] = React.useState<string>("");
   const [preview, setPreview] = React.useState<HubPreview | null>(null);
-  const [previewLoading, setPreviewLoading] = React.useState(false);
   const [previewExpanded, setPreviewExpanded] = React.useState(false);
-  const previewRows = React.useMemo(
-    () =>
-      previewLoading
-        ? null
-        : { columns: preview?.columns.map((c) => c.name) ?? [], rows: preview?.rows ?? [] },
-    [preview, previewLoading],
-  );
   const [name, setName] = React.useState("");
+  // The split the user picked; null while the dialog shows its own first choice.
+  const [pickedSplit, setPickedSplit] = React.useState<string | null>(null);
   const [importing, setImporting] = React.useState(false);
+  // Kept from the start: the selection can change while the import runs.
+  const [importSize, setImportSize] = React.useState<number | null>(null);
+  // Only a finished import teaches the estimate; a failed or closed one does not.
+  const [imported, setImported] = React.useState(false);
+  // Counts the closes, so an import that ends after its dialog closed leaves the next one alone.
+  const closes = React.useRef(0);
   // Tied to the repo and split that failed, so another choice clears it.
   const [failure, setFailure] = React.useState<(ImportFailure & { key: string }) | null>(null);
   const failureKey = `${repoId}/${splitKey}`;
@@ -144,6 +147,9 @@ export function HuggingFaceImportDialog({
       setImporting(false);
       setFailure(null);
     }
+    return () => {
+      closes.current += 1;
+    };
   }, [open]);
 
   React.useEffect(() => {
@@ -154,7 +160,12 @@ export function HuggingFaceImportDialog({
     const handle = window.setTimeout(() => {
       searchHuggingFaceDatasets(trimmedQuery)
         .then((res) => {
-          if (!cancelled) setResults(res.datasets);
+          if (cancelled) return;
+          setResults(res.datasets);
+          // The dialog opens with an empty search, so only that answer helps its skeleton.
+          if (!trimmedQuery && res.datasets.length > 0) {
+            rememberLayout("hf-search", res.datasets.length);
+          }
         })
         .catch(() => {
           if (!cancelled) setSearchFailed(true);
@@ -173,6 +184,38 @@ export function HuggingFaceImportDialog({
     () => splits.find((s) => `${s.config}\u0000${s.split}` === splitKey) ?? null,
     [splits, splitKey],
   );
+  const previewLoading = splitsLoading || (selectedSplit !== null && preview === null);
+  const previewRows = React.useMemo(
+    () =>
+      previewLoading
+        ? null
+        : { columns: preview?.columns.map((c) => c.name) ?? [], rows: preview?.rows ?? [] },
+    [preview, previewLoading],
+  );
+
+  const searchWait = useWait({
+    key: "hf:search",
+    subject: trimmedQuery,
+    active: open && repoId === null && searching,
+    failed: !open || repoId !== null || searchFailed,
+    typicalMs: 1500,
+  });
+  const previewWait = useWait({
+    // The first preview also waits for the list of splits, so another split's takes less time.
+    key: pickedSplit === null ? "hf:preview" : "hf:preview:split",
+    subject: pickedSplit ?? repoId,
+    active: repoId !== null && previewLoading,
+    failed: repoId === null || !preview?.columns.length,
+    typicalMs: 3000,
+  });
+  const importWait = useWait({
+    key: "hf:import",
+    active: importing,
+    failed: !imported,
+    size: importSize,
+    typicalMs: 10_000,
+  });
+  const boneRows = Math.min(useSkeletonRows("hf-search", 48, 8), 12);
 
   React.useEffect(() => {
     if (!repoId) return;
@@ -180,6 +223,7 @@ export function HuggingFaceImportDialog({
     setSplitsLoading(true);
     setSplits([]);
     setSplitKey("");
+    setPickedSplit(null);
     setPreview(null);
     setPreviewExpanded(false);
     getHuggingFaceSplits(encodeRepoId(repoId))
@@ -215,7 +259,7 @@ export function HuggingFaceImportDialog({
   React.useEffect(() => {
     if (!repoId || !selectedSplit) return;
     let cancelled = false;
-    setPreviewLoading(true);
+    setPreview(null);
     setName(`${repoId} · ${selectedSplit.split}`);
     previewHuggingFaceSplit(encodeRepoId(repoId), selectedSplit.config, selectedSplit.split)
       .then((res) => {
@@ -223,9 +267,6 @@ export function HuggingFaceImportDialog({
       })
       .catch(() => {
         if (!cancelled) setPreview({ columns: [], rows: [], num_rows_total: null });
-      })
-      .finally(() => {
-        if (!cancelled) setPreviewLoading(false);
       });
     return () => {
       cancelled = true;
@@ -239,7 +280,10 @@ export function HuggingFaceImportDialog({
       onOpenChange(false);
       return;
     }
+    const opened = closes.current;
     setImporting(true);
+    setImportSize(selectedSplit.num_bytes ?? null);
+    setImported(false);
     setFailure(null);
     try {
       const res = await importHuggingFaceDataset({
@@ -252,12 +296,16 @@ export function HuggingFaceImportDialog({
         res.deduplicated ? msg("hf_import.toast.deduplicated") : msg("hf_import.toast.imported"),
       );
       onImported?.(res.dataset);
+      if (opened !== closes.current) return;
+      setImported(true);
       onOpenChange(false);
     } catch (err) {
       const shown = importFailure(err, msg("hf_import.toast.failed"));
-      if (shown) setFailure({ ...shown, key: failureKey });
+      if (!shown) return;
+      if (opened === closes.current) setFailure({ ...shown, key: failureKey });
+      else toast.error(shown.message);
     } finally {
-      setImporting(false);
+      if (opened === closes.current) setImporting(false);
     }
   };
 
@@ -314,75 +362,95 @@ export function HuggingFaceImportDialog({
               busy={searching}
             />
 
-            <div className="mt-3 max-h-[min(36rem,60vh)] min-h-0 overflow-y-auto">
-              {searchFailed ? (
-                <p className="px-1 py-6 text-center text-sm text-muted-foreground">
-                  {msg("hf_import.search_error")}
-                </p>
-              ) : !searching && results.length === 0 && !showOpenRepo ? (
-                <EmptyState variant="list" title={msg("hf_import.search_empty")} />
-              ) : results.length > 0 || showOpenRepo ? (
-                <ul className={BROWSE_LIST_CLASS}>
-                  {showOpenRepo && (
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => setRepoId(trimmedQuery)}
-                        className={BROWSE_ROW_CLASS}
-                      >
-                        <span
-                          dir="ltr"
-                          className="min-w-0 flex-1 truncate text-sm font-medium text-primary"
-                        >
-                          {formatMsg("hf_import.open_repo", { repo: trimmedQuery })}
-                        </span>
-                        <CaretRight className={BROWSE_CARET_CLASS} aria-hidden="true" />
-                      </button>
-                    </li>
-                  )}
-                  {results.map((d) => {
-                    const slash = d.id.indexOf("/");
-                    const owner = slash > 0 ? d.id.slice(0, slash + 1) : "";
-                    const repoName = d.id.slice(owner.length);
-                    return (
-                      <li key={d.id}>
+            <div className="relative mt-3 flex min-h-0 flex-col">
+              <WaitProgress floating wait={searchWait} label={msg("share.loading")} />
+              <div className="max-h-[min(36rem,60vh)] min-h-0 overflow-y-auto">
+                {searchFailed ? (
+                  <p className="px-1 py-6 text-center text-sm text-muted-foreground">
+                    {msg("hf_import.search_error")}
+                  </p>
+                ) : !searching && results.length === 0 && !showOpenRepo ? (
+                  <EmptyState variant="list" title={msg("hf_import.search_empty")} />
+                ) : results.length > 0 || showOpenRepo ? (
+                  <ul
+                    aria-busy={searching}
+                    className={cn(
+                      BROWSE_LIST_CLASS,
+                      "transition-opacity duration-150 motion-reduce:transition-none",
+                      // The rows answer the last search until the new ones come.
+                      searching && results.length > 0 && "opacity-60",
+                    )}
+                  >
+                    {showOpenRepo && (
+                      <li>
                         <button
                           type="button"
-                          onClick={() => pickRepo(d)}
+                          onClick={() => setRepoId(trimmedQuery)}
                           className={BROWSE_ROW_CLASS}
                         >
                           <span
                             dir="ltr"
-                            className="flex min-w-0 flex-1 items-center gap-2 text-sm"
+                            className="min-w-0 flex-1 truncate text-sm font-medium text-primary"
                           >
-                            <span className="truncate">
-                              <span className="text-muted-foreground">{owner}</span>
-                              <span className="font-medium text-foreground">{repoName}</span>
-                            </span>
-                            {d.gated && (
-                              <Badge variant="tint" size="sm">
-                                <Lock aria-hidden="true" />
-                                {msg("hf_import.gated")}
-                              </Badge>
-                            )}
-                            {d.private && (
-                              <Badge variant="secondary" size="sm">
-                                <Lock aria-hidden="true" />
-                                {msg("hf_import.private")}
-                              </Badge>
-                            )}
-                          </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
-                            <DownloadSimple className="size-3.5" aria-hidden="true" />
-                            {formatMsg("hf_import.downloads", { count: formatCount(d.downloads) })}
+                            {formatMsg("hf_import.open_repo", { repo: trimmedQuery })}
                           </span>
                           <CaretRight className={BROWSE_CARET_CLASS} aria-hidden="true" />
                         </button>
                       </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
+                    )}
+                    {results.map((d) => {
+                      const slash = d.id.indexOf("/");
+                      const owner = slash > 0 ? d.id.slice(0, slash + 1) : "";
+                      const repoName = d.id.slice(owner.length);
+                      return (
+                        <li key={d.id}>
+                          <button
+                            type="button"
+                            onClick={() => pickRepo(d)}
+                            className={BROWSE_ROW_CLASS}
+                          >
+                            <span
+                              dir="ltr"
+                              className="flex min-w-0 flex-1 items-center gap-2 text-sm"
+                            >
+                              <span className="truncate">
+                                <span className="text-muted-foreground">{owner}</span>
+                                <span className="font-medium text-foreground">{repoName}</span>
+                              </span>
+                              {d.gated && (
+                                <Badge variant="tint" size="sm">
+                                  <Lock aria-hidden="true" />
+                                  {msg("hf_import.gated")}
+                                </Badge>
+                              )}
+                              {d.private && (
+                                <Badge variant="secondary" size="sm">
+                                  <Lock aria-hidden="true" />
+                                  {msg("hf_import.private")}
+                                </Badge>
+                              )}
+                            </span>
+                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
+                              <DownloadSimple className="size-3.5" aria-hidden="true" />
+                              {formatMsg("hf_import.downloads", {
+                                count: formatCount(d.downloads),
+                              })}
+                            </span>
+                            <CaretRight className={BROWSE_CARET_CLASS} aria-hidden="true" />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <RowsSkeleton
+                    rows={boneRows}
+                    className={BROWSE_LIST_CLASS}
+                    rowClassName="min-h-[48px] px-3.5 py-2.5"
+                    end={64}
+                  />
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -430,7 +498,7 @@ export function HuggingFaceImportDialog({
                     ).map((label) => (
                       <div key={label} className="flex flex-col gap-1.5">
                         <Label className="text-xs">{msg(label)}</Label>
-                        <div className="h-9 any-pointer-coarse:h-[44px]">
+                        <div className={TOUCH_FIELD}>
                           <Skeleton
                             height="100%"
                             borderRadius={10}
@@ -440,114 +508,111 @@ export function HuggingFaceImportDialog({
                       </div>
                     ))}
                   </div>
-                  <div className="mt-3 text-xs">
-                    <Skeleton width="45%" />
-                  </div>
-                  <div className="mt-1.5">
-                    <ChartSkeleton height={320} />
-                  </div>
                 </SkeletonStatus>
               ) : (
-                <>
-                  <div className="grid gap-3">
-                    <div className="flex flex-col gap-1.5">
-                      <Label htmlFor="hf-split" className="text-xs">
-                        {msg("hf_import.split_label")}
-                      </Label>
-                      <Select value={splitKey} onValueChange={setSplitKey}>
-                        <SelectTrigger
-                          id="hf-split"
-                          dir="ltr"
-                          className={cn(TOUCH_FIELD, "w-full")}
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {splits.map((s) => (
-                            <SelectItem
-                              key={`${s.config}\u0000${s.split}`}
-                              value={`${s.config}\u0000${s.split}`}
-                            >
-                              <span dir="ltr" className="flex items-center gap-2">
-                                {formatMsg("hf_import.split_option", {
-                                  config: s.config,
-                                  split: s.split,
-                                })}
-                                {s.num_rows != null && (
-                                  <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
-                                    {formatMsg("hf_import.rows_total", {
-                                      count: s.num_rows.toLocaleString(),
-                                    })}
-                                  </span>
-                                )}
-                              </span>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    {!onPick && (
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="hf-name" className="text-xs">
-                          {msg("hf_import.name_label")}
-                        </Label>
-                        <Input
-                          id="hf-name"
-                          dir="ltr"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          className={TOUCH_FIELD}
-                        />
-                      </div>
-                    )}
-                  </div>
-
+                <div className="grid gap-3">
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 truncate text-xs font-medium text-foreground">
-                        {previewRows?.rows.length ? msg("datasets.detail.row_reader.hint") : null}
-                      </span>
-                      {rowTotal != null && (
-                        <span className="shrink-0 whitespace-nowrap text-[0.6875rem] text-muted-foreground tabular-nums">
-                          {formatMsg("hf_import.rows_total", { count: rowTotal.toLocaleString() })}
-                        </span>
-                      )}
-                    </div>
-                    <DatasetPreviewPanel
-                      rows={previewRows}
-                      emptyTitle={msg("hf_import.preview_empty")}
-                      expanded={previewExpanded}
-                      onExpandedChange={setPreviewExpanded}
-                      className="h-80"
-                      expandedClassName="h-80"
-                    />
+                    <Label htmlFor="hf-split" className="text-xs">
+                      {msg("hf_import.split_label")}
+                    </Label>
+                    <Select
+                      value={splitKey}
+                      onValueChange={(key) => {
+                        setSplitKey(key);
+                        setPickedSplit(key);
+                      }}
+                    >
+                      <SelectTrigger id="hf-split" dir="ltr" className={cn(TOUCH_FIELD, "w-full")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {splits.map((s) => (
+                          <SelectItem
+                            key={`${s.config}\u0000${s.split}`}
+                            value={`${s.config}\u0000${s.split}`}
+                          >
+                            <span dir="ltr" className="flex items-center gap-2">
+                              {formatMsg("hf_import.split_option", {
+                                config: s.config,
+                                split: s.split,
+                              })}
+                              {s.num_rows != null && (
+                                <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
+                                  {formatMsg("hf_import.rows_total", {
+                                    count: s.num_rows.toLocaleString(),
+                                  })}
+                                </span>
+                              )}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
-                </>
+                  {!onPick && (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="hf-name" className="text-xs">
+                        {msg("hf_import.name_label")}
+                      </Label>
+                      <Input
+                        id="hf-name"
+                        dir="ltr"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        className={TOUCH_FIELD}
+                      />
+                    </div>
+                  )}
+                </div>
               )}
+
+              <div className="relative flex flex-col gap-1.5">
+                <WaitProgress
+                  floating
+                  wait={importing ? importWait : previewWait}
+                  label={msg(importing ? "hf_import.importing" : "share.loading")}
+                />
+                <div className="flex min-h-4 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                    {previewRows?.rows.length ? msg("datasets.detail.row_reader.hint") : null}
+                  </span>
+                  {rowTotal != null && (
+                    <span className="shrink-0 whitespace-nowrap text-[0.6875rem] text-muted-foreground tabular-nums">
+                      {formatMsg("hf_import.rows_total", { count: rowTotal.toLocaleString() })}
+                    </span>
+                  )}
+                </div>
+                <DatasetPreviewPanel
+                  rows={previewRows}
+                  emptyTitle={msg("hf_import.preview_empty")}
+                  expanded={previewExpanded}
+                  onExpandedChange={setPreviewExpanded}
+                  className="h-80"
+                  expandedClassName="h-80"
+                />
+              </div>
             </div>
 
             {!splitsLoading && failure && failure.key === failureKey && (
               <ImportFailureNotice failure={failure} onReconnect={openConnectors} />
             )}
-            {!splitsLoading && (
-              <DialogFooter className="mx-0 mt-0 mb-0 shrink-0 px-5">
-                <Button variant="outline" onClick={() => onOpenChange(false)}>
-                  {msg("hf_import.cancel")}
-                </Button>
-                <Button onClick={handleImport} disabled={!selectedSplit || importing}>
-                  {importing ? (
-                    <Spinner />
-                  ) : onPick ? (
-                    <Check className="size-4" />
-                  ) : (
-                    <DownloadSimple className="size-4" />
-                  )}
-                  {importing
-                    ? msg("hf_import.importing")
-                    : msg(onPick ? "connector_import.use_source" : "hf_import.import")}
-                </Button>
-              </DialogFooter>
-            )}
+            <DialogFooter className="mx-0 mt-0 mb-0 shrink-0 px-5">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                {msg("hf_import.cancel")}
+              </Button>
+              <Button onClick={handleImport} disabled={!selectedSplit || importing}>
+                {importing ? (
+                  <Spinner />
+                ) : onPick ? (
+                  <Check className="size-4" />
+                ) : (
+                  <DownloadSimple className="size-4" />
+                )}
+                {importing
+                  ? msg("hf_import.importing")
+                  : msg(onPick ? "connector_import.use_source" : "hf_import.import")}
+              </Button>
+            </DialogFooter>
           </div>
         )}
       </DialogContent>

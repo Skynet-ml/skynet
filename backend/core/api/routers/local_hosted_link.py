@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...local import byok_sync, hosted_link, skills_sync
+from ...local.remote import policy
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
@@ -31,6 +32,8 @@ _PLATFORM_UUID = re.compile(r'"IOPlatformUUID" = "([0-9A-Fa-f-]+)"')
 class HostedLinkStartRequest(BaseModel):
     device_name: str | None = Field(default=None, max_length=100)
     provider: Literal["google", "github"] | None = None
+    # Asks for the scope of phone control too. Only the turn-on of phone control sends it.
+    remote: bool = False
 
 
 # Request body of POST /local/hosted-link/finish: the values the skynet:// URL carried.
@@ -60,10 +63,17 @@ class ApprovedSkill(BaseModel):
     side: Literal["mac", "web"]
 
 
-# Request body of PUT /local/skills-sync.
+# What one switch of the skills sync covers. ``name`` is a skill's folder name or a plugin's id, for a switch of one.
+class SkillsSyncTarget(BaseModel):
+    kind: skills_sync.Kind
+    name: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
+# Request body of PUT /local/skills-sync. Without a target, it covers the whole sync.
 class SkillsSyncUpdate(BaseModel):
     on: bool
-    approved: list[ApprovedSkill] = Field(default_factory=list, max_length=1000)
+    target: SkillsSyncTarget | None = None
+    approved: list[ApprovedSkill] = Field(default_factory=list)
 
 
 # Request body of POST /local/skills-sync/copies/{copy_id}/restore. ``approved`` is the digest of the shown version.
@@ -144,16 +154,25 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
         Args:
             user: The signed-in local user.
-            body: Optional computer name, and the sign-in provider (Google or
-                GitHub) the browser goes to.
+            body: Optional computer name, the sign-in provider (Google or
+                GitHub) the browser goes to, and whether phone control needs its scope.
 
         Returns:
             ``{"authorize_url": ...}``.
         """
         device_name = (body.device_name if body else None) or _mac_name()
         provider = body.provider if body else None
+        # A new sign-in while phone control is on needs the scope again.
+        # An approval keeps the account. Without a link it is a normal sign-in.
+        link = hosted_link.link_status(engine, user.username) if body is not None and body.remote else None
+        remote = (body is not None and body.remote) or policy.read_limits(engine, user.username).enabled
         url = hosted_link.start_link(
-            user.username, device_name=device_name, device_hash=_device_hash(), provider=provider
+            user.username,
+            device_name=device_name,
+            device_hash=_device_hash(),
+            provider=provider,
+            remote=remote,
+            account=link.account_label if link is not None else None,
         )
         return {"authorize_url": url}
 
@@ -288,16 +307,20 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         return skills_sync.status(engine, user.username)
 
     @router.get("/local/skills-sync/preview", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    def skills_sync_preview(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """List the skills that the first sync sends to the account.
+    def skills_sync_preview(
+        user: AuthenticatedUserDep, kind: skills_sync.Kind | None = None, name: str | None = None
+    ) -> dict[str, Any]:
+        """List the skills that a switch sends to the account.
 
         Args:
             user: The signed-in local user.
+            kind: What the switch covers.
+            name: The skill's folder name or the plugin's id, for a switch of one.
 
         Returns:
             The answer of :func:`core.local.skills_sync.preview`.
         """
-        return skills_sync.preview(engine, user.username)
+        return skills_sync.preview(engine, user.username, kind, name)
 
     @router.get("/local/skills-sync/files/{version_id}", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def skills_sync_files(
@@ -321,18 +344,23 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
     def update_skills_sync(
         user: AuthenticatedUserDep, body: SkillsSyncUpdate, tasks: BackgroundTasks
     ) -> dict[str, Any]:
-        """Turn the skills sync on or off, or approve skills that wait.
+        """Turn the skills sync on or off, for all or for one skill or plugin, or approve skills that wait.
 
         Args:
             user: The signed-in local user.
-            body: The switch and the approved skills.
+            body: The switch, what it covers and the approved skills.
             tasks: Background tasks; the first sync runs after the answer.
 
         Returns:
             The new state.
         """
-        if body.on:
-            skills_sync.turn_on(engine, user.username, [skill.model_dump() for skill in body.approved])
+        approved = [skill.model_dump() for skill in body.approved]
+        if body.target is not None:
+            target = body.target
+            skills_sync.switch(engine, user.username, target.kind, target.name, on=body.on, approved=approved)
+            tasks.add_task(skills_sync.sync_skills, engine, user.username)
+        elif body.on:
+            skills_sync.turn_on(engine, user.username, approved)
             tasks.add_task(skills_sync.sync_skills, engine, user.username)
         else:
             skills_sync.turn_off(engine, user.username)

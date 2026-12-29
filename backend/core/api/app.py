@@ -34,7 +34,8 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -71,13 +72,17 @@ from ..exceptions import AppError
 from ..i18n_en import t_en
 from ..local import app_terminal, cli_update
 from ..local.chat_providers import kept_clis
+from ..local.remote.bridge import Bridge
+from ..local.remote.relay_client import HostedRelay
 from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..remote_control.relay import close_streams
 from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
-from ..service_gateway.agents.chat_stop import lose_turns
+from ..service_gateway.agents.chat_box_hold import phone_balance_text
+from ..service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns, lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
@@ -100,6 +105,8 @@ from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
+from .account_export_job import stop_exports
+from .auth import caller_is_phone, refuse_phone_off_list
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -129,6 +136,7 @@ from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
+from .routers.ai_consent import create_ai_consent_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
 from .routers.app_theme import create_app_theme_router
@@ -147,6 +155,7 @@ from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
+from .routers.content_reports import create_content_reports_router
 from .routers.continuous import create_continuous_router
 from .routers.dashboard import create_dashboard_router
 from .routers.dataset_library import create_dataset_library_router
@@ -166,6 +175,7 @@ from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
 from .routers.local_mcp import create_local_mcp_router
 from .routers.local_notifications import create_local_notifications_router
+from .routers.local_remote_control import create_local_remote_control_router
 from .routers.local_runtime import create_local_runtime_router
 from .routers.local_terminal import create_local_terminal_router
 from .routers.local_workspace import create_local_workspace_router
@@ -174,6 +184,7 @@ from .routers.mcp_connections import create_mcp_connections_router
 from .routers.mcp_oauth import create_mcp_oauth_router
 from .routers.mcp_probe import create_mcp_probe_router
 from .routers.mcp_proxy import create_mcp_proxy_router
+from .routers.mobile_config import create_mobile_config_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
 from .routers.mods import create_mods_router
@@ -182,6 +193,7 @@ from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
 from .routers.optimizations_meta import create_optimizations_meta_router
 from .routers.registry import create_registry_router
+from .routers.remote_control import create_remote_control_router
 from .routers.saved_secrets import create_saved_secrets_router
 from .routers.scorer_dependencies import create_scorer_dependencies_router
 from .routers.setup_billing import create_setup_billing_router
@@ -193,11 +205,13 @@ from .routers.submissions import create_submissions_router
 from .routers.telemetry import create_telemetry_router
 from .routers.transcription import close_http_client as close_transcription_http_client
 from .routers.transcription import create_transcription_router
+from .routers.turn_events import create_turn_events_router
 from .routers.usage import create_usage_router
 from .routers.user_preferences import create_user_preferences_router
 from .routers.wizard import create_wizard_router
 from .routers.wizard_preflight import create_wizard_preflight_router
 from .routers.workflows import create_workflows_router
+from .setup_draft_request import create_setup_draft_submit_router
 
 logger = logging.getLogger(__name__)
 
@@ -578,6 +592,17 @@ _OPENAPI_TAGS = [
 ]
 
 
+def _end_turns_first(then: Callable[[], object] | None) -> None:
+    """End the turns that run without their client, then start the server's own stop, which waits for followers.
+
+    Args:
+        then: Starts the server's stop, or ``None`` when something else does.
+    """
+    end_detached_turns()
+    if then is not None:
+        then()
+
+
 def _graceful_shutdown_handler(
     worker: BackgroundWorker | None,
     loop: asyncio.AbstractEventLoop,
@@ -590,8 +615,9 @@ def _graceful_shutdown_handler(
 
     Uvicorn's handler closes the server at once, and with it the tools of every running
     turn. So it waits until the scheduled chats ended or their time is over. Without a
-    running scheduled chat it follows immediately. The time counts from here, also while
-    the worker's stop blocks the event loop.
+    running scheduled chat it follows immediately. The turns that run without their client
+    end just before it. The time counts from here, also while the worker's stop blocks the
+    event loop.
 
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
@@ -605,10 +631,12 @@ def _graceful_shutdown_handler(
         _frame: Unused; the original handler runs later, outside this frame.
     """
     lose_turns()
+    # Uvicorn waits for open answers before it stops, and these streams have no end of their own.
+    close_streams()
     logger.info("SIGTERM received, stopping worker gracefully")
     chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
     then = partial(original_handler, signum, None) if chained else None
-    loop.call_soon_threadsafe(partial(close_schedules, then=then, since=time.monotonic()))
+    loop.call_soon_threadsafe(partial(close_schedules, then=partial(_end_turns_first, then), since=time.monotonic()))
     if worker:
         worker.stop()
 
@@ -949,6 +977,13 @@ def create_app(
     schedule_runner = ChatScheduleRunner(job_store)
     # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
     follow_up_runner = PullRequestFollowUpRunner(job_store)
+    phone_engine = getattr(job_store, "engine", None) if settings.local_mode else None
+    # Answers the paired phones of the desktop app; it connects only while the person has phone control on.
+    phone_bridge = (
+        Bridge(phone_engine, job_store, HostedRelay(phone_engine, settings.local_user_email.strip().lower()))
+        if phone_engine is not None
+        else None
+    )
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -979,6 +1014,7 @@ def create_app(
             worker
         app_terminal.reopen()
         allow_commands()
+        allow_detached_turns()
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
         # peer pod's in-flight job is not orphaned and is left alone. The
@@ -1036,6 +1072,8 @@ def create_app(
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
+        if phone_bridge is not None:
+            await phone_bridge.start()
         if not settings.local_mode:
             follow_up_runner.start()
         warn_if_local_key_uncapped()
@@ -1118,10 +1156,15 @@ def create_app(
             for sig, original_handler in original_handlers.items():
                 if original_handler is not None:
                     signal.signal(sig, original_handler)
+            # Also here, for a server that stops without the signal.
+            end_detached_turns()
             stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(stop_at):
+                    if phone_bridge is not None:
+                        await phone_bridge.stop()
                     # First, because the Mac app kills a backend that takes too long to stop.
+                    await asyncio.to_thread(stop_exports)
                     await asyncio.to_thread(app_terminal.close_all)
                     await asyncio.to_thread(quit_commands)
                     kept_clis.quit_all()
@@ -1177,6 +1220,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        dependencies=[Depends(refuse_phone_off_list)],
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "
@@ -1427,11 +1471,15 @@ def create_app(
         Returns:
             A :class:`JSONResponse` with the shared error envelope.
         """
+        detail = phone_balance_text(exc.detail)
+        # Only a text that sends the user to a payment needs to know the caller.
+        if detail != exc.detail and not await run_in_threadpool(caller_is_phone, request):
+            detail = exc.detail
         return _problem_response(
             request,
             status=exc.status_code,
             error_type=status_to_error_type.get(exc.status_code, "error"),
-            detail=exc.detail,
+            detail=detail,
             code=getattr(exc, "code", None),
             params=getattr(exc, "params", None),
             headers=getattr(exc, "headers", None),
@@ -1669,11 +1717,15 @@ def create_app(
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(
         create_generalist_agent_router(
-            job_store=job_store, schedule_runner=schedule_runner, follow_up_runner=follow_up_runner
+            job_store=job_store,
+            schedule_runner=schedule_runner,
+            follow_up_runner=follow_up_runner,
+            phone_bridge=phone_bridge,
         ),
         tags=["Optimizations"],
     )
     app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_turn_events_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
@@ -1684,7 +1736,9 @@ def create_app(
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])
+    app.include_router(create_remote_control_router(job_store=job_store), tags=["Phone control"])
     app.include_router(create_desktop_updates_router(), tags=["Desktop link"])
+    app.include_router(create_mobile_config_router(), tags=["Mobile"])
     app.include_router(create_mcp_oauth_router(job_store=job_store), tags=["MCP connection"])
     app.include_router(create_billing_router(job_store=job_store), tags=["Billing"])
     app.include_router(create_execution_budgets_router(job_store=job_store), tags=["Billing"])
@@ -1703,6 +1757,7 @@ def create_app(
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_proxy_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_mcp_router(), tags=["Auth"])
+    app.include_router(create_local_remote_control_router(job_store=job_store, bridge=phone_bridge), tags=["Auth"])
     app.include_router(create_account_data_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_notification_preferences_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_local_notifications_router(job_store=job_store), tags=["Settings"])
@@ -1730,11 +1785,14 @@ def create_app(
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_ai_consent_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_content_reports_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
     app.include_router(create_setup_draft_router(job_store=job_store), tags=["Wizard"])
+    app.include_router(create_setup_draft_submit_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_hardening_router(job_store=job_store), tags=["Hardening"])
     app.include_router(create_workflows_router(job_store=job_store), tags=["Workflows"])
     app.include_router(

@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { getDatasetRows, getStagedDataset } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { parseDatasetFile } from "@/shared/lib/parse-dataset";
 import type { DatasetSummary } from "@/shared/lib/api";
 import { defaultRoleFor, type ColumnRole } from "@/shared/ui/column-role-row";
@@ -80,6 +81,8 @@ export interface InputsDataState {
   /** Rows to rebuild cases from when the user re-picks columns. */
   rows: Row[];
   loading: boolean;
+  /** Progress of the running load; null when nothing loads. */
+  wait: Wait | null;
   heldOut: HeldOutCounts;
   libraryOpen: boolean;
   setLibraryOpen: (open: boolean) => void;
@@ -104,7 +107,23 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
     if (rowsCache && rowsCache.key === cacheKey(inputs)) return rowsCache.rows;
     return casesToRows(inputs.cases);
   });
+  // The load on screen; the kind and size give its time estimate, and each load has its own number.
+  const [source, setSource] = React.useState<{
+    kind: "upload" | "library";
+    size?: number;
+    seq: number;
+  }>({ kind: "upload", seq: 0 });
   const [loading, setLoading] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const wait = useWait({
+    key: `submit-inputs-${source.kind}`,
+    active: loading,
+    subject: source.seq,
+    failed,
+    size: source.size,
+  });
+  // Only the newest load may land: a slow first file must not replace the second.
+  const loadSeq = React.useRef(0);
   const [libraryOpen, setLibraryOpen] = React.useState(false);
 
   // A fresh table replaces the cases outright and takes the classic default
@@ -139,18 +158,24 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
       const file = e.target.files?.[0];
       e.target.value = "";
       if (!file) return;
+      const seq = ++loadSeq.current;
+      setSource({ kind: "upload", size: file.size, seq });
+      setFailed(false);
       setLoading(true);
       try {
         const parsed = await parseDatasetFile(file);
+        if (seq !== loadSeq.current) return;
         load({
           rows: parsed.rows as Row[],
           columns: parsed.columns,
           label: file.name,
         });
       } catch {
+        if (seq !== loadSeq.current) return;
+        setFailed(true);
         toast.error(msg("submit.dataset.file_error"));
       } finally {
-        setLoading(false);
+        if (seq === loadSeq.current) setLoading(false);
       }
     },
     [load],
@@ -159,9 +184,13 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
   const handlePickDataset = React.useCallback(
     async (dataset: DatasetSummary) => {
       setLibraryOpen(false);
+      const seq = ++loadSeq.current;
+      setSource({ kind: "library", seq });
+      setFailed(false);
       setLoading(true);
       try {
         const res = await getDatasetRows(dataset.id);
+        if (seq !== loadSeq.current) return;
         const data = res.rows as Row[];
         load({
           rows: data,
@@ -169,9 +198,11 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
           label: dataset.name,
         });
       } catch {
+        if (seq !== loadSeq.current) return;
+        setFailed(true);
         toast.error(msg("submit.dataset.file_error"));
       } finally {
-        setLoading(false);
+        if (seq === loadSeq.current) setLoading(false);
       }
     },
     [load],
@@ -192,6 +223,10 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
   );
 
   const clear = React.useCallback(() => {
+    // A load that still runs must not fill the table again.
+    loadSeq.current++;
+    setFailed(true);
+    setLoading(false);
     rowsCache = null;
     setRows([]);
     patchInputs({
@@ -236,6 +271,7 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
   return {
     rows,
     loading,
+    wait,
     heldOut,
     libraryOpen,
     setLibraryOpen,

@@ -8,6 +8,7 @@ import ctypes
 import json
 import multiprocessing
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -83,7 +84,7 @@ _NEEDED = {
     "opencode": (".local/share/opencode/auth.json", ".local/share/opencode/log/a.log"),
     "kiro": ("Library/Application Support/kiro-cli/data.sqlite3-wal", ".aws/sso/cache/kiro-auth-token.json"),
     "pi": (".pi/agent/auth.json", ".pi/agent/auth.json.lock", ".pi/agent/trust.json.lock"),
-    "muse": (".muse/auth.json", ".muse/logs/a.log"),
+    "muse": (".config/muse/auth.json", ".local/share/muse/logs/a.log"),
     "fx": (".fx/auth.json", ".fx/auth.lock", ".fx/logs/a.log"),
     "acp:grok-build": (".grok/auth.json.lock",),
     "acp:goose": (".local/share/goose/logs/a.log",),
@@ -142,7 +143,7 @@ _CHATS = {
     ),
     "kiro": (".kiro/sessions/cli/a.json",),
     "pi": (".pi/agent/sessions/a.jsonl",),
-    "muse": (".muse/sessions/a/session.jsonl",),
+    "muse": (".local/share/muse/sessions/a/session.jsonl",),
     "fx": (".fx/sessions/a.json",),
     "acp:antigravity-acp": _AGY,
     "acp:gemini": (".gemini/tmp/a/b.json", *_AGY),
@@ -169,7 +170,7 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (base / "run/metric.py").write_text("hidden")
     (home / "Library/Application Support/Skynet/state/db").write_text("hidden")
     monkeypatch.setenv("HOME", str(home))
-    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR", "MUSE_HOME", "FX_HOME"):
+    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR", "FX_HOME"):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(settings, "local_state_dir", str(home / "Library/Application Support/Skynet/state"))
     monkeypatch.setattr(settings, "logs_dir", str(home / "Library/Application Support/Skynet/logs"))
@@ -812,7 +813,6 @@ def _use_fake(change: Callable[[Any, str, Any], None], base: Path, end: str) -> 
     change(cli_turn_runner, "_account_env", lambda *_: {})
     change(cli_turn_runner, "_whole_env", lambda _cli, env: dict(env))
     change(cli_turn_runner.cli_accounts, "choose", lambda _cli: SimpleNamespace(id="first"))
-    change(cli_turn_runner.cli_accounts, "using", lambda *_: contextlib.nullcontext())
     change(cli_run_options, "_account_folders", lambda *_: {})
     change(tempfile, "tempdir", str(base / "turns"))
     (base / "turns").mkdir()
@@ -1104,3 +1104,128 @@ def test_hooks_of_the_workspace_and_broken_hooks_open_nothing(mac: Path, text: s
 def test_the_marker_needs_the_kernel_call() -> None:
     """The call that finds a turn's processes exists on this macOS; without it no turn starts (CA-4)."""
     assert ctypes.CDLL(None).sandbox_check
+
+
+# The sign-in file of each CLI whose folder can move, and the variable that moves it. ``acp:grok-build`` stands for the
+# agents of which Skynet knows only the folders.
+_SIGN_INS = {
+    "claude-code": ("CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"),
+    "codex-cli": ("CODEX_HOME", ".codex", "auth.json"),
+    "pi": ("PI_CODING_AGENT_DIR", ".pi/agent", "auth.json"),
+    "fx": ("FX_HOME", ".fx", "auth.json"),
+    "acp:grok-build": ("GROK_HOME", ".grok", "auth.json"),
+}
+_SIGN_IN_FILES = [
+    *((cli, name) for cli, (_, _, name) in _SIGN_INS.items()),
+    # An added fx account keeps one file for each kind of sign-in.
+    *(
+        ("fx", name)
+        for name in ("api-key", "google-auth.json", "gemini-api-key", "chatgpt-auth.json", "grok-auth.json")
+    ),
+]
+_ACCOUNTS = "Library/Application Support/Skynet/state/cli-accounts"
+
+
+def _opens(profile: str, path: Path) -> set[str]:
+    """Read from a profile's text whether it opens a plain file. No CLI and no ``sandbox-exec`` starts.
+
+    Only rules that name the exact operation count, since macOS prefers them. Filters with ``require-all`` are left out:
+    they are about logs, links, folders and names with a ``*``, and no sign-in is one of these.
+
+    Args:
+        profile: The profile.
+        path: The file's real path.
+
+    Returns:
+        ``read`` and ``write``, each when the last rule that matches allows it.
+    """
+    found = {}
+    for line in profile.splitlines():
+        head = line.split(" (")[0].strip("(").split()
+        if head[0] not in ("allow", "deny"):
+            continue
+        plain = re.sub(r'\(require-all .*?"\)\)', "", line)
+        for kind, name in re.findall(r'\((literal|subpath|prefix) "([^"]*)"\)', plain):
+            hit = {
+                "literal": str(path) == name,
+                "subpath": path.is_relative_to(name),
+                "prefix": str(path).startswith(name),
+            }[kind]
+            if hit:
+                found |= dict.fromkeys(head[1:], head[0])
+    operations = {"read": "file-read-data", "write": "file-write-create"}
+    return {word for word, operation in operations.items() if found.get(operation) == "allow"}
+
+
+def _account_files(home: Path, cli: str, name: str) -> tuple[Path, ...]:
+    """Make the sign-in files of three accounts of a CLI, with no real sign-in in them.
+
+    Args:
+        home: The home folder.
+        cli: The provider.
+        name: The name of the sign-in file.
+
+    Returns:
+        The files of the first account and of two added ones.
+    """
+    _, usual, _ = _SIGN_INS[cli]
+    files = (home / usual / name, *(home / _ACCOUNTS / cli / account / name for account in ("one", "two")))
+    for file in files:
+        file.parent.mkdir(parents=True)
+        file.write_text("fake")
+    return files
+
+
+@pytest.mark.parametrize(("cli", "name"), _SIGN_IN_FILES)
+@pytest.mark.parametrize("named", [False, True])
+def test_a_turn_opens_the_sign_in_of_its_own_account_only(
+    mac: Path, monkeypatch: pytest.MonkeyPatch, cli: str, name: str, named: bool
+) -> None:
+    """A turn reads and writes no sign-in of another account, in the usual folder or in an added one.
+
+    Args:
+        mac: The home folder.
+        monkeypatch: Pytest's patcher.
+        cli: The provider.
+        name: The name of the sign-in file.
+        named: Whether the user's own settings open the usual folder and Skynet's accounts too.
+    """
+    variable, usual, _ = _SIGN_INS[cli]
+    files = _account_files(mac, cli, name)
+    if named:
+        folders = [str(mac / usual), str(mac / _ACCOUNTS)]
+        monkeypatch.setattr(cli_sandbox.cli_settings, "value_for", lambda *_: folders)
+    for own in files:
+        env = {} if own == files[0] else {variable: str(own.parent)}
+        profile = _profile(mac, cli, env)
+        assert {file: _opens(profile, file) for file in files} == {
+            file: {"read", "write"} if file == own else set() for file in files
+        }
+
+
+@pytest.mark.parametrize("cli", ["opencode", "copilot", "antigravity"])
+def test_a_turn_of_the_first_account_opens_no_added_folder(mac: Path, cli: str) -> None:
+    """These CLIs run with the first account only, so each folder of an added one stays closed.
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+    """
+    profile = _profile(mac, cli)
+    for name in ("auth.json", "opencode/auth.json", "state/opencode/auth.json", "config.json"):
+        assert _opens(profile, mac / _ACCOUNTS / cli / "one" / name) == set()
+
+
+def test_a_sign_in_that_two_folders_share_stays_open(mac: Path) -> None:
+    """A user can link one sign-in into a folder of their own; the turn then still signs in.
+
+    Args:
+        mac: The home folder.
+    """
+    usual = mac / ".codex/auth.json"
+    usual.parent.mkdir()
+    usual.write_text("fake")
+    own = mac / "codex-work"
+    own.mkdir()
+    (own / "auth.json").symlink_to(usual)
+    assert "read" in _opens(_profile(mac, "codex-cli", {"CODEX_HOME": str(own)}), usual)

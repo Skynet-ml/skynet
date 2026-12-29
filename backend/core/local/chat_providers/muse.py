@@ -56,6 +56,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -628,7 +629,9 @@ class MuseChatSession:
         self._waiters[rpc_id] = future
         try:
             await self._send({"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, _REQUEST_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_REQUEST_TIMEOUT_SECONDS):
+                return await future
         except TimeoutError as exc:
             raise MuseRpcError(f"{method} timed out") from exc
         finally:
@@ -1038,9 +1041,9 @@ class MuseChatSession:
         raw = params.get("rawArgs")
         title = str(subject.get("command") or subject.get("path") or params.get("toolName") or "")
         detail = raw if isinstance(raw, str) else json.dumps(raw) if raw is not None else ""
-        pending = _Pending(
-            approval_id, params.get("currentRequirementId"), approval_choices(params.get("availableChoices") or [])
-        )
+        choices = params.get("availableChoices") or []
+        pending = _Pending(approval_id, params.get("currentRequirementId"), approval_choices(choices))
+        for_session = pending.choices.get(ApprovalDecision.ACCEPT_FOR_SESSION)
         self._pending[approval_id] = pending
         server, tool = mcp_name(str(params.get("toolName") or ""))
         event = ApprovalRequested(
@@ -1051,6 +1054,11 @@ class MuseChatSession:
             _parse_args(raw),
             session_scope=ApprovalDecision.ACCEPT_FOR_SESSION in pending.choices,
             options=tuple(decision for decision in ApprovalDecision if decision in pending.choices),
+            # A policy amendment for the session can allow more than this kind of action.
+            session_narrow=any(
+                str(choice.get("choiceId")) == for_session and choice.get("decision") == "approvedForSession"
+                for choice in choices
+            ),
             mcp_server=server,
             mcp_tool=tool,
         )
@@ -1089,6 +1097,10 @@ class MuseChatSession:
         if terminal == "cancelled":
             return TurnCompleted(self._session_id, "interrupted")
         error = params.get("error") or {}
+        # Muse gives a quota only for a used-up plan. A short limit is a ``turn/retryScheduled``.
+        if isinstance(quota := error.get("quota"), dict):
+            resets_at = quota.get("resetsAtMs")
+            self._events.put_nowait(UsageLimitReached(resets_at / 1000 if isinstance(resets_at, int | float) else None))
         return TurnCompleted(self._session_id, "error", str(error.get("message") or params.get("reason") or terminal))
 
     async def _ensure_session(self, config: SessionConfig) -> None:

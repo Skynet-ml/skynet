@@ -23,16 +23,21 @@ export interface UseDatasetsResult {
  */
 export function useDatasets(enabled = true): UseDatasetsResult {
   const [datasets, setDatasets] = React.useState<DatasetSummary[]>([]);
-  const [loading, setLoading] = React.useState(enabled);
   const [error, setError] = React.useState(false);
   const [nonce, setNonce] = React.useState(0);
+  // The read that ended last. A wait that starts is loading from its first frame, so an
+  // opened dialog or a retry never shows "empty" before its request goes out.
+  const [settled, setSettled] = React.useState<number | null>(null);
+  const loading = enabled && settled !== nonce;
 
   const refetch = React.useCallback(() => setNonce((n) => n + 1), []);
 
   React.useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setSettled(null);
+      return;
+    }
     let cancelled = false;
-    setLoading(true);
     setError(false);
     listDatasetEntries()
       .then((res) => {
@@ -43,7 +48,7 @@ export function useDatasets(enabled = true): UseDatasetsResult {
         if (!cancelled) setError(true);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setSettled(nonce);
       });
     return () => {
       cancelled = true;

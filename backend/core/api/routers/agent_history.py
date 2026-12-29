@@ -30,9 +30,9 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import ColumnElement, func, or_, select, text, tuple_
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
@@ -77,6 +77,7 @@ from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.code_state import restore_lost_calls
 from ...storage.models import (
+    AgentCodeCallModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
@@ -90,12 +91,20 @@ from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
+from ..model_router import is_hosted_key_pick
 from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat, tool_media_ids
 from .connectors import local_folder
-from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
+from .late_subagents import (
+    AUTHOR_KEY,
+    author_mark,
+    late_work_runs,
+    oldest_late_reply,
+    with_lost_ends,
+    without_author,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +117,7 @@ _WHITESPACE = "".join(char for char in map(chr, range(0x3001)) if char.isspace()
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
 DEFAULT_LIST = 50
+MAX_MESSAGE_PAGE = 200
 LOCAL_PROVIDER = "local"
 # The end that a fork gives the copy of a call whose work still runs for the source chat.
 _LOST_SOURCE_CHAT = "stays_in_source"
@@ -123,6 +133,15 @@ ACTIVITY_QUESTION = "question"
 # may still run, so the chat counts as busy until that time.
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
+# On the user row of a turn from its start to its end. The turn has the id of that row.
+TURN_RUNS_KEY = "turn_runs"
+# On the user row of a turn: the files that changed in the chat's folder on this computer while the turn worked.
+# Only the owner's phone gets them, so no copy of the chat and no route has them.
+FOLDER_CHANGES_KEY = "folder_changes"
+TURN_ID_TEXT = (
+    "The id of the reader's own turn that runs now, in a chat that they own; else null. A client can follow the "
+    "events of a turn that was sent with ``detach``. The events route answers 410 for another turn."
+)
 ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 EXTRA_REPOSITORIES_TEXT = "The GitHub repositories that the user added to the chat's own one."
 
@@ -197,6 +216,7 @@ class ConversationSummary(BaseModel):
         default=None,
         description="Changes with each start step of the running turn's sandbox; null when no sandbox starts in it.",
     )
+    turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
 
 
 class PaneTab(BaseModel):
@@ -234,6 +254,24 @@ class ConversationDetail(BaseModel):
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
     tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
     owned: bool = Field(description="Whether the reader owns the chat; the skills of a guest do not load in it.")
+    # Absent and not null in a whole chat, whose body must stay as it was before pages.
+    has_more: bool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Whether the chat has older messages than this page. Only a read with ``limit`` has it.",
+    )
+    open_from: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The messages from the one with this id on can still change, as a turn or a subagent works or left "
+        "calls that come back later. Only a read with ``limit`` has it, and only until then. It does not cover the "
+        "state of a background command.",
+    )
+    turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
+    own_key_model: str | None = Field(
+        default=None,
+        description="The saved-key model of the chat's last reply, when the reader sent that turn.",
+    )
 
 
 class ConversationMessage(BaseModel):
@@ -255,6 +293,11 @@ class ConversationMessage(BaseModel):
     commentary: str | None = None
     # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
     scheduled: dict[str, str] | None = None
+    # The name of the paired phone that sent this user turn, from router_metadata. Only the owner gets it.
+    from_device: str | None = None
+    # Who answered the approvals and questions of the turn, from router_metadata; only while phone control was on.
+    # Each one is ``{id, kind, title, approved, answered_by}``, and a question has no ``approved``. Only the owner gets it.
+    answers: list[dict[str, Any]] | None = None
     # True for a user message sent into a running turn, from router_metadata.
     steer: bool | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
@@ -331,12 +374,12 @@ def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None
 
     Returns:
         The same view for the owner, else one without the repository binding,
-        the environment, the mark of the sandbox start and the pane tabs
-        (which can hold a local path).
+        the environment, the mark of the sandbox start, the running turn and
+        the pane tabs (which can hold a local path).
     """
     if _owns(row, reader):
         return view
-    hidden = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs"} & type(
+    hidden = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs", "turn_id"} & type(
         view
     ).model_fields.keys()
     return view.model_copy(update=dict.fromkeys(hidden))
@@ -348,6 +391,7 @@ def _row_to_summary(
     reader: str,
     start_mark: str | None = None,
     schedule: Literal["active", "needs_user"] | None = None,
+    turn_id: str | None = None,
 ) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
@@ -355,8 +399,9 @@ def _row_to_summary(
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
         reader: Who gets the answer; only the owner gets the private fields.
-        start_mark: The chat's mark from :func:`_start_marks`.
+        start_mark: The chat's mark from :func:`_running_turns`.
         schedule: The mark of the chat's schedules, or ``None``.
+        turn_id: The chat's running turn from :func:`_running_turns`.
 
     Returns:
         The serializable summary the route returns.
@@ -377,6 +422,7 @@ def _row_to_summary(
         last_seen_at=row.last_seen_at,
         schedule=schedule,
         start_mark=start_mark,
+        turn_id=turn_id,
     )
     return _for_reader(summary, row, reader)
 
@@ -656,10 +702,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     texts = _fetch_previews(session, list(rows_by_id.keys())) if previews else {}
-                    marks = _start_marks(session, ordered, user.username)
+                    marks, turns = _running_turns(session, ordered, user.username)
                     schedules = schedule_marks(session, page_ids)
                     return [
-                        _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
+                        _row_to_summary(
+                            r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id), turns.get(r.id)
+                        )
                         for r in ordered
                     ]
             query = (
@@ -696,10 +744,13 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             texts = _fetch_previews(session, ids) if previews else {}
-            marks = _start_marks(session, rows, user.username)
+            marks, turns = _running_turns(session, rows, user.username)
             schedules = schedule_marks(session, [r.id for r in rows])
             return [
-                _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id)) for r in rows
+                _row_to_summary(
+                    r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id), turns.get(r.id)
+                )
+                for r in rows
             ]
 
     @router.get(
@@ -707,13 +758,41 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         response_model=ConversationDetail,
         summary="Fetch a single conversation with its full message history",
     )
-    def get_conversation(conversation_id: str, user: AuthenticatedUserDep) -> ConversationDetail:
+    def get_conversation(
+        conversation_id: str,
+        user: AuthenticatedUserDep,
+        limit: Annotated[
+            int | None,
+            Query(ge=1, le=MAX_MESSAGE_PAGE, description="Return only this many of the newest stored messages."),
+        ] = None,
+        before_id: Annotated[
+            int | None,
+            # The largest id that the column can hold.
+            Query(ge=1, le=2**31 - 1, description="With ``limit``: return only messages before the one with this id."),
+        ] = None,
+    ) -> ConversationDetail:
         """Return the named conversation and every persisted turn in order.
+
+        With ``limit``, ``messages`` is one page and ``has_more`` tells whether older
+        messages exist. The next page takes the first message's ``id`` as ``before_id``.
+        A reply that Skynet lost has no ``id``. It follows its turn's last message
+        and does not count in ``limit``. ``tool_names`` covers only the page.
+
+        A page with ``open_from`` is not final: when that work ends, parts of a reply
+        can take places between messages that the client has. When a later read has no
+        ``open_from`` or a larger one, read again from the newest page down to the first
+        message whose ``id`` is the old ``open_from`` or smaller.
+
+        ``open_from`` does not cover a background command, which can run for hours. A page
+        whose message has a call without an end shows its state at the read. Read that page
+        again to see the state now.
 
         Args:
             conversation_id: UUID of the conversation to load.
             user: Authenticated caller; must own the conversation or hold
                 its ``editor`` grant.
+            limit: The most stored messages to return; None returns them all.
+            before_id: The oldest message that the client has, which the page ends before.
 
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
@@ -721,7 +800,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             gets no ``workspace``, ``environment_id`` or ``pane_tabs``.
 
         Raises:
-            DomainError: 404 when unknown, 403 when the caller may not open it.
+            DomainError: 404 when unknown, 403 when the caller may not open it,
+                422 for ``before_id`` with no ``limit``, 404 when the chat has
+                no message ``before_id``.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
@@ -729,11 +810,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
+            if before_id is not None and limit is None:
+                raise DomainError("agent.conversation.before_id_requires_limit", status=422)
             if not turn_may_run(row) and restore_lost_calls(
                 session, conversation_id, partial(late_work_runs, session, conversation_id)
             ):
                 session.commit()
-            detail = conversation_detail(session, row, reader=user.username, own=row.username == user.username)
+            detail = conversation_detail(
+                session, row, reader=user.username, own=row.username == user.username, limit=limit, before_id=before_id
+            )
             _end_lost_work(detail.id, detail.messages)
             return detail
 
@@ -797,8 +882,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             if "workspace" in req.model_fields_set:
                 carry_scratch(job_store.engine, conversation_id, req.workspace)
-            mark = _start_marks(session, [row], user.username).get(row.id)
-            return _row_to_summary(row, None, user.username, mark)
+            marks, turns = _running_turns(session, [row], user.username)
+            return _row_to_summary(row, None, user.username, marks.get(row.id), turn_id=turns.get(row.id))
 
     @router.post(
         "/agent/conversations/{conversation_id}/seen",
@@ -1274,6 +1359,100 @@ def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> lis
     return sorted(name for name in offered if name in words or (name in owners and name.rsplit("__", 1)[-1] in words))
 
 
+def _open_from(session: Session, row: AgentConversationModel) -> int | None:
+    """Find the oldest message of a chat from which on the stored messages can still change.
+
+    A background command is not part of it: it can run for hours, and its message shows that it runs.
+
+    Args:
+        session: Active SQLAlchemy session.
+        row: The chat.
+
+    Returns:
+        The message's id, or None when only new messages at the end can come.
+    """
+    user_rows = select(func.min(AgentMessageModel.id)).where(
+        AgentMessageModel.conversation_id == row.id, AgentMessageModel.role == "user"
+    )
+    found: list[int | None] = []
+    # A turn whose process died leaves its mark, and only the chat's old heartbeat tells.
+    if turn_may_run(row):
+        runs = AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean()
+        found.append(session.scalar(user_rows.where(runs.is_(True))))
+    # A late subagent changes its stored reply. ``restore_lost_calls`` puts the calls of a dead turn at the time of
+    # one of the open calls, once no turn and no subagent runs. The oldest call is a border that never moves back.
+    first_call = session.scalar(
+        select(func.min(AgentCodeCallModel.created_at)).where(AgentCodeCallModel.conversation_id == row.id)
+    )
+    times = [at for at in (first_call, oldest_late_reply(session, row.id)) if at is not None]
+    if times:
+        # The ids of the users' messages grow with their time, and those of replies do not.
+        before = user_rows.with_only_columns(func.max(AgentMessageModel.id)).where(
+            AgentMessageModel.created_at <= min(times)
+        )
+        found.append(session.scalar(before))
+    return min((message for message in found if message is not None), default=None)
+
+
+def _message_page(
+    session: Session, shown: Sequence[ColumnElement[bool]], limit: int, before_id: int | None
+) -> tuple[list[AgentMessageModel], dict[int, list[dict[str, Any]]], bool]:
+    """Read one page of a chat's stored messages, and the lost replies that belong to it.
+
+    A lost reply belongs to the page of the row that it follows. So each page starts with a
+    stored row, whose id the client can send as the next ``before_id``.
+
+    Args:
+        session: Active SQLAlchemy session.
+        shown: The conditions of the chat's rows that the reader sees.
+        limit: The most stored rows to read.
+        before_id: The row that the page ends before, or None for the newest page.
+
+    Returns:
+        The rows, oldest first, the subagent calls of each lost reply by the count of the page's
+        rows before it, and whether the chat has older rows.
+
+    Raises:
+        DomainError: 404 when ``before_id`` is not one of the shown rows.
+    """
+    place = tuple_(AgentMessageModel.created_at, AgentMessageModel.id)
+    oldest_first = (AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
+    newest_first = (AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+    # What ``unanswered_helpers`` reads of a row.
+    turn_facts = select(
+        AgentMessageModel.created_at, AgentMessageModel.id, AgentMessageModel.role, AgentMessageModel.router_metadata
+    ).where(*shown)
+    query = select(AgentMessageModel).options(*WITHOUT_TRAINING).where(*shown)
+    after = None
+    if before_id is not None:
+        after = session.execute(turn_facts.where(AgentMessageModel.id == before_id)).first()
+        if after is None:
+            raise DomainError("agent.conversation.message_not_found", status=404)
+        query = query.where(place < (after.created_at, after.id))
+    msgs = list(reversed(session.scalars(query.order_by(*newest_first).limit(limit)).all()))
+    has_more = False
+    # The page can start inside a turn, whose first row holds the calls of its lost reply.
+    before: Sequence[Any] = ()
+    if msgs:
+        older = place < (msgs[0].created_at, msgs[0].id)
+        # Only the id: a reply can hold megabytes of tool results.
+        has_more = session.scalar(select(AgentMessageModel.id).where(*shown, older).limit(1)) is not None
+    if has_more:
+        turn = session.execute(
+            select(AgentMessageModel.created_at, AgentMessageModel.id)
+            .where(*shown, older, _starts_turn())
+            .order_by(*newest_first)
+            .limit(1)
+        ).first()
+        if turn is not None:
+            before = session.execute(
+                turn_facts.where(older, place >= (turn.created_at, turn.id)).order_by(*oldest_first)
+            ).all()
+    lost = unanswered_helpers([*before, *msgs, *([after] if after is not None else [])])
+    page_lost = {index - len(before): calls for index, calls in lost.items() if 0 < index - len(before) <= len(msgs)}
+    return msgs, page_lost, has_more
+
+
 def conversation_detail(
     session: Session,
     row: AgentConversationModel,
@@ -1281,8 +1460,10 @@ def conversation_detail(
     reader: str | None,
     run_started_at: datetime | None = None,
     own: bool = False,
+    limit: int | None = None,
+    before_id: int | None = None,
 ) -> ConversationDetail:
-    """Serialize one conversation and every persisted turn in order.
+    """Serialize one conversation and every persisted turn in order, or one page of them.
 
     Args:
         session: Active SQLAlchemy session.
@@ -1294,23 +1475,38 @@ def conversation_detail(
             including the agent's reply saved after it; later turns are left
             out.
         own: Whether the reader owns the chat.
+        limit: The most stored turns of a page; None returns them all.
+        before_id: With ``limit``, the row that the page ends before.
 
     Returns:
         The ``ConversationDetail`` with messages ordered ``created_at`` ascending.
+
+    Raises:
+        DomainError: 404 when the chat, up to the run, has no message ``before_id``.
     """
     # Read before the rows: a subagent leaves this list only after its end is stored.
     live = open_late_calls(row.id)
-    msgs = (
-        session.query(AgentMessageModel)
-        .options(*WITHOUT_TRAINING)
-        .filter(AgentMessageModel.conversation_id == row.id)
-        .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
-        .all()
-    )
+    # Also before the rows: a turn stores its reply before it takes its mark away, so rows without the reply
+    # never come without the sign that the turn runs.
+    open_from = _open_from(session, row) if limit is not None and run_started_at is None else None
+    turn_id = _running_turns(session, [row], reader)[1].get(row.id) if run_started_at is None else None
+    shown = [AgentMessageModel.conversation_id == row.id]
     if run_started_at is not None:
-        msgs = msgs[: _setup_end(msgs, _aware(run_started_at))]
-    lost = unanswered_helpers(msgs)
-    if turn_may_run(row):
+        shown += _until_run(session, row.id, _aware(run_started_at))
+    has_more = None
+    if limit is None:
+        msgs = (
+            session.query(AgentMessageModel)
+            .options(*WITHOUT_TRAINING)
+            .filter(*shown)
+            .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
+            .all()
+        )
+        lost = unanswered_helpers(msgs)
+    else:
+        msgs, lost, has_more = _message_page(session, shown, limit, before_id)
+    # A later row proves that the turn before it is over.
+    if before_id is None and turn_may_run(row):
         lost.pop(len(msgs), None)
     messages = []
     owned = _owns(row, reader)
@@ -1331,6 +1527,8 @@ def conversation_detail(
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
                 scheduled=meta.get("scheduled"),
+                from_device=meta.get("from_device") if owned else None,
+                answers=meta.get("answers") if owned else None,
                 steer=is_steer(m) or None,
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
@@ -1350,6 +1548,8 @@ def conversation_detail(
     if len(msgs) in lost:
         messages.append(_lost_reply(lost[len(msgs)], msgs[-1]))
     if run_started_at is not None:
+        # An older page does not hold the last turn of the setup.
+        last_at = session.scalar(select(func.max(AgentMessageModel.created_at)).where(*shown))
         # The owner's later pins, archives, bindings and turns are not part of this run's setup.
         return ConversationDetail(
             id=cast(str, row.id),
@@ -1357,10 +1557,11 @@ def conversation_detail(
             pinned=False,
             archived_at=None,
             created_at=cast(datetime, row.created_at),
-            updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
+            updated_at=last_at or row.created_at,
             messages=messages,
             tool_names=_named_tools(msgs, owner=row.username if own else None),
             owned=owned,
+            has_more=has_more,
         )
     detail = ConversationDetail(
         id=cast(str, row.id),
@@ -1376,6 +1577,10 @@ def conversation_detail(
         pane_tabs=_pane_tabs(row),
         tool_names=_named_tools(msgs, owner=row.username if own else None),
         owned=owned,
+        has_more=has_more,
+        turn_id=turn_id,
+        open_from=open_from,
+        own_key_model=_own_key_pick(session, row, msgs if limit is None else _last_reply(session, shown), reader),
     )
     return _for_reader(detail, row, reader)
 
@@ -1530,6 +1735,74 @@ def unanswered_helpers(rows: Sequence[Any]) -> dict[int, list[dict[str, Any]]]:
     return found
 
 
+def _last_reply(session: Session, shown: Sequence[ColumnElement[bool]]) -> list[AgentMessageModel]:
+    """Read the rows of a chat that :func:`_own_key_pick` needs, as a page can miss them.
+
+    Args:
+        session: Active SQLAlchemy session.
+        shown: The conditions of the chat's rows.
+
+    Returns:
+        The last reply that names a model, after the message that it answers.
+    """
+    place = tuple_(AgentMessageModel.created_at, AgentMessageModel.id)
+    # A reply can hold megabytes of tool results.
+    newest = (
+        select(AgentMessageModel)
+        .options(
+            load_only(
+                AgentMessageModel.created_at,
+                AgentMessageModel.role,
+                AgentMessageModel.model,
+                AgentMessageModel.router_metadata,
+            )
+        )
+        .where(*shown)
+        .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+        .limit(1)
+    )
+    # An empty name counts as none, as in :func:`_own_key_pick`.
+    reply = session.scalar(newest.where(AgentMessageModel.role == "assistant", AgentMessageModel.model != ""))
+    if reply is None or not is_hosted_key_pick(reply.model):
+        return []
+    asked = session.scalar(newest.where(_starts_turn(), place < (reply.created_at, reply.id)))
+    return [row for row in (asked, reply) if row is not None]
+
+
+def _own_key_pick(
+    session: Session, row: AgentConversationModel, msgs: Sequence[AgentMessageModel], reader: str | None
+) -> str | None:
+    """Return the saved-key model that the reader's composer starts with in a chat.
+
+    A key pick names a key of the person who sent the turn. In another
+    person's composer it would fail, or bill that person's own key.
+
+    Args:
+        session: Active SQLAlchemy session.
+        row: The conversation.
+        msgs: Its stored rows, in order.
+        reader: Who gets the answer, or None for a view that nobody owns.
+
+    Returns:
+        The pick of the last reply, or None when it ran on credit or when the
+        reader is not known to be its sender.
+    """
+    last = next((i for i in reversed(range(len(msgs))) if msgs[i].role == "assistant" and msgs[i].model), None)
+    if reader is None or last is None or not is_hosted_key_pick(msgs[last].model):
+        return None
+    sent = next((m for m in reversed(msgs[:last]) if m.role == "user" and not is_steer(m)), None)
+    for message in (msgs[last], sent):
+        meta = message.router_metadata if message is not None else None
+        if isinstance(meta, dict) and AUTHOR_KEY in meta:
+            # A late reply to an unsigned message carries an empty signature.
+            if meta[AUTHOR_KEY] is None:
+                break
+            return msgs[last].model if meta[AUTHOR_KEY] == author_mark(reader) else None
+    if _owns(row, reader) and not others_could_write(session, row.id):
+        return msgs[last].model
+    return None
+
+
 def is_steer(message: AgentMessageModel) -> bool:
     """Tell whether a stored row is a steer: a user message sent into a running turn.
 
@@ -1615,8 +1888,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes. The subagents of a turn that still runs and the start of the
-    sandbox belong to the source chat.
+    its cost goes. A turn that still runs, its subagents, the start of the
+    sandbox and what phone control keeps belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1627,7 +1900,21 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    dropped = ("stats", "side_cents", "helpers", "start_steps", AUTHOR_KEY)
+    dropped = (
+        "stats",
+        "side_cents",
+        "helpers",
+        "start_steps",
+        "from_device",
+        "answers",
+        "turn_settings",
+        "open_requests",
+        "unread_steers",
+        "lost",
+        FOLDER_CHANGES_KEY,
+        TURN_RUNS_KEY,
+        AUTHOR_KEY,
+    )
     copy = {key: value for key, value in meta.items() if key not in dropped}
     if isinstance(copy.get("compaction"), dict):
         # As for the rows: the marks name the source chat's writers.
@@ -1660,30 +1947,44 @@ def _turns_before_user_turn(msgs: list[AgentMessageModel], user_turns: int) -> l
     return msgs
 
 
-def _setup_end(msgs: list[AgentMessageModel], started: datetime) -> int:
-    """Return how many of a chat's ordered turns belong to the run started at ``started``.
+def _starts_turn() -> ColumnElement[bool]:
+    """Match the stored rows that start a turn: a user message that is no steer.
+
+    Returns:
+        The SQL condition.
+    """
+    steer = AgentMessageModel.router_metadata["steer"].as_boolean()
+    return (AgentMessageModel.role == "user") & steer.is_not(True)
+
+
+def _until_run(session: Session, conversation_id: str, started: datetime) -> list[ColumnElement[bool]]:
+    """Match the rows of a chat that belong to the run started at ``started``.
 
     The agent may save its reply to the turn that started the run after the
     run, so the chat ends at the first new user turn after the start. A steer
     sent while that turn runs is part of it, not a new turn.
 
     Args:
-        msgs: The chat's turns, ordered by ``created_at``.
+        session: Active SQLAlchemy session.
+        conversation_id: The run's setup chat.
         started: The run's creation time, timezone-aware.
 
     Returns:
-        The count of leading turns to keep.
+        The SQL conditions; none when the chat has no later turn.
     """
-    return next(
-        (
-            i
-            for i, m in enumerate(msgs)
-            if m.role == "user"
-            and _aware(cast(datetime, m.created_at)) > started
-            and not (isinstance(m.router_metadata, dict) and m.router_metadata.get("steer"))
-        ),
-        len(msgs),
-    )
+    later = session.execute(
+        select(AgentMessageModel.created_at, AgentMessageModel.id)
+        .where(
+            AgentMessageModel.conversation_id == conversation_id,
+            AgentMessageModel.created_at > started,
+            _starts_turn(),
+        )
+        .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
+        .limit(1)
+    ).first()
+    if later is None:
+        return []
+    return [tuple_(AgentMessageModel.created_at, AgentMessageModel.id) < (later.created_at, later.id)]
 
 
 def _aware(moment: datetime) -> datetime:
@@ -1890,12 +2191,14 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
     return {cid: text_start for cid, text_start in rows if text_start is not None}
 
 
-def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reader: str) -> dict[str, str]:
-    """Mark the sandbox start of each listed chat's running turn, so a tab knows when to read the chat again.
+def _running_turns(
+    session: Session, rows: Sequence[AgentConversationModel], reader: str | None
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Find the running turn of each listed chat, on any API process, and mark the start of its sandbox.
 
-    Only a chat that works now can have a mark, so a list with no such chat sends no query, and any
-    number of them share one. The mark holds the turn's message id, so two turns never share a mark,
-    and a digest in place of the steps, whose failure text can be long.
+    Only a busy chat has either, so a list with no such chat sends no query, and any number of them
+    share one. A mark tells a tab when to read the chat again. It holds the turn's message id, so two
+    turns never share a mark, and a digest in place of the steps, whose failure text can be long.
 
     Args:
         session: Active SQLAlchemy session.
@@ -1903,29 +2206,46 @@ def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reade
         reader: Who gets the answer; only the owner may see the steps.
 
     Returns:
-        The mark of each chat whose running turn starts a sandbox, by chat id.
+        By chat id: the mark of each chat whose running turn starts a sandbox, and the newest running turn of the
+        reader.
     """
-    working = [row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)]
-    if not working:
-        return {}
+    # A turn whose process died leaves its row marked, and only the chat's old heartbeat tells.
+    busy = [row.id for row in rows if turn_may_run(row)]
+    if not busy:
+        return {}, {}
+    working = {row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)}
     meta = AgentMessageModel.router_metadata
     # A steer is a later message of the same turn, and the turn keeps its steps on its first one.
     turns = (
         select(func.max(AgentMessageModel.id))
         .where(
-            AgentMessageModel.conversation_id.in_(working),
+            AgentMessageModel.conversation_id.in_(busy),
             AgentMessageModel.role == "user",
             meta["steer"].as_boolean().is_not(True),
         )
         .group_by(AgentMessageModel.conversation_id)
     )
-    found = session.execute(
-        select(AgentMessageModel.conversation_id, AgentMessageModel.id, meta["start_steps"]).where(
-            AgentMessageModel.id.in_(turns)
-        )
+    # The newest turn can end before an older one that overlaps it. Only the sender can follow a turn.
+    running = turns.where(
+        meta[TURN_RUNS_KEY].as_boolean().is_(True), meta[AUTHOR_KEY].as_string() == author_mark(reader or "")
     )
-    return {
-        chat: f"{message}:{hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]}"
-        for chat, message, steps in found
-        if steps
-    }
+    found = session.execute(
+        select(
+            AgentMessageModel.conversation_id,
+            AgentMessageModel.id,
+            meta["start_steps"],
+            AgentMessageModel.id.in_(running),
+        )
+        .where(or_(AgentMessageModel.id.in_(turns), AgentMessageModel.id.in_(running)))
+        .order_by(AgentMessageModel.id)
+    )
+    marks: dict[str, str] = {}
+    turn_ids: dict[str, str] = {}
+    for chat, message, steps, runs in found:
+        marks.pop(chat, None)
+        if steps and chat in working:
+            digest = hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]
+            marks[chat] = f"{message}:{digest}"
+        if runs:
+            turn_ids[chat] = str(message)
+    return marks, turn_ids

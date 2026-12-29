@@ -14,6 +14,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -42,6 +43,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -147,6 +149,8 @@ _FAKE = textwrap.dedent(
         elif scenario == "kinds":
             ask("e1", "Allow edit?", '{"path": "a.txt"}')
             ask("m1", "Allow mcp__skynet__start_run?", "{}")
+            ask("c1", "Allow bash?", '{"command": "a\\n... 9 more characters not shown (sha256 ' + "0" * 64 + ")")
+            ask("o1", "Deploy?", "To production")
             end()
         elif scenario == "dialog":
             send({"type": "extension_ui_request", "id": "t1", "method": "setStatus", "statusKey": "skynet-tools",
@@ -336,7 +340,7 @@ _FAKE = textwrap.dedent(
             tool("start", "o1", "bash", args={"command": "npm run dev"})
             end()
         elif scenario == "error":
-            end("error", "rate limited")
+            end("error", os.environ.get("FAKE_PI_ERROR", "rate limited"))
         elif scenario == "crash":
             sys.stderr.write("boom: sign-in expired\\n")
             sys.stderr.flush()
@@ -655,7 +659,9 @@ async def test_approval_round_trip(
         await session.close()
     approvals = [event for event in events if isinstance(event, ApprovalRequested)]
     assert len(approvals) == asked
-    assert approvals[0] == ApprovalRequested("d1", "command", "Allow bash?", '{"command": "rm x"}', {"command": "rm x"})
+    assert approvals[0] == ApprovalRequested(
+        "d1", "command", "Allow bash?", '{"command": "rm x"}', {"command": "rm x"}, session_narrow=True
+    )
     answers = [
         {k: v for k, v in m.items() if k in ("confirmed", "cancelled")}
         for m in _commands(tmp_path, "extension_ui_response")
@@ -669,7 +675,7 @@ async def test_approval_round_trip(
 
 
 async def test_approval_kinds(tmp_path: Path, fake_pi: Path) -> None:
-    """Edit and write are file changes; ``mcp__`` tools are MCP tools.
+    """Edit and write are file changes; ``mcp__`` tools are MCP tools. Only Skynet's own dialog names the full input.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -680,7 +686,9 @@ async def test_approval_kinds(tmp_path: Path, fake_pi: Path) -> None:
         events = await _run(session, _config(tmp_path, "kinds"), ApprovalDecision.ACCEPT)
     finally:
         await session.close()
-    assert [event.kind for event in events if isinstance(event, ApprovalRequested)] == ["file_change", "mcp_tool"]
+    asked = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert [event.kind for event in asked[:2]] == ["file_change", "mcp_tool"]
+    assert [event.session_narrow for event in asked] == [True, True, True, False]
 
 
 async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Path) -> None:
@@ -1109,6 +1117,57 @@ async def test_model_error_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -
     finally:
         await session.close()
     assert events == [TurnCompleted("/sessions/new.jsonl", "error", "rate limited")]
+
+
+@pytest.mark.parametrize(
+    ("error", "minutes"),
+    [
+        ("You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min.", 90),
+        ("Monthly usage limit reached", None),
+        ('{"type": "GoUsageLimitError", "message": "x"}', None),
+        ("429 insufficient_quota", None),
+    ],
+)
+@pytest.mark.parametrize(("model", "window"), [("default", None), ("openai/gpt-5.5", "openai")])
+async def test_a_used_up_plan_is_a_usage_limit(
+    tmp_path: Path, fake_pi: Path, error: str, minutes: int | None, model: str, window: str | None
+) -> None:
+    """The limit comes before the end of the turn, with a reset time only when Pi gives one.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        error: The error of the turn.
+        minutes: The minutes until the reset.
+        model: The model of the turn.
+        window: The model provider that the limit stops, or ``None`` for the whole account.
+    """
+    config = _config(tmp_path, "error")
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        limit, end = await _run(session, replace(config, model=model, env={**config.env, "FAKE_PI_ERROR": error}))
+    finally:
+        await session.close()
+    assert isinstance(limit, UsageLimitReached)
+    expected = None if minutes is None else pytest.approx(time.time() + 60 * minutes, abs=60)
+    assert (limit.resets_at, limit.window) == (expected, window)
+    assert end == TurnCompleted("/sessions/new.jsonl", "error", error)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "429 Too many requests",
+        "rate_limit_exceeded",
+        "overloaded_error",
+        "You have hit your ChatGPT usage limit.",
+        "check your billing details",
+        '{"code": 13080}',
+    ],
+)
+def test_a_short_limit_or_another_error_is_no_usage_limit(error: str) -> None:
+    """These pass after a short time, or do not tell that the plan is used up."""
+    assert pi._usage_limit(error, "openai/gpt-5.5") is None
 
 
 async def test_rejected_prompt_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -> None:
@@ -2800,3 +2859,20 @@ async def test_a_child_task_is_never_a_command(tmp_path: Path, fake_pi: Path) ->
     finally:
         await session.close()
     assert [m["message"] for m in _commands(tmp_path, "prompt")][-1] == " /deploy prod"
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = pi.PiChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request({"type": "get_state"}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request

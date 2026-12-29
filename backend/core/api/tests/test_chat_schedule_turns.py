@@ -28,6 +28,8 @@ from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.local.tests.test_cli_accounts import drop, pause
+
 from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_accounts, cli_busy, cli_update, command_sandbox
 from ...local.chat_providers import registry
@@ -48,6 +50,7 @@ from ...storage.models import (
     BillingCustomerModel,
     ChatScheduleModel,
     ScheduleRunModel,
+    SetupDraftModel,
     UserModel,
 )
 from ...worker import chat_schedule_runner as runner_mod
@@ -58,6 +61,7 @@ from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers import setup_draft
 from ..routers._chat_window import stored_window
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_schedules import create_chat_schedules_router
@@ -1798,6 +1802,69 @@ async def test_a_host_cli_turn_cannot_make_a_schedule(
     assert [target is None for target in targets] == [model is not None]
 
 
+@pytest.mark.parametrize("phone", [True, False])
+async def test_a_phone_turn_cannot_make_a_schedule(world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool) -> None:
+    """A scheduled turn runs with web rights, so a phone's closed route list must not end there (SKY-1709)."""
+    targets: list[Any] = []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Keep the turn's schedule target.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+        """
+        targets.append(kwargs["schedule"])
+        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    world.app.dependency_overrides[auth_mod.get_authenticated_user] = lambda: auth_mod.AuthenticatedUser(
+        username=_ALICE, role="user", groups=(), desktop=True, link_id="dl_1", phone=phone
+    )
+    response = await world.say("Hello")
+    assert response.status_code == 200, response.text
+    assert [target is None for target in targets] == [phone]
+
+
+@pytest.mark.parametrize("phone", [True, False])
+async def test_only_a_phone_turn_saves_the_agents_setup(
+    world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool
+) -> None:
+    """The chat route gives a phone's tools the save; the page of any other turn saves itself (SKY-1718)."""
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Write one setup field.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The tool call and the reply's end.
+        """
+        tool = {"id": "t1", "tool": "update_wizard_state"}
+        yield {"event": "tool_start", "data": {**tool, "arguments": {}}}
+        result: dict[str, Any] = {"wizard_state": {"task_objective": "Make it faster."}}
+        assert (kwargs["save_setup"] is not None) is phone
+        if phone:
+            result["setup_draft"] = await kwargs["save_setup"](result["wizard_state"])
+        yield {"event": "tool_end", "data": {**tool, "status": "ok", "result": result}}
+        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(setup_draft, "enforce_storage_quota", lambda *_args, **_kwargs: None)
+    world.app.dependency_overrides[auth_mod.get_authenticated_user] = lambda: auth_mod.AuthenticatedUser(
+        username=_ALICE, role="user", groups=(), desktop=True, link_id="dl_1", phone=phone
+    )
+    response = await world.say("Hello")
+    assert response.status_code == 200, response.text
+    assert ("setup_draft" in response.text) is phone
+    with Session(world.engine) as session:
+        rows = session.query(SetupDraftModel).all()
+    assert [("Make it faster." in str(row.draft_values), row.lock_client_id) for row in rows] == [(True, None)] * phone
+
+
 async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
     world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2283,9 +2350,9 @@ async def test_a_scheduled_run_refuses_a_bad_account_as_a_message_does(
     await codex.message(codex=pick)
     if fault == "removed":
         shutil.rmtree(cli_accounts.folder(_CODEX, codex.work))
-        await cli_accounts.remove(_CODEX, codex.work)
+        drop(_CODEX, codex.work)
     elif fault == "paused":
-        cli_accounts.update(_CODEX, codex.work, paused=True)
+        pause(_CODEX, codex.work)
     elif fault == "damaged":
         (codex.folder / cli_accounts.CHOICE_FILE).write_text("{")
 

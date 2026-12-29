@@ -45,6 +45,7 @@ if (window.location.protocol === "file:") {
     });
     type UpdateStatus = "none" | "downloading" | "ready" | "installing";
     type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
+    type PowerState = { keepAwake: boolean; login: { supported: boolean; on: boolean; blocked: boolean } };
     // A chart webview is a separate page that the web app cannot reach. The
     // web app posts its port here, and the main process checks the webview
     // and hands the port to it.
@@ -96,6 +97,21 @@ if (window.location.protocol === "file:") {
           connectorsListeners.delete(listener);
         };
       },
+      // Phone control. Linux is not supported, so its page shows no settings for it. `confirm` gets only the id
+      // of a change: the main process reads the change itself and asks the person in a native dialog.
+      phoneControl:
+        process.platform === "darwin" || process.platform === "win32"
+          ? {
+              confirm: (changeId: string): Promise<string> => ipcRenderer.invoke("remote:confirm", changeId),
+              // Opens the approval page in the browser. False when it did not open.
+              approve: (): Promise<boolean> => ipcRenderer.invoke("remote:approve"),
+              power: (): Promise<PowerState | null> => ipcRenderer.invoke("remote:power"),
+              // The main process keeps the computer awake only while a chat works.
+              setWorking: (chat: string, working: boolean): Promise<void> => ipcRenderer.invoke("remote:turn", chat, working),
+              setKeepAwake: (on: boolean): Promise<PowerState | null> => ipcRenderer.invoke("remote:keep-awake", on),
+              setStartAtLogin: (on: boolean): Promise<PowerState | null> => ipcRenderer.invoke("remote:start-at-login", on),
+            }
+          : undefined,
       // The agent's browser: the main process owns its pages, the web app shows
       // the active one in its Browser tab at the bounds it sends.
       browser: {

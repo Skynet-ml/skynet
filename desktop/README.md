@@ -67,7 +67,7 @@ After the copy you can remove the old data with `docker volume rm skynet-local-p
 
 ## Build from source
 
-You need Node 22 and git. From the repository root:
+You need Node 22, git and Xcode 26 or later, which compiles the app icon. From the repository root:
 
 ```sh
 cd desktop
@@ -78,8 +78,8 @@ npm run build:mac
 
 `build:mac` compiles the shell, builds the frontend (`next build`, standalone output) when
 `frontend/.next/standalone` is missing, stages the tracked backend files, downloads the pinned
-`uv` and `container` releases and checks their SHA-256, then writes `dist/Skynet-arm64.dmg` and
-`dist/mac-arm64/Skynet.app`. Set `SKYNET_DESKTOP_REBUILD_FRONTEND=1` to force a fresh frontend build.
+`uv` and `container` releases and checks their SHA-256, then writes
+`dist/Skynet-<version>-mac-arm64.dmg` and `dist/mac-arm64/Skynet.app`. Set `SKYNET_DESKTOP_REBUILD_FRONTEND=1` to force a fresh frontend build.
 
 The pinned Pi version is in `pi/package.json`. `npm ci` installs it into `Contents/Resources/pi/` from
 `pi/package-lock.json`, which pins every package and its integrity hash. Install scripts do not run.
@@ -146,7 +146,7 @@ Some limits:
 The Windows app is for x64 Windows 11. The installer is not signed, so Windows
 SmartScreen shows a warning. There are no automatic updates yet.
 
-- The installer `Skynet-Setup-x64.exe` installs for the current user, in
+- The installer `Skynet-<version>-win-x64.exe` installs for the current user, in
   `%LOCALAPPDATA%\Programs`. It does not ask for an admin.
 - The app has its own Postgres 16, Git and `uv`. It opens without Docker. Only
   optimization runs need Docker.
@@ -165,7 +165,7 @@ npm ci
 npm run build:win
 ```
 
-The result is `dist/Skynet-Setup-x64.exe`. `build:win` downloads each Windows program at
+The result is `dist/Skynet-<version>-win-x64.exe`. `build:win` downloads each Windows program at
 a fixed version and checks its SHA-256 (`scripts/bundle-resources.mjs`). Without a sandbox
 image, the app opens but cannot run optimizations. To include the image, build it on an
 x64 Linux computer with `node scripts/build-sandbox-image.mjs <dir> --arch amd64`. This
@@ -219,7 +219,23 @@ These variables are for development and tests:
 
 ## Releases
 
-Push a `desktop-v<version>` tag. `.github/workflows/desktop.yml` builds and publishes a draft GitHub release.
+Every version is one GitHub release, and it holds the files of all platforms. The names are strict:
+
+| Part | Rule | Example |
+| --- | --- | --- |
+| Version | `MAJOR.MINOR.PATCH`, the same for all platforms | `0.2.0` |
+| Tag | `<app>-v<version>` | `desktop-v0.2.0` |
+| Title | `Skynet <version>` | `Skynet 0.2.0` |
+| File | `Skynet-<version>-<os>-<arch>.<ext>` | `Skynet-0.2.0-mac-arm64.dmg`, `Skynet-0.2.0-win-x64.exe` |
+
+`<os>` is `mac` or `win`. `<arch>` is `arm64` or `x64`. `artifactName` in `electron-builder.yml` sets the
+file names. A new platform or app uses the same rule.
+
+The Downloads page reads the latest GitHub release and finds each file by the end of its name, for
+example `-arm64.dmg`. A new release needs no change in the page. When a file is not in the latest
+release, its button opens the releases page. So publish a release only when it has all the files.
+
+Push a `desktop-v<version>` tag. `.github/workflows/desktop.yml` builds the files and creates a draft GitHub release.
 It notarizes only when the `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` and `CSC_LINK`
 (Developer ID certificate) secrets exist. Installed apps do not update from GitHub releases.
 

@@ -13,6 +13,7 @@ the matching file below when the task needs it:
 | Need the stack, layout, local URLs, persistence, auth or i18n facts | `docs/agents/architecture.md` |
 | Install a worktree or run maintenance | `docs/agents/install-and-maintain.md` |
 | Move code between files or add a router or feature slice | `docs/agents/refactoring.md` |
+| Release an app, or name a version, tag or release file | `desktop/README.md` (Releases) |
 | Test AWS code without real AWS (local AWS Emulator) | `docs/agents/aws-emulator.md` |
 
 Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
@@ -54,6 +55,7 @@ dagger generate -y                          # after a module change; commit sdk/
 dagger check -l                             # list the checks
 dagger check skynet-ci/backend-gates        # one check
 just ci                                     # all checks in one session, one line per check
+just ci-desktop                             # on a Mac: build and check the Mac app
 ```
 
 - PRs to `staging` run no CI (SKY-570). This local gate is the PR check.
@@ -62,6 +64,12 @@ just ci                                     # all checks in one session, one lin
 - Each CI gate is a `dagger check skynet-ci/<name>`. The module is in
   `.dagger/modules/skynet-ci/`. Add a new CI gate there and in its
   `run_all`, not only in `ci.yml`.
+- iPhone app: run `just ios-check` on a Mac when a diff touches `ios/`,
+  `contracts/`, `design/`, `backend/core/api/phone_auth.py` or a `mobile.`
+  string. When it touches `ios/scripts/`, also run
+  `node --test ios/scripts/*.test.mjs`. The Linux gate (`ios-core`) runs only the
+  tests of `ios/Packages/SkynetCore` and `ios/Packages/SkynetUI`. Run
+  `ios/scripts/generate.d/tokens.sh` before you test `SkynetUI` by hand.
 
 - New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
   **and** `en.json`. Then run `python3 scripts/generate_i18n.py`.
@@ -192,7 +200,7 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   `skynet-pr-workflow` skill lists the gates. Implementation and review
   agents never merge, and never post `Approved for merge` or
   `Changes requested:`.
-- A PR merges into `staging` when one Opus 5.5 review at medium effort
+- A PR merges into `staging` when one fresh review at medium effort
   approves its current head commit with 0 findings, and CI passes (Gilad,
   2026-11-11). This includes CI (`.github/**`), deploy and infra config, and
   the agent rule files. A PR that Gilad marks "do not merge" stays unmerged.
@@ -212,7 +220,9 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
   that causes a red batch run leaves the batch and gets its fix in its own
-  branch.
+  branch. Exception: a reviewed fix that changes only test files may join the
+  same batch. Then only the failed CI groups run again, once (Gilad,
+  2026-12-29). Limits: "Test fixes" in the `skynet-pr-workflow` skill.
 
 ## Test accounts and environments (MANDATORY)
 

@@ -37,13 +37,15 @@ interface Store {
   timer: ReturnType<typeof setTimeout> | null;
   /** A read sent before a write can answer after it; its older rows are dropped. */
   writes: number;
+  /** When the first read began. No view waits for the reads after it. */
+  began: number | null;
   /** The refresh that starts at the end of this task; all callers until then share it. */
   next: Promise<void> | null;
 }
 
 const stores: Record<ApiSource, Store> = {
-  local: { state: EMPTY, listeners: new Set(), timer: null, writes: 0, next: null },
-  hosted: { state: EMPTY, listeners: new Set(), timer: null, writes: 0, next: null },
+  local: { state: EMPTY, listeners: new Set(), timer: null, writes: 0, began: null, next: null },
+  hosted: { state: EMPTY, listeners: new Set(), timer: null, writes: 0, began: null, next: null },
 };
 
 function publish(store: Store, state: SchedulesState) {
@@ -54,6 +56,7 @@ function publish(store: Store, state: SchedulesState) {
 async function read(source: ApiSource): Promise<void> {
   const store = stores[source];
   const sent = store.writes;
+  store.began ??= Date.now();
   try {
     const res = await fetchWithAuthRetry(scheduleUrl(source), { method: "GET" });
     if (!res.ok) throw new Error(String(res.status));
@@ -95,6 +98,11 @@ export function refreshSchedules(source: ApiSource): Promise<void> {
     plan(source);
   });
   return store.next;
+}
+
+/** When the first read of the schedules of this side began (`Date.now()`), or null before it. */
+export function schedulesReadSince(source: ApiSource): number | null {
+  return stores[source].began;
 }
 
 /** The user's schedules on one side, current while the component is mounted. */

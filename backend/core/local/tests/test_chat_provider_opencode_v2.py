@@ -45,6 +45,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -191,7 +192,8 @@ _FAKE = textwrap.dedent(
             events.put({"id": "evt_f", "type": "form.created",
                         "data": {"form": {"id": "frm_1", "sessionID": S, "title": "Questions", "fields": fields}}})
         elif scenario == "error":
-            emit("session.execution.failed", error={"type": "provider.auth", "message": "quota gone"})
+            emit("session.execution.failed", error={
+                "type": os.environ.get("FAKE_OC_ERROR", "provider.auth"), "message": "quota gone"})
         elif scenario == "idle_child":
             job("running", kind="subagent", childSessionID="ses_child")
             text("waiting")
@@ -552,7 +554,12 @@ async def test_a_script_in_the_background_keeps_its_open_calls_open_until_it_end
             [
                 ToolStarted("call_1", "shell", "shell", {"command": "rm x"}, "command"),
                 ApprovalRequested(
-                    "per_1", "command", "shell", "rm x", {"permission": "shell", "patterns": ["rm x"], "metadata": {}}
+                    "per_1",
+                    "command",
+                    "shell",
+                    "rm x",
+                    {"permission": "shell", "patterns": ["rm x"], "metadata": {}},
+                    session_narrow=True,
                 ),
             ],
         ),
@@ -1369,3 +1376,73 @@ async def test_a_file_path_does_not_wait_for_a_command(session: opencode.OpenCod
     await _collect(session, _config(tmp_path, "text"), "/etc/hosts is what?")
     assert len(_sent(tmp_path, "GET", "/api/command")) == 2
     assert len(_sent(tmp_path, "POST", "/api/session/ses_new/prompt")) == 1
+
+
+@pytest.mark.parametrize(("kind", "limited"), [("provider.chatgpt-limit", True), ("provider.rate-limit", False)])
+async def test_only_a_named_plan_limit_is_a_usage_limit(
+    session: opencode.OpenCodeSession, tmp_path: Path, kind: str, limited: bool
+) -> None:
+    """The error's type tells a used-up plan from another error.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        kind: The type of the error.
+        limited: Whether the plan is used up.
+    """
+    config = _config(tmp_path, "error")
+    config.env["FAKE_OC_ERROR"] = kind
+    events = await _collect(session, config)
+    assert events == [
+        *[UsageLimitReached(window="opencode")] * limited,
+        TurnCompleted("ses_new", "error", "quota gone"),
+    ]
+
+
+@pytest.mark.parametrize("steps", range(4))
+@pytest.mark.parametrize("path", ["/api/plugin", "/api/model", "/api/mcp", "/api/command"])
+async def test_a_cancel_that_comes_with_a_server_answer_ends_the_read(path: str, steps: int) -> None:
+    """A cancel ends a read of the server's lists, also when the server answers with it.
+
+    Args:
+        path: The route whose answer comes with the cancel.
+        steps: The loop steps between the answer and the cancel.
+    """
+    asked = asyncio.Event()
+    answered = asyncio.Event()
+
+    async def call(_method: str, route: str) -> dict[str, Any]:
+        """Hold the answer of the tested route, and answer the others at once.
+
+        Args:
+            _method: Not used.
+            route: The route.
+
+        Returns:
+            A plugin, or an empty list, with which the read goes on.
+        """
+        if route == path:
+            asked.set()
+            await answered.wait()
+        return {"data": ["core"] if route == "/api/plugin" else []}
+
+    async def read() -> None:
+        """Read the list, and then go on with the turn."""
+        server = opencode_v2.OpenCodeV2(call)
+        if path == "/api/model":
+            await server.models()
+        else:
+            await anext(server.commands())
+        await asyncio.Event().wait()
+
+    reading = asyncio.create_task(read())
+    async with asyncio.timeout(5):
+        await asked.wait()
+    answered.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    reading.cancel()
+    await asyncio.wait({reading}, timeout=0.2)
+    ended = reading.cancelled()
+    reading.cancel()
+    assert ended

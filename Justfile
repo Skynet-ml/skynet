@@ -80,6 +80,20 @@ desktop-release version *args:
 desktop-windows:
     cd desktop && npm ci && npm run build:win
 
+# Run the scripts in ios/scripts/generate.d, then make the Xcode project
+ios-generate:
+    bash ios/scripts/generate.sh
+
+# Needs a Mac with Xcode. A second start waits for the first.
+# Build the iPhone app, then run its unit tests and the smoke test on a simulator
+ios-check:
+    node ios/scripts/check.mjs
+
+# Send an iPhone build to TestFlight: archive, verify, upload (ios/scripts/release.mjs)
+[positional-arguments]
+ios-release version *args:
+    node ios/scripts/release.mjs "$@"
+
 # Start a local AWS Emulator in Docker (docs/agents/aws-emulator.md)
 aws-emulator:
     bash scripts/aws-emulator.sh start
@@ -129,7 +143,7 @@ check:
         { bash -c "$2"; code=$?; echo "$SECONDS" >"$logs/$1.seconds"; exit "$code"; } >"$logs/$1.log" 2>&1 </dev/null &
         pids+=("$!")
     }
-    check i18n 'python3 scripts/generate_i18n.py --check'
+    check i18n 'python3 scripts/generate_i18n.py --check && python3 scripts/generate_design_tokens.py --check'
     check ruff 'cd backend && {{_dev}}ruff check .'
     check ty 'cd backend && {{_dev}}ty check'
     check typecheck 'cd frontend && npm run typecheck'
@@ -164,6 +178,11 @@ ci:
     [ "$code" -eq 0 ] || echo "Failed. Full log: $log"
     exit "$code"
 
+# The steps of desktop.yml that build and check the macOS app, so they cannot run in Docker. Needs Node 22, Python 3.10 or later, Xcode 26 or later, Docker and jq.
+# Build and check the Mac app, one line per step
+ci-desktop:
+    bash desktop/scripts/mac-gate.sh
+
 format:
     cd backend && {{_run}}ruff format .
 
@@ -173,8 +192,10 @@ fix:
 # Verify the generated i18n artefacts are in sync with i18n/locales/he.json.
 # Delegates to the script's built-in --check mode (renders artefacts in
 # memory and exits non-zero on drift, without touching the working tree).
+# Also compares design/tokens.json with the web's globals.css.
 check-i18n:
     python3 scripts/generate_i18n.py --check
+    python3 scripts/generate_design_tokens.py --check
 
 info:
     @echo "Project: Skynet"

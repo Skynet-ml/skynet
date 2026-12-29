@@ -16,6 +16,7 @@ import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -205,6 +206,19 @@ def _offline_interview_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _temporary_account_files(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Keep skill archives and exports out of the home folder.
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+        tmp_path_factory: Pytest's factory of temporary folders.
+    """
+    account_files = fast_test_setup.guarded_module("core.storage.account_files")
+    if account_files is not None:
+        monkeypatch.setattr(account_files, "DEV_ROOT", tmp_path_factory.getbasetemp() / f"objects-{uuid4()}")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cli_plugins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Keep the plugins of this computer's CLIs out of the shared MCP manager.
 
@@ -261,6 +275,21 @@ def _unbind_turn_registries() -> Iterator[None]:
         steering.get_steer_store().bind_engine(None)
     if subagents := sys.modules.get("core.service_gateway.agents.subagents"):
         subagents.get_subagent_stops().bind_engine(None)
+
+
+@pytest.fixture(autouse=True)
+def _clear_server_stop_flags() -> None:
+    """Clear the flags that say this server stops, before each test.
+
+    A real process ends after its stop, so nothing clears them. A test that
+    stops an app would leave them set: each later detached turn ends at once,
+    and the relay answers 503 (SKY-1700). The clear comes before the test,
+    because an app that a whole module shares stops after its last test.
+    """
+    if chat_stop := sys.modules.get("core.service_gateway.agents.chat_stop"):
+        chat_stop.allow_detached_turns()
+    if relay := sys.modules.get("core.remote_control.relay"):
+        relay._STOPPING.clear()
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

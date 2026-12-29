@@ -479,7 +479,7 @@ export function ByokJsonImport() {
                 >
                   {exampleAdded ? (
                     <Check
-                      className="size-3.5 text-[var(--success)] animate-in fade-in-0 zoom-in-75 motion-reduce:animate-none"
+                      className="size-3.5 text-[var(--status-success)] animate-in fade-in-0 zoom-in-75 motion-reduce:animate-none"
                       aria-hidden="true"
                     />
                   ) : (

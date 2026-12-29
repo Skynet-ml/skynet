@@ -37,13 +37,12 @@ from sqlalchemy import create_engine, delete, select
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 from starlette.requests import ClientDisconnect
 
 from core.api.routers import late_subagents
 
 from ...config import settings
-from ...constants import TOKEN_SOURCE_MANAGED
+from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
 from ...service_gateway.agents.code_mode_text import OLD_VARIABLES
@@ -65,7 +64,7 @@ from ...storage.models import (
 )
 from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_storage
 from .. import auth as auth_mod
-from .. import model_catalog
+from .. import local_model_menu, model_catalog
 from ..routers import _helpers as helpers_mod
 from ..routers import agent_history as history_mod
 from ..routers import generalist_agent as agent_mod
@@ -167,18 +166,21 @@ class _StubStore:
 
 
 @pytest.fixture
-def persistence_client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Engine]:
+def persistence_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[TestClient, Engine]:
     """Mount the generalist router over a real SQLite engine with agent tables.
 
     Args:
         monkeypatch: Pytest fixture used to stub the agent runtime, the
             embedding hook, and the backend auth secret.
+        tmp_path: Pytest fixture for the folder of the database file.
 
     Returns:
         The bound ``TestClient`` and the SQLite ``Engine`` so tests can assert
         on the persisted rows directly.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A turn reads and writes from several threads at once. On one shared in-memory
+    # connection, a read can miss a row and a rollback can undo another thread's write.
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"timeout": 30})
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         for email in ("alice@example.com", "mallory@example.com"):
@@ -1692,14 +1694,20 @@ async def test_the_stored_reply_keeps_its_to_do_list_as_the_turn_ended(
     assert todos.get("cut_short", False) == cut
 
 
-@pytest.mark.parametrize(("wake", "rows"), [(True, 0), (False, 1)])
-async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine, wake: bool, rows: int) -> None:
-    """A wake turn that streamed nothing leaves no empty reply in the chat.
+@pytest.mark.parametrize(
+    ("wake", "is_done", "rows", "cause"), [(True, True, 0, None), (False, True, 1, None), (True, False, 0, "failed")]
+)
+async def test_a_wake_turn_with_no_output_stores_no_reply(
+    wrapper_engine: Engine, wake: bool, is_done: bool, rows: int, cause: TurnCause | None
+) -> None:
+    """A wake turn that streamed nothing leaves no empty reply in the chat, and it failed only without its end.
 
     Args:
         wrapper_engine: SQLite engine with a seeded conversation.
         wake: Whether the turn is a wake turn.
+        is_done: Whether the turn sends its end.
         rows: The stored assistant rows.
+        cause: Why the turn ended, or ``None`` for a normal end.
     """
 
     async def source() -> AsyncIterator[dict[str, Any]]:
@@ -1708,8 +1716,10 @@ async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine
         Yields:
             The done event.
         """
-        yield {"event": "done", "data": {"assistant_message": ""}}
+        if is_done:
+            yield {"event": "done", "data": {"assistant_message": ""}}
 
+    turn_end = TurnEnd()
     wrapped: Any = agent_mod._wrap_with_persistence(
         source(),
         job_store=_StubStore(wrapper_engine),
@@ -1717,9 +1727,10 @@ async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine
         title="hi",
         wizard_state_before={},
         wake=wake,
+        turn_end=turn_end,
     )
     _ = [event async for event in wrapped]
-    assert len(_assistant_rows(wrapper_engine)) == rows
+    assert (len(_assistant_rows(wrapper_engine)), turn_end.cause) == (rows, cause)
 
 
 async def test_a_stopped_turn_stores_its_last_context_state(wrapper_engine: Engine) -> None:
@@ -3538,6 +3549,19 @@ def test_sees_images_follows_the_catalog(monkeypatch: pytest.MonkeyPatch, vision
     entry = SimpleNamespace(value="openai/gpt-test", supports_vision=vision)
     monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: SimpleNamespace(models=[entry]))
     config = ModelConfig(name="openai/gpt-test", token_source=TOKEN_SOURCE_MANAGED)
+
+    assert agent_mod._sees_images(config) is expected
+
+
+@pytest.mark.parametrize(("base_url", "expected"), [(None, True), ("https://203.0.113.7/v1", False)])
+def test_sees_images_follows_the_local_menu_except_on_an_own_endpoint(
+    monkeypatch: pytest.MonkeyPatch, base_url: str | None, expected: bool
+) -> None:
+    """With an empty catalog the Mac app's menu answers, but not for an endpoint that reuses a model's name."""
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: None)
+    monkeypatch.setattr(local_model_menu, "_vision", {"openrouter/a/sees": True})
+    config = ModelConfig(name="openrouter/a/sees", token_source=TOKEN_SOURCE_BYOK, base_url=base_url)
 
     assert agent_mod._sees_images(config) is expected
 

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import { useCompletionNotification } from "@/shared/hooks/use-completion-notification";
+import { useWait } from "@/shared/hooks/use-wait";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -37,6 +38,7 @@ import {
 import { msg } from "@/shared/lib/messages";
 
 import { Button } from "@/shared/ui/primitives/button";
+import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AgentThread, CHAT_COLUMN } from "@/shared/ui/agent/agent-thread";
@@ -100,8 +102,11 @@ import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import {
   cachedCatalog,
+  getChatKeyCatalog,
   getModelCatalog,
+  isSavedKeyPick,
   onByokModelCatalogChange,
+  savedKeyRows,
 } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
@@ -182,7 +187,7 @@ import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
-import { cliCommands, type CliCommandTexts } from "../lib/cli-commands";
+import { cliCommands, commandsWhileOpening, type CliCommandTexts } from "../lib/cli-commands";
 import { isCodeRun } from "../lib/code-run";
 import {
   autoReviewAvailable,
@@ -317,6 +322,7 @@ import {
   RunPlanButton,
 } from "./CliTurnParts";
 import { StartSteps } from "./StartSteps";
+import { UploadProgress } from "./UploadProgress";
 import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
@@ -820,6 +826,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode: effectiveChatMode(savedMode, autoReview),
+    autoReview,
     workspace: setupChat ? null : draftWorkspace,
     environmentId: setupChat ? null : environment.draft,
     onToolEnd: handleToolEnd,
@@ -889,14 +896,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const activeBusy = streaming || agent.status === "queued";
 
   // These two reads give the chat only to the newest pick, so a late answer opens nothing.
-  const { loadingChat, asPick, getConversation, loadConversation, dropLoad } = useLoadingChat(
-    setupChat,
-    loadSavedChat,
-    draftOpsRef,
-  );
+  const { loadingChat, loadSubject, loadOpened, asPick, getConversation, loadConversation, dropLoad } =
+    useLoadingChat(setupChat, loadSavedChat, draftOpsRef);
+  const loadWait = useWait({
+    key: "chat-open",
+    active: loadingChat !== null,
+    subject: loadSubject,
+    failed: !loadOpened,
+  });
   // The link names the chat before the load starts, and the thread must not greet the user in between.
   const linkedChat = !setupChat && pathname === CHAT_PATH ? searchParams.get("chat") : null;
-  const openingChat = (loadingChat ?? linkedChat) !== null && agent.messages.length === 0;
+  // Until a picked chat answers, `agent` is still the chat before it. Its thread and its composer
+  // must not show under the new chat's name: a message sent then would go to the old chat.
+  const openingChat =
+    loadingChat !== null || (linkedChat !== null && agent.messages.length === 0);
 
   const handlePickConversation = React.useCallback(
     async (id: string) => {
@@ -913,7 +926,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           else if (navigator.onLine) toast.error(msg("sidebar.chats.open_failed"));
           return;
         }
-        agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
+        agent.openConversation(id, hideKickoffs(detail.messages), {
+          savedAt: detail.updatedAt,
+          keyPick: detail.keyPick,
+        });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
       } else {
@@ -1041,7 +1057,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
-            { cliAccounts: live.picks, savedAt: load.detail.updatedAt },
+            {
+              cliAccounts: live.picks,
+              savedAt: load.detail.updatedAt,
+              keyPick: load.detail.keyPick,
+            },
           );
         }
       } else if (
@@ -1435,7 +1455,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     reportWorkspace(shownWorkspace);
   }, [reportWorkspace, shownWorkspace]);
-  useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen, isMarkedUnread);
+  // The skeleton hides the old chat, so a reply that ends under it stays unread.
+  useSeenOnLeave(
+    shownChatId,
+    activeBusy,
+    panelDock !== null && !openingChat,
+    store.markSeen,
+    isMarkedUnread,
+  );
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
   // A background-agent reply that the server ran by itself shows without a reopen.
   const reloadLiveChat = agent.reloadConversation;
@@ -1443,7 +1470,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     async (id: string) => {
       const taken = await reloadLiveChat(id, async () => {
         const detail = await getConversation(id);
-        return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
+        return (
+          detail && {
+            messages: hideKickoffs(detail.messages),
+            updatedAt: detail.updatedAt,
+            keyPick: detail.keyPick,
+          }
+        );
       });
       if (!taken) noteMissedReply(id);
       return taken;
@@ -1487,11 +1520,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const discardFilesRef = React.useRef<(draftId: string) => void>(() => {});
   const holdsFilesRef = React.useRef<(draftId: string) => boolean>(() => false);
   const clearLineComments = wizardCtx?.clearLineComments;
+  // While a saved chat loads over an open one, the composer already has that chat's draft, so the
+  // text typed for it does not go to the chat before it. Over a blank chat, `catchDraft` moves the text.
+  const draftChat =
+    loadingChat !== null && (agent.conversationId !== null || agent.messages.length > 0)
+      ? loadingChat
+      : null;
   const drafts = useComposerDrafts(
     {
       owner: isLocalMode() ? LOCAL_OWNER : account,
-      conversationId: agent.conversationId,
-      sessionKey: agent.sessionKey,
+      conversationId: draftChat ?? agent.conversationId,
+      // Another key than the open chat's: its running turn can still get an id for its own draft.
+      sessionKey: draftChat === null ? agent.sessionKey : `load:${draftChat}`,
       blank: agent.messages.length === 0,
       setup: setupChat,
     },
@@ -1525,14 +1565,41 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       cancelled = true;
     };
   }, []);
-  const catalogModels = React.useMemo(() => slashListedModels(catalogAll ?? []), [catalogAll]);
+  // The models of the account's saved keys. The Mac app lists its keys through localMenu.
+  const [keyModels, setKeyModels] = React.useState<CatalogModel[]>([]);
+  React.useEffect(() => {
+    if (isLocalMode()) return;
+    let latest = 0;
+    let closed = false;
+    const load = () => {
+      const asked = ++latest;
+      getChatKeyCatalog()
+        .then((catalog) => {
+          // An older answer can still list a deleted key.
+          if (!closed && asked === latest) setKeyModels(savedKeyRows(catalog));
+        })
+        .catch(() => {});
+    };
+    load();
+    const unsubscribe = onByokModelCatalogChange(load);
+    return () => {
+      closed = true;
+      unsubscribe();
+    };
+  }, []);
+  const listedAll = React.useMemo(
+    () => (keyModels.length ? [...(catalogAll ?? []), ...keyModels] : catalogAll),
+    [catalogAll, keyModels],
+  );
+  const catalogModels = React.useMemo(() => slashListedModels(listedAll ?? []), [listedAll]);
   // The model menu's pick rule: a retired "auto" pick, or one the list does
   // not show, counts as no pick.
   const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
-  const pickSource = localMenu.allModels ?? localMenu.models ?? catalogAll;
-  const slashPick = menuPickState(savedModel, pickSource, localMenu.side).unlisted
-    ? null
-    : savedModel;
+  const pickSource = localMenu.allModels ?? localMenu.models ?? listedAll;
+  // As in the model menu: a hosted pick of a saved key stays also when no key lists it now.
+  const keepsKeyPick = !localMenu.side && isSavedKeyPick(savedModel);
+  const slashPick =
+    !keepsKeyPick && menuPickState(savedModel, pickSource, localMenu.side).unlisted ? null : savedModel;
   // "@" lists the model menu's own rows. The setup chat's agent has no subagents.
   const mentionModels = React.useMemo(
     () =>
@@ -1576,7 +1643,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     restoreMedia: chatMedia.restore,
   });
   // A fork during a manual /compact would copy the rows without the summary.
-  const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
+  const canFork =
+    !setupChat && !openingChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
   // A confirmed upload card renders nothing, so the turn must drop it, or it
   // splits the steps around it (SKY-743). State, so the turn redraws.
@@ -1704,7 +1772,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     focusKey,
   } = useRewind({
     messages: agent.messages,
-    chatKey: chatView.key,
+    // The rewind ends when its draft leaves the screen, not later over the other chat's draft.
+    chatKey: draftChat ?? chatView.key,
     busy: uiBusy,
     draftKey: draftId,
     draft,
@@ -1916,7 +1985,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A button in an answer's ui block sends its label as the user's next message.
   // It is off while the chat shows the agent working: a send would stop that turn.
   // A rewound chat is off too: the send would go after the hidden turns.
-  const uiOff = uiBusy || rewound;
+  const uiOff = uiBusy || rewound || openingChat;
   // Like Send, it carries the answers picked in open questions and the line comments.
   const uiActions = React.useMemo<UiActions>(
     () => ({
@@ -1937,6 +2006,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [sendWithPicks, uiOff, lineComments, commentsReady, clearLineComments, asked, askAnswers, shownChatId, webChat],
   );
   React.useEffect(() => {
+    // The prompt waits for the chat that loads: `agent` is still the chat before it.
+    if (openingChat) return;
     const drain = () => {
       const prompt = takeQueuedAgentPrompt();
       if (!prompt) return;
@@ -1945,7 +2016,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     drain();
     window.addEventListener(AGENT_PROMPT_EVENT, drain);
     return () => window.removeEventListener(AGENT_PROMPT_EVENT, drain);
-  }, [sendWithPicks]);
+  }, [sendWithPicks, openingChat]);
 
   // The agent's folder card (request_folder) binds the picked folder, then the chat goes on there,
   // as Claude Code goes on after request_directory. The next turn has the folder's shell.
@@ -2012,7 +2083,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.
   const chatModes = availableChatModes(autoReview, hostCliChatModes(cliModel));
-  const trustMode = supportedChatMode(savedMode, chatModes);
+  const trustMode = supportedChatMode(agent.phoneMode ?? savedMode, chatModes);
   const hue = CHAT_MODE_HUE[trustMode];
   const cliCommandList = useCliCommands(
     cliProvider,
@@ -2208,6 +2279,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A turn that another tab or the time before a reload started still runs on the server.
   const chatWorks =
     activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
+  // The chat that worked while it was on the screen. Opening an older chat never sends a message.
+  // A rewind ends this too: its undo shows the notice again, without the user's earlier choice.
+  const [workedChat, setWorkedChat] = React.useState<string | null>(null);
+  const worked = activeBusy || (!rewound && workedChat === shownChatId) ? shownChatId : null;
+  if (workedChat !== worked) setWorkedChat(worked);
+  const live = worked !== null;
+  // The user chose another account than the limited one in the model menu: the chat stays on that choice.
+  const pickedOther = React.useCallback(
+    (message: AgentMessage) =>
+      message.notices?.some(({ limit }) => {
+        const pick = limit && cliPicks[limit.provider];
+        return pick && pick !== limit.account.id;
+      }) ?? false,
+    [cliPicks],
+  );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage, last: boolean) =>
       message.startSteps || hasCliTurnParts(message) ? (
@@ -2223,6 +2309,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               message={message}
               streaming={last && !rewound && activeBusy}
               accounts={cliAccountRows}
+              live={last && live && !pickedOther(message)}
               onContinueWith={
                 // With another CLI's model chosen, the account would not take the message.
                 last && !rewound && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
@@ -2236,7 +2323,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )}
         </>
       ) : null,
-    [rewound, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [rewound, activeBusy, chatWorks, live, pickedOther, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const renderBeforeUser = React.useCallback(
     (index: number) => {
@@ -2341,7 +2428,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const slashMenuModels = React.useMemo(() => {
     if (localModels) return localModels;
     const featured = catalogModels.filter((m) => m.featured);
-    const rows = featured.length ? featured : catalogModels.slice(0, 50);
+    const shown = featured.length ? featured : catalogModels.filter((m) => !m.byok_provider).slice(0, 50);
+    const rows = [...shown, ...catalogModels.filter((m) => m.byok_provider)];
     const extra =
       slashPick && !rows.some((m) => m.value === slashPick)
         ? catalogModels.find((m) => m.value === slashPick)
@@ -2369,7 +2457,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       current && isHostCliModelId(current.value)
         ? cliEffort(agent.reasoningEffort, efforts)
         : liveEffort(agent.reasoningEffort);
-    const hasMessages = agent.messages.length > 0;
+    const hasMessages = !openingChat && agent.messages.length > 0;
     // /fork is hidden while it cannot run, so skip the split on every streamed update.
     const forks = canFork ? forkPoints(agent.messages) : [];
     const last = agent.messages.at(-1);
@@ -2441,8 +2529,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               icon: Repeat,
               needsText: true,
               hidden: setupChat,
-              // As Send, it would start a new chat and not go to the one that loads.
-              notice: openingChat ? msg("shared.agent.ui_loading") : undefined,
             },
           ]),
       // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
@@ -2539,12 +2625,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stepKind,
       stepLabel: (call) => subagentRenderers.current.stepLabel(call),
       formatElapsed,
-      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      // While a picked chat loads, these are the subagents of the chat before it.
+      canStop: (call) => !openingChat && stoppableSubagents.split(" ").includes(call.id),
       isWaiting: (call) => waitingSubagents.split(" ").includes(call.id),
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
-      shells: shellItems,
+      shells: openingChat ? shellItems.map((s) => ({ ...s, canStop: false })) : shellItems,
       renderShell: (shell) => (
         <CommandBox
           command={shell.command}
@@ -2571,6 +2658,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     agentStopAllSubagents,
     subagentDefaults,
     shellItems,
+    openingChat,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
@@ -2582,59 +2670,66 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [setAgentModel],
   );
-  const [sharing, setSharing] = React.useState(false);
+  // The chat to share. The dialog closes when another chat opens, and does not go on to that chat.
+  const [sharing, setSharing] = React.useState<string | null>(null);
+  if (sharing !== null && (openingChat || sharing !== agent.conversationId)) setSharing(null);
   const [addingProvider, setAddingProvider] = React.useState(false);
   const addProvider = React.useCallback(() => setAddingProvider(true), []);
   const modelMenuNode = (
     <>
-      <ComposerModelMenu
-        openRef={modelMenuRef}
-        value={agent.model}
-        onChange={pickModel}
-        effort={agent.reasoningEffort}
-        onEffortChange={agent.setReasoningEffort}
-        fast={agent.fastMode}
-        onFastChange={agent.setFastMode}
-        ultrafast={agent.ultrafastMode}
-        onUltrafastChange={agent.setUltrafastMode}
-        models={localMenu.models}
-        allModels={localMenu.allModels}
-        side={localMenu.side}
-        onAddProvider={localMenu.side === "local" ? addProvider : undefined}
-      cliModels={
-        // The Web side has no CLI list, but a running sign-in can still be cancelled there.
-        (localMenu.cliList || localMenu.cancelAntigravity) && {
-          state: localMenu.cliList ?? "ready",
-          onRetry: () => localMenu.reload?.(),
-          pickName: localMenu.pickName,
-          onCancelAntigravity: localMenu.cancelAntigravity,
-          onRetryAntigravity: localMenu.retryAntigravity,
-        }
-      }
-      accounts={
-        cliProvider && (cliAccount || cliAccountsFailed)
-          ? {
-              rows: (cliAccount?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
-              current: cliAccount?.current?.id ?? null,
-              note: !cliAccount
-                ? msg("cli_accounts.load_failed")
-                : cliAccount.unreadable
-                  ? msg("cli_accounts.menu.unreadable")
-                  : !cliAccount.current
-                    ? msg("cli_accounts.menu.removed")
-                    : cliAccount.switches
-                      ? msg("cli_accounts.menu.switch", {
-                          cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
-                          name: cliAccountName(cliAccount.current, cliAccount.rows),
-                        })
-                      : null,
-              onRetry: cliAccount ? undefined : chatAccounts.reload,
-              onPick: (id) => setCliAccount(cliProvider, id),
-              onManage: () => openSettingsTo("clis", cliProvider),
+      {openingChat ? (
+        <BarBone />
+      ) : (
+        <ComposerModelMenu
+          openRef={modelMenuRef}
+          value={agent.model}
+          onChange={pickModel}
+          effort={agent.reasoningEffort}
+          onEffortChange={agent.setReasoningEffort}
+          fast={agent.fastMode}
+          onFastChange={agent.setFastMode}
+          ultrafast={agent.ultrafastMode}
+          onUltrafastChange={agent.setUltrafastMode}
+          models={localMenu.models}
+          allModels={localMenu.allModels}
+          keyModels={localMenu.side ? undefined : keyModels}
+          side={localMenu.side}
+          onAddProvider={localMenu.side === "local" ? addProvider : undefined}
+          cliModels={
+            // The Web side has no CLI list, but a running sign-in can still be cancelled there.
+            (localMenu.cliList || localMenu.cancelAntigravity) && {
+              state: localMenu.cliList ?? "ready",
+              onRetry: () => localMenu.reload?.(),
+              pickName: localMenu.pickName,
+              onCancelAntigravity: localMenu.cancelAntigravity,
+              onRetryAntigravity: localMenu.retryAntigravity,
             }
-          : undefined
-      }
-      />
+          }
+          accounts={
+            cliProvider && (cliAccount || cliAccountsFailed)
+              ? {
+                  rows: (cliAccount?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
+                  current: cliAccount?.current?.id ?? null,
+                  note: !cliAccount
+                    ? msg("cli_accounts.load_failed")
+                    : cliAccount.unreadable
+                      ? msg("cli_accounts.menu.unreadable")
+                      : !cliAccount.current
+                        ? msg("cli_accounts.menu.removed")
+                        : cliAccount.switches
+                          ? msg("cli_accounts.menu.switch", {
+                              cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
+                              name: cliAccountName(cliAccount.current, cliAccount.rows),
+                            })
+                          : null,
+                  onRetry: cliAccount ? undefined : chatAccounts.reload,
+                  onPick: (id) => setCliAccount(cliProvider, id),
+                  onManage: () => openSettingsTo("clis", cliProvider),
+                }
+              : undefined
+          }
+        />
+      )}
       {localMenu.side === "local" && (
         <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />
       )}
@@ -2782,7 +2877,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           agent.compact(arg);
           return;
         case "share":
-          setSharing(true);
+          setSharing(agent.conversationId);
           return;
         case "chat":
           agent.syncCost();
@@ -2861,33 +2956,36 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     else toast.error(msg("sidebar.chats.delete_failed"));
   };
   const slash = React.useMemo(() => {
-    if (!cliProvider) return { commands: slashCommands, run: runSlash };
+    const ready = (commands: SlashCommand[]) =>
+      openingChat ? commandsWhileOpening(commands, msg("shared.agent.ui_loading")) : commands;
+    if (!cliProvider) return { commands: ready(slashCommands), run: runSlash };
     const cli = cliCommandList?.label ?? HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider;
     const rows = cliCommandList?.commands ?? [];
     const listed = cliCommands(slashCommands, cliProvider, cli, rows, cliCommandTexts(cli));
     const commands = rewoundText === null ? listed : againCommands(listed, rewoundText);
     return {
       // A CLI too old for plan mode refuses the turn, and as text "/plan" would only be a message.
-      // The mode of a new chat does not go along to the saved chat that loads.
-      commands: cliCaps?.has("plan_mode") && !openingChat
-        ? commands
-        : commands.map((c) =>
-            c.as === "plan"
-              ? {
-                  ...c,
-                  as: undefined,
-                  prefix: undefined,
-                  hidden: true,
-                  notice: formatMsg("agent.slash.unavailable", { command: `\u2066/${c.name}\u2069` }),
-                }
-              : c,
-          ),
+      commands: ready(
+        cliCaps?.has("plan_mode")
+          ? commands
+          : commands.map((c) =>
+              c.as === "plan"
+                ? {
+                    ...c,
+                    as: undefined,
+                    prefix: undefined,
+                    hidden: true,
+                    notice: formatMsg("agent.slash.unavailable", { command: `\u2066/${c.name}\u2069` }),
+                  }
+                : c,
+            ),
+      ),
       run: runSlash,
     };
   }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps, rewoundText, openingChat]);
 
   const emptyState = openingChat ? (
-    <ChatThreadSkeleton />
+    <ChatThreadSkeleton wait={loadWait} />
   ) : (
     <ChatGreeting
       name={
@@ -2911,7 +3009,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       {chatFloat && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 text-[12.5px]">
           <span className="min-w-0 truncate font-medium">{msg("submit.agentic_ide.chat_tab")}</span>
-          {streaming && agent.statusLabel && (
+          {streaming && !openingChat && agent.statusLabel && (
             <span className="min-w-0 truncate text-muted-foreground">{agent.statusLabel}</span>
           )}
           <span className="ms-auto flex shrink-0 items-center gap-0.5">
@@ -2938,26 +3036,27 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       {wizardCtx?.changesToggle && !chatFloat && (
         <ChatHeader
           title={store.conversations.find((c) => c.id === agent.conversationId)?.title}
-          messages={agent.messages}
+          messages={openingChat ? [] : agent.messages}
           onRename={
-            agent.conversationId
+            agent.conversationId && !openingChat
               ? (next) => void store.rename(agent.conversationId as string, next)
               : null
           }
-          conversationId={agent.conversationId ?? null}
+          conversationId={openingChat ? null : (agent.conversationId ?? null)}
           workspace={wizardCtx.changesToggle}
         />
       )}
       {agent.conversationId ? (
         <ChatShareDialog
           conversationId={agent.conversationId}
-          open={sharing}
-          onOpenChange={setSharing}
+          open={sharing !== null}
+          onOpenChange={(open) => !open && setSharing(null)}
         />
       ) : null}
 
       <ComputerUseBar
-        app={computer.using?.name}
+        // Stop ends every chat's access, so the bar stays while a chat loads, without the old chat's app.
+        app={openingChat ? null : computer.using?.name}
         access={computer.access}
         className={cn(CHAT_COLUMN, "mt-1.5 shrink-0")}
       />
@@ -2978,8 +3077,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         <AgentThread
           column
           className="overscroll-contain"
-          streaming={shownStreaming}
-          isEmpty={agent.messages.length === 0}
+          streaming={shownStreaming && !openingChat}
+          isEmpty={openingChat || agent.messages.length === 0}
           emptyState={emptyState}
           followKey={agent.messages.filter((m) => m.role === "user" && !m.hidden).length}
           scrollDeps={[
@@ -2993,241 +3092,249 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.lateInputs.map((p) => p.requestId).join(","),
             agent.promptSuggestions.length,
           ]}
-          overlay={(scrollBox) => <UserMessageRail items={railItems} scrollBox={scrollBox} />}
+          overlay={
+            openingChat
+              ? undefined
+              : (scrollBox) => <UserMessageRail items={railItems} scrollBox={scrollBox} />
+          }
         >
-          <ChatSourceContext.Provider value={webChat ? "hosted" : "local"}>
-            <MediaUrlContext.Provider value={resolveChatMediaUrl}>
-              <LineCommentLinkContext.Provider value={wizardCtx?.viewChanges ?? null}>
-                <SkillsContext.Provider value={shownSkills}>
-                  <UiActionsContext.Provider value={uiActions}>
-                    <ChatFileLinks
-                      folder={
-                        !webChat && shownWorkspace?.provider === "local" ? shownWorkspace.path : null
-                      }
-                      messages={agent.messages}
-                    >
-                      <ChatTranscript
-                        toolNames={toolNames}
-                        cliAccountText={cliAccountText}
-                        key={chatView.key}
-                        messages={shownMessages}
-                        streaming={shownStreaming}
-                        editAndResend={(index, content, tags) => {
-                          const sent = withPicks(content);
-                          return agent.editAndResend(index, sent, tagsAfter(content, tags, sent));
-                        }}
-                        renderBeforeUser={renderBeforeUser}
-                        answeredQuestion={answeredAt}
-                        renderToolCall={renderToolCall}
-                        isStepCall={isStepCall}
-                        stepKind={stepKind}
-                        stepLabel={stepLabel}
-                        renderAfterContent={renderAfterContent}
-                        renderBeforeAnswer={renderBeforeAnswer}
-                        animatePairs
-                        onFork={canFork ? (index) => void handleFork(index) : undefined}
-                        onRewind={!rollbackBlocked && !uiBusy ? rewind : undefined}
-                        // Regenerate would delete the hidden turns too.
-                        editable={!rollbackBlocked && !rewound}
-                        renderCompaction={renderCompaction}
-                        compacting={
-                          agent.compacting?.reason === "threshold" ? (
-                            <CompactionHold
-                              history={agent.messages}
-                              summarizedTurns={agent.compacting.summarizedTurns}
-                              startedAt={agent.compacting.startedAt}
-                            />
-                          ) : undefined
+          {!openingChat && (
+            <ChatSourceContext.Provider value={webChat ? "hosted" : "local"}>
+              <MediaUrlContext.Provider value={resolveChatMediaUrl}>
+                <LineCommentLinkContext.Provider value={wizardCtx?.viewChanges ?? null}>
+                  <SkillsContext.Provider value={shownSkills}>
+                    <UiActionsContext.Provider value={uiActions}>
+                      <ChatFileLinks
+                        folder={
+                          !webChat && shownWorkspace?.provider === "local" ? shownWorkspace.path : null
                         }
-                        trailing={
-                          <>
-                            {rewound && <RewindMarker onUndo={undoRewind} />}
-                            <CompactionStatus
-                              active={Boolean(agent.compacting)}
-                              latest={
-                                agent.messages[latestCompactionIndex(agent.messages)]?.compaction
-                                  ?.createdAt ?? null
-                              }
-                            />
-                            <AnimatePresence>
-                              {agent.compacting?.reason === "manual" && (
-                                <CompactionHold
-                                  key="compacting"
-                                  history={agent.messages}
-                                  summarizedTurns={agent.compacting.summarizedTurns}
-                                  startedAt={agent.compacting.startedAt}
-                                  header
-                                />
-                              )}
-                            </AnimatePresence>
-                            {sessionCardOpen && (
-                              <SessionStatsCard
-                                stats={sessionStats(agent.messages, agent.contextUsage)}
-                                onClose={closeSessionCard}
+                        messages={agent.messages}
+                      >
+                        <ChatTranscript
+                          toolNames={toolNames}
+                          cliAccountText={cliAccountText}
+                          key={chatView.key}
+                          messages={shownMessages}
+                          streaming={shownStreaming}
+                          editAndResend={(index, content, tags) => {
+                            const sent = withPicks(content);
+                            return agent.editAndResend(index, sent, tagsAfter(content, tags, sent));
+                          }}
+                          renderBeforeUser={renderBeforeUser}
+                          answeredQuestion={answeredAt}
+                          renderToolCall={renderToolCall}
+                          isStepCall={isStepCall}
+                          stepKind={stepKind}
+                          stepLabel={stepLabel}
+                          renderAfterContent={renderAfterContent}
+                          renderBeforeAnswer={renderBeforeAnswer}
+                          animatePairs
+                          onFork={canFork ? (index) => void handleFork(index) : undefined}
+                          onRewind={!rollbackBlocked && !uiBusy ? rewind : undefined}
+                          // Regenerate would delete the hidden turns too.
+                          editable={!rollbackBlocked && !rewound}
+                          renderCompaction={renderCompaction}
+                          compacting={
+                            agent.compacting?.reason === "threshold" ? (
+                              <CompactionHold
+                                history={agent.messages}
+                                summarizedTurns={agent.compacting.summarizedTurns}
+                                startedAt={agent.compacting.startedAt}
                               />
-                            )}
-                            {hotkeysCardOpen && <HotkeysCard onClose={closeHotkeysCard} />}
-                            {hooksCardOpen && cliProvider && localFolder && (
-                              <HooksCard
-                                provider={cliProvider}
-                                folder={localFolder}
-                                account={cliAccount ? (cliAccount.current?.id ?? null) : "first"}
-                                onClose={closeHooksCard}
-                              />
-                            )}
-                            {asked &&
-                              !rewound &&
-                              !streaming &&
-                              agent.pendingApprovals.length === 0 &&
-                              !agent.error && (
-                                <AskQuestions
-                                  key={askedKey}
-                                  title={asked.title}
-                                  questions={asked.questions}
-                                  answers={askAnswers}
-                                  onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
-                                  onSubmit={(answers) =>
-                                    sendWithPicks(answersMessage(asked.questions, answers))
-                                  }
-                                  onDecline={() => sendWithPicks(DECLINED_ANSWER)}
-                                  hint={msg("agent.choices.hint")}
-                                />
-                              )}
-                            {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
-                            {pendingInput && (
-                              <UserInputCard
-                                key={pendingInput.requestId}
-                                request={pendingInput}
-                                late={inputLate}
-                                answers={inputAnswerList}
-                                step={inputStep}
-                                onChange={(answers, step) =>
-                                  setInputState(pendingInput.requestId, answers, step)
+                            ) : undefined
+                          }
+                          trailing={
+                            <>
+                              {rewound && <RewindMarker onUndo={undoRewind} />}
+                              <CompactionStatus
+                                active={Boolean(agent.compacting)}
+                                latest={
+                                  agent.messages[latestCompactionIndex(agent.messages)]?.compaction
+                                    ?.createdAt ?? null
                                 }
-                                onSubmit={(answers) => sendInput(answers)}
                               />
-                            )}
-                            {/* A CLI can ask several approvals at once; each card answers its own call. */}
-                            {agent.pendingApprovals.map((pa) => (
-                              <ApprovalCard
-                                key={pa.id}
-                                payload={pa}
-                                onResolve={(approved, choice) => agent.confirmApproval(pa.id, approved, choice)}
-                                onCancel={() => agent.cancelApproval(pa.id)}
-                              />
-                            ))}
-                            <ComputerAccessCards requests={computer.pending} />
-                            {agent.reconnect && (
-                              <ReconnectingNotice
-                                attempt={agent.reconnect.attempt}
-                                maxAttempts={agent.reconnect.maxAttempts}
-                              />
-                            )}
-                            {agent.error && !rewound && (
-                              <ChatErrorBanner
-                                // A new key for each capacity failure starts its countdown again.
-                                key={agent.capacityFailures}
-                                message={agent.error}
-                                // The chat's own retries fail in silence.
-                                shake={errorIsNew && agent.capacityFailures <= 1}
-                                retryInSeconds={
-                                  agent.errorCode === CAPACITY_ERROR_CODE &&
-                                  agent.capacityFailures > 0
-                                    ? capacityRetryDelay(agent.capacityFailures - 1)
-                                    : undefined
-                                }
-                                retryLabel={msg(
-                                  "auto.features.agent.panel.components.generalistpanel.error_retry",
+                              <AnimatePresence>
+                                {agent.compacting?.reason === "manual" && (
+                                  <CompactionHold
+                                    key="compacting"
+                                    history={agent.messages}
+                                    summarizedTurns={agent.compacting.summarizedTurns}
+                                    startedAt={agent.compacting.startedAt}
+                                    header
+                                  />
                                 )}
-                                onRetry={
-                                  agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
-                                    ? undefined
-                                    : retryWithPicks
-                                }
-                                action={
-                                  agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
-                                    <RetryIconButton
-                                      label={msg("billing.action.add_funds")}
-                                      icon={Wallet}
-                                      onClick={() => openSettingsTo("billing")}
-                                      className={CHAT_ERROR_ICON_BUTTON_CLASS}
-                                    />
-                                  ) : undefined
-                                }
-                              />
-                            )}
-                          </>
-                        }
-                      />
-                    </ChatFileLinks>
-                  </UiActionsContext.Provider>
-                </SkillsContext.Provider>
-              </LineCommentLinkContext.Provider>
-            </MediaUrlContext.Provider>
-          </ChatSourceContext.Provider>
+                              </AnimatePresence>
+                              {sessionCardOpen && (
+                                <SessionStatsCard
+                                  stats={sessionStats(agent.messages, agent.contextUsage)}
+                                  onClose={closeSessionCard}
+                                />
+                              )}
+                              {hotkeysCardOpen && <HotkeysCard onClose={closeHotkeysCard} />}
+                              {hooksCardOpen && cliProvider && localFolder && (
+                                <HooksCard
+                                  provider={cliProvider}
+                                  folder={localFolder}
+                                  account={cliAccount ? (cliAccount.current?.id ?? null) : "first"}
+                                  onClose={closeHooksCard}
+                                />
+                              )}
+                              {asked &&
+                                !rewound &&
+                                !streaming &&
+                                agent.pendingApprovals.length === 0 &&
+                                !agent.error && (
+                                  <AskQuestions
+                                    key={askedKey}
+                                    title={asked.title}
+                                    questions={asked.questions}
+                                    answers={askAnswers}
+                                    onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
+                                    onSubmit={(answers) =>
+                                      sendWithPicks(answersMessage(asked.questions, answers))
+                                    }
+                                    onDecline={() => sendWithPicks(DECLINED_ANSWER)}
+                                    hint={msg("agent.choices.hint")}
+                                  />
+                                )}
+                              {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
+                              {pendingInput && (
+                                <UserInputCard
+                                  key={pendingInput.requestId}
+                                  request={pendingInput}
+                                  late={inputLate}
+                                  answers={inputAnswerList}
+                                  step={inputStep}
+                                  onChange={(answers, step) =>
+                                    setInputState(pendingInput.requestId, answers, step)
+                                  }
+                                  onSubmit={(answers) => sendInput(answers)}
+                                />
+                              )}
+                              {/* A CLI can ask several approvals at once; each card answers its own call. */}
+                              {agent.pendingApprovals.map((pa) => (
+                                <ApprovalCard
+                                  key={pa.id}
+                                  payload={pa}
+                                  onResolve={(approved, choice) => agent.confirmApproval(pa.id, approved, choice)}
+                                  onCancel={() => agent.cancelApproval(pa.id)}
+                                />
+                              ))}
+                              <ComputerAccessCards requests={computer.pending} />
+                              {agent.reconnect && (
+                                <ReconnectingNotice
+                                  attempt={agent.reconnect.attempt}
+                                  maxAttempts={agent.reconnect.maxAttempts}
+                                />
+                              )}
+                              {agent.error && !rewound && (
+                                <ChatErrorBanner
+                                  // A new key for each capacity failure starts its countdown again.
+                                  key={agent.capacityFailures}
+                                  message={agent.error}
+                                  // The chat's own retries fail in silence.
+                                  shake={errorIsNew && agent.capacityFailures <= 1}
+                                  retryInSeconds={
+                                    agent.errorCode === CAPACITY_ERROR_CODE &&
+                                    agent.capacityFailures > 0
+                                      ? capacityRetryDelay(agent.capacityFailures - 1)
+                                      : undefined
+                                  }
+                                  retryLabel={msg(
+                                    "auto.features.agent.panel.components.generalistpanel.error_retry",
+                                  )}
+                                  onRetry={
+                                    agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
+                                      ? undefined
+                                      : retryWithPicks
+                                  }
+                                  action={
+                                    agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
+                                      <RetryIconButton
+                                        label={msg("billing.action.add_funds")}
+                                        icon={Wallet}
+                                        onClick={() => openSettingsTo("billing")}
+                                        className={CHAT_ERROR_ICON_BUTTON_CLASS}
+                                      />
+                                    ) : undefined
+                                  }
+                                />
+                              )}
+                            </>
+                          }
+                        />
+                      </ChatFileLinks>
+                    </UiActionsContext.Provider>
+                  </SkillsContext.Provider>
+                </LineCommentLinkContext.Provider>
+              </MediaUrlContext.Provider>
+            </ChatSourceContext.Provider>
+          )}
         </AgentThread>
       </div>
 
-      <TodoProgressPanel
-        key={agent.conversationId ?? "new"}
-        messages={agent.messages}
-        streaming={streaming}
-        waiting={
-          agent.pendingApprovals.length > 0 ||
-          agent.pendingInputs.length > 0 ||
-          agent.compacting !== null
-        }
-        tasks={runningTasks(
-          { items: subagentItems, shells: shellItems },
-          listTurn(agent.messages),
-        )}
-        onOpenTasks={() => openSubagents(null)}
-        className={CHAT_COLUMN}
-      />
-      {agent.conversationId && !setupChat && (
-        <ScheduleStrip
-          key={`schedules-${agent.conversationId}`}
-          conversationId={agent.conversationId}
+      <div className={openingChat ? "hidden" : "contents"}>
+        <TodoProgressPanel
+          key={agent.conversationId ?? "new"}
+          messages={agent.messages}
           streaming={streaming}
-          onOpenChat={pickConversation}
+          waiting={
+            agent.pendingApprovals.length > 0 ||
+            agent.pendingInputs.length > 0 ||
+            agent.compacting !== null
+          }
+          tasks={runningTasks(
+            { items: subagentItems, shells: shellItems },
+            listTurn(agent.messages),
+          )}
+          onOpenTasks={() => openSubagents(null)}
           className={CHAT_COLUMN}
         />
-      )}
-      {webChat && !setupChat && (
-        <div className={CHAT_COLUMN}>
-          <CloudCostNotice key={agentConversationId} chatId={agentConversationId} workspace={shownWorkspace} />
-        </div>
-      )}
-      {webChat &&
-        !setupChat &&
-        agentConversationId !== null &&
-        shownWorkspace?.provider === "github" &&
-        shownWorkspace.repository && (
+        {agent.conversationId && !setupChat && (
+          <ScheduleStrip
+            key={`schedules-${agent.conversationId}`}
+            conversationId={agent.conversationId}
+            streaming={streaming}
+            onOpenChat={pickConversation}
+            className={CHAT_COLUMN}
+          />
+        )}
+        {webChat && !setupChat && (
           <div className={CHAT_COLUMN}>
-            <WorkspaceChanges
-              key={agentConversationId}
-              chatId={agentConversationId}
-              repositories={[
-                { repository: shownWorkspace.repository, branch: shownWorkspace.branch ?? null },
-                ...(shownWorkspace.extras ?? []),
-              ]}
-              busy={activeBusy}
-            />
-            {/* The switch approves pushes, and the web account link of the Mac app is closed for that. */}
-            {!isLocalMode() && (
-              <PullRequestFollowUps
-                key={`follow-up-${agentConversationId}`}
-                chatId={agentConversationId}
-                busy={activeBusy}
-                options={{
-                  model: savedModel ?? undefined,
-                  reasoning_effort: liveEffort(agent.reasoningEffort) ?? undefined,
-                  locale,
-                }}
-              />
-            )}
+            <CloudCostNotice key={agentConversationId} chatId={agentConversationId} workspace={shownWorkspace} />
           </div>
         )}
+        {webChat &&
+          !setupChat &&
+          agentConversationId !== null &&
+          shownWorkspace?.provider === "github" &&
+          shownWorkspace.repository && (
+            <div className={CHAT_COLUMN}>
+              <WorkspaceChanges
+                key={agentConversationId}
+                chatId={agentConversationId}
+                repositories={[
+                  { repository: shownWorkspace.repository, branch: shownWorkspace.branch ?? null },
+                  ...(shownWorkspace.extras ?? []),
+                ]}
+                busy={activeBusy}
+              />
+              {/* The switch approves pushes, and the web account link of the Mac app is closed for that. */}
+              {!isLocalMode() && (
+                <PullRequestFollowUps
+                  key={`follow-up-${agentConversationId}`}
+                  chatId={agentConversationId}
+                  busy={activeBusy}
+                  options={{
+                    model: savedModel ?? undefined,
+                    reasoning_effort: liveEffort(agent.reasoningEffort) ?? undefined,
+                    locale,
+                  }}
+                />
+              )}
+            </div>
+          )}
+      </div>
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}
@@ -3254,7 +3361,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               )
         }
         sendsEmpty={lineComments.length > 0 || chatMedia.tiles.length > 0}
-        media={{ items: chatMedia.tiles, onRemove: chatMedia.remove }}
+        media={{
+          items: chatMedia.tiles,
+          onRemove: chatMedia.remove,
+          progress: (
+            <UploadProgress
+              // The composer keys the row of files beside it by the draft alone.
+              key={`uploads-${draftId}`}
+              uploads={chatMedia.uploads(draftFiles)}
+              restoring={chatMedia.restoring}
+            />
+          ),
+        }}
         chips={
           lineComments.length > 0 && (
             <QueuedComments
@@ -3268,21 +3386,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
         models={mentionModels}
-        streaming={activeBusy}
-        midTurn={midTurn}
+        // The old chat's running turn must not take the message as a mid-turn one.
+        streaming={activeBusy && !openingChat}
+        midTurn={openingChat ? undefined : midTurn}
         noPlanMode={webChat || (cliCaps ? !cliCaps.has("plan_mode") : Boolean(cliModel) && !isHostCliModelId(cliModel))}
         acceptsMidTurn={acceptsMidTurn}
         slash={slash}
-        suggest={{
-          messages: agent.messages,
-          model: agent.model,
-          chatId: agent.conversationId,
-          // T3 Code shows a local CLI's prompt suggestion as the composer's ghost hint.
-          provided: agent.promptSuggestions[0] ?? null,
-        }}
+        suggest={
+          openingChat
+            ? undefined
+            : {
+                messages: agent.messages,
+                model: agent.model,
+                chatId: agent.conversationId,
+                // T3 Code shows a local CLI's prompt suggestion as the composer's ghost hint.
+                provided: agent.promptSuggestions[0] ?? null,
+              }
+        }
         barStart={
           // As in Claude, the project, place and branch stay in the bar for the whole chat, also with no project.
-          !setupChat && (
+          // While a picked chat loads, the chip and the model menu would still change the chat before it.
+          !setupChat &&
+          (openingChat ? (
+            <BarBone />
+          ) : (
             <WorkspaceChip
               value={shownWorkspace}
               onChange={changeWorkspace}
@@ -3298,12 +3425,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   : undefined
               }
             />
-          )
+          ))
         }
         barEnd={
           <>
-            <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
-            {inPlanMode && (
+            {!openingChat && <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />}
+            {inPlanMode && !openingChat && (
               <TooltipButton tooltip={msg("agent.plan.leave")}>
                 <button
                   type="button"
@@ -3318,7 +3445,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               </TooltipButton>
             )}
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
-            <ChatModeControl mode={trustMode} modes={chatModes} onChange={setTrustMode} />
+            {openingChat && agent.phoneMode ? (
+              // The mode of the phone is of the chat before the one that loads.
+              <BarBone />
+            ) : (
+              <ChatModeControl mode={trustMode} modes={chatModes} onChange={agent.phoneMode ? agent.setPhoneMode : setTrustMode} />
+            )}
             {modelMenuNode}
           </>
         }
@@ -3342,7 +3474,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         stopAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.7")}
       />
 
-      <PresenceStrip active={shownStreaming} hue={hue} />
+      <PresenceStrip active={shownStreaming && !openingChat} hue={hue} />
     </div>
   );
 
@@ -3359,6 +3491,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <SubmitSplashOverlay show={submitSplash} />
     </>
   );
+}
+
+/** The place of a chip in the composer's bar, until the chat that it belongs to is there. */
+function BarBone() {
+  return <Bone className="h-7 w-28 rounded-lg any-pointer-coarse:h-[44px]" />;
 }
 
 /**

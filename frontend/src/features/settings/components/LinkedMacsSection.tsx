@@ -9,9 +9,15 @@ import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { TextBone } from "@/shared/ui/skeleton";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
+import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { CardRowsSkeleton } from "./CardRowsSkeleton";
+import { LoadingArea } from "@/shared/ui/loading-area";
 
 /**
  * The rows of the Linked Macs list. It has no state, so a render test can
@@ -52,6 +58,7 @@ export function LinkedMacsList({
               {link.device_name}
             </p>
             <p className="text-xs text-muted-foreground">
+              {link.client_kind === "phone" && `${msg("settings.security.macs.iphone")} · `}
               {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
               {" · "}
               {link.last_used_at
@@ -78,19 +85,23 @@ export function LinkedMacsList({
 }
 
 const LINKED_MACS_KEY = "settings:linked-macs";
+const readLinkedMacs = timedRead(LINKED_MACS_KEY, listDesktopLinks);
 
 /** Start the linked Macs read before the Security tab opens, so the list shows at once. */
 export function prefetchLinkedMacs(): void {
-  void prefetchResource(LINKED_MACS_KEY, listDesktopLinks).catch(() => undefined);
+  void prefetchResource(LINKED_MACS_KEY, readLinkedMacs).catch(() => undefined);
 }
 
 /**
- * Settings > Security: the Macs linked to this account. The link notice
- * email sends the user here to remove a Mac they do not know.
+ * Settings > Security: the Macs and iPhones linked to this account. The link
+ * notice email sends the user here to remove a device they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const { data, set: setLinks } = useCachedResource(LINKED_MACS_KEY, listDesktopLinks);
+  const { data, failed, set: setLinks } = useCachedResource(LINKED_MACS_KEY, readLinkedMacs);
   const links = data ?? null;
+  const wait = useFirstLoadWait(LINKED_MACS_KEY, links === null && !failed, failed);
+  const bones = useSkeletonRows(LINKED_MACS_KEY, 58, 1);
+  useRememberedCount(LINKED_MACS_KEY, links ? links.length : null);
   const [confirm, setConfirm] = React.useState<DesktopLinkInfo | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
 
@@ -98,7 +109,13 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
     setRemoving(link.link_id);
     try {
       await removeDesktopLink(link.link_id);
-      toast.success(msg("settings.security.macs.removed"));
+      toast.success(
+        msg(
+          link.client_kind === "phone"
+            ? "settings.security.macs.iphone_removed"
+            : "settings.security.macs.removed",
+        ),
+      );
       setConfirm(null);
       setLinks(links?.filter((l) => l.link_id !== link.link_id) ?? []);
     } catch (err) {
@@ -108,8 +125,10 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
     }
   }
 
+  const confirmPhone = confirm?.client_kind === "phone";
+
   // A first load that fails hides the section; the rest of the Security tab still works.
-  if (links === null) return null;
+  if (links === null && failed) return null;
 
   return (
     <>
@@ -121,19 +140,39 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       >
         <span />
       </SettingsRow>
-      <LinkedMacsList
-        links={links}
-        formatDate={formatDate}
-        removing={removing}
-        onRemove={setConfirm}
-      />
+      {links ? (
+        <LinkedMacsList
+          links={links}
+          formatDate={formatDate}
+          removing={removing}
+          onRemove={setConfirm}
+        />
+      ) : (
+        <LoadingArea wait={wait}>
+          {bones > 0 ? (
+            <CardRowsSkeleton rows={bones} />
+          ) : (
+            // The empty list is one line, so its bone is one line too.
+            <SkeletonStatus className="ps-7 text-xs">
+              <TextBone>{msg("settings.security.macs.empty")}</TextBone>
+            </SkeletonStatus>
+          )}
+        </LoadingArea>
+      )}
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={msg("settings.security.macs.confirm_title")}
-        description={formatMsg("settings.security.macs.confirm_body", {
-          name: confirm?.device_name ?? "",
-        })}
+        title={msg(
+          confirmPhone
+            ? "settings.security.macs.iphone_confirm_title"
+            : "settings.security.macs.confirm_title",
+        )}
+        description={formatMsg(
+          confirmPhone
+            ? "settings.security.macs.iphone_confirm_body"
+            : "settings.security.macs.confirm_body",
+          { name: confirm?.device_name ?? "" },
+        )}
         confirmLabel={msg("settings.security.macs.remove")}
         cancelLabel={msg("settings.security.macs.cancel")}
         onConfirm={() => confirm && void remove(confirm)}

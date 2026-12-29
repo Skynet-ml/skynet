@@ -4,11 +4,12 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { toast } from "react-toastify";
 
+import type { DatasetSummary } from "@/shared/lib/api";
 import type { InputsSlice, WizardV2Context, WizardV2State } from "../lib/wizard-v2";
 import type { InputsDataState } from "./use-inputs-data";
 
@@ -20,6 +21,7 @@ Object.assign(globalThis, {
   React,
   window: dom.window,
   document: dom.window.document,
+  localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
@@ -27,6 +29,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { initialWizardV2State } = await import("../lib/wizard-v2");
 const { loadStagedRows, useInputsData } = await import("./use-inputs-data");
+const { expectedWait } = await import("@/shared/lib/wait-estimate");
 
 after(() => dom.window.close());
 
@@ -173,4 +176,65 @@ void test("a staged dataset that loads returns its rows, and no toast shows once
   call(1).answer(200, { staged_dataset_id: "st-3", columns: [], rows: [], row_count: 0 });
   assert.equal(await gone, null);
   assert.equal(toasts.length, 0);
+});
+
+const dataset = (id: string) => ({ id, name: id }) as DatasetSummary;
+
+void test("only the last picked dataset lands, and the step loads until it does", async () => {
+  calls = [];
+  const { live, unmount } = await mount({});
+  await act(async () => void live.data?.handlePickDataset(dataset("ds-a")));
+  await act(async () => void live.data?.handlePickDataset(dataset("ds-b")));
+  assert.equal(calls.length, 2);
+  // The first pick answers while the second still loads.
+  call(0).answer(200, rowsBody("ds-a"));
+  await settle();
+  assert.equal(live.data?.loading, true);
+  assert.equal(live.inputs.datasetLabel, null);
+  call(1).answer(200, rowsBody("ds-b"));
+  await settle();
+  assert.equal(live.data?.loading, false);
+  assert.equal(live.inputs.datasetLabel, "ds-b");
+  await unmount();
+});
+
+void test("Clear stops a running load, and its rows do not land", async () => {
+  calls = [];
+  const { live, unmount } = await mount({});
+  await act(async () => void live.data?.handlePickDataset(dataset("ds-a")));
+  assert.equal(live.data?.loading, true);
+  await act(async () => live.data?.clear());
+  assert.equal(live.data?.loading, false);
+  call(0).answer(200, rowsBody("ds-a"));
+  await settle();
+  assert.equal(live.inputs.datasetLabel, null);
+  assert.deepEqual(live.data?.rows, []);
+  await unmount();
+});
+
+void test("a load teaches its own time only, and a cleared load teaches nothing", async () => {
+  let now = 0;
+  const clock = mock.method(performance, "now", () => now);
+  dom.window.localStorage.clear();
+  calls = [];
+  const { live, unmount } = await mount({});
+  try {
+    await act(async () => void live.data?.handlePickDataset(dataset("ds-a")));
+    now += 5000;
+    await act(async () => live.data?.clear());
+    assert.equal(expectedWait("submit-inputs-library"), null);
+
+    await act(async () => void live.data?.handlePickDataset(dataset("ds-a")));
+    now += 5000;
+    // The second pick starts its own clock.
+    await act(async () => void live.data?.handlePickDataset(dataset("ds-b")));
+    now += 2000;
+    call(2).answer(200, rowsBody("ds-b"));
+    await settle();
+    assert.equal(live.data?.loading, false);
+    assert.equal(expectedWait("submit-inputs-library"), 2000);
+  } finally {
+    await unmount();
+    clock.mock.restore();
+  }
 });

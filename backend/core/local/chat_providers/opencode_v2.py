@@ -101,7 +101,9 @@ class OpenCodeV2:
         """
         if not self._loaded:
             try:
-                listed = await asyncio.wait_for(self._call("GET", "/api/plugin"), _READ_TIMEOUT_SECONDS)
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+                async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
+                    listed = await self._call("GET", "/api/plugin")
                 self._loaded = bool(listed["data"])
             except TimeoutError:
                 return False
@@ -127,7 +129,9 @@ class OpenCodeV2:
         before: list[str] | None = None
         while True:
             loaded = await self._has_loaded()
-            listed = await asyncio.wait_for(self._call("GET", "/api/model"), _READ_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
+                listed = await self._call("GET", "/api/model")
             entries = [entry for entry in listed["data"] if entry.get("enabled")]
             ids = [f"{entry['providerID']}/{entry['id']}" for entry in entries]
             found = wanted in ids and (not variant or loaded or variant in _variants(entries[ids.index(wanted)]))
@@ -306,7 +310,9 @@ class OpenCodeV2:
             Whether every server connected or failed.
         """
         try:
-            servers = (await asyncio.wait_for(self._call("GET", "/api/mcp"), _READ_TIMEOUT_SECONDS))["data"]
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
+                servers = (await self._call("GET", "/api/mcp"))["data"]
         except TimeoutError:
             return False
         except RuntimeError:
@@ -331,7 +337,9 @@ class OpenCodeV2:
             last = self._is_last_read()
             loaded = last or await self._has_loaded()
             ready = last or (loaded and await self._has_mcp_ready())
-            listed = await asyncio.wait_for(self._call("GET", "/api/command"), _READ_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
+                listed = await self._call("GET", "/api/command")
             entries = [entry for entry in listed["data"] if isinstance(entry, dict)]
             names = {str(entry.get("name")) for entry in entries}
             now = time.monotonic()
@@ -482,7 +490,9 @@ class OpenCodeV2:
         if state == "failed":
             error = data.get("error") or {}
             message = error.get("message") or error.get("type")
-            return [_v1("session.error", sessionID=self._session_id, error={"name": message})]
+            return [
+                _v1("session.error", sessionID=self._session_id, error={"name": message, "type": error.get("type")})
+            ]
         if state == "interrupted" and data.get("reason") != "superseded":
             return [_v1("session.error", sessionID=self._session_id, error={"name": "MessageAbortedError"})]
         self._ended = True

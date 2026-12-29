@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -82,6 +82,7 @@ const SLACK_ON = {
 };
 let slack: object = { configured: false };
 let nextSession: object | null = null;
+const searches: Array<ReturnType<typeof deferred>> = [];
 const gets: Array<ReturnType<typeof deferred>> = [];
 const saves: Array<ReturnType<typeof deferred>> = [];
 const patches: Array<Partial<NotificationPreferences>> = [];
@@ -99,6 +100,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "DELETE") slack = { configured: true, connected: false };
     return json(slack);
   }
+  if (path === "/admin/users/search") {
+    const answer = deferred();
+    searches.push(answer);
+    return answer.promise;
+  }
+  if (path === "/admin/storage-quotas") return json({ default_bytes: 1024, overrides: [] });
+  // The dashboard cards of the Admin tab keep loading.
+  if (path.startsWith("/admin/")) return new Promise<Response>(() => {});
   if (path === "/api/auth/csrf") return json({ csrfToken: "fixture" });
   if (path === "/api/auth/session") return json(nextSession);
   throw new Error(`unexpected request ${path}`);
@@ -112,19 +121,26 @@ const { createRoot } = await import("react-dom/client");
 const { SessionProvider, useSession } = await import("next-auth/react");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
+const { msg } = await import("@/shared/lib/messages");
+const { layoutHint } = await import("@/shared/lib/layout-hint");
 const { NotificationsTab } = await import("./NotificationsTab");
 const { SettingsModal } = await import("./SettingsModal");
 const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
 const { EVENT_TYPES } = await import("@/features/notifications/lib/catalog");
+const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { HOSTED_LINK_CHANGED_EVENT } = await import("@/shared/lib/api");
 function prefs(hold: number): NotificationPreferences {
   return {
-    hold_minutes: hold, held_channels: [], stuck_fraction: 0.5, budget_alert_fraction: 0.8,
+    hold_minutes: hold, held_channels: [], ios_configured: hold === 20, stuck_fraction: 0.5, budget_alert_fraction: 0.8,
     grid: Object.fromEntries(EVENT_TYPES.map((event) => [event, {
-      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false,
+      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false, ios: true,
     }])) as NotificationPreferences["grid"],
   };
 }
+const phoneCells = (container: Element) =>
+  [...container.querySelectorAll<HTMLButtonElement>('[role="switch"][aria-label$=": iPhone"]')].map(
+    (cell) => `${cell.getAttribute("aria-checked")} ${cell.disabled ? "locked" : "open"}`,
+  );
 after(() => dom.window.close());
 void test("focus keeps the grid; late saves cannot replace a newly linked account", async () => {
   const container = document.createElement("div");
@@ -161,6 +177,7 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
       await React.act(async () => window.dispatchEvent(new Event(HOSTED_LINK_CHANGED_EVENT)));
       await React.act(async () => gets.at(-1)!.resolve(prefs(20)));
       assert.equal(hold().value, "20");
+      assert.deepEqual(phoneCells(container), Array(9).fill("false locked"), "a Mac's own grid never reaches a phone");
       const before: number = gets.length;
       await React.act(async () => pending.resolve(status === 200 ? prefs(99) : { detail: "invalid" }, status));
       assert.equal(hold().value, "20", "old account save must not replace current account hold");
@@ -205,7 +222,7 @@ void test("fast picks of the held channels build on each other, and a save start
       items()[0]!.click();
       items()[1]!.click();
     });
-    const both = [!start[0], !start[1], start[2]];
+    const both = [!start[0], !start[1], ...start.slice(2)];
     assert.deepEqual(held(), both);
     assert.equal(saves.length, first + 1, "the second save waits for the first");
     const picked = (patch: Partial<NotificationPreferences>) =>
@@ -226,6 +243,33 @@ void test("fast picks of the held channels build on each other, and a save start
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("the web grid opens the iPhone column only when the server can send to a phone", async () => {
+  env.localMode = false;
+  try {
+    // An older server does not send the flag.
+    for (const [ios_configured, cell] of [[true, "true open"], [false, "false locked"], [undefined, "false locked"]] as const) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        await React.act(async () => root.render(
+          <SessionProvider session={{ user: { email: "phone@example.test" }, expires: "2099-01-01" }} refetchOnWindowFocus={false}>
+            <TooltipProvider><NotificationsTab /></TooltipProvider>
+          </SessionProvider>,
+        ));
+        await React.act(async () => gets.at(-1)!.resolve({ ...prefs(10), ios_configured }));
+        assert.deepEqual(phoneCells(container), Array(9).fill(cell));
+      } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+        forgetResource("settings:notifications");
+      }
+    }
+  } finally {
+    env.localMode = true;
   }
 });
 
@@ -389,5 +433,128 @@ void test("the settings search lists matches, opens the first with Enter, and Es
     assert.equal(field(), null, "the next Escape closes Settings");
   } finally {
     await view.unmount();
+  }
+});
+
+void test("the Slack row keeps a place only when the last answer had it", async () => {
+  const rows = () => document.querySelectorAll("[role=dialog] section").length;
+  const answers = {
+    on: SLACK_ON,
+    add: { configured: true, connected: false },
+    none: { configured: false },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    slack = answer;
+    // The former round leaves a read that never ends; this round must not join it.
+    forgetResource("settings:notifications");
+    const first = await mountSettings(`slack-${name}@example.test`);
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    await tick();
+    const loaded = rows();
+    assert.equal(document.body.textContent!.includes(msg("notifications.slack.add")), name === "add");
+    assert.equal(/Fixture team/.test(document.body.textContent!), name === "on");
+    await first.unmount();
+    // After a page reload nothing is cached: only the shape is known.
+    forgetResource("settings:notifications");
+    const next = await mountSettings(`next-${name}@example.test`);
+    try {
+      assert.equal(rows(), loaded);
+      assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+      assert.equal(
+        document.body.textContent!.includes(msg("notifications.slack.add")),
+        name === "add",
+        "only an account with no Slack yet waits with the place of the Add button",
+      );
+    } finally {
+      await next.unmount();
+    }
+  }
+});
+
+void test("the admin user search shows a long wait, and an older answer never replaces it", async () => {
+  env.localMode = false;
+  window.history.replaceState(null, "", "/?settings=admin");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const session = {
+    user: { email: "admin@example.test", role: "admin" },
+    backendAccessToken: "fixture",
+    expires: "2099-01-01",
+  };
+  const until = async (check: () => unknown) => {
+    for (let i = 0; i < 200 && !check(); i++) await tick(10);
+    assert.ok(check());
+  };
+  const field = () =>
+    document.querySelector<HTMLInputElement>('[name="storage-quota-username-search"]');
+  const type = (text: string) =>
+    React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        field(),
+        text,
+      );
+      field()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  const searching = msg("settings.admin.storage.searching");
+  const line = () => document.querySelector(`[role=progressbar][aria-label="${searching}"]`);
+  const found = (username: string) => ({ matches: [{ username, source: "directory" }] });
+  try {
+    await React.act(async () =>
+      root.render(
+        <SessionProvider session={session} refetchOnWindowFocus={false}>
+          <TooltipProvider>
+            <LocaleProvider initialLocale="en">
+              <ThemeProvider>
+                <SettingsModalProvider>
+                  <SettingsModal />
+                </SettingsModalProvider>
+              </ThemeProvider>
+            </LocaleProvider>
+          </TooltipProvider>
+        </SessionProvider>,
+      ),
+    );
+    const open = () =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) =>
+          button.textContent!.includes(msg("settings.admin.storage.view_list")) && !button.disabled,
+      );
+    await until(open);
+    await React.act(async () => open()!.click());
+    await until(field);
+    await type("old");
+    await until(() => searches.length === 1);
+    await type("new");
+    await until(() => searches.length === 2);
+    await React.act(async () => searches[0]!.resolve(found("old-user")));
+    assert.doesNotMatch(document.body.textContent!, /old-user/);
+    assert.ok(!line());
+    const realNow = performance.now.bind(performance);
+    let skipped = 2000;
+    mock.method(performance, "now", () => realNow() + skipped);
+    await tick(600);
+    assert.ok(line(), "the wait for the newer text goes on");
+    await React.act(async () => searches[1]!.resolve(found("new-user")));
+    await until(() => document.body.textContent!.includes("new-user"));
+    assert.ok(!line());
+    const learned = () => layoutHint<number[]>("wait:admin-user-search")?.length;
+    assert.equal(learned(), 1);
+
+    await type("bad");
+    await until(() => searches.length === 3);
+    skipped += 9000;
+    await tick(600);
+    assert.ok(line());
+    await React.act(async () => searches[2]!.resolve({ detail: "down" }, 400));
+    await until(() =>
+      document.body.textContent!.includes(msg("settings.admin.storage.no_suggestions")),
+    );
+    assert.equal(learned(), 1, "a failed search teaches no time");
+  } finally {
+    mock.restoreAll();
+    await React.act(async () => root.unmount());
+    container.remove();
+    env.localMode = true;
   }
 });
