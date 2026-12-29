@@ -456,6 +456,29 @@ async def test_the_task_sends_a_new_signal_at_once(computer: Computer) -> None:
     assert [signal.event_id for signal in computer.sent] == ["e2"]
 
 
+@pytest.mark.parametrize("steps", [0, 1, 2])
+async def test_a_stop_that_comes_with_a_new_signal_ends_the_task(computer: Computer, steps: int) -> None:
+    """A stop in the same moment as a report still ends the task, so phone control can turn off.
+
+    Args:
+        computer: The computer.
+        steps: The steps of the event loop between the report and the stop.
+    """
+    computer.at_desk = True
+    computer.signals.waiting("chat", "call", "event")
+    running = asyncio.create_task(computer.signals.run())
+    await asyncio.sleep(0.01)
+
+    computer.signals.waiting("other", "call", "event-2")
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    running.cancel()
+    done, _ = await asyncio.wait({running}, timeout=1.0)
+    running.cancel()
+
+    assert running in done
+
+
 async def test_the_task_wakes_up_for_a_request_that_still_waits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
