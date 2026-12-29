@@ -14,7 +14,9 @@ import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -2842,3 +2844,42 @@ async def test_a_sign_out_ends_only_the_codex_of_its_account(
     if added:
         await _until(lambda: bool(ends))
     assert ends == (lost if added else [])
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = codex.CodexChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request("initialize", {}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+
+@pytest.mark.parametrize("steps", range(4))
+async def test_a_cancel_that_comes_with_an_event_ends_the_watcher(steps: int) -> None:
+    """A cancel ends the watcher of a kept CLI, also while the watcher takes an event.
+
+    Args:
+        steps: The loop steps between the event and the cancel.
+    """
+    provider = codex.CodexChatSession()
+    provider._handed = {"c1": True}
+    entry: Any = SimpleNamespace(open_tasks={"c1"}, proc=SimpleNamespace(returncode=None))
+    watcher = asyncio.create_task(provider._watch("t1", entry))
+    await asyncio.sleep(0.01)
+    provider._events.put_nowait(object())
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    watcher.cancel()
+    await asyncio.wait({watcher}, timeout=0.2)
+    ended = watcher.cancelled()
+    watcher.cancel()
+    assert ended

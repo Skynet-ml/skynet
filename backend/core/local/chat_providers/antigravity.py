@@ -848,7 +848,9 @@ class AntigravityChatProvider(AcpChatProvider):
         """
         while entry.open_tasks:
             try:
-                event = await asyncio.wait_for(self._events.get(), _EXIT_POLL_SECONDS)
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with an event.
+                async with asyncio.timeout(_EXIT_POLL_SECONDS):
+                    event = await self._events.get()
             except TimeoutError:
                 # A command can hold stdout open after agy died, and then no end of file comes.
                 if entry.proc.returncode is None:

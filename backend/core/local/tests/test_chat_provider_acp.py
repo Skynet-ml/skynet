@@ -23,6 +23,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -2312,3 +2313,36 @@ async def test_only_the_agents_own_words_for_a_used_up_plan_are_a_usage_limit(
         await provider.close()
     assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached()] * limited
     assert events[-1].stop_reason == "error"
+
+
+@pytest.mark.parametrize("steps", range(4))
+@pytest.mark.parametrize("wait", ["apply", "list"])
+async def test_a_cancel_that_comes_with_the_late_model_option_ends_the_wait(
+    wait: str, steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel ends the wait for Kiro's late model option, also when the option arrives with it.
+
+    Args:
+        wait: Whether a turn or the model list waits.
+        steps: The loop steps between the option and the cancel.
+        monkeypatch: Replaces the CLI, and the work that follows the wait.
+    """
+    provider = kiro.PROVIDER.create()
+    after = asyncio.Event()
+    monkeypatch.setattr(provider, "_start", AsyncMock())
+    monkeypatch.setattr(provider, "_request", AsyncMock(return_value={"sessionId": "s1"}))
+    monkeypatch.setattr(provider, "_with_efforts", lambda *_: after.wait())
+    monkeypatch.setattr(provider, "_set_config", lambda *_: after.wait())
+    waiting = asyncio.create_task(provider._apply_model("m1") if wait == "apply" else provider.list_models())
+    await asyncio.sleep(0.01)
+    provider._config_options = [
+        {"id": "model", "category": "model", "type": "select", "currentValue": "m0", "options": [{"value": "m1"}]}
+    ]
+    provider._options_changed.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=0.2)
+    ended = waiting.cancelled()
+    waiting.cancel()
+    assert ended

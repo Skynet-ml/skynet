@@ -856,7 +856,9 @@ class FxChatSession:
         self._waiters[rpc_id] = future
         try:
             await self._send({"id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, wait_seconds)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(wait_seconds):
+                return await future
         except TimeoutError as exc:
             raise FxRpcError(f"{method} timed out") from exc
         finally:
