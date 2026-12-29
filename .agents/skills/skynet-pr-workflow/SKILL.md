@@ -412,8 +412,9 @@ A manual hold on a change or on a promotion still stops it.
   - Run only the failed groups once on the new batch head. If they pass,
     the batch CI is green. The other groups keep their result from the
     earlier batch commit.
-  - If the fix changes a shared test helper or fixture, also run the groups
-    that use it.
+  - Some test files run in more than one group. Also run each other group
+    that runs a changed test file, or that uses a changed test helper or
+    fixture.
   - If the fix adds, deletes or renames a test file under `backend/core/`,
     or changes `test_durations.json`, run all `backend-core-*` groups and
     `backend-run-once`. Such a change moves tests between these groups.
