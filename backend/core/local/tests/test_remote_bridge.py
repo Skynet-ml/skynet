@@ -4631,6 +4631,38 @@ async def test_the_connection_returns_after_the_limits_were_not_read(
     assert world.bridge._limits is not None
 
 
+@pytest.mark.parametrize("reader", ["housekeeping", "new code", "pairing", "removed phones", "two reads"])
+async def test_a_phone_connects_again_after_any_read_of_the_limits_failed(
+    world: World, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """A failed read ends all sessions. The connection must end too, or the phone would wait for answers forever."""
+    phone = await world.phone()
+    keys = [ec.generate_private_key(ec.SECP256R1()) for _ in range(2)]
+    other = await world.phone(FakePhone(world.relay, "Other phone", *keys)) if reader == "removed phones" else None
+    connections = world.relay.connections
+    monkeypatch.setattr(bridge_module, "HOUSEKEEPING_SECONDS", 0.05)
+    calls = fail_times(monkeypatch, bridge_module.hosted_link, "link_status", 1)
+    if reader == "new code":
+        with pytest.raises(OSError, match="no database"):
+            await on_thread(world.bridge.start_pairing)
+    elif reader == "pairing":
+        world.bridge._after_pairing()
+    elif other is not None:
+        with pytest.raises(OSError, match="no database"):
+            await world.bridge.phones_removed([other.id])
+    elif reader == "two reads":
+        with pytest.raises(OSError, match="no database"):
+            world.bridge._read_state()
+        # The next read works before the loop can do anything about the failed one.
+        world.bridge._read_state()
+        assert world.bridge._limits is not None
+    await until(lambda: calls and world.relay.connections > connections and world.bridge.connection == "online")
+    # What the computer sent in the old session.
+    world.relay.posted.clear()
+    await phone.connect()
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+
+
 async def test_phone_control_goes_on_after_a_start_without_the_database(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
