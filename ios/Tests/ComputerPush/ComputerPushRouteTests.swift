@@ -560,6 +560,15 @@ private final class SilentChatLink: ComputerChatLink {
         if let error { throw error }
         return nil
     }
+    /// The actions of texts by command. The model sends these as commands.
+    private var actions: [String: ComputerChatAction] = [:]
+    func command(for action: ComputerChatAction) throws -> RemoteCommand {
+        let command = try ComputerChatEncoder(chatID: "chat").command(for: action)
+        actions[command.id] = action
+        return command
+    }
+    func send(_ command: RemoteCommand) async throws -> Data? { try await send(actions[command.id] ?? .compact) }
+    func isDone(_ command: RemoteCommand) async throws -> Bool { false }
     func waitForLostTakeBack(_ action: ComputerChatAction, over relay: any ComputerRelay) async throws {
         if let relay = relay as? SilentRelay { waits.append(relay) }
         // A cancelled question ends its stream.
