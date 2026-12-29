@@ -12,6 +12,7 @@ import os
 import subprocess
 import threading
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1730,6 +1731,72 @@ def test_an_unreadable_file_is_compared_only_when_nothing_touched_it(tmp_path: P
     file.chmod(0)
     assert _difference(tmp_path, file.unlink) == {"locked.txt": ("deleted", False)}
     assert _difference(tmp_path, lambda: write("new\n")) == {"locked.txt": ("added", False)}
+
+
+def _ignores_case(folder: Path) -> bool:
+    """Tell whether the disk opens a file also by a name in other letter case."""
+    (folder / "case.probe").touch()
+    found = (folder / "CASE.PROBE").exists()
+    (folder / "case.probe").unlink()
+    return found
+
+
+@pytest.mark.parametrize("state", ["committed", "staged", "untracked"])
+@pytest.mark.parametrize("names", [("Readme.md", "README.md"), ("dir/a.txt", "Dir/a.txt")])
+def test_a_rename_of_only_letter_case_deletes_the_old_name(
+    tmp_path: Path, state: str, names: tuple[str, str]
+) -> None:
+    """Show both names, also when the disk finds the new file by the old name."""
+    old, new = names
+    _repository(tmp_path)
+    (tmp_path / old).parent.mkdir(exist_ok=True)
+    (tmp_path / old).write_text("old\n")
+    parts = old.split("/")[0], new.split("/")[0]
+    # Git refuses to rename a folder directly to its own name in other letter case.
+    steps: list[Callable[[], Any]] = [
+        lambda: _git(tmp_path, "mv", parts[0], "between"),
+        lambda: _git(tmp_path, "mv", "between", parts[1]),
+    ]
+    if state == "untracked":
+        steps = [lambda: (tmp_path / parts[0]).rename(tmp_path / parts[1])]
+    else:
+        _commit_all(tmp_path)
+    if state == "committed":
+        steps.append(lambda: _git(tmp_path, "commit", "-qm", "rename"))
+    assert _difference(tmp_path, *steps) == {old: ("deleted", False), new: ("added", False)}
+    if state != "untracked":
+        assert _difference(tmp_path, lambda: _git(tmp_path, "rm", "-qf", new)) == {new: ("deleted", False)}
+
+
+def test_a_name_that_git_still_knows_is_not_deleted(tmp_path: Path) -> None:
+    """Follow Git: a rename of only letter case that the index does not have is no change."""
+    if not _ignores_case(tmp_path):
+        pytest.skip("Needs a disk that ignores letter case")
+    _repository(tmp_path)
+    (tmp_path / "dir").mkdir()
+    for name in ("Readme.md", "dir/a.txt"):
+        (tmp_path / name).write_text("old\n")
+    _commit_all(tmp_path)
+    for name in ("Readme.md", "dir/a.txt"):
+        (tmp_path / name).write_text("new\n")
+    assert _difference(
+        tmp_path,
+        lambda: (tmp_path / "Readme.md").rename(tmp_path / "README.md"),
+        lambda: (tmp_path / "dir").rename(tmp_path / "Dir"),
+    ) == {}
+    assert _difference(tmp_path, lambda: (tmp_path / "Dir" / "b.txt").write_text("b\n")) == {
+        "Dir/b.txt": ("added", False)
+    }
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_the_unicode_form_of_a_name_is_no_rename(tmp_path: Path, form: Literal["NFC", "NFD"]) -> None:
+    """Compare a file whose name the disk and Git can write in two ways."""
+    _repository(tmp_path)
+    file = tmp_path / unicodedata.normalize(form, "caf\u00e9.txt")
+    file.write_text("old\n")
+    found = _difference(tmp_path, lambda: file.write_text("new\n"))
+    assert [change for change, _ in found.values()] == ["modified"]
 
 
 def test_a_look_ends_at_its_moment(tmp_path: Path) -> None:

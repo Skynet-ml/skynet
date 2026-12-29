@@ -65,7 +65,7 @@ from ..connectors.github import BRANCH_LIMIT
 from ..connectors.github_repo import RepoFetchError, git_command, git_environment
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..remote_control.protocol import PROJECT_PATH
-from ..safe_paths import check_name, entry_mode, is_redirect, open_below, parent_of
+from ..safe_paths import check_name, entry_mode, is_redirect, list_names, open_below, parent_of
 from . import git_access, git_programs
 from .claude_code import search_path
 from .cli_probe import cli_env
@@ -529,6 +529,9 @@ class _Repo:
     push: _Remote | None = None
     defaults: tuple[str, ...] = ()
     file_mode: bool = True
+    # What this look saw: the names in a folder, and whether a path is there only in other letter case.
+    names: dict[str, frozenset[str]] = field(default_factory=dict)
+    recased: dict[str, bool] = field(default_factory=dict)
 
     @property
     def remote_key(self) -> str:
@@ -1528,6 +1531,36 @@ def _unopened(repo: _Repo, path: str, shown: ChangedFile) -> str:
     return str(shown.blocked)
 
 
+def _is_recased(repo: _Repo, path: str) -> bool:
+    """Tell whether a path is there only in other letter case, on a disk that ignores letter case.
+
+    Args:
+        repo: The repository.
+        path: A path that the disk finds.
+
+    Returns:
+        False when the index has the path: then Git finds the file by this name too, and sees no rename.
+    """
+    # Git tests the disk in the same way.
+    if not os.path.lexists(repo.root / ".GIT"):
+        return False
+    parts = path.split("/")
+    for end in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:end])
+        if prefix not in repo.recased:
+            above = "/".join(parts[: end - 1])
+            if above not in repo.names:
+                with parent_of(repo.root, prefix) as (folder, _):
+                    repo.names[above] = frozenset(unicodedata.normalize("NFC", name) for name in list_names(folder))
+            repo.recased[prefix] = (
+                unicodedata.normalize("NFC", parts[end - 1]) not in repo.names[above]
+                and not _must(_git(repo.root, "--literal-pathspecs", "ls-files", "-z", "--", prefix)).out
+            )
+        if repo.recased[prefix]:
+            return True
+    return False
+
+
 def _on_disk(repo: _Repo, change: _Change) -> bool:
     """Tell whether a path is there, without a step through a link.
 
@@ -1540,7 +1573,11 @@ def _on_disk(repo: _Repo, change: _Change) -> bool:
     """
     try:
         with parent_of(repo.root, change.path.rstrip("/")) as (folder, name):
-            return change.blocked == "nested_repository" or not stat.S_ISDIR(entry_mode(folder, name))
+            if change.blocked == "nested_repository":
+                return True
+            if stat.S_ISDIR(entry_mode(folder, name)):
+                return False
+        return not _is_recased(repo, change.path)
     except PermissionError:
         return True
     except (OSError, ValueError):
