@@ -231,6 +231,9 @@ class Bridge:
         self._gate = threading.RLock()
         # The limits from the last read. ``None`` allows nothing.
         self._limits: Limits | None = None
+        # A failed read ends all sessions, so the connections must end once too. The second number is what they saw.
+        self._failed_reads = 0
+        self._failed_reads_seen = 0
         # When this process first saw each pairing, on the monotonic clock. No feed is older than the process.
         self._paired_at: dict[tuple[str, datetime], float] = {}
         self._key: Any = None
@@ -424,7 +427,11 @@ class Bridge:
                 # A worker thread can still read while the app stops.
                 self._limits = None if self._is_quitting else limits
             except Exception:
-                self._limits = None
+                # Without limits before, the work after an earlier failed read still goes on.
+                if self._limits is not None:
+                    self._limits = None
+                    self._failed_reads += 1
+                    self._apply_later()
                 raise
             finally:
                 self._turns.set_user(self.username if self._limits and self._limits.enabled else None)
@@ -433,10 +440,22 @@ class Bridge:
                         for session in list(phone.sessions.values()):
                             session.end_now()
 
+    def _apply_later(self) -> None:
+        """Run :meth:`_apply` in its own task on the event loop, and do not wait for it. It works in any thread."""
+        loop = self._loop
+        if loop is None or self._is_quitting:
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._run(self._apply()))
+        except RuntimeError:
+            # The app stops.
+            return
+
     async def _apply(self) -> None:
         """Bring the connections, sessions and commands in line with the limits. After an error, try again soon."""
         try:
-            await self._bring_in_line()
+            if await self._bring_in_line():
+                await self._bring_in_line()
         except Exception:
             self._try_again()
             raise
@@ -463,10 +482,17 @@ class Bridge:
             if self._limits is not None:
                 return
 
-    async def _bring_in_line(self) -> None:
-        """Do the work of :meth:`_apply`, one call at a time."""
+    async def _bring_in_line(self) -> bool:
+        """Do the work of :meth:`_apply`, one call at a time.
+
+        Returns:
+            True when it only ended the connections after a failed read, but a later read worked. Then call it again.
+        """
         async with self._applying:
-            limits = self._limits
+            failed_reads = self._failed_reads
+            is_lost = failed_reads != self._failed_reads_seen and bool(self._on)
+            # The sessions ended with the failed read. Without a new connection, the phones would not learn it.
+            limits = None if is_lost else self._limits
             is_on = limits is not None and limits.enabled
             await self._stop_refused()
             for phone_id in list(self._phones):
@@ -507,7 +533,9 @@ class Bridge:
                 await self._show_limits(limits)
                 if self.relay.state == "online":
                     self._run(self._tell_phones())
+            self._failed_reads_seen = failed_reads
             self.on_change()
+            return is_lost and self._limits is not None
 
     def _tell_change(self, limits: Limits | None) -> None:
         """Tell the handlers what changed, also about phones with no session. It runs in a worker thread.
