@@ -1384,13 +1384,14 @@ def _shown(text: str) -> str:
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")[:_MAX_SHOWN_CHARS]
 
 
-def _inspect(repo: _Repo, change: _Change, budget: int) -> tuple[ChangedFile, str, bytes]:
+def _inspect(repo: _Repo, change: _Change, budget: int, *, any_name: bool = False) -> tuple[ChangedFile, str, bytes]:
     """Read one changed file once, so the hash and the content are of the same bytes.
 
     Args:
         repo: The repository.
         change: The change.
         budget: The most bytes to read.
+        any_name: Also read a file with a name that a phone cannot open. The caller may not pass its content on.
 
     Returns:
         The file to show, its Git mode and its content.
@@ -1400,7 +1401,7 @@ def _inspect(repo: _Repo, change: _Change, budget: int) -> tuple[ChangedFile, st
     mode, data = "000000", b""
     private = is_private_file(repo.root, change.path.rstrip("/"))
     named = len(path) <= PROJECT_PATH["maxLength"] and re.fullmatch(PROJECT_PATH["pattern"], path.rstrip("/"))
-    if path != change.path or not named:
+    if not any_name and (path != change.path or not named):
         blocked = "name"
     elif blocked != "link" and is_redirect(repo.root / change.path):
         blocked = "link"
@@ -1516,12 +1517,14 @@ def _unopened(repo: _Repo, path: str, shown: ChangedFile) -> str:
         shown: The file, with the reason.
 
     Returns:
-        The reason and the time of the last change. For a private file it is only the reason, so nobody learns when
-        it changed.
+        The reason and the time of the last change. An unreadable file also has the time of its status, which no
+        program can set back. For a private file it is only the reason, so nobody learns when it changed.
     """
     with contextlib.suppress(OSError):
         if not shown.private:
-            return f"{shown.blocked} {os.lstat(repo.root / path).st_mtime_ns}"
+            info = os.lstat(repo.root / path)
+            status = f" {info.st_ctime_ns}" if shown.blocked == "unreadable" else ""
+            return f"{shown.blocked} {info.st_mtime_ns}{status}"
     return str(shown.blocked)
 
 
@@ -1565,7 +1568,11 @@ def _file_state(repo: _Repo, change: _Change, budget: int) -> tuple[FileState, i
     # A file that is only out of the index is still there to read.
     kind = "added" if change.kind == "deleted" else change.kind
     mode = change.head_mode if change.index_mode == "000000" else change.index_mode
-    shown, mode, data = _inspect(repo, replace(change, kind=kind, index_mode=mode), budget)
+    # The disk tells whether it is a link now. Git also says so for a file that took the place of a link.
+    if change.blocked == "link":
+        change = replace(change, blocked=None)
+    # Only hashes leave this function, so the rule for the names that a phone can open does not count here.
+    shown, mode, data = _inspect(repo, replace(change, kind=kind, index_mode=mode), budget, any_name=True)
     if shown.blocked == "too_large" and budget < MAX_FILE_BYTES:
         raise GitActionError("too_large")
     if shown.blocked:

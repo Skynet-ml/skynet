@@ -1646,6 +1646,92 @@ def test_a_file_that_was_only_announced_is_not_deleted(tmp_path: Path) -> None:
     assert found == {}
 
 
+# A phone may not open these names, and they are only names on macOS and Linux.
+_ODD_NAMES = ("aux.c", "Shot 1:2.png", "last.", "last ", "~first", "a\tb", "a\nb")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such names")
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_a_name_that_a_phone_cannot_open_is_compared_by_content(tmp_path: Path, name: str, tracked: bool) -> None:
+    """Give no row for the same bytes with a new time, and a row for other bytes with the same time."""
+    _repository(tmp_path)
+    file = tmp_path / name
+    if tracked:
+        file.write_text("old\n")
+        _commit_all(tmp_path)
+    file.write_text("one\n")
+    os.utime(file, (1, 1))
+    steps = (lambda: _git(tmp_path, "stash", "-qu"), lambda: _git(tmp_path, "stash", "pop", "-q"))
+    assert _difference(tmp_path, *steps) == {}
+    assert _difference(tmp_path, lambda: os.utime(file, (2, 2))) == {}
+    assert _difference(tmp_path, lambda: _commit_all(tmp_path)) == {}
+    file.write_text("one more\n")
+    os.utime(file, (2, 2))
+    changed = _difference(tmp_path, lambda: file.write_text("two more\n"), lambda: os.utime(file, (2, 2)))
+    assert changed == {name: ("modified", False)}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such names")
+def test_an_odd_name_opens_no_link_and_no_private_file(tmp_path: Path) -> None:
+    """Hold only the reason for a link and a private file, whatever their names are."""
+    _repository(tmp_path)
+    (tmp_path / "aux.c").symlink_to("base.txt")
+    (tmp_path / ".env.a:b").write_text("KEY=1")
+    files = git_actions.read_state(tmp_path).files
+    assert {path: (file.content, file.forms) for path, file in files.items()} == {
+        "aux.c": ("link", ()),
+        ".env.a:b": ("private", ()),
+    }
+
+
+def test_a_file_in_the_place_of_a_link_is_compared_by_content(tmp_path: Path) -> None:
+    """Read a file that is a link in the commit and a regular file on disk."""
+    _repository(tmp_path)
+    (tmp_path / "link").symlink_to("base.txt")
+    _commit_all(tmp_path)
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").write_text("one\n")
+    assert _difference(tmp_path, lambda: os.utime(tmp_path / "link", (1, 1))) == {}
+    changed = _difference(
+        tmp_path, lambda: (tmp_path / "link").write_text("two\n"), lambda: os.utime(tmp_path / "link", (1, 1))
+    )
+    assert changed == {"link": ("modified", False)}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="Needs a file that this user cannot read")
+@pytest.mark.parametrize("tracked", [False, True])
+def test_an_unreadable_file_is_compared_only_when_nothing_touched_it(tmp_path: Path, tracked: bool) -> None:
+    """Do not guess: the same times are the same file, and other times stop the comparison."""
+    _repository(tmp_path)
+    file = tmp_path / "locked.txt"
+    if tracked:
+        file.write_text("old\n")
+        _commit_all(tmp_path)
+
+    def write(text: str) -> None:
+        """Write the file as its owner can, and set back its time."""
+        file.touch()
+        file.chmod(0o600)
+        file.write_text(text)
+        os.utime(file, (1, 1))
+        file.chmod(0)
+
+    if tracked:
+        with pytest.raises(git_actions.GitActionError):
+            _difference(tmp_path, lambda: file.chmod(0))
+    write("one\n")
+    found = _difference(tmp_path, lambda: (tmp_path / "base.txt").write_text("new\n"))
+    assert found == {"base.txt": ("modified", False)}
+    for step in (lambda: write("two\n"), lambda: os.utime(file, (2, 2)), lambda: file.chmod(0o600)):
+        with pytest.raises(git_actions.GitActionError) as refused:
+            _difference(tmp_path, step)
+        assert refused.value.code == "file_refused"
+    file.chmod(0)
+    assert _difference(tmp_path, file.unlink) == {"locked.txt": ("deleted", False)}
+    assert _difference(tmp_path, lambda: write("new\n")) == {"locked.txt": ("added", False)}
+
+
 def test_a_look_ends_at_its_moment(tmp_path: Path) -> None:
     """Start no Git command after the end, however many a look needs."""
     _repository(tmp_path)

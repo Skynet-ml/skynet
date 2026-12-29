@@ -137,10 +137,18 @@ def _change(
 
     Returns:
         The change, or ``None`` when there is none or when nobody can know it.
+
+    Raises:
+        GitActionError: ``file_refused`` when Skynet cannot read a file that something touched. Its content can be
+            the same or not, so the turn counts as not compared.
     """
     if path in before.files and last is not None:
         old, new = before.files[path].content, last.content
-        return None if old == new else "added" if old is None else "deleted" if new is None else "modified"
+        if old == new:
+            return None
+        if old and new and "unreadable" in (old.split(" ")[0], new.split(" ")[0]):
+            raise git_actions.GitActionError("file_refused", "unreadable")
+        return "added" if old is None else "deleted" if new is None else "modified"
     old, committed = commits or (last.committed if last else None, None)
     places = {path, f"{path}/", *(f"{folder}/" for folder in PurePosixPath(path).parents)}
     if old is None or places & before.sparse:
@@ -151,9 +159,11 @@ def _change(
         return "deleted"
     if last.content == old:
         return None
-    if commits is None and last.change == "modified":
-        return "modified"
     if committed and path not in after.files and (not last.forms or last.content == committed):
+        return "modified"
+    if last.content.startswith("unreadable"):
+        raise git_actions.GitActionError("file_refused", "unreadable")
+    if commits is None and last.change == "modified":
         return "modified"
     if last.content.startswith("link") and not old.startswith("120000 "):
         return "modified"
