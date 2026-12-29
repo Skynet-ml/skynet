@@ -269,16 +269,31 @@ async def test_a_cli_gets_the_rule_with_the_message_of_the_phone(
     assert PHONE_BALANCE_RULE in phone["subagent_prompt"]
 
 
-async def test_a_cli_gets_the_rule_in_its_prompt_beside_a_command(
+async def test_a_command_of_the_phone_keeps_the_prompt_of_the_desktop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A command must start the message, and a turn that the CLI began gets no text at all."""
+    """Claude Code ends its background work when its prompt changes, so a command and a CLI's own turn get no rule."""
+    monkeypatch.setattr(
+        generalist_module, "chat_instructions", lambda _tools: generalist_module.GENERALIST_SYSTEM_PROMPT
+    )
+
+    desktop = await _cli_turn(monkeypatch, tmp_path, "/review")
     command = await _cli_turn(monkeypatch, tmp_path, "/review", phone=True)
     wake = await _cli_turn(monkeypatch, tmp_path, "x", phone=True, cli_settings=CliTurnSettings(wake=True))
 
     assert command["fields"]["user_message"] == "/review"
-    assert command["system_prompt"].count(PHONE_BALANCE_RULE) == 1
+    assert command["system_prompt"] == desktop["system_prompt"]
     assert PHONE_BALANCE_RULE not in wake["system_prompt"] + wake["fields"]["user_message"]
+
+
+async def test_a_screen_turn_of_the_phone_gets_the_rule_in_its_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A screen turn keeps the prefix of its automatic message, so the rule goes into the prompt."""
+    phone = await _cli_turn(monkeypatch, tmp_path, "Run it.", phone=True, screen="setup")
+
+    assert phone["fields"]["user_message"] == "Run it."
+    assert phone["system_prompt"].count(PHONE_BALANCE_RULE) == 1
 
 
 def test_the_artifact_rule_of_the_prompt_changes_for_a_phone() -> None:

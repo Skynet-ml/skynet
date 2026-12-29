@@ -8131,7 +8131,8 @@ async def _drive_generalist_agent(
         bare = slash or wake or screen is not None
         if helpers and bare and not wake:
             add_block("note", helpers.strip())
-        if phone and cli_model and bare and not wake:
+        # A slash command of the phone gets no rule: in the prompt, it would end the background work of the CLI.
+        if phone and cli_model and screen is not None and not wake:
             add_block("shared", PHONE_BALANCE_RULE)
         screen_guard = screen_turn_guard(wizard_state, authoring_flag, user_message, emit)
 
