@@ -146,6 +146,9 @@ class Pairings:
                     if error.final:
                         self._finish(now, "failed")
                         return
+                except Exception as error:
+                    # The token comes from the database, so other errors than the ones of the relay can come too.
+                    logger.warning("An offer did not go out (%s)", type(error).__name__)
             await asyncio.sleep(1)
 
     def reopen(self) -> None:
@@ -218,7 +221,7 @@ class Pairings:
             async with asyncio.timeout(10):
                 await self._relay.sent("pairing", now.phone_link_id)
                 await self._relay.transport.close_offer(now.id)
-        except (RelayError, TimeoutError):
+        except Exception:
             # The server ends each offer after 5 minutes.
             logger.info("The relay did not close an offer")
 
@@ -324,10 +327,15 @@ class Pairings:
         phone, result = now.allowed
         try:
             await self._relay.transport.add_phone(phone, now.phone_link_id)
-        except RelayError as error:
+        except Exception as error:
             # The server does not pass a message of a phone that it does not know.
-            logger.warning("The server did not take a new phone (%s)", error.code)
-            await asyncio.to_thread(policy.remove_phone, self._engine, self._username, phone_id)
+            reason = error.code if isinstance(error, RelayError) else type(error).__name__
+            logger.warning("The server did not take a new phone (%s)", reason)
+            try:
+                await asyncio.to_thread(policy.remove_phone, self._engine, self._username, phone_id)
+            except Exception as failure:
+                # The phone stays in the list, and the person can remove it there.
+                logger.warning("A phone that did not pair was not removed (%s)", type(failure).__name__)
             self._finish(now, "failed")
             self._on_paired()
             return
