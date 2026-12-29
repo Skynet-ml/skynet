@@ -91,6 +91,8 @@ class Pairings:
         self._relay = relay
         self._on_paired = on_paired
         self._now: Pairing | None = None
+        # By phone id, until ``confirmed``. A new code can replace ``_now`` before the server and the phone are told.
+        self._allowed: dict[str, Pairing] = {}
         self._username = ""
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -270,7 +272,9 @@ class Pairings:
                 The phone.
             """
             now.allowed = now.code.allow()
-            return now.allowed[0]
+            phone = now.allowed[0]
+            self._allowed[phone.phone_id] = now
+            return phone
 
         def refuse() -> None:
             """Tell the phone. It runs in any thread, without a wait."""
@@ -314,8 +318,8 @@ class Pairings:
         Args:
             phone_id: The phone of the change that the person allowed.
         """
-        now = self._now
-        if now is None or now.allowed is None or now.allowed[0].phone_id != phone_id:
+        now = self._allowed.pop(phone_id, None)
+        if now is None or now.allowed is None:
             return
         phone, result = now.allowed
         try:
