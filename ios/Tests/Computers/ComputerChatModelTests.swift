@@ -1092,7 +1092,7 @@ struct ComputerChatModelTests {
         files.mediaIDs = ["f1"]
         model.panels.context.draftFiles = files
         model.draft = "look"
-        link.errors = [.refused(code: "failed", reason: "no_images")]
+        link.errors = [RelayFailure.refused(code: "failed", reason: "no_images")]
         await model.sendDraft(.send)
         #expect(model.notice == .noImages)
         #expect(files.mediaIDs == ["f1"] && model.draft == "look")
