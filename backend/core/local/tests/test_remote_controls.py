@@ -1294,6 +1294,39 @@ async def test_a_phone_approves_for_the_session_only_when_the_switch_is_on(compu
     await until(lambda: not handler.controls._allowed)
 
 
+async def test_a_session_approval_ends_with_its_turn_also_after_phone_control_went_off(
+    computer: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody listens to the turn when it ends. The approval must not count for a later turn."""
+    hold = asyncio.Event()
+    asks = test_remote_bridge.asks
+
+    async def asks_and_waits(config: Any, provider: Any) -> Any:
+        """Ask for one command, and go on after the answer until the test lets it end."""
+        async for event in asks(config, provider):
+            if isinstance(event, TurnCompleted):
+                await hold.wait()
+            yield event
+
+    monkeypatch.setattr(test_remote_bridge, "asks", asks_and_waits)
+    phone = await computer.phone()
+    await computer.change(session_approval=True)
+    approval = await waiting_approval(computer, phone)
+    turn = await computer.turn()
+    good = {"request_hash": approval_hash(approval)}
+    assert (await phone.ask("controls.approve_session", good, **answer_ids(approval)))["code"] == "ok"
+    handler = cast(controls_module.Handler, computer.bridge.handlers["controls"])
+    [action] = handler.controls._allowed[CHAT]
+    session = json.dumps([str(local_workspace(CHAT) / "session.json"), "x"])
+    session_controls._SESSION_ALLOWED[session] = {json.dumps(["fake", *action])}
+    await computer.change(enabled=False)
+    await until(lambda: live_turns.listener is None)
+    assert not turn.ended
+    hold.set()
+    await until(lambda: turn.ended)
+    assert (handler.controls._allowed, session_controls._SESSION_ALLOWED[session]) == ({}, set())
+
+
 @pytest.mark.parametrize(
     ("chat_reach", "helper", "reach"),
     [

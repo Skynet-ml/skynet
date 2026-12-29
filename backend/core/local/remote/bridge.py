@@ -504,6 +504,7 @@ class Bridge:
                 self._turns.desk_message = self._desk_message
                 self._turns.desk_request = self._desk_request
                 self._turns.keep_open = partial(keep_open, self._engine)
+                self._turns.ended_unheard = self.handlers["controls"].turn_ended
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
             elif not is_on and self._on:

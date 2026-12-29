@@ -367,6 +367,8 @@ class LiveTurns:
         self.desk_request: Callable[[str, Any], Any] | None = None
         # Stores what waits in a turn, for a restart of the app. It may block.
         self.keep_open: Callable[[LiveTurn], None] | None = None
+        # Ends what a phone allowed for a turn that ends after phone control went off, so with no listener.
+        self.ended_unheard: Callable[[LiveTurn], None] | None = None
         # Tells from memory whether a phone was not removed, also while phone control is off.
         self.is_known_phone: Callable[[str], bool] = lambda _phone_id: True
 
@@ -655,6 +657,8 @@ class LiveTurns:
         turn.over.set()
         if self.listener is not None:
             self.listener.turn_ended(turn)
+        elif self.ended_unheard is not None:
+            self.ended_unheard(turn)
 
     def running(self, chat_id: str) -> tuple[LiveTurn, ...]:
         """Return the turns of a chat that run now.
