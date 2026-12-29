@@ -542,7 +542,9 @@ async def _run(command: str, args: list[str], env: dict[str, str], limit: int = 
         **new_group_kwargs(),
     )
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), _INSTALL_TIMEOUT_SECONDS)
+        # Python 3.11's ``wait_for`` loses a cancel that comes together with the program's exit.
+        async with asyncio.timeout(_INSTALL_TIMEOUT_SECONDS):
+            stdout, stderr = await proc.communicate()
     except (TimeoutError, asyncio.CancelledError):
         await kill_cli(proc)
         raise

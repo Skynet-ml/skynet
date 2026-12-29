@@ -22,6 +22,7 @@ import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import AsyncMock
 
@@ -2346,3 +2347,48 @@ async def test_a_cancel_that_comes_with_the_late_model_option_ends_the_wait(
     ended = waiting.cancelled()
     waiting.cancel()
     assert ended
+
+
+@pytest.mark.parametrize("steps", range(4))
+async def test_a_cancel_that_comes_with_the_end_of_an_install_ends_the_turn(
+    steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel ends the turn, also when the program that installs the agent ends at the same moment.
+
+    Args:
+        steps: The loop steps between the program's end and the cancel.
+        monkeypatch: Replaces the program.
+    """
+    asked = asyncio.Event()
+    ended = asyncio.Event()
+
+    async def communicate() -> tuple[bytes, bytes]:
+        """Hold the output until the test ends the program.
+
+        Returns:
+            The empty output.
+        """
+        asked.set()
+        await ended.wait()
+        return b"", b""
+
+    program = SimpleNamespace(communicate=communicate, returncode=0)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=program))
+    monkeypatch.setattr(acp_registry, "kill_cli", AsyncMock())
+
+    async def turn() -> None:
+        """Install the agent, and then go on with the turn."""
+        await acp_registry._run("npm", [], {})
+        await asyncio.Event().wait()
+
+    waiting = asyncio.create_task(turn())
+    async with asyncio.timeout(5):
+        await asked.wait()
+    ended.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=0.2)
+    stopped = waiting.cancelled()
+    waiting.cancel()
+    assert stopped

@@ -1953,7 +1953,12 @@ async def test_a_cancel_that_comes_with_the_server_url_ends_the_start(
     waits: asyncio.Queue[asyncio.Future[str]] = asyncio.Queue()
 
     async def read_output(_stream: Any, ready: asyncio.Future[str] | None) -> None:
-        """Keep the future that the start waits for."""
+        """Keep the future that the start waits for.
+
+        Args:
+            _stream: The server's output.
+            ready: The future of the server's URL.
+        """
         if ready is not None:
             waits.put_nowait(ready)
 
@@ -1984,7 +1989,11 @@ async def test_a_cancel_that_comes_with_the_event_connection_ends_the_turn(
     waits: asyncio.Queue[asyncio.Future[None]] = asyncio.Queue()
 
     async def read_events(connected: asyncio.Future[None]) -> None:
-        """Keep the future that the turn waits for."""
+        """Keep the future that the turn waits for.
+
+        Args:
+            connected: The future of the event connection.
+        """
         waits.put_nowait(connected)
 
     opened = AsyncMock(side_effect=opencode.OpenCodeError("opened"))
@@ -2017,7 +2026,15 @@ async def test_a_cancel_that_comes_with_a_server_answer_ends_the_wait(
     answered = asyncio.Event()
 
     async def call(_method: str, _path: str) -> list[Any]:
-        """Answer with an empty list."""
+        """Answer with an empty list.
+
+        Args:
+            _method: Not used.
+            _path: Not used.
+
+        Returns:
+            The empty list.
+        """
         await answered.wait()
         return []
 
@@ -2039,6 +2056,63 @@ async def test_a_cancel_that_comes_with_a_server_answer_ends_the_wait(
     waiting = asyncio.create_task(turn())
     await asyncio.sleep(0.01)
     session._events.put_nowait(object())
+    answered.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=0.2)
+    ended = waiting.cancelled()
+    waiting.cancel()
+    assert ended
+
+
+@pytest.mark.parametrize("steps", range(4))
+@pytest.mark.parametrize("wait", ["abort", "interrupt", "shells", "delete"])
+async def test_a_cancel_that_comes_with_an_answer_at_the_close_is_kept(
+    wait: str, steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new turn ends the old session in its own task, so a cancel there also ends the new turn.
+
+    Args:
+        wait: The answer that comes with the cancel.
+        steps: The loop steps between the answer and the cancel.
+        monkeypatch: Replaces the server.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    session._session_id = "s1"
+    asked = asyncio.Event()
+    answered = asyncio.Event()
+
+    async def answer(*_: Any) -> bool:
+        """Hold the answer until the test gives it.
+
+        Args:
+            _: Not used.
+
+        Returns:
+            True, for an agent that was busy.
+        """
+        asked.set()
+        await answered.wait()
+        return True
+
+    if wait in ("interrupt", "shells"):
+        server: Any = SimpleNamespace(interrupt=answer, stop_shells=answer)
+        session._v2 = server
+    else:
+        monkeypatch.setattr(session, "_call", answer)
+    if wait == "delete":
+        client: Any = AsyncMock()
+        session._client, session._discard = client, True
+
+    async def turn() -> None:
+        """End the old session, and then go on with the new turn."""
+        await (session.interrupt() if wait in ("abort", "interrupt") else session.close())
+        await asyncio.Event().wait()
+
+    waiting = asyncio.create_task(turn())
+    async with asyncio.timeout(5):
+        await asked.wait()
     answered.set()
     for _ in range(steps):
         await asyncio.sleep(0)
