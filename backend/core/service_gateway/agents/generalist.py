@@ -7204,8 +7204,9 @@ async def _drive_generalist_agent(
         own_count_key: The user's own key for that count, or ``None`` for a managed turn.
         command_variables: Whether the turn's commands get the saved
             variables of the chat's environment.
-        phone: Whether the turn comes from a phone session, so no text may
-            tell the user to add credit (:data:`PHONE_BALANCE_RULE`).
+        phone: Whether the user reads the turn in the phone app, from the
+            cloud or from a paired Mac, so no text may tell the user to add
+            credit (:data:`PHONE_BALANCE_RULE`).
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -8050,7 +8051,9 @@ async def _drive_generalist_agent(
                 complete=_screen_complete(wizard_state),
             )
         )
-        if phone:
+        # Claude Code starts again when its prompt changes, and its background work is lost. So a CLI keeps the
+        # prompt of the desktop's turns, and the rule goes in front of the message.
+        if phone and not cli_model:
             signature = signature.with_instructions(phone_balance_text(signature.instructions))
         built = signature.instructions
         blocks = [PromptBlock("shared", built)]
@@ -8069,7 +8072,8 @@ async def _drive_generalist_agent(
             blocks.append(PromptBlock(kind, text))
 
         if phone:
-            add_block("shared", PHONE_BALANCE_RULE)
+            if not cli_model:
+                add_block("shared", PHONE_BALANCE_RULE)
             subagent_notes.append(PHONE_BALANCE_RULE)
         # Codex refuses its list tool in plan mode.
         if own_list and not (planning and host_cli[0].provider_id == CODEX_PROVIDER_ID):
@@ -8127,6 +8131,9 @@ async def _drive_generalist_agent(
         bare = slash or wake or screen is not None
         if helpers and bare and not wake:
             add_block("note", helpers.strip())
+        # A slash command of the phone gets no rule: in the prompt, it would end the background work of the CLI.
+        if phone and cli_model and screen is not None and not wake:
+            add_block("shared", PHONE_BALANCE_RULE)
         screen_guard = screen_turn_guard(wizard_state, authoring_flag, user_message, emit)
 
         def reply_guard(outputs: dict[str, Any]) -> str | None:
@@ -8178,6 +8185,9 @@ async def _drive_generalist_agent(
         lead = notices + ("" if bare else ended + helpers) + browser_note
         if phone:
             lead = phone_balance_text(lead)
+            if cli_model and not bare:
+                # The CLI's session keeps this text, so it names its own end for a later message from the desktop.
+                lead = f"{PHONE_BALANCE_RULE} This holds until the user's next message.\n\n{lead}"
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
@@ -8734,8 +8744,8 @@ async def run_generalist_agent(
         command_variables: Whether the turn's commands get the saved variables
             of the chat's environment. The caller also builds ``file_tools``
             by it.
-        phone: Whether the turn comes from a phone session, so no text may tell
-            the user to add credit.
+        phone: Whether the user reads the turn in the phone app, from the cloud
+            or from a paired Mac, so no text may tell the user to add credit.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.

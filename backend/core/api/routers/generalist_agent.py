@@ -6338,6 +6338,7 @@ def create_generalist_agent_router(
         chained: bool = False,
         new_chat: bool = False,
         remote: RemoteTurn | None = None,
+        after_phone: bool = False,
     ) -> _TurnStreamingResponse:
         """Store a turn's user row and build the response that streams the turn.
 
@@ -6353,10 +6354,13 @@ def create_generalist_agent_router(
             chained: Whether a turn that Skynet started by itself started all of these subagents.
             new_chat: As in :func:`_answer`.
             remote: The message of a paired phone that starts the turn.
+            after_phone: Whether the turn starts by itself after a phone's turn, so the phone also shows its reply.
 
         Returns:
             The response. The turn runs while its body is read.
         """
+        # A paired phone's turn runs as the computer's own user, whose session is no phone session.
+        phone = current_user.phone or remote is not None or after_phone
         by_person = schedule is None and follow_up is None and req.user_message != _WAKE_MARK
         live: LiveTurn | None = None
         # Takes the stored message of a phone back when its turn cannot start.
@@ -6412,6 +6416,7 @@ def create_generalist_agent_router(
                                 current_user,
                                 _wake_authorization(current_user.username, authorization, current_user.link_id),
                                 [],
+                                after_phone=phone,
                             )
                         except BaseException:
                             # The start can fail after it stores the hidden row, and no stream then removes it.
@@ -6493,6 +6498,7 @@ def create_generalist_agent_router(
                         [],
                         away=True,
                         chained=permit == "chained",
+                        after_phone=phone,
                     )
                 except _ChatWorksError:
                     raise
@@ -7351,7 +7357,7 @@ def create_generalist_agent_router(
                 and (req.conversation_id or not (req.chat_history or req.compaction_summary))
                 else None,
                 command_variables=command_variables,
-                phone=current_user.phone,
+                phone=phone,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
