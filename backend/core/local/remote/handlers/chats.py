@@ -706,16 +706,17 @@ class Handler(GroupHandler):
 
         self._run(run())
 
-    def turn_ended(self, turn: LiveTurn) -> None:
+    def turn_ended(self, turn: LiveTurn, is_late: bool = False) -> None:
         """Take back the texts that the turn did not read, then start the next message or hold the queue.
 
         Args:
             turn: The ended turn.
+            is_late: Whether the turn ended some time ago. Then nothing starts without the person.
         """
         self._busy[turn.chat_id] += 1
         # A person who stopped wants to look first, and after an error the next message can meet the same error.
         is_held = turn.end.cause in ("stopped", "app_closed") or self.services.turns.outcome(turn.chat_id) == "failed"
-        self._run(self._go_on(turn, is_held))
+        self._run(self._go_on(turn, is_held or is_late))
 
     async def _go_on(self, turn: LiveTurn, is_held: bool) -> None:
         """Put the unread texts of an ended turn before the queue, and go on.
@@ -754,6 +755,8 @@ class Handler(GroupHandler):
             if is_held or is_unsure:
                 await self.queues.hold(chat_id)
         finally:
+            if turn.steer_ids:
+                self.services.turns.keep_left(turn)
             self._release(chat_id)
             self._start_next(chat_id)
 
@@ -790,7 +793,7 @@ class Handler(GroupHandler):
                     await self._forget_unread(turn, [message_id for message_id in held if message_id not in found])
                     break
         except Exception as error:
-            # The rest stays with the message of the turn until the next start of the app.
+            # The rest stays with the turn until phone control starts again.
             logger.warning("Some texts of an ended turn were not found (%s)", type(error).__name__)
         # A text can also come during the wait. The ids of the turn have the order in which the texts came.
         return {message_id: unread[message_id] for message_id in turn.steer_ids if message_id in unread}, is_unsure
@@ -1016,24 +1019,28 @@ class Handler(GroupHandler):
                 except Exception as error:
                     logger.warning("A queue kept the texts of a removed phone (%s)", type(error).__name__)
         for turn in self.services.turns.all_running():
-            unused = [
-                message_id
-                for message_id, text in turn.steer_ids.items()
-                if not self.services.is_allowed(text.phone_id, self.group)
-            ]
-            if not unused:
+            if turn.ended:
+                # The end of the turn takes its texts back, and it also asks which phones are paired.
                 continue
-            try:
-                unread = await self._withdraw(turn, unused)
-                kept = [message for message in unread.values() if not is_removed(message)]
-                if kept:
-                    await self.queues.change(
-                        turn.chat_id, lambda queue, kept=kept: self._of_known_phones(_put_first(queue, kept))
-                    )
-                    self._taken.difference_update(message.id for message in kept)
-                await self._forget_unread(turn, unread)
-            except Exception as error:
-                logger.warning("A turn kept the texts of a phone (%s)", type(error).__name__)
+            async with turn.unread_lock:
+                unused = [
+                    message_id
+                    for message_id, text in turn.steer_ids.items()
+                    if not self.services.is_allowed(text.phone_id, self.group)
+                ]
+                if not unused:
+                    continue
+                try:
+                    unread = await self._withdraw(turn, unused)
+                    kept = [message for message in unread.values() if not is_removed(message)]
+                    if kept:
+                        await self.queues.change(
+                            turn.chat_id, lambda queue, kept=kept: self._of_known_phones(_put_first(queue, kept))
+                        )
+                        self._taken.difference_update(message.id for message in kept)
+                    await self._forget_unread(turn, unread)
+                except Exception as error:
+                    logger.warning("A turn kept the texts of a phone (%s)", type(error).__name__)
 
     def _of_known_phones(self, queue: Queue) -> Queue:
         """Leave out the messages and the files of removed phones.
@@ -1057,7 +1064,8 @@ class Handler(GroupHandler):
             message_ids: Their ids.
 
         Returns:
-            The messages that the turn did not read, in their order, by the id of the text.
+            The messages that the turn did not read, in their order, by the id of the text. Also the ones that an
+            earlier call took out, when no queue could store them.
         """
         if not message_ids or turn.steer_key is None:
             return {}
@@ -1067,9 +1075,10 @@ class Handler(GroupHandler):
         for message_id in withdrawn:
             # The desk can send the same text later, and that one is not from the phone.
             turn.drop_steer(messages[message_id].text, messages[message_id].device)
+        turn.taken_back.update(withdrawn)
         # The chat has these, also when the turn stopped before it could say so.
         await self._forget_unread(turn, delivered)
-        return {message_id: message for message_id, message in messages.items() if message_id in withdrawn}
+        return {message_id: message for message_id, message in messages.items() if message_id in turn.taken_back}
 
     async def _forget_unread(self, turn: LiveTurn, message_ids: Collection[str]) -> None:
         """Take texts from the ones that a turn did not read, after the queue or the chat has them.
@@ -1080,6 +1089,7 @@ class Handler(GroupHandler):
         """
         for message_id in message_ids:
             turn.steer_ids.pop(message_id, None)
+            turn.taken_back.discard(message_id)
         if message_ids:
             await self.services.turns.save_open(turn)
 

@@ -569,13 +569,14 @@ class Bridge:
                     if turn.phone_id is not None and turn.phone_id not in paired:
                         turn.stop()
             if is_on and not self._on:
-                self._turns.listener = self._topics
                 self._turns.find_folder = self._find_folder
                 self._turns.name_card = self._name_card
                 self._turns.desk_message = self._desk_message
                 self._turns.desk_request = self._desk_request
                 self._turns.keep_open = partial(keep_open, self._engine)
                 self._turns.look = self._look
+                for turn in self._turns.listen(self._topics, self.username):
+                    self._chats.turn_ended(turn, is_late=True)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 state_dir = Path(settings.local_state_dir or tempfile.gettempdir())
                 if self._signals is None:

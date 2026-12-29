@@ -4663,6 +4663,114 @@ async def test_a_phone_connects_again_after_any_read_of_the_limits_failed(
     assert (await phone.ask("chats.list"))["code"] == "ok"
 
 
+@pytest.mark.parametrize("problem", ["two reads", "no database at the end", "no database at the turn end"])
+async def test_an_unread_text_survives_an_end_while_the_connection_opens_again(
+    world: World, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """A turn ends while nobody listens, or while the database gives no answer. Its unread text goes to the queue."""
+    phone = await world.phone()
+    release = asyncio.Event()
+    world.script = holding(release)
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    await phone.ask("chats.steer", {"text": "also this"}, chat=CHAT, turn=sent["body"]["turn_id"])
+    turn = await world.turn()
+    world.script = finish_turn
+    monkeypatch.setattr(bridge_module, "HOUSEKEEPING_SECONDS", 0.05)
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    store = chats.get_steer_store()
+    if problem == "no database at the turn end":
+        calls = fail_times(monkeypatch, store, "withdraw", 1)
+        release.set()
+        await until(lambda: calls and not live_turns.running(CHAT) and not handler.is_starting(CHAT))
+        assert turn.steer_ids
+    elif problem == "no database at the end":
+        fail_times(monkeypatch, store, "withdraw", 1)
+    fail_times(monkeypatch, bridge_module.hosted_link, "link_status", 1)
+    real_load = chats.ChatQueues.load
+
+    async def load(queues: chats.ChatQueues) -> None:
+        """End the turn while the connection opens again."""
+        release.set()
+        await until(lambda: not live_turns.running(CHAT))
+        await real_load(queues)
+
+    monkeypatch.setattr(chats.ChatQueues, "load", load)
+    with pytest.raises(OSError, match="no database"):
+        world.bridge._read_state()
+    if problem == "two reads":
+        world.bridge._read_state()
+    else:
+        world.bridge._apply_later()
+    await until(lambda: [message.text for message in queue_of(world).messages] == ["also this"])
+    # The person decides when it goes on, because the turn ended some time ago.
+    assert queue_of(world).held
+    await until(lambda: turn.steer_ids == {})
+    await until(lambda: len(world.messages()) == 2)
+
+
+@pytest.mark.parametrize("then", ["the turn ends", "the limits change again"])
+async def test_a_text_that_no_queue_could_store_is_not_lost(
+    world: World, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """The text left the turn, but the store of the queue failed. A later try still puts it into the queue."""
+    monkeypatch.setattr(chats, "CLAIM_SECONDS", 0.2)
+    phone = await world.phone()
+    release = asyncio.Event()
+    world.script = holding(release)
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    await phone.ask("chats.steer", {"text": "also this"}, chat=CHAT, turn=sent["body"]["turn_id"])
+    turn = await world.turn()
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    store = handler.queues._store
+    failing = Mock(side_effect=RuntimeError("broken"))
+    replace_part(handler.queues, "_store", failing)
+    await world.change(enabled=False)
+    await until(lambda: world.bridge._on == [])
+    assert failing.called
+    assert turn.steer_device("also this") is None
+    replace_part(handler.queues, "_store", store)
+    if then == "the turn ends":
+        release.set()
+        await until(lambda: not live_turns.running(CHAT))
+        await world.change(enabled=True)
+    else:
+        await handler.drop_unpaired()
+    await until(lambda: [message.text for message in queue_of(world).messages] == ["also this"])
+    assert queue_of(world).held
+    await until(lambda: turn.steer_ids == {})
+    release.set()
+
+
+async def test_a_queue_that_changes_while_phone_control_starts_again_keeps_the_change(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start reads a queue while a message leaves it. The message does not come back, so it cannot run twice."""
+    phone = await world.phone()
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    queues = handler.queues
+    first, second = (chats.QueuedMessage(phone.id, phone.name, text, TurnSettings(model=MODEL)) for text in "ab")
+    await queues.change(CHAT, lambda _queue: chats.Queue(True, (first, second)))
+    read, changed = threading.Event(), threading.Event()
+    real_read = chats.QueuedMessage.read
+
+    def slow_read(stored: dict[str, Any]) -> Any:
+        """Give the change time after the rows were read."""
+        read.set()
+        changed.wait(0.5)
+        return real_read(stored)
+
+    monkeypatch.setattr(chats.QueuedMessage, "read", staticmethod(slow_read))
+    loading = asyncio.create_task(queues.load())
+    await until(read.is_set)
+    change = asyncio.create_task(queues.change(CHAT, lambda queue: queue.without(first.id)))
+    change.add_done_callback(lambda _task: changed.set())
+    await asyncio.gather(loading, change)
+    assert queue_of(world).messages == (second,)
+
+
 async def test_phone_control_goes_on_after_a_start_without_the_database(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
