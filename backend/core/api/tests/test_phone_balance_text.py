@@ -200,13 +200,20 @@ async def test_only_a_phone_turn_changes_the_prompt() -> None:
     assert web_events[0] == phone_events[0]
 
 
-async def _cli_turn(monkeypatch: pytest.MonkeyPatch, folder: Path, message: str, **options: Any) -> dict[str, Any]:
+async def _cli_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    folder: Path,
+    message: str,
+    wizard_state: WizardState | None = None,
+    **options: Any,
+) -> dict[str, Any]:
     """Run one turn of the Mac app on Claude Code, and return what the CLI gets.
 
     Args:
         monkeypatch: Replaces the CLI turn.
         folder: The CLI's folder.
         message: The user's message.
+        wizard_state: The wizard's state, or ``None`` for a chat.
         **options: More options of the turn, such as ``phone``.
 
     Returns:
@@ -232,7 +239,7 @@ async def _cli_turn(monkeypatch: pytest.MonkeyPatch, folder: Path, message: str,
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
     await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(),
+        wizard_state=wizard_state or WizardState(),
         chat_history=[],
         user_message=message,
         trust_mode="full_access",
@@ -290,7 +297,7 @@ async def test_a_screen_turn_of_the_phone_gets_the_rule_in_its_prompt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A screen turn keeps the prefix of its automatic message, so the rule goes into the prompt."""
-    phone = await _cli_turn(monkeypatch, tmp_path, "Run it.", phone=True, screen="setup")
+    phone = await _cli_turn(monkeypatch, tmp_path, "Run it.", WizardState(wizard_screen="data"), phone=True)
 
     assert phone["fields"]["user_message"] == "Run it."
     assert phone["system_prompt"].count(PHONE_BALANCE_RULE) == 1
