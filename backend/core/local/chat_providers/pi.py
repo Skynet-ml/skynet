@@ -1533,7 +1533,9 @@ class PiChatSession:
             self._open_steers.add(rpc_id)
         try:
             await self._send({**command, "id": rpc_id})
-            return await asyncio.wait_for(future, wait)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(wait):
+                return await future
         except TimeoutError as exc:
             raise PiRpcError(f"{command['type']} timed out") from exc
         finally:

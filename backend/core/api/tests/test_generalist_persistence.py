@@ -37,7 +37,6 @@ from sqlalchemy import create_engine, delete, select
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 from starlette.requests import ClientDisconnect
 
 from core.api.routers import late_subagents
@@ -167,18 +166,21 @@ class _StubStore:
 
 
 @pytest.fixture
-def persistence_client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Engine]:
+def persistence_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[TestClient, Engine]:
     """Mount the generalist router over a real SQLite engine with agent tables.
 
     Args:
         monkeypatch: Pytest fixture used to stub the agent runtime, the
             embedding hook, and the backend auth secret.
+        tmp_path: Pytest fixture for the folder of the database file.
 
     Returns:
         The bound ``TestClient`` and the SQLite ``Engine`` so tests can assert
         on the persisted rows directly.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A turn reads and writes from several threads at once. On one shared in-memory
+    # connection, a read can miss a row and a rollback can undo another thread's write.
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"timeout": 30})
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         for email in ("alice@example.com", "mallory@example.com"):

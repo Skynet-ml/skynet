@@ -629,7 +629,9 @@ class MuseChatSession:
         self._waiters[rpc_id] = future
         try:
             await self._send({"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, _REQUEST_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_REQUEST_TIMEOUT_SECONDS):
+                return await future
         except TimeoutError as exc:
             raise MuseRpcError(f"{method} timed out") from exc
         finally:
