@@ -424,6 +424,10 @@
     "notifier.title.new_best": "La tua ottimizzazione ha trovato una versione migliore",
     "notifier.title.stage": "La tua ottimizzazione è passata a una nuova fase",
     "notifier.title.stuck": "La tua ottimizzazione non sta migliorando",
+    "notifier.computer.needs_you": "{computer}: un agente ha bisogno di te",
+    "notifier.computer.done": "{computer}: un agente ha finito",
+    "notifier.computer.failed": "{computer}: un agente si è fermato per un errore",
+    "notifier.computer.more": "{computer}: ci sono altre novità dai tuoi agenti",
     "email.fact.score": "Punteggio",
     "email.fact.delta": "Vs. baseline",
     "email.fact.spent": "Speso",
@@ -523,6 +527,12 @@
     "local.disk_full": "Il disco è pieno. Libera spazio sul computer e riprova.",
     "local.not_available": "Questa funzione è disponibile solo nell'app desktop {term.appName}.",
     "local.folder_not_picked": "{term.appName} legge solo una cartella che hai scelto nell’app. Scegli di nuovo la cartella.",
+    "local.remote.no_dialog": "Solo una finestra di dialogo dell’app desktop può consentirlo. Chiudi {term.appName}, riaprilo e riprova.",
+    "local.remote.change_ended": "Il tempo per confermare questa modifica è scaduto. Riprova.",
+    "local.remote.not_confirmed": "L’app desktop non ha confermato questa modifica, quindi non è cambiato nulla.",
+    "local.remote.folder_refused": "Un telefono non può usare questa cartella. Scegli una cartella di progetto.",
+    "local.remote.phone_known": "Questo telefono è già associato con altre chiavi. Prima rimuovilo, poi associalo di nuovo.",
+    "local.remote.pairing_ended": "L’associazione è terminata. Avviala di nuovo.",
     "models.managed_unavailable_local": "L'app desktop non può usare i modelli gestiti. Scegli un modello in abbonamento o la tua chiave del provider.",
     "sync.import_local_only_disabled": "L'importazione funziona solo nell'account {term.appName} ospitato, non nell'app desktop.",
     "sync.unsupported_schema": "Questo file di esportazione usa un formato non supportato ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "Puoi aggiungere ogni repository una sola volta. {repository} è già in questa chat.",
     "agent.follow_up.busy": "Un altro turno di questa chat è in corso.",
     "agent.follow_up.message": "È successo qualcosa nella pull request #{number} di {repository}. Controlla e correggi il codice se serve.",
-    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato."
+    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato.",
+    "ai_consent.required": "Consenti l'uso di servizi di IA esterni prima di procedere.",
+    "ai_consent.text_outdated": "Il testo del consenso è cambiato. Leggi il nuovo testo e scegli di nuovo.",
+    "content_reports.message_not_found": "Questa risposta dell'IA non è stata trovata."
   }
 }

@@ -724,6 +724,19 @@ test("a reload reads the stored notices with their arrival time, as the stream g
   assert.equal(storedNotices(null, NOTICE_WORDS), undefined);
 });
 
+test("a restarted session and an ended approval arrive with no text, and an unknown kind stays out", () => {
+  const events = ["session_restarted", "approval_ended", "x_new"].map((kind) => ({
+    level: "info",
+    kind,
+    message: "",
+    at: 5,
+  }));
+  const live = dispatch(events.map((event) => ["provider_notice", event])) as [string, { kind: string }][];
+  assert.deepEqual(live.map(([, notice]) => notice.kind), ["session_restarted", "approval_ended"]);
+  const words = { session_restarted: "Restarted", approval_ended: "Ended" };
+  assert.deepEqual(storedNotices(events, words)?.map((notice) => notice.message), ["Restarted", "Ended"]);
+});
+
 test("a reload words the notice that the automatic replies are paused", () => {
   const stored = [{ level: "warning", kind: "wakes_paused", message: "", at: 5 }];
   assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [

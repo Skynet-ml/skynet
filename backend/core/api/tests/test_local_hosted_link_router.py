@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
@@ -22,7 +24,7 @@ from ...connectors import oauth
 from ...connectors.vault import ConnectorVault
 from ...local import hosted_link
 from ...local.tests.fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
-from ...storage.models import UserConnectorModel
+from ...storage.models import RemoteControlLimitsModel, UserConnectorModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import local_hosted_link
@@ -49,6 +51,7 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> FakeHosted:
     monkeypatch.setattr(settings, "hosted_api_url", API_ORIGIN)
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     monkeypatch.setattr(hosted_link, "_TRANSPORT", fake.transport())
+    monkeypatch.setattr(hosted_link, "_OTHER_ACCOUNT", set())
     hosted_link.clear_used_states()
     return fake
 
@@ -62,6 +65,8 @@ def engine() -> Engine:
     """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
+    for table in ("remote_control_limits", "remote_control_folders", "remote_control_chats", "remote_control_phones"):
+        UserConnectorModel.metadata.tables[table].create(eng)
     return eng
 
 
@@ -449,3 +454,42 @@ def test_router_start_drops_old_mac_tokens_only_on_the_mac(
     create_local_hosted_link_router(job_store=SimpleNamespace(engine=engine))
 
     assert cleaned == ([engine] if local_mode else [])
+
+
+def test_start_asks_for_phone_control_only_when_it_is_on(
+    client: TestClient, engine: Engine, hosted: FakeHosted
+) -> None:
+    """The scope ``remote`` comes only with the turn-on, or with a new sign-in while phone control is on (SKY-1706).
+
+    Args:
+        client: The client of the local app.
+        engine: The database.
+        hosted: The fake server.
+    """
+    assert hosted.reachable
+
+    def scopes(body: dict[str, Any]) -> list[str]:
+        """Start a link.
+
+        Args:
+            body: The request.
+
+        Returns:
+            The scopes that the browser page asks for.
+        """
+        url = client.post("/local/hosted-link/start", json=body).json()["authorize_url"]
+        return parse_qs(urlsplit(url).query)["scope"][0].split()
+
+    assert "remote" not in scopes({})
+    assert "remote" in scopes({"remote": True})
+    # An approval while a link is there takes only the same account.
+    finish = "/local/hosted-link/finish"
+    for body, email, status in (({}, "a@example.test", 200), ({"remote": True}, "b@example.test", 400)):
+        hosted.email = email
+        url = client.post("/local/hosted-link/start", json=body).json()["authorize_url"]
+        _redirect, code, state = hosted.authorize(url)
+        assert client.post(finish, json={"code": code, "state": state}).status_code == status
+        assert client.get("/local/hosted-link/status").json()["account_email"] == "a@example.test"
+    with Session(engine) as session, session.begin():
+        session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
+    assert "remote" in scopes({})

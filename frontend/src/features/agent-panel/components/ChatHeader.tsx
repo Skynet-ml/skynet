@@ -21,6 +21,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
 import { ChatShareDialog } from "./ChatShareDialog";
+import { PhoneControlStatus } from "./PhoneControlStatus";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
@@ -103,6 +104,7 @@ export function ChatHeader({
         conversationId={conversationId}
         disabled={!hasMessages}
       />
+      <PhoneControlStatus conversationId={conversationId} />
       <Tooltip>
         <TooltipTrigger asChild>
           <Button

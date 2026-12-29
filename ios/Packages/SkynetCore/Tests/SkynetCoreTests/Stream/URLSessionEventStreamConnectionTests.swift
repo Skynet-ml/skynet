@@ -99,6 +99,24 @@ private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n
         }
     }
 
+    /// The server gives its errors as `application/problem+json`. The code goes on, and the text does not.
+    @Test(arguments: [
+        ("application/problem+json", #"{"detail":"Server text","code":"billing.byok_key_undecryptable"}"#,
+            "billing.byok_key_undecryptable"),
+        ("application/json; charset=utf-8", #"{"code":"agent.schedule.running"}"#, "agent.schedule.running"),
+        ("application/problem+json", #"{"detail":"Server text"}"#, nil),
+        ("text/html", #"{"code":"x"}"#, nil),
+    ] as [(String, String, String?)])
+    func aRefusalKeepsOnlyItsCode(type: String, body: String, code: String?) async throws {
+        let head = "HTTP/1.1 409 Conflict\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
+        let server = try LocalServer(head: head + body)
+        defer { server.stop() }
+        let request = URLRequest(url: try await server.start())
+        await #expect(throws: EventStreamError.status(409, code: code)) {
+            _ = try await URLSessionEventStreamConnection().open(request)
+        }
+    }
+
     @Test func cancellationClosesTheConnection() async throws {
         let server = try LocalServer(head: streamHead)
         defer { server.stop() }

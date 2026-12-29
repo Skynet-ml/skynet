@@ -17,7 +17,7 @@ from core.notifications.channels import (
     NotificationChannel,
     SlackChannel,
 )
-from core.notifications.dispatch import chat_link, notify, notify_chat, release_held
+from core.notifications.dispatch import chat_link, computer_push_wanted, notify, notify_chat, release_held
 from core.notifications.inbox import mark_chat_read, remove, remove_all
 from core.notifications.preferences import configure_notification_preferences
 
@@ -418,3 +418,21 @@ def test_a_held_phone_push_is_dropped_when_the_item_was_read(engine, channels) -
 
     assert _states(_row(engine, notification_id))["ios"] == "dropped"
     assert channels["ios"].sent == []
+
+
+@pytest.mark.parametrize(
+    ("grid", "wanted"),
+    [
+        ({}, {"needs_you": True, "done": True, "failed": True}),
+        ({"answer_ready": {"ios": False}}, {"needs_you": True, "done": False, "failed": False}),
+        ({"question": {"ios": False}}, {"needs_you": True, "done": True, "failed": True}),
+        (
+            {"question": {"ios": False}, "approval_needed": {"ios": False}},
+            {"needs_you": False, "done": True, "failed": True},
+        ),
+    ],
+)
+def test_the_chat_switches_of_the_iphone_cover_the_computer(engine, channels, grid, wanted) -> None:
+    """The person has no second set of switches for the chats on a computer."""
+    _prefs(engine, channel_grid=grid)
+    assert {signal: computer_push_wanted(_USER, signal) for signal in wanted} == wanted

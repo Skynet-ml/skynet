@@ -424,6 +424,10 @@
     "notifier.title.new_best": "A sua otimização encontrou uma versão melhor",
     "notifier.title.stage": "A sua otimização passou para uma nova fase",
     "notifier.title.stuck": "A sua otimização não está a melhorar",
+    "notifier.computer.needs_you": "{computer}: um agente precisa de si",
+    "notifier.computer.done": "{computer}: um agente terminou",
+    "notifier.computer.failed": "{computer}: um agente parou devido a um erro",
+    "notifier.computer.more": "{computer}: há mais novidades dos seus agentes",
     "email.fact.score": "Pontuação",
     "email.fact.delta": "Vs. referência",
     "email.fact.spent": "Gasto",
@@ -523,6 +527,12 @@
     "local.disk_full": "O disco está cheio. Liberte espaço no computador e tente novamente.",
     "local.not_available": "Esta funcionalidade só está disponível na app {term.appName} para computador.",
     "local.folder_not_picked": "O {term.appName} lê apenas uma pasta que você escolheu no app. Escolha a pasta novamente.",
+    "local.remote.no_dialog": "Só uma caixa de diálogo da app para computador pode permitir isto. Feche o {term.appName}, abra-o de novo e tente novamente.",
+    "local.remote.change_ended": "O tempo para confirmar esta alteração terminou. Tente novamente.",
+    "local.remote.not_confirmed": "A app para computador não confirmou esta alteração, por isso nada mudou.",
+    "local.remote.folder_refused": "Um telefone não pode usar esta pasta. Escolha uma pasta de projeto.",
+    "local.remote.phone_known": "Este telefone já está emparelhado com outras chaves. Remova-o primeiro e depois emparelhe-o novamente.",
+    "local.remote.pairing_ended": "O emparelhamento terminou. Inicie-o novamente.",
     "models.managed_unavailable_local": "A app para computador não pode usar modelos geridos. Escolha um modelo por subscrição ou a sua própria chave de fornecedor.",
     "sync.import_local_only_disabled": "A importação funciona apenas na conta {term.appName} alojada, não na app para computador.",
     "sync.unsupported_schema": "Este arquivo de exportação usa um formato não suportado ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "Só pode adicionar cada repositório uma vez. {repository} já está nesta conversa.",
     "agent.follow_up.busy": "Outro turno deste chat está em andamento.",
     "agent.follow_up.message": "Algo aconteceu no pull request #{number} de {repository}. Verifique e corrija o código, se necessário.",
-    "agent.follow_up.shared": "Outra pessoa pode escrever neste chat, ou podia antes, por isso o acompanhamento continua desativado."
+    "agent.follow_up.shared": "Outra pessoa pode escrever neste chat, ou podia antes, por isso o acompanhamento continua desativado.",
+    "ai_consent.required": "Permita a utilização de serviços de IA externos antes de fazer isto.",
+    "ai_consent.text_outdated": "O texto de consentimento mudou. Leia o novo texto e escolha novamente.",
+    "content_reports.message_not_found": "Esta resposta da IA não foi encontrada."
   }
 }

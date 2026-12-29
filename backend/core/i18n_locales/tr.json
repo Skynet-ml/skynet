@@ -424,6 +424,10 @@
     "notifier.title.new_best": "Optimizasyonunuz daha iyi bir sürüm buldu",
     "notifier.title.stage": "Optimizasyonunuz yeni bir aşamaya geçti",
     "notifier.title.stuck": "Optimizasyonunuz iyileşmiyor",
+    "notifier.computer.needs_you": "{computer}: bir ajanın size ihtiyacı var",
+    "notifier.computer.done": "{computer}: bir ajan işini bitirdi",
+    "notifier.computer.failed": "{computer}: bir ajan hata nedeniyle durdu",
+    "notifier.computer.more": "{computer}: ajanlarınızdan başka haberler var",
     "email.fact.score": "Puan",
     "email.fact.delta": "Temel değere göre",
     "email.fact.spent": "Harcanan",
@@ -523,6 +527,12 @@
     "local.disk_full": "Disk dolu. Bilgisayarınızda yer açın ve tekrar deneyin.",
     "local.not_available": "Bu özellik yalnızca {term.appName} masaüstü uygulamasında kullanılabilir.",
     "local.folder_not_picked": "{term.appName} yalnızca uygulamada seçtiğiniz bir klasörü okur. Klasörü yeniden seçin.",
+    "local.remote.no_dialog": "Buna yalnızca masaüstü uygulamasındaki bir iletişim kutusu izin verebilir. {term.appName} uygulamasını kapatıp yeniden açın ve tekrar deneyin.",
+    "local.remote.change_ended": "Bu değişikliği onaylama süresi doldu. Tekrar deneyin.",
+    "local.remote.not_confirmed": "Masaüstü uygulaması bu değişikliği onaylamadı, bu yüzden hiçbir şey değişmedi.",
+    "local.remote.folder_refused": "Telefon bu klasörü kullanamaz. Bir proje klasörü seçin.",
+    "local.remote.phone_known": "Bu telefon zaten başka anahtarlarla eşleştirilmiş. Önce kaldırın, sonra yeniden eşleştirin.",
+    "local.remote.pairing_ended": "Eşleştirme sona erdi. Yeniden başlatın.",
     "models.managed_unavailable_local": "Masaüstü uygulaması yönetilen modelleri kullanamaz. Bir abonelik modeli veya kendi sağlayıcı anahtarınızı seçin.",
     "sync.import_local_only_disabled": "İçe aktarma yalnızca barındırılan {term.appName} hesabında çalışır, masaüstü uygulamasında çalışmaz.",
     "sync.unsupported_schema": "Bu dışa aktarma dosyası desteklenmeyen bir biçim kullanıyor ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "Her depoyu yalnızca bir kez ekleyebilirsiniz. {repository} zaten bu sohbette.",
     "agent.follow_up.busy": "Bu sohbetin başka bir turu şu anda çalışıyor.",
     "agent.follow_up.message": "{repository} deposundaki #{number} numaralı pull request’te bir şey oldu. İncele ve gerekirse kodu düzelt.",
-    "agent.follow_up.shared": "Bu sohbete başka biri yazabildiği veya daha önce yazabilmiş olduğu için takip kapalı kalıyor."
+    "agent.follow_up.shared": "Bu sohbete başka biri yazabildiği veya daha önce yazabilmiş olduğu için takip kapalı kalıyor.",
+    "ai_consent.required": "Bunu yapmadan önce harici yapay zekâ hizmetlerinin kullanımına izin verin.",
+    "ai_consent.text_outdated": "Onay metni değişti. Yeni metni okuyup tekrar seçin.",
+    "content_reports.message_not_found": "Bu yapay zekâ yanıtı bulunamadı."
   }
 }

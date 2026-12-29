@@ -422,6 +422,10 @@
     "notifier.title.new_best": "ה{term.optimization} שלך מצאה גרסה טובה יותר",
     "notifier.title.stage": "ה{term.optimization} שלך עברה לשלב חדש",
     "notifier.title.stuck": "ה{term.optimization} שלך לא משתפרת",
+    "notifier.computer.needs_you": "במחשב {computer}: סוכן מחכה לך",
+    "notifier.computer.done": "במחשב {computer}: סוכן סיים",
+    "notifier.computer.failed": "במחשב {computer}: סוכן נעצר בגלל שגיאה",
+    "notifier.computer.more": "במחשב {computer}: יש עוד עדכונים מהסוכנים שלך",
     "email.fact.score": "ציון",
     "email.fact.delta": "לעומת הבסיס",
     "email.fact.spent": "הוצאה",
@@ -554,6 +558,12 @@
     "local.disk_full": "הדיסק מלא. פנו מקום במחשב ונסו שוב.",
     "local.not_available": "התכונה הזו זמינה רק באפליקציית {term.appName} למחשב.",
     "local.folder_not_picked": "{term.appName} קורא רק תיקייה שבחרתם באפליקציה. בחרו את התיקייה שוב.",
+    "local.remote.no_dialog": "אפשר לאשר את זה רק בחלון של אפליקציית המחשב. סגרו את {term.appName}, פתחו שוב ונסו שוב.",
+    "local.remote.change_ended": "הזמן לאישור השינוי נגמר. נסו שוב.",
+    "local.remote.not_confirmed": "אפליקציית המחשב לא אישרה את השינוי הזה, ולכן דבר לא השתנה.",
+    "local.remote.folder_refused": "אי אפשר לתת לטלפון גישה לתיקייה הזו. בחרו תיקיית פרויקט.",
+    "local.remote.phone_known": "הטלפון הזה כבר מצומד עם מפתחות אחרים. הסירו אותו קודם, וצמדו אותו שוב.",
+    "local.remote.pairing_ended": "הצימוד הסתיים. התחילו אותו מחדש.",
     "models.managed_unavailable_local": "אפליקציית המחשב לא יכולה להשתמש במודלים מנוהלים. בחר/י מודל של מנוי או מפתח ספק משלך.",
     "sync.import_local_only_disabled": "ייבוא פועל רק בחשבון {term.appName} המתארח, לא באפליקציית המחשב.",
     "sync.unsupported_schema": "קובץ הייצוא משתמש בפורמט לא נתמך ({schema}).",
@@ -613,7 +623,10 @@
     "agent.conversation.extra_twice": "אפשר להוסיף כל מאגר פעם אחת בלבד. {repository} כבר נמצא בשיחה.",
     "agent.follow_up.busy": "סבב אחר של השיחה הזאת פועל עכשיו.",
     "agent.follow_up.message": "קרה משהו ב-pull request ‎#{number} של {repository}. יש לבדוק ולתקן את הקוד אם צריך.",
-    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי."
+    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי.",
+    "ai_consent.required": "יש לאשר שימוש בשירותי AI חיצוניים לפני הפעולה הזו.",
+    "ai_consent.text_outdated": "נוסח ההסכמה השתנה. יש לקרוא את הנוסח החדש ולבחור שוב.",
+    "content_reports.message_not_found": "תשובת ה-AI הזו לא נמצאה."
   },
   "backend": {
     "sampleDatasets": {

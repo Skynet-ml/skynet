@@ -11,6 +11,7 @@ private struct ProtocolVectors: Decodable, Sendable {
     struct Command: Decodable, Sendable {
         let type, group, key, body, signed_bytes, plaintext, result: String
         let ids, optional_ids: [String]
+        let consent: Bool
     }
 
     struct Approval: Decodable, Sendable {
@@ -99,6 +100,7 @@ private struct SwiftCommands: Codable {
             let type = RemoteCommandType(rawValue: command.type)
             #expect(type?.group == command.group)
             #expect(type?.usesDeviceKey == (command.key == "device"))
+            #expect(type?.needsServer == command.consent, "\(command.type)")
             #expect(type.map { Set($0.ids.map(\.rawValue)) } == Set(command.ids), "\(command.type)")
             #expect(type.map { Set($0.optionalIDs.map(\.rawValue)) } == Set(command.optional_ids), "\(command.type)")
         }

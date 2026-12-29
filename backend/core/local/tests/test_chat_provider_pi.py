@@ -149,6 +149,8 @@ _FAKE = textwrap.dedent(
         elif scenario == "kinds":
             ask("e1", "Allow edit?", '{"path": "a.txt"}')
             ask("m1", "Allow mcp__skynet__start_run?", "{}")
+            ask("c1", "Allow bash?", '{"command": "a\\n... 9 more characters not shown (sha256 ' + "0" * 64 + ")")
+            ask("o1", "Deploy?", "To production")
             end()
         elif scenario == "dialog":
             send({"type": "extension_ui_request", "id": "t1", "method": "setStatus", "statusKey": "skynet-tools",
@@ -657,7 +659,9 @@ async def test_approval_round_trip(
         await session.close()
     approvals = [event for event in events if isinstance(event, ApprovalRequested)]
     assert len(approvals) == asked
-    assert approvals[0] == ApprovalRequested("d1", "command", "Allow bash?", '{"command": "rm x"}', {"command": "rm x"})
+    assert approvals[0] == ApprovalRequested(
+        "d1", "command", "Allow bash?", '{"command": "rm x"}', {"command": "rm x"}, session_narrow=True
+    )
     answers = [
         {k: v for k, v in m.items() if k in ("confirmed", "cancelled")}
         for m in _commands(tmp_path, "extension_ui_response")
@@ -671,7 +675,7 @@ async def test_approval_round_trip(
 
 
 async def test_approval_kinds(tmp_path: Path, fake_pi: Path) -> None:
-    """Edit and write are file changes; ``mcp__`` tools are MCP tools.
+    """Edit and write are file changes; ``mcp__`` tools are MCP tools. Only Skynet's own dialog names the full input.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -682,7 +686,9 @@ async def test_approval_kinds(tmp_path: Path, fake_pi: Path) -> None:
         events = await _run(session, _config(tmp_path, "kinds"), ApprovalDecision.ACCEPT)
     finally:
         await session.close()
-    assert [event.kind for event in events if isinstance(event, ApprovalRequested)] == ["file_change", "mcp_tool"]
+    asked = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert [event.kind for event in asked[:2]] == ["file_change", "mcp_tool"]
+    assert [event.session_narrow for event in asked] == [True, True, True, False]
 
 
 async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Path) -> None:

@@ -197,6 +197,18 @@ describe("watchLink stop", () => {
   });
 });
 
+describe("HostedLinkClient start", () => {
+  it("asks for phone control only when told to", async () => {
+    const fetchMock = vi.fn(async (..._args: unknown[]) => new Response(JSON.stringify({ authorize_url: "https://x.test/" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new HostedLinkClient("http://127.0.0.1:1", "s");
+    await client.start("google");
+    await client.start(undefined, true);
+    const bodies = fetchMock.mock.calls.map((call) => JSON.parse((call[1] as RequestInit).body as string));
+    expect(bodies).toEqual([{ provider: "google" }, { provider: null, remote: true }]);
+  });
+});
+
 describe("HostedLinkClient email sign-in", () => {
   it("posts the email and the code, with empty second factors by default", async () => {
     const fetchMock = vi.fn(async (..._args: unknown[]) => new Response(JSON.stringify({ linked: true }), { status: 200 }));

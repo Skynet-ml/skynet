@@ -422,6 +422,10 @@
     "notifier.title.new_best": "Your optimization found a better version",
     "notifier.title.stage": "Your optimization moved to a new stage",
     "notifier.title.stuck": "Your optimization is not improving",
+    "notifier.computer.needs_you": "{computer}: an agent needs you",
+    "notifier.computer.done": "{computer}: an agent is done",
+    "notifier.computer.failed": "{computer}: an agent stopped with an error",
+    "notifier.computer.more": "{computer}: there is more news from your agents",
     "email.fact.score": "Score",
     "email.fact.delta": "Vs. baseline",
     "email.fact.spent": "Spent",
@@ -554,6 +558,12 @@
     "local.disk_full": "The disk is full. Free up space on your computer and try again.",
     "local.not_available": "This feature is available only in the {term.appName} desktop app.",
     "local.folder_not_picked": "{term.appName} reads only a folder that you picked in the app. Pick the folder again.",
+    "local.remote.no_dialog": "Only a dialog of the desktop app can allow this. Quit {term.appName}, open it again, and try again.",
+    "local.remote.change_ended": "The time to confirm this change is over. Try again.",
+    "local.remote.not_confirmed": "The desktop app did not confirm this change, so nothing changed.",
+    "local.remote.folder_refused": "A phone cannot use this folder. Choose a project folder.",
+    "local.remote.phone_known": "This phone is already paired with other keys. Remove it first, then pair it again.",
+    "local.remote.pairing_ended": "The pairing ended. Start it again.",
     "models.managed_unavailable_local": "The desktop app cannot use managed models. Pick a subscription model or your own provider key.",
     "sync.import_local_only_disabled": "Import runs only on the hosted {term.appName} account, not in the desktop app.",
     "sync.unsupported_schema": "This export file uses an unsupported format ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "You can add each repository only once. {repository} is already in this chat.",
     "agent.follow_up.busy": "Another turn of this chat runs now.",
     "agent.follow_up.message": "Something happened on pull request #{number} of {repository}. Look at it and fix the code if needed.",
-    "agent.follow_up.shared": "Another person can write in this chat, or could before, so follow-up stays off."
+    "agent.follow_up.shared": "Another person can write in this chat, or could before, so follow-up stays off.",
+    "ai_consent.required": "Allow the use of outside AI services before you do this.",
+    "ai_consent.text_outdated": "The consent text changed. Read the new text and choose again.",
+    "content_reports.message_not_found": "This AI answer was not found."
   }
 }

@@ -152,7 +152,7 @@ def test_the_whole_document_formats_keep_their_form(engine: Engine, names: tuple
     assert [{k: v for k, v in row.items() if k in {"name", "enabled", "files"}} for row in body["skills"]] == _skills(
         names
     )
-    assert list(body)[-2:] == ["skills", "skill_deletions"]
+    assert list(body)[-4:] == ["skills", "skill_deletions", "ai_consent", "content_reports"]
     if names:
         assert list(body["skills"][0]) == ["name", "description", "enabled", "files", "created_at", "updated_at"]
     pickled = pickle.loads(download_export(_client(engine), "pkl").content)

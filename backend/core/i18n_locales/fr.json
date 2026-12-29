@@ -424,6 +424,10 @@
     "notifier.title.new_best": "Votre optimisation a trouvé une meilleure version",
     "notifier.title.stage": "Votre optimisation est passée à une nouvelle étape",
     "notifier.title.stuck": "Votre optimisation ne progresse plus",
+    "notifier.computer.needs_you": "{computer} : un agent a besoin de vous",
+    "notifier.computer.done": "{computer} : un agent a terminé",
+    "notifier.computer.failed": "{computer} : un agent s'est arrêté sur une erreur",
+    "notifier.computer.more": "{computer} : vos agents ont d'autres nouvelles",
     "email.fact.score": "Score",
     "email.fact.delta": "Vs référence",
     "email.fact.spent": "Dépensé",
@@ -523,6 +527,12 @@
     "local.disk_full": "Le disque est plein. Libérez de l'espace sur votre ordinateur et réessayez.",
     "local.not_available": "Cette fonction est disponible uniquement dans l'app de bureau {term.appName}.",
     "local.folder_not_picked": "{term.appName} lit uniquement un dossier que vous avez choisi dans l’app. Choisissez de nouveau le dossier.",
+    "local.remote.no_dialog": "Seule une boîte de dialogue de l’app de bureau peut autoriser cela. Quittez {term.appName}, rouvrez-le et réessayez.",
+    "local.remote.change_ended": "Le délai pour confirmer cette modification est écoulé. Réessayez.",
+    "local.remote.not_confirmed": "L’app de bureau n’a pas confirmé cette modification, donc rien n’a changé.",
+    "local.remote.folder_refused": "Un téléphone ne peut pas utiliser ce dossier. Choisissez un dossier de projet.",
+    "local.remote.phone_known": "Ce téléphone est déjà jumelé avec d’autres clés. Supprimez-le d’abord, puis jumelez-le à nouveau.",
+    "local.remote.pairing_ended": "Le jumelage est terminé. Recommencez-le.",
     "models.managed_unavailable_local": "L'app de bureau ne peut pas utiliser les modèles gérés. Choisissez un modèle par abonnement ou votre propre clé de fournisseur.",
     "sync.import_local_only_disabled": "L'importation fonctionne uniquement sur le compte {term.appName} hébergé, pas dans l'app de bureau.",
     "sync.unsupported_schema": "Ce fichier d'export utilise un format non pris en charge ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "Vous ne pouvez ajouter chaque dépôt qu’une seule fois. {repository} est déjà dans cette discussion.",
     "agent.follow_up.busy": "Un autre tour de cette discussion est en cours.",
     "agent.follow_up.message": "Il s’est passé quelque chose sur la pull request #{number} de {repository}. Regardez et corrigez le code si nécessaire.",
-    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé."
+    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé.",
+    "ai_consent.required": "Autorisez l'utilisation de services d'IA externes avant de faire cela.",
+    "ai_consent.text_outdated": "Le texte de consentement a changé. Lisez le nouveau texte et choisissez à nouveau.",
+    "content_reports.message_not_found": "Cette réponse de l'IA est introuvable."
   }
 }

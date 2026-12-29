@@ -293,10 +293,12 @@ def test_every_code_of_the_two_other_modules_is_in_the_list() -> None:
 
 def test_no_label_starts_with_another_one() -> None:
     """Bytes for one purpose are never bytes for another one."""
-    source = "".join(path.read_text(encoding="utf-8") for path in Path(protocol.__file__).parent.glob("*.py"))
+    package = Path(protocol.__file__).parent
+    paths = [*package.glob("*.py"), package.parent / "local" / "remote" / "local_listener.py"]
+    source = "".join(path.read_text(encoding="utf-8") for path in paths)
     labels = sorted(set(re.findall(r'"skynet-remote/([^"]+)"', source)))
-    # The 18 labels between a phone and the computer, and the one that registers the computer key at the server.
-    assert len(labels) == 19
+    # The 19 labels between a phone and the computer, and the two of the computer key at the server.
+    assert len(labels) == 21
     assert not any(b.startswith(a) for a in labels for b in labels if a != b)
 
 
@@ -324,15 +326,33 @@ SECRET_NAME = re.compile(r"key|pass|secret|token|credential|sign_?in|login|sandb
 def test_no_command_has_a_field_for_a_secret_or_a_raw_path() -> None:
     """A field with such a name must have the strict type that is written here."""
     allowed = {"path": protocol.PROJECT_PATH, "remote_key": protocol.OPAQUE_ID}
+    # This command opens no file: the path only finds the chat's own record of the edits.
+    looked_up = {("changes.diff", "path"): protocol.CHANGED_PATH}
     found = set()
-    for spec in COMMANDS.values():
+    for command, spec in COMMANDS.items():
         for name, schema in walk(spec.body):
             if SECRET_NAME.search(name):
-                assert schema == allowed.get(name), name
+                assert schema == looked_up.get((command, name), allowed.get(name)), name
                 found.add(name)
             if re.search(r"folder|account|key|repository_id", name) and name != "repository":
                 assert schema == protocol.OPAQUE_ID, name
     assert found == set(allowed)
+
+
+@pytest.mark.parametrize(
+    "path", ["aux.c", "src/con.py", "~x", "src/a:b.txt", "end.", "back\\slash", "..a/b..", "שלום.md"]
+)
+def test_a_changed_file_can_have_each_name(path: str) -> None:
+    """The phone can ask for the diff of each file that the list has."""
+    protocol._check(path, protocol.CHANGED_PATH)
+
+
+@pytest.mark.parametrize(
+    "path", ["", "/etc/passwd", ".", "..", "../x", "a/../../x", "a/./b", "a/..", "nul\0x", "x" * 4097]
+)
+def test_a_changed_file_is_in_the_folder(path: str) -> None:
+    """A path that starts at the root or leaves the folder is refused before the handler."""
+    refused("malformed", protocol._check, path, protocol.CHANGED_PATH)
 
 
 def test_every_free_text_of_a_command_is_for_people_or_models() -> None:
@@ -368,6 +388,7 @@ def test_no_answer_has_a_secret() -> None:
     assert found == {
         "path",  # of a file inside the project
         "old_path",
+        "folder_path",  # from the approved folder to the folder of a chat, or to its repository
         "paths",
         "url",  # of a pull request
         "remote_key",
@@ -690,7 +711,8 @@ def test_approval_hash_covers_everything_that_the_person_reads() -> None:
     """Each changed field gives another hash, and no field is left out."""
     vector = VECTORS["approval"]
     assert vector["hash"] == approval_hash(APPROVAL)
-    not_in_the_hash = {"turn_id", "call_id", "complete"}
+    # The computer works out ``session_reach`` again when it applies the answer, so the hash does not bind it.
+    not_in_the_hash = {"turn_id", "call_id", "complete", "session_reach"}
     assert approval_hash({name: value for name, value in APPROVAL.items() if name != "subagent"}) != vector["hash"]
     assert {case["field"] for case in vector["changed"]} == set(protocol.APPROVAL["properties"]) - not_in_the_hash
     assert len({case["hash"] for case in vector["changed"]} | {vector["hash"]}) == 1 + len(vector["changed"])

@@ -6,9 +6,6 @@ import SwiftUI
 ///
 /// A formula and a block that the app cannot draw, such as Mermaid, show their source here.
 public struct CodeBlockView: View {
-    /// About 64 KB. More text at one time makes the scroll slow.
-    private static let chunksPerPart = 16
-
     private let code: CodeText
     @State private var parts = 1
     @State private var cache = CodeTokenCache()
@@ -41,7 +38,7 @@ public struct CodeBlockView: View {
         .environment(\.layoutDirection, .leftToRight)
     }
 
-    private var shownChunks: Int { parts * Self.chunksPerPart }
+    private var shownChunks: Int { code.chunkCount(parts: parts) }
 
     private var title: String {
         if code.isMath { return Localized.text("mobile.content.formula") }
@@ -90,7 +87,7 @@ private struct CodeChunkView: View, Equatable {
 }
 
 extension CodeToken.Kind {
-    var color: ColorToken {
+    public var color: ColorToken {
         switch self {
         case .plain: ColorTokens.codeText
         case .keyword: ColorTokens.codeKeyword

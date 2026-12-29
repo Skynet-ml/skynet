@@ -374,6 +374,10 @@ class ApprovalRequested:
     options: tuple[ApprovalDecision, ...] = ()
     # A warning on the accept-for-session answer only (T3 ``antigravityApprovalOptions``).
     session_warning: str = ""
+    # Whether an answer for the session allows no more than its kind or its exact action. False when it would also
+    # change the mode or add a folder, or when the event does not show all of what a later match runs. A provider
+    # sets it only for a request that it checked, because a remote phone gets the session answer from it.
+    session_narrow: bool = False
     # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
     mcp_server: str = ""
     mcp_tool: str = ""
@@ -512,7 +516,7 @@ class Notice:
 
     level: Literal["info", "warning", "error"]
     message: str
-    kind: Literal["retry", "rate_limit", "deprecation", "other"] = "other"
+    kind: Literal["retry", "rate_limit", "deprecation", "other", "session_restarted", "approval_ended"] = "other"
     retry_in_s: float | None = None
     type: Literal["notice"] = "notice"
 
@@ -539,6 +543,13 @@ COMMAND_WITHOUT_HISTORY = Notice(
     "The command ran in a new session, without the earlier messages of this chat. "
     "The agent gets them with your next message.",
 )
+
+
+# These two have no text: each app words them by their kind, and an app that does not know the kind shows nothing.
+# The CLI could not resume its session, so a new one got the chat's history as text.
+SESSION_RESTARTED = Notice("info", "", "session_restarted")
+# The CLI asks again for an action that the user allowed for the session.
+APPROVAL_ENDED = Notice("info", "", "approval_ended")
 
 
 @dataclass(frozen=True)

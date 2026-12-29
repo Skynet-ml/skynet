@@ -7,7 +7,7 @@ that the phone link is still live, and they hold no database transaction open
 while they wait for Apple.
 
 The text of a push has only fixed sentences, a name and a score. An event type
-without a text in :data:`.catalog.PUSH_TEXTS` is refused, so a new type cannot leak a title.
+without a text in :data:`.catalog.PUSH_TEXTS` or ``COMPUTER_PUSH_TEXTS`` is refused, so a new type cannot leak a title.
 
 Apple's rules: https://developer.apple.com/documentation/usernotifications
 (hosts, headers, size limit, token age, status codes and reasons).
@@ -49,7 +49,7 @@ from ..api.phone_auth import is_phone
 from ..config import settings
 from ..i18n import CATALOG_PATH, t_locale
 from ..storage.models import DesktopLinkModel, MobileDeviceModel
-from .catalog import CHAT_EVENTS, INBOX_ONLY_EVENTS, PUSH_TEXTS
+from .catalog import CHAT_EVENTS, COMPUTER_PUSH_TEXTS, INBOX_ONLY_EVENTS, PUSH_TEXTS
 from .email_render import _format_number
 from .inbox import unread_counts
 from .preferences import notification_engine
@@ -122,6 +122,7 @@ class _Push:
     collapse_id: str | None
     signal: str | None
     answered: str | None
+    ttl: int
 
 
 @dataclass(frozen=True)
@@ -262,6 +263,22 @@ def _collapse_id(event_type: str, thread_id: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _body(push: _Push, alert: dict[str, str], badge: int) -> bytes:
+    """Encode a push that the person sees.
+
+    Args:
+        push: The queued push.
+        alert: The shown text.
+        badge: Unread inbox items of the user.
+
+    Returns:
+        The encoded body.
+    """
+    aps = {"alert": alert, "badge": badge, "thread-id": push.thread_id}
+    extra = {} if push.signal is None else {"signal": push.signal}
+    return json.dumps({"aps": aps, "path": push.path, **extra}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
 def _payload(push: _Push, locale: str, badge: int) -> bytes:
     """Build the JSON body of a push in the language of the phone.
 
@@ -275,6 +292,10 @@ def _payload(push: _Push, locale: str, badge: int) -> bytes:
     Returns:
         The encoded body.
     """
+    if push.event_type in COMPUTER_PUSH_TEXTS:
+        # One sentence and no title, so iOS shows the name of the app over it.
+        alert = {"body": t_locale(locale, COMPUTER_PUSH_TEXTS[push.event_type], computer=push.name or "")}
+        return _body(push, alert, badge)
     prefix = PUSH_TEXTS[push.event_type]
     if push.name:
         title = t_locale(locale, f"{prefix}.headline", title=push.name)
@@ -286,9 +307,7 @@ def _payload(push: _Push, locale: str, badge: int) -> bytes:
         body = f"{t_locale(locale, 'email.fact.score')}: {_format_number(push.score)}"
     else:
         body = t_locale(locale, f"{prefix}.button")
-    aps = {"alert": {"title": title, "body": body}, "badge": badge, "thread-id": push.thread_id}
-    extra = {} if push.signal is None else {"signal": push.signal}
-    return json.dumps({"aps": aps, "path": push.path, **extra}, ensure_ascii=False, separators=(",", ":")).encode()
+    return _body(push, {"title": title, "body": body}, badge)
 
 
 def _silent_payload(answered: str) -> bytes:
@@ -536,7 +555,7 @@ class _Sender(threading.Thread):
             # Apple's rule for a background push: this type, and priority 5 only.
             "apns-push-type": "alert" if push.answered is None else "background",
             "apns-priority": "10" if push.answered is None else "5",
-            "apns-expiration": str(int(time.time()) + PUSH_TTL_SECONDS),
+            "apns-expiration": str(int(time.time()) + push.ttl),
             "apns-id": str(uuid.uuid4()),
             "content-type": "application/json",
         }
@@ -614,6 +633,7 @@ def send_push(
     collapse_id: str | None = None,
     signal: str | None = None,
     answered: str | None = None,
+    ttl: int = PUSH_TTL_SECONDS,
 ) -> PushState:
     """Send one event to the iPhones of a user, without a wait for Apple.
 
@@ -626,7 +646,8 @@ def send_push(
 
     Args:
         username: The account that gets the push.
-        event_type: An event with a text in ``catalog.PUSH_TEXTS``. ``product_news`` and each unknown type are refused.
+        event_type: An event with a text in ``catalog.PUSH_TEXTS`` or ``COMPUTER_PUSH_TEXTS``. ``product_news`` and
+            each unknown type are refused.
         path: App path that a tap opens, for example ``/optimizations/<id>`` or ``/chat?chat=<id>``.
         thread_id: Groups the pushes on the phone, and a newer push of the same event replaces the old one.
         name: A name to show, never text from a prompt, an answer or an error.
@@ -638,6 +659,7 @@ def send_push(
         answered: Makes the push a silent one that holds only this id, so that the app can remove a
             shown notification. The other texts, ``path`` and ``signal`` stay out. iOS does not
             promise to deliver it, and Apple advises at most two or three an hour.
+        ttl: Seconds that Apple keeps the push for a phone that is off.
 
     Returns:
         ``"queued"``; ``"unavailable"`` when the channel is off, the event or an argument is refused or no
@@ -647,7 +669,7 @@ def send_push(
         engine = notification_engine()
         if event_type in INBOX_ONLY_EVENTS or engine is None or not username or not apns_configured():
             return "unavailable"
-        if event_type not in PUSH_TEXTS:
+        if event_type not in PUSH_TEXTS and event_type not in COMPUTER_PUSH_TEXTS:
             logger.warning("Event %s has no phone text; no push was sent", event_type)
             return "unavailable"
         for label, code in (("collapse_id", collapse_id), ("signal", signal), ("answered", answered)):
@@ -668,6 +690,7 @@ def send_push(
             collapse_id=collapse_id,
             signal=signal,
             answered=answered,
+            ttl=ttl,
         )
         _start_senders()
         _queue.put_nowait(push)

@@ -53,6 +53,9 @@ public struct ChatTranscript: Sendable, Equatable {
         self.messages = messages
     }
 
+    /// A name that the person gave the chat. No event of a turn tells it.
+    mutating func rename(_ title: String) { self.title = title }
+
     /// Start a turn with a new user message, or join the turn of the last user message.
     public mutating func startTurn(_ text: String? = nil) {
         if let text { messages.append(ChatMessage(role: .user, text: text)) }
@@ -105,7 +108,7 @@ public struct ChatTranscript: Sendable, Equatable {
             compacting = nil
             editReply { $0.notices.append(ChatNotice(level: "info", kind: "compaction")) }
         case let .notice(notice):
-            guard !notice.message.isEmpty || notice.limit != nil else { return }
+            guard !notice.message.isEmpty || notice.textKey != nil else { return }
             editReply { $0.notices.append(notice) }
         case let .steerApplied(ids, text, messageID):
             applySteer(ids, text, messageID)
@@ -263,7 +266,7 @@ public struct ChatTranscript: Sendable, Equatable {
             if approval.autoReviewDenied { editReply { $0.mark(approval.id) { $0.autoReviewDenied = true } } }
             approvals.removeAll { $0.id == approval.id }
             approvals.append(approval)
-        case let .approvalResolved(id, tool, approved, forChat, autoReviewDenied):
+        case let .approvalResolved(id, tool, approved, forChat, autoReviewDenied, _):
             if approved && forChat { allowedTools.insert(tool) }
             editReply {
                 $0.mark(id) {

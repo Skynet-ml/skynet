@@ -52,7 +52,7 @@ from ..errors import DomainError
 from ..routers import chat_share as chat_share_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers._chat_window import stored_window
-from ..routers.agent_history import create_agent_history_router
+from ..routers.agent_history import FOLDER_CHANGES_KEY, create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import _ensure_conversation, _turn_owner
@@ -589,6 +589,18 @@ def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
                 created_at=datetime.now(UTC),
             )
         )
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="user",
+                content="Go on.",
+                router_metadata={
+                    "plan": "p",
+                    FOLDER_CHANGES_KEY: [{"path": "secret-project.txt", "change": "added", "hidden": False}],
+                },
+                created_at=datetime.now(UTC),
+            )
+        )
         session.commit()
     alice, bob = _client(store, _ALICE), _client(store, _BOB)
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
@@ -599,6 +611,9 @@ def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
         row = session.scalars(select(AgentMessageModel).where(AgentMessageModel.allowed_tools.is_not(None))).all()[-1]
         assert row.allowed_tools == kept
         assert row.router_metadata == {"cli_tools": kept, "plan": "p"}
+        # The files of the old owner's computer stay out of the chat too.
+        asked = session.scalars(select(AgentMessageModel).where(AgentMessageModel.content == "Go on.")).one()
+        assert asked.router_metadata == {"plan": "p"}
 
 
 @pytest.mark.parametrize("mark", [{}, {"tools_user": "alice"}])

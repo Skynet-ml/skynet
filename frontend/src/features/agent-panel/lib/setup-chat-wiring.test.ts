@@ -127,7 +127,7 @@ test("pruning keeps an idle chat with messages and no server id, which the serve
   ]);
   const prune = expression(hook, "pruneInactive", {
     isBusy: (s: any) => s.status === "streaming" || s.status === "queued",
-    steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
+    steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {}, phoneOf: () => undefined,
   });
   prune(sessions, "other");
   assert.deepEqual([...sessions.keys()], ["setup"]);
@@ -139,7 +139,7 @@ test("an account pick that no turn sent keeps its idle chat, and the next empty 
   const saved = { ...blankSession("saved"), conversationId: "c1", cliAccounts: { "claude-code": "work" } };
   const sessions = new Map<string, any>([["draft", picked], ["saved", saved], ["idle", blankSession("idle")]]);
   const pruneInactive = expression(hook, "pruneInactive", {
-    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
+    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {}, phoneOf: () => undefined,
   });
   pruneInactive(sessions, "other");
   assert.deepEqual([...sessions.keys()], ["draft", "saved"]);

@@ -818,6 +818,7 @@ async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: Approva
         detail="ls -la",
         input={"command": "ls -la"},
         reason="Needs approval",
+        session_narrow=True,
     )
     assert finished == ToolFinished(call_id="toolu_1", output="file.txt")
     assert done == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
@@ -5217,3 +5218,28 @@ async def test_a_background_command_of_a_script_still_owes_a_reply_when_it_ends(
     session._end_asked(["tu_a"], "", is_error=False)
     await session._handle(_task_line("task_notification"))
     assert session._reply_due
+
+
+_RULE = {"type": "addRules", "behavior": "allow", "destination": "session"}
+
+
+@pytest.mark.parametrize(
+    ("suggestions", "narrow"),
+    [
+        (None, True),
+        ([{**_RULE, "rules": [{"toolName": "Bash", "ruleContent": "ls:*"}, {"toolName": "Bash"}]}], True),
+        ([{**_RULE, "rules": [{"toolName": "Read"}]}], False),
+        ([{**_RULE, "rules": [{"toolName": "Bash"}], "behavior": "deny"}], False),
+        ([{**_RULE, "rules": [{"toolName": "Bash"}]}, {"type": "setMode", "mode": "acceptEdits"}], False),
+        ([{"type": "addDirectories", "directories": ["/etc"]}], False),
+        (["unknown"], False),
+    ],
+)
+def test_only_allow_rules_of_the_asking_tool_are_narrow(suggestions: Any, narrow: bool) -> None:
+    """A mode change, a new folder or a rule of another tool gives more than the request shows.
+
+    Args:
+        suggestions: The CLI's suggestions.
+        narrow: Whether a session answer adds only rules of the tool.
+    """
+    assert claude._is_narrow("Bash", suggestions) is narrow

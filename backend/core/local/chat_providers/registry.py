@@ -11,8 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import logging
+import os
+import shutil
+import threading
+from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +27,9 @@ from core.config import settings
 from core.local import cli_settings
 from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
-from core.local.cli_accounts import FIRST, AccountError, choose, listing_env
+from core.local.claude_code import search_path
+from core.local.cli_accounts import FIRST, AccountError, accounts, choose, listing_env, login_change_listeners
+from core.safe_paths import replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +58,40 @@ BY_ACCOUNT = _BY_SIGN_IN | {_CODEX}
 _ANTIGRAVITY_DEFAULT = ProviderModel("default", "Default")
 # The last rows of each account of the CLIs in ``BY_ACCOUNT``, by provider id and account id.
 _account_rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
+# What the last listing that answered said, by provider id, for a CLI outside ``BY_ACCOUNT``.
+# :func:`known_clis` reads it and starts nothing.
+_last_models: dict[str, list[ProviderModel]] = {}
+_installed: dict[str, bool] = {}
+# The provider and the account of each sign-in that its CLI said is missing.
+_signed_out: set[tuple[str, str]] = set()
+# The provider and the account (only for ``BY_ACCOUNT``) of each list that answered since the start of the process, and
+# the lists that run now.
+_answered: set[tuple[str, str]] = set()
+_listing: Counter[str] = Counter()
+# The rows of the last lists by provider and account, for the time after a restart. Only a new list knows if they are
+# still true, so nothing but :func:`known_clis` reads them.
+KEPT_FILE = "known-models.json"
+_kept_lock = threading.Lock()
+_ROW_TEXTS = ("value", "label", "provider_label")
+_ROW_LISTS = ("reasoning_efforts", "capabilities", "modes")
+
+
+@dataclass(frozen=True)
+class KnownCli:
+    """What this process knows of a provider without a start of its CLI."""
+
+    id: str
+    name: str
+    installed: bool
+    enabled: bool
+    # As in :func:`host_cli_listing`.
+    rows: tuple[dict[str, Any], ...]
+    # Whether the running turn can take a text. No CLI here ends its running tool for that. A CLI that compacts can
+    # refuse the text, and the message then waits for the next turn.
+    steers: bool
+    # Whether the rows come from a list of this process, and whether one runs now.
+    is_listed: bool
+    is_listing: bool
 
 
 def _load() -> dict[str, ProviderFactory]:
@@ -160,6 +202,17 @@ def account_capabilities(provider: ProviderFactory, folder: Mapping[str, str]) -
     return by_account(folder) if by_account else provider.capabilities
 
 
+def _known_antigravity() -> list[ProviderModel]:
+    """Return the Antigravity models that this process knows, and start nothing.
+
+    Returns:
+        The default row, then the models of the last listing that answered; signed out when it said so.
+    """
+    known = antigravity_sign_in.SIGN_IN.models
+    rows = [_ANTIGRAVITY_DEFAULT, *(model for model in known if model.id != _ANTIGRAVITY_DEFAULT.id)]
+    return SignedOutModels(rows) if isinstance(known, SignedOutModels) else rows
+
+
 async def _list_antigravity(provider: ProviderFactory, user_asked: bool) -> list[ProviderModel]:
     """Return the Antigravity models that this process knows, and list them again only for the user.
 
@@ -168,15 +221,57 @@ async def _list_antigravity(provider: ProviderFactory, user_asked: bool) -> list
         user_asked: Whether a user action needs Antigravity, so its CLI may start.
 
     Returns:
-        The default row, then the models of the last listing that answered; signed out when it said so.
+        The rows of :func:`_known_antigravity`.
     """
-    sign_in = antigravity_sign_in.SIGN_IN
     if user_asked:
         # No list limit: the user can be in the middle of the sign-in, and can stop it.
-        await sign_in.list_models(provider.list_models)
-    known = sign_in.models
-    rows = [_ANTIGRAVITY_DEFAULT, *(model for model in known if model.id != _ANTIGRAVITY_DEFAULT.id)]
-    return SignedOutModels(rows) if isinstance(known, SignedOutModels) else rows
+        await antigravity_sign_in.SIGN_IN.list_models(provider.list_models)
+    return _known_antigravity()
+
+
+def _available(provider: ProviderFactory) -> bool:
+    """Look for a provider's CLI, and keep the answer for :func:`known_clis`.
+
+    Args:
+        provider: The provider.
+
+    Returns:
+        Whether it is installed.
+    """
+    found = _installed[provider.provider_id] = provider.available()
+    return found
+
+
+def _menu_rows(
+    provider: ProviderFactory, label: str | None, models: list[ProviderModel], folder: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """Write a provider's models as menu rows.
+
+    Args:
+        provider: The provider.
+        label: The user's name for the provider, or ``None`` for its own name.
+        models: The models.
+        folder: The folder variable of the account; empty for the first account.
+
+    Returns:
+        ``{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}`` rows;
+        ``capabilities`` is the model's sorted feature list and ``modes`` its chat modes, so the
+        UI hides the rest.
+    """
+    capabilities = sorted(account_capabilities(provider, folder))
+    return [
+        {
+            "value": f"{provider.provider_id}/{model.id}",
+            "label": model.label,
+            "provider": provider.provider_id,
+            "provider_label": label or provider.label,
+            # A CLI can name a level that no request accepts, as Codex's `persistent`.
+            "reasoning_efforts": [level for level in model.efforts if level in REASONING_EFFORTS],
+            "capabilities": [name for name in capabilities if model.fast or name != "fast_mode"],
+            "modes": [mode.value for mode in model.modes],
+        }
+        for model in models
+    ]
 
 
 async def _rows(
@@ -191,12 +286,11 @@ async def _rows(
         user_asked: Whether a user action needs this provider.
 
     Returns:
-        ``{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}`` rows;
-        ``capabilities`` is the model's sorted feature list and ``modes`` its chat modes, so the
-        UI hides the rest. Then whether the CLI said that nobody is signed in to it.
+        The rows of :func:`_menu_rows`. Then whether the CLI said that nobody is signed in to it.
     """
+    _listing[provider.provider_id] += 1
     try:
-        if not await asyncio.to_thread(provider.available):
+        if not await asyncio.to_thread(_available, provider):
             return [], False
         # The Codex list depends on the account's plan, and the lists in ``_BY_SIGN_IN`` on its sign-ins. The Claude
         # list is the same for each account, but not whether someone is signed in to it.
@@ -215,21 +309,25 @@ async def _rows(
     except Exception:
         logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
         return [], False
-    capabilities = sorted(await asyncio.to_thread(account_capabilities, provider, folder))
-    rows = [
-        {
-            "value": f"{provider.provider_id}/{model.id}",
-            "label": model.label,
-            "provider": provider.provider_id,
-            "provider_label": label or provider.label,
-            # A CLI can name a level that no request accepts, as Codex's `persistent`.
-            "reasoning_efforts": [level for level in model.efforts if level in REASONING_EFFORTS],
-            "capabilities": [name for name in capabilities if model.fast or name != "fast_mode"],
-            "modes": [mode.value for mode in model.modes],
-        }
-        for model in models
-    ]
-    return rows, isinstance(models, SignedOutModels)
+    finally:
+        _listing[provider.provider_id] -= 1
+    out = isinstance(models, SignedOutModels)
+    # An empty answer can be a failure, which must not lose what is known.
+    if models or out:
+        key = provider.provider_id, await asyncio.to_thread(_account_key, provider.provider_id, account)
+        (_signed_out.add if out else _signed_out.discard)(key)
+        if provider.provider_id not in BY_ACCOUNT | {_ANTIGRAVITY}:
+            _last_models[provider.provider_id] = models
+        _answered.add(key if provider.provider_id in BY_ACCOUNT else (provider.provider_id, ""))
+    rows = await asyncio.to_thread(_menu_rows, provider, label, models, folder)
+    if (models or out) and provider.provider_id != _ANTIGRAVITY:
+        kept = rows
+        if is_claude and account:
+            # The next start shows the default account, whose folder can allow more or less.
+            default = await asyncio.to_thread(_claude_folder, None)
+            kept = await asyncio.to_thread(_menu_rows, provider, label, models, default)
+        await asyncio.to_thread(_keep_rows, provider.provider_id, account, kept)
+    return rows, out
 
 
 async def _refresh() -> None:
@@ -239,7 +337,7 @@ async def _refresh() -> None:
 
 
 def _account_key(provider_id: str, account: str | None) -> str:
-    """Name the account whose rows a listing gives.
+    """Name the account that a listing is about.
 
     Args:
         provider_id: The provider.
@@ -411,7 +509,7 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         registry_agent, agent = True, provider.agent()
         installed = provider.installed_any_version() or cli_settings.own_program(provider.provider_id) is not None
     else:
-        registry_agent, agent, installed = False, None, provider.available()
+        registry_agent, agent, installed = False, None, _available(provider)
     return {
         "id": provider.provider_id,
         "name": provider.label,
@@ -427,6 +525,256 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         "description": (agent or {}).get("description"),
         "own_plan": provider_choices.own_plan(provider.provider_id),
     }
+
+
+def _waits_in_search(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> bool:
+    """Tell whether a provider is a registry agent that the user removed, or never added nor installed.
+
+    Args:
+        provider: The provider.
+        choice: The user's saved choice, or ``None``.
+
+    Returns:
+        Whether only the search shows it.
+    """
+    return isinstance(provider, acp_registry.RegistryProviderFactory) and (
+        choice.removed if choice else not provider.installed_any_version()
+    )
+
+
+def _known_installed(provider: ProviderFactory) -> bool:
+    """Tell whether a provider is installed, without the login shell that ``available`` can start.
+
+    Args:
+        provider: The provider.
+
+    Returns:
+        Also true when an earlier look found it.
+    """
+    if cli_settings.own_program(provider.provider_id) is not None:
+        return True
+    if isinstance(provider, acp_registry.RegistryProviderFactory):
+        return provider.installed_any_version()
+    return _installed.get(provider.provider_id, False) or shutil.which(provider.binary, path=search_path()) is not None
+
+
+def _kept_path() -> Path | None:
+    """Return the file with the rows of the last lists.
+
+    Returns:
+        The file, or ``None`` outside the desktop app.
+    """
+    return Path(settings.local_state_dir) / "chat-providers" / KEPT_FILE if settings.local_state_dir else None
+
+
+def _kept_rows() -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """Read the rows of the last lists.
+
+    Returns:
+        The rows by provider and account. A missing or damaged file, and a row of another form, count as none.
+    """
+    path = _kept_path()
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path is not None else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {
+        provider_id: {
+            account: [row for row in rows if _is_row(provider_id, row)]
+            for account, rows in by_account.items()
+            if isinstance(rows, list)
+        }
+        for provider_id, by_account in saved.items()
+        if isinstance(by_account, dict)
+    }
+
+
+def _is_row(provider_id: str, row: Any) -> bool:
+    """Tell whether a saved value is a menu row of a provider.
+
+    Args:
+        provider_id: The provider.
+        row: The value.
+
+    Returns:
+        Whether each field has its type.
+    """
+    return (
+        isinstance(row, dict)
+        and all(isinstance(row.get(name), str) for name in _ROW_TEXTS)
+        and row.get("provider") == provider_id
+        and row["value"].startswith(f"{provider_id}/")
+        and all(
+            isinstance(row.get(name), list) and all(isinstance(item, str) for item in row[name]) for name in _ROW_LISTS
+        )
+    )
+
+
+def _keep_rows(provider_id: str, account: str | None, rows: list[dict[str, Any]]) -> None:
+    """Save the rows of a list that answered. A failure costs only the lists after the next restart.
+
+    Args:
+        provider_id: The provider.
+        account: The account asked for, or ``None`` for the default.
+        rows: Its rows.
+    """
+    path = _kept_path()
+    if path is None:
+        return
+    key = _account_key(provider_id, account) if provider_id in BY_ACCOUNT else ""
+    with _kept_lock:
+        saved = _kept_rows()
+        if saved.get(provider_id, {}).get(key) == rows:
+            return
+        saved.setdefault(provider_id, {})[key] = rows
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(saved), encoding="utf-8")
+            replace_file(tmp, path)
+        except OSError as error:
+            logger.warning("The model lists for the next start were not saved (%s)", type(error).__name__)
+
+
+def _usable(provider_id: str) -> list[str]:
+    """List the accounts of a CLI that a new chat can use.
+
+    Args:
+        provider_id: The CLI.
+
+    Returns:
+        Their ids, the default account first.
+    """
+    try:
+        return [
+            account.id
+            for account in sorted(accounts(provider_id), key=lambda one: not one.default)
+            if not account.paused
+        ]
+    except AccountError:
+        return [FIRST]
+
+
+def _known_account_rows(provider_id: str, kept: Mapping[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Collect the models of each account that a new chat can use, for a CLI in ``BY_ACCOUNT``.
+
+    Args:
+        provider_id: The CLI.
+        kept: The saved rows by account, for an account with no list in this process.
+
+    Returns:
+        The rows of the default account, then the other models of the other accounts.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    for account in _usable(provider_id):
+        for row in _account_rows.get((provider_id, account)) or kept.get(account, []):
+            rows.setdefault(row["value"], row)
+    return list(rows.values())
+
+
+def account_lacks_model(provider_id: str, account_id: str, value: str) -> bool:
+    """Tell whether the last list of an account shows that it does not have a model.
+
+    Args:
+        provider_id: The provider. Only the models of a CLI in ``BY_ACCOUNT`` depend on the account.
+        account_id: The account.
+        value: The model as in the menu.
+
+    Returns:
+        False also when nobody listed the account, or its list failed: then the CLI itself decides.
+    """
+    rows = _account_rows.get((provider_id, account_id)) if provider_id in BY_ACCOUNT else None
+    return bool(rows) and all(row["value"] != value for row in rows or [])
+
+
+def _is_listed(provider_id: str) -> bool:
+    """Tell whether each list of a provider answered in this process.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        For a CLI in ``BY_ACCOUNT``, only when each account that a new chat can use has its list.
+    """
+    if provider_id == _ANTIGRAVITY:
+        # Only a person starts this list, and the default row always runs.
+        return True
+    keys = _usable(provider_id) if provider_id in BY_ACCOUNT else [""]
+    return all((provider_id, key) in _answered for key in keys)
+
+
+def known_clis() -> list[KnownCli]:
+    """List the providers of :func:`provider_list` with the models of their last listing, for a paired phone.
+
+    It starts no process, reads no network and opens no sign-in, so a CLI that no listing asked yet has the
+    models of the last process. It reads files, so run it off the event loop.
+
+    Returns:
+        The providers, in registry order.
+    """
+    choices, kept = provider_choices.load(_choices_path()), _kept_rows()
+    found = []
+    for provider in list(PROVIDERS.values()):
+        choice = choices.get(provider.provider_id)
+        if _waits_in_search(provider, choice):
+            continue
+        label = choice.label if choice else None
+        installed = _known_installed(provider)
+        if not installed:
+            rows = []
+        elif provider.provider_id in BY_ACCOUNT:
+            rows = _known_account_rows(provider.provider_id, kept.get(provider.provider_id, {}))
+        elif provider.provider_id == _ANTIGRAVITY:
+            rows = _menu_rows(provider, label, _known_antigravity(), {})
+        elif provider.provider_id not in _last_models:
+            rows = kept.get(provider.provider_id, {}).get("", [])
+        else:
+            folder = _claude_folder(None) if provider.provider_id == "claude-code" else {}
+            rows = _menu_rows(provider, label, _last_models.get(provider.provider_id, []), folder)
+        found.append(
+            KnownCli(
+                id=provider.provider_id,
+                name=label or provider.label,
+                installed=installed,
+                enabled=_shows(provider, choice),
+                rows=tuple(rows),
+                steers="steer" in provider.capabilities,
+                is_listed=_is_listed(provider.provider_id),
+                is_listing=_listing[provider.provider_id] > 0,
+            )
+        )
+    return found
+
+
+def known_sign_in(provider_id: str, account_id: str) -> bool | None:
+    """Tell what the CLI itself said last about a sign-in, and start nothing.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account; :data:`FIRST` for a CLI with one account only.
+
+    Returns:
+        ``False`` when the CLI said that nobody is signed in, ``True`` for a proven Antigravity sign-in, else ``None``.
+    """
+    if provider_id == _ANTIGRAVITY:
+        sign_in = antigravity_sign_in.SIGN_IN
+        return sign_in.proven or (False if isinstance(sign_in.models, SignedOutModels) else None)
+    return False if (provider_id, account_id) in _signed_out else None
+
+
+def _forget_sign_in(provider_id: str, account_id: str) -> None:
+    """Drop the last answer about an account whose sign-in changes now.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+    """
+    _signed_out.discard((provider_id, account_id))
+
+
+login_change_listeners.append(_forget_sign_in)
 
 
 async def provider_list() -> list[dict[str, Any]]:
@@ -448,10 +796,7 @@ async def provider_list() -> list[dict[str, Any]]:
         entries = []
         for provider in PROVIDERS.values():
             choice = choices.get(provider.provider_id)
-            # A registry agent the user removed, or never added nor installed, waits in the search.
-            if isinstance(provider, acp_registry.RegistryProviderFactory) and (
-                choice.removed if choice else not provider.installed_any_version()
-            ):
+            if _waits_in_search(provider, choice):
                 continue
             entries.append(_entry(provider, choice))
         return entries

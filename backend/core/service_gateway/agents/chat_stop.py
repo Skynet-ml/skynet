@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -123,6 +123,9 @@ def stoppable_turn(conversation_id: str | None, end: TurnEnd) -> Generator[anyio
         if conversation_id is not None and chat_deleted(conversation_id):
             end.record("stopped")
             scope.cancel()
+        # A Stop can also come before the task of a detached turn takes its first step.
+        if end.cause == "stopped":
+            scope.cancel()
         # As for a delete: the stop of the server did not find a turn that began later.
         if end.detached and server_stops():
             end.record("app_closed")
@@ -149,6 +152,34 @@ def stop_turn(owner: str, steer_key: str) -> bool:
     for turn in turns:
         turn.stop()
     return bool(turns)
+
+
+def stop_ending(end: TurnEnd) -> bool:
+    """Stop the one turn that has this end, also a turn with no steer key.
+
+    Args:
+        end: The end of the turn.
+
+    Returns:
+        Whether the turn runs here.
+    """
+    with _TURNS_LOCK:
+        turns = [turn for turn in _TURNS if turn.end is end]
+    for turn in turns:
+        turn.stop()
+    return bool(turns)
+
+
+def turn_runs(but_not: Collection[TurnEnd] = ()) -> bool:
+    """Tell whether this process streams any turn now.
+
+    Args:
+        but_not: The ends of the turns that do not count.
+
+    Returns:
+        True when another turn runs.
+    """
+    return any(all(turn.end is not end for end in but_not) for turn in tuple(_TURNS))
 
 
 def lose_turns() -> None:

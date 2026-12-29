@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...local import byok_sync, hosted_link, skills_sync
+from ...local.remote import policy
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
@@ -31,6 +32,8 @@ _PLATFORM_UUID = re.compile(r'"IOPlatformUUID" = "([0-9A-Fa-f-]+)"')
 class HostedLinkStartRequest(BaseModel):
     device_name: str | None = Field(default=None, max_length=100)
     provider: Literal["google", "github"] | None = None
+    # Asks for the scope of phone control too. Only the turn-on of phone control sends it.
+    remote: bool = False
 
 
 # Request body of POST /local/hosted-link/finish: the values the skynet:// URL carried.
@@ -151,16 +154,25 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
         Args:
             user: The signed-in local user.
-            body: Optional computer name, and the sign-in provider (Google or
-                GitHub) the browser goes to.
+            body: Optional computer name, the sign-in provider (Google or
+                GitHub) the browser goes to, and whether phone control needs its scope.
 
         Returns:
             ``{"authorize_url": ...}``.
         """
         device_name = (body.device_name if body else None) or _mac_name()
         provider = body.provider if body else None
+        # A new sign-in while phone control is on needs the scope again.
+        # An approval keeps the account. Without a link it is a normal sign-in.
+        link = hosted_link.link_status(engine, user.username) if body is not None and body.remote else None
+        remote = (body is not None and body.remote) or policy.read_limits(engine, user.username).enabled
         url = hosted_link.start_link(
-            user.username, device_name=device_name, device_hash=_device_hash(), provider=provider
+            user.username,
+            device_name=device_name,
+            device_hash=_device_hash(),
+            provider=provider,
+            remote=remote,
+            account=link.account_label if link is not None else None,
         )
         return {"authorize_url": url}
 

@@ -424,6 +424,10 @@
     "notifier.title.new_best": "你的优化找到了更好的版本",
     "notifier.title.stage": "你的优化进入了新阶段",
     "notifier.title.stuck": "你的优化没有改进",
+    "notifier.computer.needs_you": "{computer}：有一个智能体需要你",
+    "notifier.computer.done": "{computer}：有一个智能体已完成",
+    "notifier.computer.failed": "{computer}：有一个智能体因出错而停止",
+    "notifier.computer.more": "{computer}：你的智能体还有更多消息",
     "email.fact.score": "分数",
     "email.fact.delta": "较基线",
     "email.fact.spent": "花费",
@@ -523,6 +527,12 @@
     "local.disk_full": "磁盘已满。请在电脑上释放空间后重试。",
     "local.not_available": "此功能仅在 {term.appName} 桌面应用中可用。",
     "local.folder_not_picked": "{term.appName} 只读取你在应用中选择的文件夹。请重新选择该文件夹。",
+    "local.remote.no_dialog": "只有桌面应用的对话框才能允许此操作。请退出 {term.appName}，重新打开后再试一次。",
+    "local.remote.change_ended": "确认此更改的时间已过。请重试。",
+    "local.remote.not_confirmed": "桌面应用没有确认此更改，因此没有任何改动。",
+    "local.remote.folder_refused": "手机不能使用此文件夹。请选择一个项目文件夹。",
+    "local.remote.phone_known": "这部手机已使用其他密钥配对。请先将其移除，然后重新配对。",
+    "local.remote.pairing_ended": "配对已结束。请重新开始。",
     "models.managed_unavailable_local": "桌面应用无法使用托管模型。请选择订阅模型或您自己的提供商密钥。",
     "sync.import_local_only_disabled": "导入仅在托管的 {term.appName} 账户中可用，桌面应用中不可用。",
     "sync.unsupported_schema": "此导出文件使用了不受支持的格式（{schema}）。",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "每个仓库只能添加一次。{repository} 已在此聊天中。",
     "agent.follow_up.busy": "此聊天的另一轮正在运行。",
     "agent.follow_up.message": "{repository} 的拉取请求 #{number} 有新情况。请查看，并在需要时修复代码。",
-    "agent.follow_up.shared": "其他人可以或以前可以在此聊天中写消息，因此跟进保持关闭。"
+    "agent.follow_up.shared": "其他人可以或以前可以在此聊天中写消息，因此跟进保持关闭。",
+    "ai_consent.required": "执行此操作前，请先允许使用外部 AI 服务。",
+    "ai_consent.text_outdated": "同意条款已更改。请阅读新条款并重新选择。",
+    "content_reports.message_not_found": "未找到此 AI 回答。"
   }
 }

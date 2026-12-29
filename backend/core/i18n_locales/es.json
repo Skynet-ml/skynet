@@ -424,6 +424,10 @@
     "notifier.title.new_best": "Tu optimización encontró una versión mejor",
     "notifier.title.stage": "Tu optimización pasó a una nueva etapa",
     "notifier.title.stuck": "Tu optimización no está mejorando",
+    "notifier.computer.needs_you": "{computer}: un agente te necesita",
+    "notifier.computer.done": "{computer}: un agente ha terminado",
+    "notifier.computer.failed": "{computer}: un agente se detuvo por un error",
+    "notifier.computer.more": "{computer}: hay más novedades de tus agentes",
     "email.fact.score": "Puntuación",
     "email.fact.delta": "Vs. referencia",
     "email.fact.spent": "Gastado",
@@ -523,6 +527,12 @@
     "local.disk_full": "El disco está lleno. Libera espacio en tu ordenador e inténtalo de nuevo.",
     "local.not_available": "Esta función solo está disponible en la app de escritorio de {term.appName}.",
     "local.folder_not_picked": "{term.appName} solo lee una carpeta que hayas elegido en la app. Vuelve a elegir la carpeta.",
+    "local.remote.no_dialog": "Solo se puede permitir desde un cuadro de diálogo de la app de escritorio. Cierra {term.appName}, vuelve a abrirlo e inténtalo de nuevo.",
+    "local.remote.change_ended": "Se acabó el tiempo para confirmar este cambio. Inténtalo de nuevo.",
+    "local.remote.not_confirmed": "La app de escritorio no confirmó este cambio, así que no se modificó nada.",
+    "local.remote.folder_refused": "Un teléfono no puede usar esta carpeta. Elige una carpeta de proyecto.",
+    "local.remote.phone_known": "Este teléfono ya está emparejado con otras claves. Quítalo primero y vuelve a emparejarlo.",
+    "local.remote.pairing_ended": "El emparejamiento ha terminado. Vuelve a iniciarlo.",
     "models.managed_unavailable_local": "La app de escritorio no puede usar modelos gestionados. Elige un modelo por suscripción o tu propia clave de proveedor.",
     "sync.import_local_only_disabled": "La importación solo funciona en la cuenta alojada de {term.appName}, no en la app de escritorio.",
     "sync.unsupported_schema": "Este archivo de exportación usa un formato no compatible ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "Solo puedes añadir cada repositorio una vez. {repository} ya está en este chat.",
     "agent.follow_up.busy": "Otro turno de este chat está en curso.",
     "agent.follow_up.message": "Ha pasado algo en el pull request #{number} de {repository}. Revísalo y corrige el código si hace falta.",
-    "agent.follow_up.shared": "Otra persona puede escribir en este chat, o podía antes, así que el seguimiento sigue desactivado."
+    "agent.follow_up.shared": "Otra persona puede escribir en este chat, o podía antes, así que el seguimiento sigue desactivado.",
+    "ai_consent.required": "Permite el uso de servicios de IA externos antes de hacer esto.",
+    "ai_consent.text_outdated": "El texto de consentimiento cambió. Lee el nuevo texto y elige de nuevo.",
+    "content_reports.message_not_found": "No se encontró esta respuesta de IA."
   }
 }

@@ -424,6 +424,10 @@
     "notifier.title.new_best": "आपके ऑप्टिमाइज़ेशन को बेहतर संस्करण मिला",
     "notifier.title.stage": "आपका ऑप्टिमाइज़ेशन नए चरण में पहुँचा",
     "notifier.title.stuck": "आपके ऑप्टिमाइज़ेशन में सुधार नहीं हो रहा",
+    "notifier.computer.needs_you": "{computer}: एक एजेंट को आपकी ज़रूरत है",
+    "notifier.computer.done": "{computer}: एक एजेंट का काम पूरा हुआ",
+    "notifier.computer.failed": "{computer}: एक एजेंट त्रुटि के कारण रुक गया",
+    "notifier.computer.more": "{computer}: आपके एजेंटों से और भी अपडेट हैं",
     "email.fact.score": "स्कोर",
     "email.fact.delta": "बेसलाइन की तुलना में",
     "email.fact.spent": "खर्च",
@@ -523,6 +527,12 @@
     "local.disk_full": "डिस्क भर गई है। अपने कंप्यूटर पर जगह खाली करें और फिर से कोशिश करें।",
     "local.not_available": "यह सुविधा केवल {term.appName} डेस्कटॉप ऐप में उपलब्ध है।",
     "local.folder_not_picked": "{term.appName} केवल वही फ़ोल्डर पढ़ता है जिसे आपने ऐप में चुना है। फ़ोल्डर फिर से चुनें।",
+    "local.remote.no_dialog": "इसकी अनुमति केवल डेस्कटॉप ऐप के डायलॉग से दी जा सकती है। {term.appName} बंद करें, उसे फिर से खोलें और दोबारा कोशिश करें।",
+    "local.remote.change_ended": "इस बदलाव की पुष्टि करने का समय खत्म हो गया है। फिर से कोशिश करें।",
+    "local.remote.not_confirmed": "डेस्कटॉप ऐप ने इस बदलाव की पुष्टि नहीं की, इसलिए कुछ नहीं बदला।",
+    "local.remote.folder_refused": "फ़ोन इस फ़ोल्डर का इस्तेमाल नहीं कर सकता। कोई प्रोजेक्ट फ़ोल्डर चुनें।",
+    "local.remote.phone_known": "यह फ़ोन पहले से दूसरी कुंजियों के साथ पेयर है। पहले इसे हटाएँ, फिर दोबारा पेयर करें।",
+    "local.remote.pairing_ended": "पेयरिंग खत्म हो गई। इसे फिर से शुरू करें।",
     "models.managed_unavailable_local": "डेस्कटॉप ऐप प्रबंधित मॉडल का उपयोग नहीं कर सकता। कोई सदस्यता मॉडल या अपनी प्रदाता कुंजी चुनें।",
     "sync.import_local_only_disabled": "इम्पोर्ट केवल होस्टेड {term.appName} खाते में काम करता है, डेस्कटॉप ऐप में नहीं।",
     "sync.unsupported_schema": "यह एक्सपोर्ट फ़ाइल असमर्थित फ़ॉर्मैट ({schema}) का उपयोग करती है।",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "हर रिपॉज़िटरी सिर्फ़ एक बार जोड़ी जा सकती है। {repository} इस चैट में पहले से है।",
     "agent.follow_up.busy": "इस चैट का दूसरा टर्न अभी चल रहा है।",
     "agent.follow_up.message": "{repository} की पुल रिक्वेस्ट #{number} पर कुछ हुआ है। इसे देखें और ज़रूरत हो तो कोड ठीक करें।",
-    "agent.follow_up.shared": "कोई और व्यक्ति इस चैट में लिख सकता है, या पहले लिख सकता था, इसलिए फ़ॉलो-अप बंद रहता है।"
+    "agent.follow_up.shared": "कोई और व्यक्ति इस चैट में लिख सकता है, या पहले लिख सकता था, इसलिए फ़ॉलो-अप बंद रहता है।",
+    "ai_consent.required": "ऐसा करने से पहले बाहरी AI सेवाओं के उपयोग की अनुमति दें।",
+    "ai_consent.text_outdated": "सहमति का टेक्स्ट बदल गया है। नया टेक्स्ट पढ़ें और फिर से चुनें।",
+    "content_reports.message_not_found": "यह AI उत्तर नहीं मिला।"
   }
 }

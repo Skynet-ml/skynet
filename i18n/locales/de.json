@@ -424,6 +424,10 @@
     "notifier.title.new_best": "Ihre Optimierung hat eine bessere Version gefunden",
     "notifier.title.stage": "Ihre Optimierung ist in eine neue Phase übergegangen",
     "notifier.title.stuck": "Ihre Optimierung verbessert sich nicht",
+    "notifier.computer.needs_you": "{computer}: Ein Agent braucht Sie",
+    "notifier.computer.done": "{computer}: Ein Agent ist fertig",
+    "notifier.computer.failed": "{computer}: Ein Agent wurde durch einen Fehler gestoppt",
+    "notifier.computer.more": "{computer}: Es gibt weitere Neuigkeiten von Ihren Agenten",
     "email.fact.score": "Score",
     "email.fact.delta": "Ggü. Baseline",
     "email.fact.spent": "Ausgegeben",
@@ -523,6 +527,12 @@
     "local.disk_full": "Der Speicher ist voll. Gib Speicherplatz auf deinem Computer frei und versuche es erneut.",
     "local.not_available": "Diese Funktion gibt es nur in der {term.appName}-Desktop-App.",
     "local.folder_not_picked": "{term.appName} liest nur einen Ordner, den Sie in der App ausgewählt haben. Wählen Sie den Ordner erneut aus.",
+    "local.remote.no_dialog": "Das lässt sich nur in einem Dialog der Desktop-App erlauben. Beenden Sie {term.appName}, öffnen Sie es wieder und versuchen Sie es erneut.",
+    "local.remote.change_ended": "Die Zeit zum Bestätigen dieser Änderung ist abgelaufen. Versuchen Sie es erneut.",
+    "local.remote.not_confirmed": "Die Desktop-App hat diese Änderung nicht bestätigt, daher wurde nichts geändert.",
+    "local.remote.folder_refused": "Ein Telefon kann diesen Ordner nicht verwenden. Wählen Sie einen Projektordner aus.",
+    "local.remote.phone_known": "Dieses Telefon ist bereits mit anderen Schlüsseln gekoppelt. Entfernen Sie es zuerst und koppeln Sie es dann erneut.",
+    "local.remote.pairing_ended": "Die Kopplung wurde beendet. Starten Sie sie erneut.",
     "models.managed_unavailable_local": "Die Desktop-App kann keine verwalteten Modelle nutzen. Wählen Sie ein Abo-Modell oder Ihren eigenen Anbieterschlüssel.",
     "sync.import_local_only_disabled": "Der Import funktioniert nur im gehosteten {term.appName}-Konto, nicht in der Desktop-App.",
     "sync.unsupported_schema": "Diese Exportdatei verwendet ein nicht unterstütztes Format ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "Du kannst jedes Repository nur einmal hinzufügen. {repository} ist bereits in diesem Chat.",
     "agent.follow_up.busy": "In diesem Chat läuft gerade ein anderer Durchgang.",
     "agent.follow_up.message": "Beim Pull Request #{number} von {repository} ist etwas passiert. Sieh es dir an und korrigiere den Code, falls nötig.",
-    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus."
+    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus.",
+    "ai_consent.required": "Erlauben Sie zuerst die Nutzung externer KI-Dienste.",
+    "ai_consent.text_outdated": "Der Einwilligungstext hat sich geändert. Lesen Sie den neuen Text und wählen Sie erneut.",
+    "content_reports.message_not_found": "Diese KI-Antwort wurde nicht gefunden."
   }
 }

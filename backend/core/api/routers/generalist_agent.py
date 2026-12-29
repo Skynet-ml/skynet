@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from types import AsyncGeneratorType
-from typing import Annotated, Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, cast
 from uuid import UUID, uuid4, uuid5
 
 import anyio
@@ -82,10 +82,25 @@ from ...local.chat_providers.kept_clis import (
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...local.managed_models import HOSTED_INFERENCE_KEY
+from ...local.remote.handlers.base import AgentRoutes
+from ...local.remote.policy import LimitError, allow_started_chat
+from ...local.remote.turns import (
+    DEVICE_KEY,
+    SETTINGS_KEY,
+    LiveTurn,
+    RemoteTurn,
+    TurnSettings,
+    live_turns,
+)
 from ...models import ModelConfig
 from ...notifications.catalog import APPROVAL_NEEDED, QUESTION
 from ...service_gateway.agents import compaction
-from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
+from ...service_gateway.agents.approval_choices import (
+    DECLINE_NOTE_MAX_CHARS,
+    ApprovalScope,
+    clean_note,
+    post_approval_choice,
+)
 from ...service_gateway.agents.attachment_sandbox import (
     EXEC_COMMAND_TOOL,
     SandboxCommandRunner,
@@ -214,7 +229,7 @@ from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
 from ..errors import DomainError
-from ..local_model_menu import local_menu_models
+from ..local_model_menu import local_menu_models, menu_sees_images
 from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import (
@@ -225,6 +240,7 @@ from ..model_router import (
     route_agent_model,
     route_local_byok_model,
 )
+from ..phone_auth import require_ai_consent
 from ..phone_turn import PhoneTurn
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
@@ -311,6 +327,10 @@ from .turn_events import (
     read_chat_notices,
     uses_turn_log,
 )
+
+if TYPE_CHECKING:
+    # Its handlers import this module.
+    from ...local.remote.bridge import Bridge
 
 logger = logging.getLogger(__name__)
 # A suggestion has a larger prompt than a thinking label, and on a CLI engine a
@@ -674,6 +694,14 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "``plan`` asks a host CLI that supports plan mode to propose a plan and change nothing. "
             "Other models ignore it."
+        ),
+    )
+    seen_phone_change: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "The last change of a paired phone to this chat's model and modes that the desktop window showed. "
+            "When a phone changed them after it, that change stays and the stricter access counts."
         ),
     )
     timezone: str | None = Field(
@@ -1855,6 +1883,8 @@ class _TurnStreamingResponse(_ChatStreamingResponse):
         super().__init__(content, conversation_id, stages, **kwargs)
         self.turn_id = turn_id
         self._on_close = on_close
+        # Set while phone control is on; a task of the server then reads the turn.
+        self.live: LiveTurn | None = None
         self._last_steps: list[Callable[[], None]] = []
 
     def then(self, step: Callable[[], None]) -> None:
@@ -1940,23 +1970,53 @@ async def _run_detached(response: _TurnStreamingResponse, log: TurnLog) -> None:
         await asyncio.wait({writing})
 
 
-def _detach(response: _TurnStreamingResponse, turn_id: str) -> StreamingResponse:
-    """Give a turn to a task of its own, and answer its client with the turn's events.
+async def _run_with_phone_control(response: _TurnStreamingResponse, live: LiveTurn, log: TurnLog) -> None:
+    """Run a turn that the bridge to the phones follows, and tell the bridge its end after the reply is saved.
+
+    Args:
+        response: The turn.
+        live: What the bridge knows about it.
+        log: Its log.
+    """
+    try:
+        if live.stop_wanted and live.take_back is not None:
+            # The person removed the phone after the store of its message. No turn ran, so no phone gets a push.
+            live.is_silent = True
+            await response.close()
+            await asyncio.to_thread(live.take_back)
+            return
+        if live.stop_wanted:
+            response.turn_end.record("stopped")
+        await _run_detached(response, log)
+        if live.work is not None and live.work.stopped and live.work.task is not None:
+            # The stream of a stopped turn ends after 5 seconds. The CLI can need longer, and until then its tools
+            # work, so a phone must not see "stopped".
+            await asyncio.wait({live.work.task})
+        await live_turns.compare(live)
+    except Exception as error:
+        logger.warning("The message of a removed phone was not taken back (%s)", type(error).__name__)
+    finally:
+        live_turns.finish(live)
+
+
+def _detach(response: _TurnStreamingResponse, turn_id: str) -> TurnLog:
+    """Give a turn to a task of its own.
 
     Args:
         response: The turn, which did not start.
         turn_id: Its id.
 
     Returns:
-        The response that follows the turn.
+        The log of the turn, which has no event yet. Its ``follow`` answers the client.
     """
     response.turn_end.detached = True
     log = TurnLog(turn_id)
-    follower = log.follow()
-    task = asyncio.create_task(_run_detached(response, log))
+    live = response.live
+    run = _run_detached(response, log) if live is None else _run_with_phone_control(response, live, log)
+    task = asyncio.create_task(run)
     _DETACHED_TASKS.add(task)
     task.add_done_callback(_DETACHED_TASKS.discard)
-    return follower
+    return log
 
 
 def _saved_times(before: datetime | None, after: datetime) -> dict[str, str | None]:
@@ -1991,6 +2051,7 @@ def _ensure_conversation(
     extra_repositories: Sequence[ExtraRepository] = (),
     by_user: bool = True,
     new_id: str | None = None,
+    by_phone: bool = False,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -2013,6 +2074,8 @@ def _ensure_conversation(
         extra_repositories: The repositories added to a new conversation's own one.
         by_user: False for a follow-up turn, which the user did not read.
         new_id: The id of a new chat; ``None`` for a random one.
+        by_phone: Whether a paired phone starts the new chat, which the phone may then see. It never comes from a
+            request.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -2054,6 +2117,8 @@ def _ensure_conversation(
         if environment_id is not None:
             row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
+        if by_phone:
+            allow_started_chat(session, row)
         return new_id, title
 
 
@@ -2274,6 +2339,7 @@ def _persist_user_turn(
     scheduled: dict[str, str] | None = None,
     author: str | None = None,
     chained: bool = False,
+    remote: dict[str, Any] | None = None,
     client_turn_id: str | None = None,
     steer_key: str | None = None,
     session: Session | None = None,
@@ -2303,6 +2369,7 @@ def _persist_user_turn(
         author: Who sends the message, since an editor also writes in the owner's chat. The chat's
             reads never return it.
         chained: Whether Skynet starts the turn by itself for subagents that such a turn started.
+        remote: What phone control keeps with the message: the phone that sent it, and the settings of the turn.
         client_turn_id: The id that the client gave the send. No other row of the chat has it.
         steer_key: The key of a detached turn, for a client that knows only the turn.
         session: The caller's open session; None opens one and commits it.
@@ -2316,7 +2383,7 @@ def _persist_user_turn(
             the caller checked the quota.
         HTTPException: 404 when an attached file is deleted before it attaches.
     """
-    metadata: dict[str, Any] = {"steer": True} if steer else {TURN_RUNS_KEY: True}
+    metadata: dict[str, Any] = {**(remote or {}), **({"steer": True} if steer else {TURN_RUNS_KEY: True})}
     if compaction:
         metadata["compaction"] = compaction
     if author:
@@ -3164,6 +3231,26 @@ def _delete_message(job_store, message_id: int) -> None:
         session.commit()
 
 
+def _take_back_message(job_store, conversation_id: str, message_id: int, is_new: bool) -> None:
+    """Delete the message of a paired phone whose turn never runs, and the chat that it made.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat.
+        message_id: The message.
+        is_new: Whether the message made the chat.
+    """
+    _delete_message(job_store, message_id)
+    if not is_new:
+        return
+    with Session(job_store.engine) as session:
+        row = session.get(AgentConversationModel, conversation_id)
+        used = select(AgentMessageModel.id).where(AgentMessageModel.conversation_id == conversation_id).limit(1)
+        if row is not None and session.scalar(used) is None:
+            session.delete(row)
+            session.commit()
+
+
 def _delete_unanswered_wake(job_store, conversation_id: str) -> None:
     """Delete a chat's last message when it is the hidden row of a wake turn, which then has no reply.
 
@@ -3492,6 +3579,7 @@ async def _wrap_with_persistence(
     saved_times: dict[str, str | None] | None = None,
     late_subagents: LateSubagents | None = None,
     turn_end: TurnEnd | None = None,
+    live_turn: Callable[[], LiveTurn | None] = lambda: None,
     phone_turn: PhoneTurn | None = None,
     turn_id: str | None = None,
     turn_notices: TurnNotices | None = None,
@@ -3543,6 +3631,7 @@ async def _wrap_with_persistence(
         saved_times: The ``_saved_times`` of the user turn's write, or ``None``.
         late_subagents: Stores the ends of the subagents that work on after the reply.
         turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
+        live_turn: Gives the turn that phone control follows; the stored reply keeps who answered its requests.
         phone_turn: The setup of a turn from a phone, which its tools save.
             This generator starts it and renews and frees its lease. ``None``
             for any other turn, whose page saves the setup.
@@ -3824,6 +3913,8 @@ async def _wrap_with_persistence(
         if persisted or not (conversation_id and job_store is not None):
             return
         if wake and not content.strip() and not tool_calls and not parts:
+            if (live := live_turn()) is not None:
+                live.is_silent = True
             return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
@@ -3840,6 +3931,8 @@ async def _wrap_with_persistence(
             reply.metadata["notices"].extend(notices)
             notices = reply.metadata["notices"]
         parts.append(reply)
+        if (live := live_turn()) is not None and live.answers:
+            reply.metadata["answers"] = live.answers
         listed = next((part.metadata for part in reversed(parts) if part.metadata["todos"] is not None), None)
         if listed is not None:
             listed["todos"] = _ended_todos(listed["todos"], cut_off)
@@ -4192,7 +4285,7 @@ async def _wrap_with_persistence(
                 notices.append({**notice, "at": int(datetime.now(UTC).timestamp() * 1000)})
                 late_notices = late_notices or persisted
             yield event
-        if not persisted:
+        if not persisted and finished is None:
             # Without ``done``, the work itself broke off.
             turn_end.record("failed")
     except Exception:
@@ -5146,6 +5239,10 @@ def _sees_images(model_config: ModelConfig) -> bool:
     if not settings.local_mode and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
         # A vendor's own model id is only in the BYOK catalog.
         return bool((entry := _catalog_entry(model_config.name)) and entry.supports_vision)
+    # An own endpoint can use the name of a menu model for another model.
+    own_endpoint = metering_token_source(model_config) == TOKEN_SOURCE_BYOK and model_config.base_url
+    if not own_endpoint and (known := menu_sees_images(model_config.name)) is not None:
+        return known
     catalog = catalog_snapshot()
     entry = next((m for m in catalog.models if m.value == model_config.name), None) if catalog else None
     return bool(entry and entry.supports_vision)
@@ -5897,11 +5994,29 @@ async def _followed_by_schedule(
             on_event({"event": "turn_stats", "data": {"stats": {"cents": cents(cli_cost_usd)}}})
 
 
+def _remote_metadata(req: GeneralistAgentRequest, username: str, remote: RemoteTurn | None) -> dict[str, Any] | None:
+    """Return what phone control keeps with the message of a person.
+
+    Args:
+        req: The message.
+        username: The caller.
+        remote: The message of a paired phone, or ``None`` for the window.
+
+    Returns:
+        The phone and the settings of the turn, or ``None`` while phone control is off.
+    """
+    if not settings.local_mode or not (live_turns.is_on(username) or remote is not None):
+        return None
+    device = {DEVICE_KEY: remote.device} if remote is not None else {}
+    return {SETTINGS_KEY: TurnSettings.of_request(req).stored(), **device}
+
+
 def create_generalist_agent_router(
     *,
     job_store=None,
     schedule_runner: ChatScheduleRunner | None = None,
     follow_up_runner: PullRequestFollowUpRunner | None = None,
+    phone_bridge: Bridge | None = None,
 ) -> APIRouter:
     """Mount the ``/optimizations/generalist-agent`` SSE + confirm endpoints.
 
@@ -5912,6 +6027,8 @@ def create_generalist_agent_router(
         schedule_runner: Gets this router's turn start, so a scheduled turn runs as a user's turn does.
         follow_up_runner: Gets this router's turn start, so a follow-up turn
             runs, is billed and is stored as a user's turn.
+        phone_bridge: Gets this router's functions, so a paired phone uses the
+            same ones as the desktop window.
 
     Returns:
         A configured :class:`APIRouter` with the generalist-agent endpoints attached.
@@ -6142,17 +6259,19 @@ def create_generalist_agent_router(
         authorization: str | None,
         *,
         new_chat: bool = False,
+        remote: RemoteTurn | None = None,
     ) -> StreamingResponse:
-        """Start a user's turn and stream it.
+        """Start the turn of a message, from the user's client or from a paired phone, and stream it.
 
         Args:
             req: The request of :func:`generalist_agent`.
             current_user: The authenticated caller.
             authorization: The caller's bearer token.
             new_chat: Whether the client sent a new chat, also when an earlier try already made it.
+            remote: The message of a paired phone.
 
         Returns:
-            The stream.
+            The stream. While phone control is on, it only follows the turn.
         """
         # A message without the setting, as of an old window, must not store the default as the user's "off".
         if settings.local_mode and "command_sandbox" in req.model_fields_set:
@@ -6187,7 +6306,10 @@ def create_generalist_agent_router(
                         _with_wake_replies, job_store, req.conversation_id, req.chat_history
                     )
                     req = req.model_copy(update={"chat_history": history})
-            response = await _start_turn(req, current_user, authorization, held, new_chat=new_chat)
+            if remote is None:
+                # After the waits, so that a change that a phone made during them counts too.
+                req = await live_turns.for_turn(current_user.username, req)
+            response = await _start_turn(req, current_user, authorization, held, new_chat=new_chat, remote=remote)
             if held and not is_host_cli_model(req.model):
                 # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.
                 # The start forgets the CLI session, so the next CLI turn waits for it.
@@ -6198,8 +6320,10 @@ def create_generalist_agent_router(
             raise
         for lock in held:
             response.then(lock.release)
-        if uses_turn_log(req.detach) and response.turn_id is not None:
-            return _detach(response, response.turn_id)
+        if uses_turn_log(req.detach, followed=response.live is not None) and response.turn_id is not None:
+            log = _detach(response, response.turn_id)
+            # A phone follows the turn over its own session, so nobody would read the events for a client.
+            return log.follow() if remote is None else response
         return response
 
     async def _start_turn(
@@ -6213,6 +6337,7 @@ def create_generalist_agent_router(
         away: bool = False,
         chained: bool = False,
         new_chat: bool = False,
+        remote: RemoteTurn | None = None,
     ) -> _TurnStreamingResponse:
         """Store a turn's user row and build the response that streams the turn.
 
@@ -6227,10 +6352,15 @@ def create_generalist_agent_router(
             away: Whether Skynet starts the turn by itself, for the results of late subagents.
             chained: Whether a turn that Skynet started by itself started all of these subagents.
             new_chat: As in :func:`_answer`.
+            remote: The message of a paired phone that starts the turn.
 
         Returns:
             The response. The turn runs while its body is read.
         """
+        by_person = schedule is None and follow_up is None and req.user_message != _WAKE_MARK
+        live: LiveTurn | None = None
+        # Takes the stored message of a phone back when its turn cannot start.
+        take_back: Callable[[], None] | None = None
 
         def _wake_starter(conversation_id: str) -> Callable[[], asyncio.Task[None]]:
             """Bind the start of the turn that streams what the chat's kept CLI began by itself.
@@ -6390,7 +6520,7 @@ def create_generalist_agent_router(
                     lock.release()
 
         sandbox: bool | None = req.command_sandbox
-        if settings.local_mode and (schedule is not None or req.user_message == _WAKE_MARK):
+        if settings.local_mode and (not by_person or remote is not None):
             # No window sent this turn's request, so it holds no setting, or the one of hours ago.
             sandbox = await asyncio.to_thread(command_sandbox.remembered)
 
@@ -6456,7 +6586,8 @@ def create_generalist_agent_router(
                         environment_id=req.environment_id,
                         extra_repositories=req.extra_repositories,
                         by_user=follow_up is None,
-                        new_id=new_id,
+                        new_id=remote.conversation_id if remote is not None else new_id,
+                        by_phone=remote is not None,
                     )
                     # A scheduled turn runs without code mode, so it leaves a new chat's mode open.
                     if schedule is None and not is_host_cli_model(req.model):
@@ -6559,6 +6690,7 @@ def create_generalist_agent_router(
                         chained=chained,
                         client_turn_id=req.client_turn_id,
                         steer_key=req.steer_key if uses_turn_log(req.detach) else None,
+                        remote=_remote_metadata(req, current_user.username, remote) if by_person else None,
                         session=session,
                     )
                     if req.history is not None:
@@ -6571,12 +6703,17 @@ def create_generalist_agent_router(
                     held = {row.id: item["id"] for row, item in zip(media, stored.get("media", []), strict=True)}
                     chat = session.get(AgentConversationModel, cid)
                     after = chat.updated_at if chat else None
-                    session.commit()
+                    # For a phone, the last look at the limits: no change of them comes between it and the commit.
+                    with remote.commit() if remote is not None else contextlib.nullcontext():
+                        session.commit()
                 if after:
                     saved_times.update(_saved_times(before, after))
             except (DomainError, HTTPException, _RepeatedSendError):
                 raise
             except Exception as error:
+                if remote is not None:
+                    # The phone hears that its text is stored, so its turn never runs without that.
+                    raise
                 if req.client_turn_id and isinstance(error, IntegrityError):
                     with Session(job_store.engine) as session:
                         if _stored_send(session, req.conversation_id or new_id, req.client_turn_id) is not None:
@@ -6790,6 +6927,9 @@ def create_generalist_agent_router(
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if remote is not None and conversation_id and user_message_id is not None:
+                is_new = req.conversation_id is None
+                take_back = partial(_take_back_message, job_store, conversation_id, user_message_id, is_new)
             if conversation_id and req.conversation_id and schedule is None and follow_up is None and not away:
                 # Who writes in the chat saw what it told. After the message is stored, as ``_settled`` needs it, and
                 # before the turn runs, so its own items stay unread.
@@ -6900,6 +7040,8 @@ def create_generalist_agent_router(
         except BaseException:
             if user_message_id is not None:
                 await _finish_in_thread(_end_turn_mark, job_store, user_message_id, unstarted=True)
+            if take_back is not None:
+                await _finish_in_thread(take_back)
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise
@@ -6986,6 +7128,7 @@ def create_generalist_agent_router(
             if feedback_target is not None:
                 feedback_target.user_message_id = None
             clean, parts = split_model_text(text)
+            device = live.steer_device(clean) if live is not None else None
             message_id = _persist_user_turn(
                 job_store,
                 cast(str, conversation_id),
@@ -6993,6 +7136,7 @@ def create_generalist_agent_router(
                 steer=True,
                 model_parts=parts,
                 author=current_user.username,
+                remote={DEVICE_KEY: device} if device else None,
             )
             steer_ids[clean] = message_id
             if feedback_target is not None:
@@ -7207,6 +7351,7 @@ def create_generalist_agent_router(
                 and (req.conversation_id or not (req.chat_history or req.compaction_summary))
                 else None,
                 command_variables=command_variables,
+                phone=current_user.phone,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -7358,6 +7503,7 @@ def create_generalist_agent_router(
             background_ends=turn_ends,
             saved_times=saved_times,
             turn_end=turn_end,
+            live_turn=lambda: live,
             phone_turn=phone_turn,
             # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
             # Only the chat's owner can follow a turn.
@@ -7390,6 +7536,28 @@ def create_generalist_agent_router(
             # As in the metering: tracked calls already hold the cost, unless a CLI ran the turn's own calls.
             return cents + sandbox_cents + (cli_cost_usd * 100 if cli_turn or not cents else 0)
 
+        try:
+            live = await live_turns.open(
+                current_user.username,
+                conversation_id,
+                req,
+                turn_end,
+                turn_id=turn_id,
+                remote=remote,
+                by_desk=by_person and remote is None,
+            )
+        except BaseException:
+            if user_message_id is not None:
+                await _finish_in_thread(_end_turn_mark, job_store, user_message_id, unstarted=True)
+            if take_back is not None:
+                await _finish_in_thread(take_back)
+            if claim.beat is not None:
+                await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+            raise
+        if live is not None:
+            live.take_back = take_back
+            live.work = turn_context
+            wrapped = live_turns.tap(live, wrapped)
         body: AsyncIterator[Any]
         if schedule is not None:
             # The run reads the events themselves, in its own task: a cancel then ends the turn, and
@@ -7407,7 +7575,7 @@ def create_generalist_agent_router(
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
 
-        return _TurnStreamingResponse(
+        response = _TurnStreamingResponse(
             body,
             conversation_id,
             # The reply is saved first, and the agent stops before the metering reads its usage.
@@ -7422,6 +7590,99 @@ def create_generalist_agent_router(
                 "X-Accel-Buffering": "no",
             },
         )
+        response.live = live
+        return response
+
+    async def _start_remote_turn(turn: RemoteTurn) -> LiveTurn:
+        """Start a turn with the text of a paired phone, with the model, folder and mode of the chat.
+
+        Args:
+            turn: The text and the settings, or the fields of a new chat.
+
+        Returns:
+            The turn, after its message is stored.
+
+        Raises:
+            LimitError: The person removed the phone during the start. The turn does not run then.
+        """
+
+        def read_chat() -> tuple[list[dict[str, Any]], str | None, dict[str, str]]:
+            """Read what a window sends with a message.
+
+            Returns:
+                The turns, the compaction summary and the accounts of the subagents.
+            """
+            picks = cli_accounts.subagent_picks(local_workspace(turn.conversation_id))
+            with Session(engine) as session:
+                return *stored_window(session, turn.conversation_id), picks
+
+        history, summary, picks = await asyncio.to_thread(read_chat)
+        fields: Mapping[str, Any] = (
+            turn.new_chat
+            if turn.new_chat is not None
+            else {
+                "user_message": turn.text,
+                "chat_history": history,
+                "compaction_summary": summary,
+                "conversation_id": turn.conversation_id,
+                "locale": turn.language,
+                "timezone": turn.time_zone,
+                "media_ids": list(turn.media_ids),
+                **turn.settings.request_fields(),
+            }
+        )
+        req = GeneralistAgentRequest.model_validate({**fields, "steer_key": uuid4().hex, "subagent_accounts": picks})
+        user = AuthenticatedUser(turn.username, "user", ())
+        response = await _answer(req, user, _wake_authorization(turn.username, None), remote=turn)
+        if not isinstance(response, _TurnStreamingResponse) or response.live is None:
+            raise TypeError("The turn of a phone must be followed.")
+        if response.live.stop_wanted:
+            # The person removed the phone after the store. The task of the turn takes the message back.
+            raise LimitError("phone")
+        return response.live
+
+    async def _compact_for_phone(username: str, conversation_id: str, chat: TurnSettings) -> str:
+        """Compact a chat for a paired phone, as ``/compact`` in the window does.
+
+        Args:
+            username: The local user.
+            conversation_id: The chat.
+            chat: The settings of the chat.
+
+        Returns:
+            A short code of the error, or an empty text.
+        """
+
+        def read_chat() -> tuple[list[dict[str, Any]], str | None]:
+            """Read the turns after the last compaction.
+
+            Returns:
+                The turns and the summary.
+            """
+            with Session(engine) as session:
+                return stored_window(session, conversation_id)
+
+        history, summary = await asyncio.to_thread(read_chat)
+        fields = chat.request_fields()
+        names = ("model", "reasoning_effort", "fast_mode", "ultrafast_mode")
+        req = CompactChatRequest(
+            chat_history=cast(Any, history),
+            compaction_summary=summary,
+            conversation_id=conversation_id,
+            **{name: fields[name] for name in names},
+        )
+        response = cast(_ChatStreamingResponse, await compact_chat(req, AuthenticatedUser(username, "user", ())))
+        code = ""
+        try:
+            with stoppable_turn(conversation_id, response.turn_end):
+                async for text in response.body_iterator:
+                    if '"nothing_to_compact"' in str(text):
+                        code = "nothing_to_compact"
+                    elif str(text).startswith(("event: error\n", "event: compaction_error\n")):
+                        code = code or "compaction_failed"
+        finally:
+            await response.close()
+        return code
 
     async def _start_scheduled_turn(run: ClaimedRun, on_event: OnEvent) -> _TurnStreamingResponse:
         """Start a claimed run as the chat's next turn, or as the first turn of a new chat.
@@ -7655,7 +7916,9 @@ def create_generalist_agent_router(
             A :class:`ConfirmApprovalResponse` with ``resolved=True`` on success.
 
         Raises:
-            DomainError: 403 when an API token approves a schedule; 404 when the call id is unknown locally and no durable
+            DomainError: 403 when an API token approves a schedule, or when a phone
+                approves or writes a note without the consent to outside AI (a plain
+                decline needs none); 404 when the call id is unknown locally and no durable
                 store is bound (store-less deployments) — the client surfaces
                 it as a UI warning. With a store, an unmatched confirm is
                 persisted for the replica that owns the stream to pick up.
@@ -7666,6 +7929,12 @@ def create_generalist_agent_router(
             and getattr(request.state, "auth_channel", None) == "api_token"
         ):
             raise DomainError("agent.schedule.session_required", status=403)
+        # The model reads the note, so a decline with a note needs the consent too.
+        if current_user.phone and (req.approved or clean_note(req.note)):
+            require_ai_consent(request, current_user.username)
+        if live_turns.answered_by_phone(current_user.username, req.call_id) is not None:
+            # Nothing waits any more, so nothing is stored. The window hears who answered from the turn's event.
+            return ConfirmApprovalResponse(resolved=False)
         # The extras go first, so the waiting tool finds them as soon as the decision lands.
         post_approval_choice(current_user.username, req.call_id, req.scope, req.note)
         resolved = get_approval_registry().resolve_or_persist(
@@ -7694,10 +7963,13 @@ def create_generalist_agent_router(
 
         Raises:
             HTTPException: 404 when no question waits under the id, 403 when
-                another user's turn asked it.
+                another user's turn asked it, 409 when a paired phone
+                answered first, so the answers must not become a message.
         """
         outcome = get_user_input_registry().resolve(req.call_id, current_user.username, req.answers)
         # Plain HTTP errors: the Mac app's question card shows its own text, so no catalog code is needed.
+        if outcome == "unknown" and live_turns.answered_by_phone(current_user.username, req.call_id) is not None:
+            raise HTTPException(status_code=409, detail="This question was answered on another device.")
         if outcome == "unknown":
             raise HTTPException(status_code=404, detail="No question waits under this id.")
         if outcome == "forbidden":
@@ -7915,5 +8187,7 @@ def create_generalist_agent_router(
 
     if follow_up_runner is not None:
         follow_up_runner.start_turn = _start_follow_up_turn
+    if phone_bridge is not None:
+        phone_bridge.attach_agent(AgentRoutes(_start_remote_turn, _compact_for_phone, stop_subagent))
 
     return router

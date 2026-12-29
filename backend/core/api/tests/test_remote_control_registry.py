@@ -257,9 +257,20 @@ COMPUTER_CALLS = [
     ("POST", "/remote-control/computers/x/phones"),
     ("PUT", "/remote-control/computers/x/phones"),
     ("POST", "/remote-control/computers/x/phones/y/removed"),
+    # The relay (SKY-1700). The devices use the same two paths in opposite directions.
+    ("GET", "/remote-control/computers/x/commands"),
+    ("POST", "/remote-control/computers/x/events"),
+    ("POST", "/remote-control/computers/x/offers"),
+    ("DELETE", "/remote-control/computers/x/offers/w"),
+    ("POST", "/remote-control/computers/x/signals"),
+]
+RELAY_PHONE_CALLS = [
+    ("GET", "/remote-control/pairing"),
+    ("GET", "/remote-control/computers/x/events"),
+    ("POST", "/remote-control/computers/x/commands"),
 ]
 REMOVALS = [("DELETE", "/remote-control/phones/y"), ("DELETE", "/remote-control/computers/z")]
-PHONE_CALLS = [("GET", "/remote-control/computers"), *REMOVALS]
+PHONE_CALLS = [("GET", "/remote-control/computers"), *RELAY_PHONE_CALLS, *REMOVALS]
 WEB_CALLS = [("GET", "/remote-control/devices"), *REMOVALS]
 
 
@@ -293,7 +304,13 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         for method in route.methods
     }
     named = {
-        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{pairing_id}").replace("/z", "/{removal_id}"))
+        (
+            method,
+            path.replace("/x", "/{computer_id}")
+            .replace("/y", "/{pairing_id}")
+            .replace("/z", "/{removal_id}")
+            .replace("/w", "/{offer_id}"),
+        )
         for method, path in COMPUTER_CALLS + PHONE_CALLS + WEB_CALLS
     }
     assert served == named
@@ -312,7 +329,7 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         "phone": {"computer": off_list, "web": off_list},
         "phone_chat": {"computer": off_list, "web": off_list},
     }
-    calls = {"computer": COMPUTER_CALLS, "phone": PHONE_CALLS[:1], "web": WEB_CALLS[:1]}
+    calls = {"computer": COMPUTER_CALLS, "phone": PHONE_CALLS[:-2], "web": WEB_CALLS[:1]}
     for caller, refused in refusals.items():
         for group, expected in refused.items():
             for method, path in calls[group]:

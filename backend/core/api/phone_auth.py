@@ -12,8 +12,11 @@ A leaf module: :mod:`core.api.desktop_auth` and :mod:`core.api.auth` import it.
 
 from __future__ import annotations
 
+from anyio import from_thread
 from fastapi import Request
+from sqlalchemy.orm import Session
 
+from ..storage.models import AiConsentModel
 from .errors import DomainError
 
 CLIENT_KIND_DESKTOP = "desktop"
@@ -61,6 +64,12 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/models/for-agent"),
         ("GET", "/optimizers"),
         ("GET", "/blackbox/engines"),
+        # Provider keys, masked. The replace, order, routing and OpenRouter sign-in routes stay closed (SKY-1735).
+        ("GET", "/billing/byok/keys"),
+        ("GET", "/billing/byok/models"),
+        ("POST", "/billing/byok/keys"),
+        ("POST", "/billing/byok/keys/{key_id}/verify"),
+        ("DELETE", "/billing/byok/keys/{key_id}"),
         # Run setup (SKY-1718). ``phone_setup`` limits what a phone reads from a draft and writes to it.
         ("GET", "/wizard/setup-draft"),
         ("PUT", "/wizard/setup-draft"),
@@ -110,6 +119,11 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/account/export/status"),
         ("POST", "/account/export/link"),
         ("POST", "/account/delete"),
+        # The consent to outside AI, and the report of a bad answer (SKY-1740).
+        ("GET", "/ai-consent"),
+        ("PUT", "/ai-consent"),
+        ("DELETE", "/ai-consent"),
+        ("POST", "/content-reports"),
         # GitHub (SKY-1704). PHONE_FIXED_PARAMS closes the other providers.
         ("GET", "/connectors"),
         ("POST", "/connectors/{provider}/oauth/start"),
@@ -123,8 +137,37 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/remote-control/computers"),
         ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
+        # The relay (SKY-1700): pair, read the answers of a computer and send it commands.
+        ("GET", "/remote-control/pairing"),
+        ("GET", "/remote-control/computers/{computer_id}/events"),
+        ("POST", "/remote-control/computers/{computer_id}/commands"),
     }
 )
+
+# The version of the consent text that the app must show (SKY-1740). Raise it when the text gets a new meaning, for
+# example a new kind of data or a new receiver; each person is then asked again.
+AI_CONSENT_TEXT_VERSION = 1
+
+# The calls that start or continue model work, so a phone needs the person's consent to outside AI for them. A test
+# in ``tests/test_phone_auth.py`` fails for an open route that is neither here nor among the routes with no model work.
+AI_CONSENT_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/optimizations/generalist-agent"),
+        ("POST", "/optimizations/generalist-agent/compact"),
+        ("POST", "/optimizations/generalist-agent/input"),
+        ("POST", "/optimizations/agent-steer"),
+        ("POST", "/optimizations/{optimization_id}/resume"),
+        ("POST", "/agent/optimization/start"),
+        ("POST", "/optimizations/{optimization_id}/restart"),
+        ("POST", "/wizard/setup-draft/submit"),
+    }
+)
+
+# The body fields that a phone may send to a listed route, where the route takes
+# more than a phone may set: a custom endpoint, extra parameters, the off state.
+_PHONE_BODY_FIELDS: dict[tuple[str, str], frozenset[str]] = {
+    ("POST", "/billing/byok/keys"): frozenset({"provider", "secret", "label"}),
+}
 
 # A line of the list opens only for these exact values of its path parameters.
 PHONE_FIXED_PARAMS: dict[tuple[str, str], dict[str, str]] = {
@@ -165,14 +208,70 @@ def phone_route_allowed(request: Request) -> bool:
     return all(params.get(name) == value for name, value in PHONE_FIXED_PARAMS.get(call, {}).items())
 
 
+def _has_closed_field(request: Request) -> bool:
+    """Return whether the body of a listed route sets a field that is closed to a phone.
+
+    Args:
+        request: Incoming request on a listed route.
+
+    Returns:
+        True when the body is an object with a field off the route's field list.
+    """
+    call = (request.scope["method"], request.scope["route"].path)
+    allowed = _PHONE_BODY_FIELDS.get(call)
+    if allowed is None:
+        return False
+    try:
+        # The sign-in checks run in a worker thread. FastAPI read the body before them, so this is its kept copy.
+        body = from_thread.run(request.json)
+    except ValueError:
+        # Not JSON, so it sets no field. The route answers 422 itself.
+        return False
+    return isinstance(body, dict) and not allowed.issuperset(body)
+
+
 def require_phone_route(request: Request) -> None:
-    """Refuse a phone on a route that is not in the list.
+    """Refuse a phone on a route that is not in the list, or with a closed body field.
 
     Args:
         request: Incoming request.
 
     Raises:
-        DomainError: 403 ``auth.phone_route_not_allowed`` off the list.
+        DomainError: 403 ``auth.phone_route_not_allowed`` off the list, or for a closed field.
     """
-    if not phone_route_allowed(request):
+    if not phone_route_allowed(request) or _has_closed_field(request):
         raise DomainError("auth.phone_route_not_allowed", status=403)
+
+
+def require_ai_consent(request: Request, username: str) -> None:
+    """Refuse a phone whose person did not accept the present consent text.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        username: The account of the phone.
+
+    Raises:
+        DomainError: 403 ``ai_consent.required`` without the consent.
+    """
+    with Session(request.app.state.job_store.engine) as session:
+        consent = session.get(AiConsentModel, username)
+    if consent is None or consent.text_version != AI_CONSENT_TEXT_VERSION:
+        raise DomainError("ai_consent.required", status=403)
+
+
+def require_route_consent(request: Request, username: str) -> None:
+    """Refuse a phone on a route of :data:`AI_CONSENT_ROUTES` without the consent.
+
+    The token check calls it, so a refused request makes no model call, no hold
+    and no charge.
+
+    Args:
+        request: Incoming request, after the route matched.
+        username: The account of the phone.
+
+    Raises:
+        DomainError: 403 ``ai_consent.required`` without the consent.
+    """
+    path = getattr(request.scope.get("route"), "path", None)
+    if (request.scope.get("method"), path) in AI_CONSENT_ROUTES:
+        require_ai_consent(request, username)

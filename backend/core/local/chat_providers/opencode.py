@@ -362,6 +362,26 @@ def approval_kind(permission: str, tool_name: str = "") -> ApprovalKind:
     return "command"
 
 
+def _is_whole_command(permission: str, patterns: list[str], tool_input: Mapping[str, Any]) -> bool:
+    """Tell whether the patterns of a request hold all of what the tool runs.
+
+    OpenCode names only the file of an edit, not its change, and only parts of a joined command.
+
+    Args:
+        permission: The request's permission name.
+        patterns: The request's patterns.
+        tool_input: The input of the tool call that asks; empty when unknown.
+
+    Returns:
+        True only for a shell call whose one pattern is its full command, with no other folder.
+    """
+    return (
+        permission in ("bash", "shell")
+        and patterns == [tool_input.get("command")]
+        and set(tool_input) <= {"command", "description", "timeout"}
+    )
+
+
 def _variants(names: Iterable[Any]) -> tuple[str, ...]:
     """Return a model's variants that are effort levels, lowest first.
 
@@ -608,6 +628,7 @@ class OpenCodeSession:
         self._parts: dict[str, dict[str, Any]] = {}
         self._emitted: dict[str, int] = {}
         self._tools: dict[str, str] = {}
+        self._inputs: dict[str, dict[str, Any]] = {}
         self._started_tools: set[str] = set()
         self._pending: set[str] = set()
         self._questions: dict[str, list[dict[str, Any]]] = {}
@@ -1540,6 +1561,7 @@ class OpenCodeSession:
         tool = str(part.get("tool") or "")
         self._tools[call_id] = tool
         state = value if isinstance(value := part.get("state"), dict) else {}
+        self._inputs[call_id] = value if isinstance(value := state.get("input"), dict) else {}
         status = state.get("status")
         metadata = value if isinstance(value := state.get("metadata"), dict) else {}
         kind = tool_kind(tool, self._mcp_name)
@@ -1693,7 +1715,8 @@ class OpenCodeSession:
         request_id = str(request["id"])
         permission = str(request.get("permission") or "")
         patterns = [str(pattern) for pattern in request.get("patterns") or []]
-        tool = self._tools.get(str((request.get("tool") or {}).get("callID")), "")
+        call_id = str((request.get("tool") or {}).get("callID"))
+        tool = self._tools.get(call_id, "")
         self._pending.add(request_id)
         # OpenCode names an MCP tool only as ``<server>_<tool>``, which cannot name the server with
         # certainty, so every request shows its card, as T3's OpenCode adapter asks for every one.
@@ -1704,6 +1727,7 @@ class OpenCodeSession:
                 permission,
                 "\n".join(patterns) or permission,
                 {"permission": permission, "patterns": patterns, "metadata": request.get("metadata") or {}},
+                session_narrow=_is_whole_command(permission, patterns, self._inputs.get(call_id, {})),
             )
         ]
 

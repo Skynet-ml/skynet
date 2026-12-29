@@ -14,13 +14,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import litellm
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
-from core.api import local_model_menu
+from core.api import local_model_menu, model_catalog
 from core.api.errors import DomainError
 from core.api.model_catalog import CatalogModel
 from core.api.routers import _helpers as helpers_module
@@ -46,13 +47,15 @@ _KEYED = [
 
 @pytest.fixture(autouse=True)
 def _no_cached_cli_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with no host CLI rows and no background listing, so no test leaks them.
+    """Start each test with no host CLI rows, no background listing and no known menu, so no test leaks them.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
     """
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", None)
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
+    monkeypatch.setattr(local_model_menu, "_vision", {})
+    monkeypatch.setattr(model_catalog, "_openrouter_images", {})
 
 
 @pytest.fixture
@@ -119,6 +122,129 @@ def test_managed_lists_the_hosted_catalogue_as_the_composer_does(
         "anthropic/claude-k",
         "openrouter/a/managed",
     ]
+
+
+def test_the_last_menu_says_which_models_see_images(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each read replaces the answers, "sees images" wins between two rows, and an own endpoint gives none.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(local_model_menu, "_vision", {"openrouter/old/model": False})
+    _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
+    keyed = [
+        _KEYED[0].model_copy(update={"supports_vision": True}),
+        CatalogModel(value="lab::openai/local-1", label="Local", provider="lab", byok_provider="lab"),
+    ]
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
+
+    local_model_menu.key_and_managed_models(engine, "u")
+
+    assert local_model_menu._vision == {"openrouter/a/managed": True}
+    assert local_model_menu.menu_sees_images("openrouter/old/model") is None
+
+
+@pytest.mark.parametrize(
+    ("meta", "flag", "sees"),
+    [
+        ({}, False, None),
+        ({"supports_vision": None}, False, None),
+        ({"supported_modalities": ["text", "image"]}, False, True),
+        ({"supported_modalities": ["text"]}, False, None),
+        ({"supports_vision": False}, False, False),
+        ({"supports_vision": True}, True, True),
+        (None, False, False),
+        (None, True, True),
+    ],
+)
+@pytest.mark.parametrize("named", ["openrouter/a/m", "a/m"])
+def test_a_missing_flag_is_unknown_and_not_no(
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    meta: dict[str, Any] | None,
+    flag: bool,
+    sees: bool | None,
+    named: str,
+) -> None:
+    """LiteLLM can say nothing about images. A model that only a live listing has declares its flag.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+        meta: LiteLLM's entry, or ``None`` for no entry.
+        flag: The flag of the row.
+        sees: The expected answer.
+        named: LiteLLM's name of the model, with or without the provider.
+    """
+    monkeypatch.setattr(litellm, "model_cost", {} if meta is None else {named: meta})
+    row = _KEYED[0].model_copy(update={"value": "openrouter/a/m", "supports_vision": flag})
+    _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=[row]))
+
+    [listed] = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert local_model_menu.menu_sees_images("openrouter/a/m") is sees
+    # The phone's list reads the row with the name of its key in front.
+    assert listed.value == "openrouter::openrouter/a/m"
+    assert local_model_menu.row_sees_images(listed) is sees
+
+
+@pytest.mark.parametrize("known_first", [True, False])
+def test_an_unknown_row_wins_over_a_no(engine: Engine, monkeypatch: pytest.MonkeyPatch, known_first: bool) -> None:
+    """Two rows of one model differ: one source says no and the other says nothing, so the answer is unknown.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+        known_first: Whether the row that says no is the first one.
+    """
+    _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
+    answers = iter([False, None] if known_first else [None, False])
+    monkeypatch.setattr(
+        local_model_menu,
+        "row_sees_images",
+        lambda row: next(answers) if row.value == "openrouter/a/managed" else False,
+    )
+
+    local_model_menu.key_and_managed_models(engine, "u")
+
+    assert local_model_menu._vision == {"openrouter/a/managed": None, "anthropic/claude-k": False}
+
+
+def test_the_live_listing_wins_over_litellm(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """LiteLLM can lag OpenRouter. The menu takes what the listing of the key declares, and the rows stay the same.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    old = {"supports_vision": False}
+    names = ("a/sees", "a/blind", "a/silent")
+    monkeypatch.setattr(litellm, "model_cost", {f"openrouter/{name}": old for name in names})
+    listing = {
+        "a/sees": {"architecture": {"input_modalities": ["text", "image"]}},
+        "a/blind": {"architecture": {"input_modalities": ["text"]}},
+        "a/silent": {},
+    }
+    monkeypatch.setattr(model_catalog, "_fetch_models_index", lambda *_: listing)
+    monkeypatch.setattr(model_catalog, "_read_hosted_hidden", lambda: None)
+    model_catalog.probe_byok_provider_models("openrouter", "fake")
+    rows = [
+        _KEYED[0].model_copy(update={"value": f"openrouter/{name}", "supports_vision": name == "a/blind"})
+        for name in names
+    ]
+    _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=rows))
+
+    listed = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert local_model_menu._vision == {
+        "openrouter/a/sees": True,
+        "openrouter/a/blind": False,
+        "openrouter/a/silent": False,
+    }
+    assert [row.supports_vision for row in listed] == [False, True, False]
 
 
 def test_a_hosted_failure_leaves_managed_empty(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:

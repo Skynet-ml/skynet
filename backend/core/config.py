@@ -169,6 +169,8 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
 # app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
+# REMOTE_CONSENT_SECRET is not a setting, because a setting can also come from the environment
+# or a .env file: core/local/remote/dialog_proof.py reads it from the file only.
 SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
 
 
@@ -1053,6 +1055,13 @@ class Settings(BaseSettings):
         alias="DESKTOP_RELEASES_BUCKET",
         description="Private S3 bucket with the Mac app update manifests and zips. Empty answers every update "
         "check with no update.",
+    )
+    # A malformed value stops the start, as for the other settings, so a wrong minimum never reaches an installed app.
+    mobile_min_app_version: str = Field(
+        default="",
+        pattern=r"^([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})?$",
+        alias="MOBILE_MIN_APP_VERSION",
+        description="Oldest iPhone app version that the server accepts, as MAJOR.MINOR.PATCH. Empty refuses no version.",
     )
     step_log_flush_window_seconds: float = Field(
         default=0.5,

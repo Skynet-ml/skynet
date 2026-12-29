@@ -1187,7 +1187,12 @@ async def test_approval_round_trip(
     approvals = [e for e in events if isinstance(e, ApprovalRequested)]
     assert approvals == [
         ApprovalRequested(
-            "per_1", "command", "bash", "rm x", {"permission": "bash", "patterns": ["rm x"], "metadata": {}}
+            "per_1",
+            "command",
+            "bash",
+            "rm x",
+            {"permission": "bash", "patterns": ["rm x"], "metadata": {}},
+            session_narrow=False,  # The tool call runs another command.
         )
     ]
     assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": reply}
@@ -1775,7 +1780,12 @@ async def test_with_the_switch_off_an_opencode_chat_is_the_same_as_before_the_sw
     assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == [
         ToolStarted("call_x", "execute", "execute", {"code": "await tools.bash()"}),
         ApprovalRequested(
-            "per_1", "file_change", "edit", "/w/a.py", {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}}
+            "per_1",
+            "file_change",
+            "edit",
+            "/w/a.py",
+            {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}},
+            session_narrow=False,
         ),
         ToolStarted("call_1", "bash", "rm", {"command": "ls"}, "command"),
         ToolFinished("call_1", "done"),
@@ -1938,6 +1948,32 @@ async def test_an_added_account_does_not_use_the_users_own_server(
         assert (call.args[0] == "http://127.0.0.1:9") is not added
     finally:
         await session.close()
+
+
+@pytest.mark.parametrize(
+    ("permission", "patterns", "tool_input", "whole"),
+    [
+        ("bash", ["make test"], {"command": "make test", "description": "Test", "timeout": 5}, True),
+        ("bash", ["make test"], {"command": "make test && rm x"}, False),
+        ("bash", ["make test", "rm x"], {"command": "make test && rm x"}, False),
+        ("bash", ["make test"], {"command": "make test", "workdir": "/etc"}, False),
+        ("bash", ["make test"], {}, False),
+        ("edit", ["/w/a.py"], {"filePath": "/w/a.py", "newString": "x"}, False),
+        ("docs_search", ["*"], {"query": "x"}, False),
+    ],
+)
+def test_only_a_full_shell_command_is_the_same_action(
+    permission: str, patterns: list[str], tool_input: dict[str, Any], whole: bool
+) -> None:
+    """The patterns of an edit, an MCP tool or a joined command leave out what the tool does.
+
+    Args:
+        permission: The request's permission name.
+        patterns: The request's patterns.
+        tool_input: The input of the tool call.
+        whole: Whether the patterns hold all of it.
+    """
+    assert opencode._is_whole_command(permission, patterns, tool_input) is whole
 
 
 async def test_a_cancel_that_comes_with_the_server_url_ends_the_start(

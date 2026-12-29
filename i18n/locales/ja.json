@@ -424,6 +424,10 @@
     "notifier.title.new_best": "最適化がより良いバージョンを見つけました",
     "notifier.title.stage": "最適化が新しいステージに進みました",
     "notifier.title.stuck": "最適化が改善していません",
+    "notifier.computer.needs_you": "{computer}: エージェントがあなたの対応を待っています",
+    "notifier.computer.done": "{computer}: エージェントが完了しました",
+    "notifier.computer.failed": "{computer}: エージェントがエラーで停止しました",
+    "notifier.computer.more": "{computer}: エージェントからほかにもお知らせがあります",
     "email.fact.score": "スコア",
     "email.fact.delta": "ベースライン比",
     "email.fact.spent": "費用",
@@ -523,6 +527,12 @@
     "local.disk_full": "ディスクがいっぱいです。コンピューターの空き容量を増やしてから、もう一度お試しください。",
     "local.not_available": "この機能は {term.appName} のデスクトップアプリでのみ使用できます。",
     "local.folder_not_picked": "{term.appName} はアプリで選んだフォルダーだけを読み取ります。フォルダーをもう一度選んでください。",
+    "local.remote.no_dialog": "これを許可できるのはデスクトップアプリのダイアログだけです。{term.appName} を終了して開き直し、もう一度お試しください。",
+    "local.remote.change_ended": "この変更を確認できる時間が過ぎました。もう一度お試しください。",
+    "local.remote.not_confirmed": "デスクトップアプリがこの変更を確認しなかったため、何も変更されていません。",
+    "local.remote.folder_refused": "スマートフォンではこのフォルダーを使用できません。プロジェクトのフォルダーを選んでください。",
+    "local.remote.phone_known": "このスマートフォンはすでに別のキーでペアリングされています。先に削除してから、もう一度ペアリングしてください。",
+    "local.remote.pairing_ended": "ペアリングが終了しました。もう一度始めてください。",
     "models.managed_unavailable_local": "デスクトップアプリではマネージドモデルを使用できません。サブスクリプションモデルか、ご自身のプロバイダーキーを選択してください。",
     "sync.import_local_only_disabled": "インポートはホスト版の {term.appName} アカウントでのみ動作し、デスクトップアプリでは動作しません。",
     "sync.unsupported_schema": "このエクスポートファイルは未対応の形式 ({schema}) です。",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "各リポジトリは一度だけ追加できます。{repository} はすでにこのチャットにあります。",
     "agent.follow_up.busy": "このチャットの別のターンが実行中です。",
     "agent.follow_up.message": "{repository} のプルリクエスト #{number} で動きがありました。確認して、必要ならコードを修正してください。",
-    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。"
+    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。",
+    "ai_consent.required": "この操作の前に、外部AIサービスの利用を許可してください。",
+    "ai_consent.text_outdated": "同意文が変更されました。新しい文を読んで、もう一度選択してください。",
+    "content_reports.message_not_found": "このAIの回答は見つかりませんでした。"
   }
 }

@@ -138,6 +138,7 @@ from .browser_tools import (
     read_control,
 )
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
+from .chat_box_hold import PHONE_BALANCE_RULE, phone_balance_text
 from .chat_environment import repository_config_of_chat
 from .chat_network_request import (
     ALLOW_HOST_PROMPT,
@@ -688,18 +689,26 @@ class ApprovalRegistry:
             self._blocking_pending[call_id] = (event, None)
         return event
 
-    def resolve(self, call_id: str, approved: bool) -> bool:
+    def resolve(self, call_id: str, approved: bool, check: Callable[[], None] | None = None) -> bool:
         """Complete a pending approval future.
 
         Args:
             call_id: Identifier matching a previous :meth:`register` call.
             approved: The user's decision (True to allow, False to decline).
+            check: Runs under the lock when the call still waits, and raises to refuse the decision. The call
+                then still waits. With a check, a call that has a decision already is not resolved again.
 
         Returns:
             True when a matching pending future was resolved; False if the
             id was unknown or already settled.
         """
         with self._lock:
+            if check is not None:
+                waiting = self._pending.get(call_id)
+                relayed = self._blocking_pending.get(call_id)
+                if (waiting is None or waiting.done()) and (relayed is None or relayed[0].is_set()):
+                    return False
+                check()
             fut = self._pending.pop(call_id, None)
             blocking = self._blocking_pending.get(call_id)
             if blocking is not None:
@@ -1074,8 +1083,9 @@ async def _ask_native_approval(
 
     Returns:
         Whether the user approved, and the scope: ``conversation`` lets the CLI
-        allow the same action for the rest of its session; ``cancel`` declines
-        and stops the CLI's turn.
+        allow the same action for the rest of its session; ``narrow`` does so
+        only for requests as narrow as this one; ``cancel`` declines and stops
+        the CLI's turn.
     """
     call_id = pending["id"]
     key = approval_key(call_id, owner)
@@ -1098,7 +1108,7 @@ async def _ask_native_approval(
     if not approved and choice.note:
         resolved["note"] = choice.note
     emit({"event": "approval_resolved", "data": resolved})
-    return approved, scope
+    return approved, "narrow" if scope == "conversation" and choice.narrow else scope
 
 
 def _settle(fut: asyncio.Future[dict[str, list[str]]], answers: dict[str, list[str]]) -> None:
@@ -1144,7 +1154,7 @@ class UserInputRegistry:
         return fut
 
     def resolve(
-        self, call_id: str, owner: str, answers: dict[str, list[str]]
+        self, call_id: str, owner: str, answers: dict[str, list[str]], check: Callable[[], None] | None = None
     ) -> Literal["resolved", "unknown", "forbidden"]:
         """Give a waiting question its answers; safe from any thread.
 
@@ -1152,6 +1162,8 @@ class UserInputRegistry:
             call_id: The id from the ``user_input_request`` event.
             owner: Username of the caller that answers.
             answers: Question id to the picked labels or the typed text.
+            check: Runs under the lock when the question still waits, and raises to refuse the answers. The question
+                then still waits. With a check, a repeat of the same answers is ``unknown``.
 
         Returns:
             ``resolved``, also for a repeat of the same answers, ``unknown`` when
@@ -1161,9 +1173,12 @@ class UserInputRegistry:
         with self._lock:
             entry = self._pending.get(call_id)
             if entry is None:
-                return "resolved" if self._answered.get(call_id) == (owner, answers) else "unknown"
+                is_repeat = check is None and self._answered.get(call_id) == (owner, answers)
+                return "resolved" if is_repeat else "unknown"
             if entry[0] != owner:
                 return "forbidden"
+            if check is not None:
+                check()
             del self._pending[call_id]
             self._answered[call_id] = (owner, answers)
             if len(self._answered) > _ANSWERED_INPUTS_KEPT:
@@ -2299,6 +2314,57 @@ class _ApprovalGatedTool:
         # The snapshot's ``repo_branch`` is the pinned commit when there is one, and a branch write clears it.
         if branch is not None and str(branch).strip() != str(current.get("repo_branch") or ""):
             self._authoring_flag.source_changed = True
+
+
+def _phone_tool(call: Callable[..., Any]) -> Callable[..., Any]:
+    """Make a tool of a phone turn answer with the phone's balance texts.
+
+    Args:
+        call: The tool's function.
+
+    Returns:
+        The function, whose result and error hold no advice to add credit.
+    """
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        """Call the tool.
+
+        Args:
+            *args: The call's positional arguments.
+            **kwargs: The call's named arguments.
+
+        Returns:
+            The tool's result.
+        """
+        try:
+            return phone_balance_text(call(*args, **kwargs))
+        except Exception as error:
+            # The same error, so a caller still knows its type.
+            error.args = tuple(phone_balance_text(part) for part in error.args)
+            raise
+
+    return run
+
+
+def _phone_events(emit: Callable[[dict], None]) -> Callable[[dict], None]:
+    """Make a phone turn show and store its tool results with the phone's balance texts.
+
+    Args:
+        emit: Sends one stream event.
+
+    Returns:
+        The sender, which changes only the results and the output of tools.
+    """
+
+    def send(event: dict) -> None:
+        """Send one event.
+
+        Args:
+            event: The event.
+        """
+        emit(phone_balance_text(event) if event.get("event") in ("tool_end", "tool_output") else event)
+
+    return send
 
 
 def _with_plugin_skills(skills: list[Skill]) -> list[Skill]:
@@ -7054,6 +7120,7 @@ async def _drive_generalist_agent(
     sole_author: Callable[[], str | None] | None = None,
     own_count_key: str | None = None,
     command_variables: bool,
+    phone: bool = False,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -7137,6 +7204,8 @@ async def _drive_generalist_agent(
         own_count_key: The user's own key for that count, or ``None`` for a managed turn.
         command_variables: Whether the turn's commands get the saved
             variables of the chat's environment.
+        phone: Whether the turn comes from a phone session, so no text may
+            tell the user to add credit (:data:`PHONE_BALANCE_RULE`).
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -7151,6 +7220,9 @@ async def _drive_generalist_agent(
     # A CLI turn takes the chat's own mode, and its ``SessionConfig`` applies the same rule.
     chat_mode = ChatMode(trust_mode)
     trust_mode = turn_mode(chat_mode, "plan" if planning else "default").value
+    if phone:
+        emit = _phone_events(emit)
+        chat_history = [turn if turn.get("role") == "user" else phone_balance_text(turn) for turn in chat_history]
     async with _mcp_session(mcp_url, auth_header=auth_header) as session, AsyncExitStack() as stack:
         listing = await session.list_tools()
         allowed_names = screen_tools(tools_for(wizard_state), wizard_state)
@@ -7949,6 +8021,10 @@ async def _drive_generalist_agent(
             # The turn reads text of other people with no user there, so it gets the sandbox and the one branch only:
             # no connector, no other repository, no setting and no paid work.
             dspy_tools = [tool for tool in dspy_tools if tool.name in {*follow_up_tools, TODO_WRITE_TOOL}]
+        if phone:
+            # The subagents copy these tools when they start, so theirs change too.
+            for tool in dspy_tools:
+                tool.func = _phone_tool(tool.func)
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
         # consumes this event and writes the recorded values into
@@ -7974,6 +8050,8 @@ async def _drive_generalist_agent(
                 complete=_screen_complete(wizard_state),
             )
         )
+        if phone:
+            signature = signature.with_instructions(phone_balance_text(signature.instructions))
         built = signature.instructions
         blocks = [PromptBlock("shared", built)]
 
@@ -7990,6 +8068,9 @@ async def _drive_generalist_agent(
             signature = signature.with_instructions(f"{signature.instructions}{gap}{text}")
             blocks.append(PromptBlock(kind, text))
 
+        if phone:
+            add_block("shared", PHONE_BALANCE_RULE)
+            subagent_notes.append(PHONE_BALANCE_RULE)
         # Codex refuses its list tool in plan mode.
         if own_list and not (planning and host_cli[0].provider_id == CODEX_PROVIDER_ID):
             add_block("shared", _CLI_TODO_RULE, gap="\n")
@@ -8058,13 +8139,14 @@ async def _drive_generalist_agent(
                 The refusal for the agent, or ``None``.
             """
             refusal = screen_guard(outputs) if screen_guard is not None else None
-            return refusal or (tagged.refuse() if tagged is not None else None) or runs.late_results()
+            refusal = refusal or (tagged.refuse() if tagged is not None else None) or runs.late_results()
+            return phone_balance_text(refusal) if phone else refusal
 
         react = AgentProgram(
             signature,
             tools=dspy_tools,
             max_iters=_METRIC_MAX_ITERS if screen == "metric" else 12,
-            submit_guard=reply_guard if has_subagents else screen_guard,
+            submit_guard=reply_guard if has_subagents or (phone and screen_guard is not None) else screen_guard,
             owed=tagged.refuse if tagged is not None else None,
         )
         inbox = (
@@ -8094,6 +8176,8 @@ async def _drive_generalist_agent(
         )
         ended = subagent_notices(subagents.notices) if subagents is not None and has_subagents else ""
         lead = notices + ("" if bare else ended + helpers) + browser_note
+        if phone:
+            lead = phone_balance_text(lead)
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
@@ -8538,6 +8622,7 @@ async def run_generalist_agent(
     follow_up: FollowedPull | None = None,
     sole_author: Callable[[], str | None] | None = None,
     command_variables: bool,
+    phone: bool = False,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -8649,6 +8734,8 @@ async def run_generalist_agent(
         command_variables: Whether the turn's commands get the saved variables
             of the chat's environment. The caller also builds ``file_tools``
             by it.
+        phone: Whether the turn comes from a phone session, so no text may tell
+            the user to add credit.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -8790,6 +8877,7 @@ async def run_generalist_agent(
             sole_author=sole_author if vendor_may_count else None,
             own_count_key=own_count_key,
             command_variables=command_variables,
+            phone=phone,
         )
     )
     if turn_context is not None:

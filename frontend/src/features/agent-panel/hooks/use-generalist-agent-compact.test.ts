@@ -31,6 +31,9 @@ const stubs: Record<string, string> = {
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
+  "./use-phone-chats":
+    "const none = { chats: new Map(), phoneOf: () => undefined, changePhone: () => false };" +
+    "export const usePhoneChats = () => none;",
   "@/shared/lib/api":
     "export const webPicked = () => false;" +
     "export const postAgentSteer = async () => null;" +

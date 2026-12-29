@@ -552,6 +552,28 @@ async def test_a_failed_message_keeps_the_session_that_it_leaves(
     assert mark is on
 
 
+def _on_reply(shown: asyncio.Event) -> Callable[[dict[str, Any]], None]:
+    """Make an emitter that waits for the CLI's own output.
+
+    Args:
+        shown: Set at the first event of the CLI.
+
+    Returns:
+        The emitter.
+    """
+
+    def emit(event: dict[str, Any]) -> None:
+        """Skip the notice that a new session starts, which comes before the CLI runs.
+
+        Args:
+            event: The stream event.
+        """
+        if event["event"] != "provider_notice":
+            shown.set()
+
+    return emit
+
+
 @pytest.mark.parametrize(
     ("message", "session"), [("HANG", "new-0"), ("TALK", None), ("HALF", None)], ids=["silent", "talked", "failed"]
 )
@@ -570,7 +592,7 @@ async def test_the_left_session_goes_when_the_new_one_answers(
     await asyncio.wait_for(_turn(chat, "one", code_mode=True), 20)
     (chat / "log.jsonl").unlink()
     shown = asyncio.Event()
-    turn = asyncio.create_task(_turn(chat, message, code_mode=False, history=_HISTORY, emit=lambda _event: shown.set()))
+    turn = asyncio.create_task(_turn(chat, message, code_mode=False, history=_HISTORY, emit=_on_reply(shown)))
     if message == "HALF":
         with pytest.raises(ServiceError, match="It failed"):
             await asyncio.wait_for(turn, 20)
@@ -608,7 +630,7 @@ async def test_a_helper_resumes_a_task_that_ended_early_under_the_same_rule(
         await asyncio.wait_for(_turn(chat, "one", code_mode=started, helper=True), 20)
     shown = asyncio.Event()
     task = asyncio.create_task(
-        _turn(chat, message, code_mode=switch, helper=True, history=_HISTORY, emit=lambda _event: shown.set())
+        _turn(chat, message, code_mode=switch, helper=True, history=_HISTORY, emit=_on_reply(shown))
     )
     if message == "HALF":
         with pytest.raises(ServiceError, match="It failed"):

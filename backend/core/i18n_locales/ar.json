@@ -424,6 +424,10 @@
     "notifier.title.new_best": "وجد التحسين نسخة أفضل",
     "notifier.title.stage": "انتقل التحسين إلى مرحلة جديدة",
     "notifier.title.stuck": "التحسين لا يتقدم",
+    "notifier.computer.needs_you": "على {computer}: وكيل يحتاج إليك",
+    "notifier.computer.done": "على {computer}: أنهى وكيل عمله",
+    "notifier.computer.failed": "على {computer}: توقف وكيل بسبب خطأ",
+    "notifier.computer.more": "على {computer}: هناك المزيد من أخبار وكلائك",
     "email.fact.score": "النتيجة",
     "email.fact.delta": "مقارنة بخط الأساس",
     "email.fact.spent": "المُنفَق",
@@ -523,6 +527,12 @@
     "local.disk_full": "القرص ممتلئ. أفرِغ بعض المساحة على جهاز الكمبيوتر وحاول مرة أخرى.",
     "local.not_available": "هذه الميزة متاحة فقط في تطبيق {term.appName} لسطح المكتب.",
     "local.folder_not_picked": "لا يقرأ {term.appName} إلا مجلدًا اخترته في التطبيق. اختر المجلد مرة أخرى.",
+    "local.remote.no_dialog": "لا يمكن السماح بذلك إلا من نافذة في تطبيق سطح المكتب. أغلق {term.appName} وافتحه مجددًا، ثم حاول مرة أخرى.",
+    "local.remote.change_ended": "انتهت مهلة تأكيد هذا التغيير. حاول مرة أخرى.",
+    "local.remote.not_confirmed": "لم يؤكد تطبيق سطح المكتب هذا التغيير، لذلك لم يتغير شيء.",
+    "local.remote.folder_refused": "لا يمكن للهاتف استخدام هذا المجلد. اختر مجلد مشروع.",
+    "local.remote.phone_known": "هذا الهاتف مقترن بالفعل بمفاتيح أخرى. أزله أولًا، ثم أقرنه من جديد.",
+    "local.remote.pairing_ended": "انتهى الاقتران. ابدأه من جديد.",
     "models.managed_unavailable_local": "لا يمكن لتطبيق سطح المكتب استخدام النماذج المُدارة. اختر نموذج اشتراك أو مفتاح المزوّد الخاص بك.",
     "sync.import_local_only_disabled": "يعمل الاستيراد فقط في حساب {term.appName} المستضاف، وليس في تطبيق سطح المكتب.",
     "sync.unsupported_schema": "يستخدم ملف التصدير تنسيقًا غير مدعوم ({schema}).",
@@ -613,6 +623,9 @@
     "agent.conversation.extra_twice": "يمكنك إضافة كل مستودع مرة واحدة فقط. {repository} موجود بالفعل في هذه المحادثة.",
     "agent.follow_up.busy": "هناك دور آخر يعمل الآن في هذه المحادثة.",
     "agent.follow_up.message": "حدث شيء في طلب السحب #{number} في {repository}. راجعه وأصلح الكود إذا لزم الأمر.",
-    "agent.follow_up.shared": "يمكن لشخص آخر الكتابة في هذه المحادثة، أو كان يمكنه ذلك سابقًا، لذلك تبقى المتابعة متوقفة."
+    "agent.follow_up.shared": "يمكن لشخص آخر الكتابة في هذه المحادثة، أو كان يمكنه ذلك سابقًا، لذلك تبقى المتابعة متوقفة.",
+    "ai_consent.required": "اسمح باستخدام خدمات الذكاء الاصطناعي الخارجية قبل القيام بذلك.",
+    "ai_consent.text_outdated": "تغيّر نص الموافقة. اقرأ النص الجديد واختر مرة أخرى.",
+    "content_reports.message_not_found": "لم يتم العثور على إجابة الذكاء الاصطناعي هذه."
   }
 }
