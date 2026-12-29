@@ -4048,6 +4048,34 @@ async def test_a_phone_pairs_when_a_new_code_opens_right_after_allow(world: Worl
     assert (await state_of(world, second["id"], "waiting"))["change_id"] is None
 
 
+async def test_a_phone_pairs_when_the_limits_are_not_read_after_allow(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One failed read of the database after the phone is stored must not leave the phone without an answer."""
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    phone = phone_pairing(code)
+    world.relay.frames_in.put_nowait(PairingText(code["id"], LINK, phone.request(offer)))
+    change_id = (await state_of(world, code["id"], "asking"))["change_id"]
+    posted = world.relay.posted[LINK]
+    phone.digits(await asyncio.wait_for(posted.get(), 10))
+    real = bridge_module.hosted_link.link_status
+
+    def fail_once(*arguments: Any) -> Any:
+        """Fail the first read only."""
+        monkeypatch.setattr(bridge_module.hosted_link, "link_status", real)
+        raise OSError("no database")
+
+    monkeypatch.setattr(bridge_module.hosted_link, "link_status", fail_once)
+    with pytest.raises(OSError, match="no database"):
+        await desk_answers(
+            world.app, f"/local/remote-control/changes/{change_id}/confirm", {"proof": prove(change_id)}
+        )
+    phone.finish(await asyncio.wait_for(posted.get(), 10), digits_confirmed=True)
+    assert [added.name for added in world.relay.added] == ["New phone"]
+    await until(lambda: world.bridge.connection == "online")
+
+
 async def test_an_offer_comes_again_after_a_new_connection(world: World) -> None:
     """The server can lose an offer with the connection, so the same one goes out again, until a phone answered."""
     await until(lambda: world.bridge.connection == "online")
