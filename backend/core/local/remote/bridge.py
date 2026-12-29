@@ -574,6 +574,7 @@ class Bridge:
                 self._turns.desk_message = self._desk_message
                 self._turns.desk_request = self._desk_request
                 self._turns.keep_open = partial(keep_open, self._engine)
+                self._turns.ended_unheard = self.handlers["controls"].turn_ended
                 self._turns.look = self._look
                 for turn in self._turns.listen(self._topics, self.username):
                     self._chats.turn_ended(turn, is_late=True)
