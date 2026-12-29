@@ -220,7 +220,9 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
   that causes a red batch run leaves the batch and gets its fix in its own
-  branch.
+  branch. Exception: a reviewed fix that changes only test files may join the
+  same batch. Then only the failed CI groups run again, once (Gilad,
+  2026-12-29). Limits: "Test fixes" in the `skynet-pr-workflow` skill.
 
 ## Test accounts and environments (MANDATORY)
 
