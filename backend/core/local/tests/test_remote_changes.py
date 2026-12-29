@@ -1771,7 +1771,7 @@ def test_a_rename_of_only_letter_case_deletes_the_old_name(
 def test_a_name_that_git_still_knows_is_not_deleted(tmp_path: Path) -> None:
     """Follow Git: a rename of only letter case that the index does not have is no change."""
     if not _ignores_case(tmp_path):
-        pytest.skip("Needs a disk that ignores letter case")
+        pytest.skip("the file system is case-sensitive")
     _repository(tmp_path)
     (tmp_path / "dir").mkdir()
     for name in ("Readme.md", "dir/a.txt"):
