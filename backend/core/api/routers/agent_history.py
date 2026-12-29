@@ -135,6 +135,9 @@ ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
 # On the user row of a turn from its start to its end. The turn has the id of that row.
 TURN_RUNS_KEY = "turn_runs"
+# On the user row of a turn: the files that changed in the chat's folder on this computer while the turn worked.
+# Only the owner's phone gets them, so no copy of the chat and no route has them.
+FOLDER_CHANGES_KEY = "folder_changes"
 TURN_ID_TEXT = (
     "The id of the reader's own turn that runs now, in a chat that they own; else null. A client can follow the "
     "events of a turn that was sent with ``detach``. The events route answers 410 for another turn."
@@ -1908,6 +1911,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
         "open_requests",
         "unread_steers",
         "lost",
+        FOLDER_CHANGES_KEY,
         TURN_RUNS_KEY,
         AUTHOR_KEY,
     )

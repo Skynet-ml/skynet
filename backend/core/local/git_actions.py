@@ -43,11 +43,13 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -55,7 +57,7 @@ import unicodedata
 from collections.abc import Callable, Generator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -63,7 +65,7 @@ from ..connectors.github import BRANCH_LIMIT
 from ..connectors.github_repo import RepoFetchError, git_command, git_environment
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..remote_control.protocol import PROJECT_PATH
-from ..safe_paths import check_name, is_redirect, open_below
+from ..safe_paths import check_name, entry_mode, is_redirect, list_names, open_below, parent_of
 from . import git_access, git_programs
 from .claude_code import search_path
 from .cli_probe import cli_env
@@ -268,6 +270,8 @@ _KEY = secrets.token_bytes(32)
 _GUARD: ContextVar[Guard] = ContextVar("git_guard", default=nullcontext)
 # What the person approved for this folder. Without it, the caller takes the programs as they are.
 _APPROVED: ContextVar[Approved | None] = ContextVar("git_approved", default=None)
+# When every read of the caller must be over, on the monotonic clock.
+_DEADLINE: ContextVar[float] = ContextVar("git_deadline", default=math.inf)
 # (folder, remote key) -> when the remote last answered, and its default branch.
 _LIVE_DEFAULTS: dict[tuple[Path, str], tuple[float, str]] = {}
 
@@ -309,6 +313,33 @@ def guarded(guard: Guard, approved: Approved | None = None) -> Generator[None]:
     finally:
         _GUARD.reset(token)
         _APPROVED.reset(approved_token)
+
+
+@contextlib.contextmanager
+def finished_by(end: float) -> Generator[None]:
+    """Stop the reads in this block at one moment, however many commands they need.
+
+    Args:
+        end: The moment, on the monotonic clock. A read after it gives ``timed_out``.
+
+    Yields:
+        Nothing.
+    """
+    token = _DEADLINE.set(end)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _check_deadline() -> None:
+    """Refuse to go on after the moment of :func:`finished_by`.
+
+    Raises:
+        GitActionError: ``timed_out``.
+    """
+    if time.monotonic() > _DEADLINE.get():
+        raise GitActionError("timed_out")
 
 
 @dataclass(frozen=True)
@@ -353,6 +384,34 @@ class RepositoryStatus:
     behind: int | None
     files: tuple[ChangedFile, ...]
     truncated: bool
+
+
+@dataclass(frozen=True)
+class FileState:
+    """One file on disk: its change, and its mode and blob id. ``content`` is ``None`` for a file that is not there.
+
+    A file that Skynet does not open, such as a private file, has the reason in place of the blob id.
+    """
+
+    change: Literal["added", "modified", "deleted"]
+    content: str | None
+    # The mode and blob id in the present commit, if the file is there.
+    committed: str | None = None
+    # Each id that a commit can give this content. It is empty for a file that Skynet does not open.
+    forms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FolderState:
+    """The commit of a repository, and the files that are different from it."""
+
+    root: Path
+    commit: str
+    files: dict[str, FileState]
+    # What is there but not in ``files``. A folder ends with a slash and stands for all that is in it.
+    unlisted: frozenset[str] = frozenset()
+    # What a sparse checkout keeps off the disk, written in the same way.
+    sparse: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -470,6 +529,9 @@ class _Repo:
     push: _Remote | None = None
     defaults: tuple[str, ...] = ()
     file_mode: bool = True
+    # What this look saw: the names in a folder, and whether a path is there only in other letter case.
+    names: dict[str, frozenset[str]] = field(default_factory=dict)
+    recased: dict[str, bool] = field(default_factory=dict)
 
     @property
     def remote_key(self) -> str:
@@ -489,6 +551,7 @@ class _Change:
     kind: Literal["added", "modified", "deleted"]
     staged: bool
     head_mode: str = "000000"
+    head_id: str = ""
     index_mode: str = "000000"
     index_id: str = ""
     blocked: BlockedReason | None = None
@@ -612,6 +675,7 @@ def _git(
     Raises:
         GitActionError: When Git is missing, runs out of time, or prints too much, or a program is not approved.
     """
+    _check_deadline()
     if writes:
         _check_programs(root)
     try:
@@ -647,7 +711,7 @@ def _git(
             raise GitActionError("git_missing" if root.is_dir() else "not_repository") from error
         except (OSError, ValueError) as error:
             raise GitActionError("git_failed") from error
-        end = time.monotonic() + seconds
+        end = min(time.monotonic() + seconds, _DEADLINE.get())
         try:
             while True:
                 try:
@@ -1173,20 +1237,26 @@ def _status_settings(repo: _Repo) -> tuple[tuple[str, str], ...]:
     return tuple((key, repo.config[key][-1]) for key in _STATUS_SETTINGS if key in repo.config)
 
 
-def _changes(repo: _Repo) -> dict[str, _Change]:
+def _changes(repo: _Repo, ignored: set[str] | None = None) -> dict[str, _Change]:
     """Read the changed files with a command that starts no other program.
 
     Args:
         repo: The repository.
+        ignored: Gets the ignored files and folders, if the caller needs them.
 
     Returns:
         The changes by path, sorted.
     """
     options = ("--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty")
+    if ignored is not None:
+        options = (*options, "--ignored=matching")
     with tempfile.TemporaryDirectory(prefix="skynet-git-") as folder:
         extra = _status_folder(repo, Path(folder))
         done = _must(_git(repo.root, "status", *options, settings=_status_settings(repo), extra=extra))
         changes = _read_changes(done)
+        if ignored is not None:
+            entries = done.out.decode("utf-8", "surrogateescape").split("\0")
+            ignored.update(entry[2:] for entry in entries if entry.startswith("! "))
         if any(key.startswith("filter.lfs.") for key in repo.config):
             for path in _unchanged_lfs(repo, changes, extra):
                 del changes[path]
@@ -1208,8 +1278,9 @@ def _read_changes(done: _Done) -> dict[str, _Change]:
         if change is None:
             continue
         # ``git rm --cached`` gives a deleted and a new entry for one file.
-        if change.path in changes:
+        if first := changes.get(change.path):
             change.blocked = "partly_staged"
+            change.head_mode, change.head_id = first.head_mode, first.head_id
         changes[change.path] = change
     return changes
 
@@ -1275,8 +1346,8 @@ def _change(entry: str) -> _Change | None:
         return _Change(entry.split(" ", 10)[10], "modified", staged=True, blocked="conflict")
     if kind != "1 ":
         return None
-    _, state, _, head_mode, index_mode, file_mode, _, index_id, path = entry.split(" ", 8)
-    change = _Change(path, "modified", state[0] != ".", head_mode, index_mode, index_id)
+    _, state, _, head_mode, index_mode, file_mode, head_id, index_id, path = entry.split(" ", 8)
+    change = _Change(path, "modified", state[0] != ".", head_mode, head_id, index_mode, index_id)
     if file_mode == "000000":
         change.kind = "deleted"
     elif head_mode == "000000":
@@ -1316,13 +1387,14 @@ def _shown(text: str) -> str:
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")[:_MAX_SHOWN_CHARS]
 
 
-def _inspect(repo: _Repo, change: _Change, budget: int) -> tuple[ChangedFile, str, bytes]:
+def _inspect(repo: _Repo, change: _Change, budget: int, *, any_name: bool = False) -> tuple[ChangedFile, str, bytes]:
     """Read one changed file once, so the hash and the content are of the same bytes.
 
     Args:
         repo: The repository.
         change: The change.
         budget: The most bytes to read.
+        any_name: Also read a file with a name that a phone cannot open. The caller may not pass its content on.
 
     Returns:
         The file to show, its Git mode and its content.
@@ -1332,7 +1404,7 @@ def _inspect(repo: _Repo, change: _Change, budget: int) -> tuple[ChangedFile, st
     mode, data = "000000", b""
     private = is_private_file(repo.root, change.path.rstrip("/"))
     named = len(path) <= PROJECT_PATH["maxLength"] and re.fullmatch(PROJECT_PATH["pattern"], path.rstrip("/"))
-    if path != change.path or not named:
+    if not any_name and (path != change.path or not named):
         blocked = "name"
     elif blocked != "link" and is_redirect(repo.root / change.path):
         blocked = "link"
@@ -1421,6 +1493,273 @@ def read_status(folder: str | os.PathLike[str]) -> RepositoryStatus:
         files=tuple(files),
         truncated=len(changes) > MAX_STATUS_FILES,
     )
+
+
+def _blob(repo: _Repo, mode: str, data: bytes) -> str:
+    """Name a content as a commit names it, without a write to the object store.
+
+    Args:
+        repo: The repository.
+        mode: The Git mode.
+        data: The content.
+
+    Returns:
+        The mode and the blob id.
+    """
+    blob = hashlib.new("sha256" if repo.commit and len(repo.commit) == 64 else "sha1", usedforsecurity=False)
+    blob.update(b"blob %d\0" % len(data) + data)
+    return f"{mode} {blob.hexdigest()}"
+
+
+def _unopened(repo: _Repo, path: str, shown: ChangedFile) -> str:
+    """Tell apart two states of a file that Skynet does not open.
+
+    Args:
+        repo: The repository.
+        path: Its path.
+        shown: The file, with the reason.
+
+    Returns:
+        The reason and the time of the last change. An unreadable file also has the time of its status, which no
+        program can set back. For a private file it is only the reason, so nobody learns when it changed.
+    """
+    with contextlib.suppress(OSError):
+        if not shown.private:
+            info = os.lstat(repo.root / path)
+            status = f" {info.st_ctime_ns}" if shown.blocked == "unreadable" else ""
+            return f"{shown.blocked} {info.st_mtime_ns}{status}"
+    return str(shown.blocked)
+
+
+def _is_recased(repo: _Repo, path: str) -> bool:
+    """Tell whether a path is there only in other letter case, on a disk that ignores letter case.
+
+    Args:
+        repo: The repository.
+        path: A path that the disk finds.
+
+    Returns:
+        False when the index has the path: then Git finds the file by this name too, and sees no rename.
+    """
+    # Git tests the disk in the same way.
+    if not os.path.lexists(repo.root / ".GIT"):
+        return False
+    parts = path.split("/")
+    for end in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:end])
+        if prefix not in repo.recased:
+            above = "/".join(parts[: end - 1])
+            if above not in repo.names:
+                with parent_of(repo.root, prefix) as (folder, _):
+                    repo.names[above] = frozenset(unicodedata.normalize("NFC", name) for name in list_names(folder))
+            repo.recased[prefix] = (
+                unicodedata.normalize("NFC", parts[end - 1]) not in repo.names[above]
+                and not _must(_git(repo.root, "--literal-pathspecs", "ls-files", "-z", "--", prefix)).out
+            )
+        if repo.recased[prefix]:
+            return True
+    return False
+
+
+def _on_disk(repo: _Repo, change: _Change) -> bool:
+    """Tell whether a path is there, without a step through a link.
+
+    Args:
+        repo: The repository.
+        change: The change. Only a nested repository can be a folder.
+
+    Returns:
+        True also when the system does not let Skynet look.
+    """
+    try:
+        with parent_of(repo.root, change.path.rstrip("/")) as (folder, name):
+            if change.blocked == "nested_repository":
+                return True
+            if stat.S_ISDIR(entry_mode(folder, name)):
+                return False
+        return not _is_recased(repo, change.path)
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _file_state(repo: _Repo, change: _Change, budget: int) -> tuple[FileState, int]:
+    """Read what one file holds on disk.
+
+    Args:
+        repo: The repository.
+        change: The change.
+        budget: The most bytes to read.
+
+    Returns:
+        The state, and the number of bytes that were read.
+
+    Raises:
+        GitActionError: ``too_large`` when the budget is too small for the file.
+    """
+    _check_deadline()
+    committed = None if change.head_mode == "000000" else f"{change.head_mode} {change.head_id}"
+    if not _on_disk(repo, change):
+        return FileState(change.kind, None, committed), 0
+    # A file that is only out of the index is still there to read.
+    kind = "added" if change.kind == "deleted" else change.kind
+    mode = change.head_mode if change.index_mode == "000000" else change.index_mode
+    # The disk tells whether it is a link now. Git also says so for a file that took the place of a link.
+    if change.blocked == "link":
+        change = replace(change, blocked=None)
+    # Only hashes leave this function, so the rule for the names that a phone can open does not count here.
+    shown, mode, data = _inspect(repo, replace(change, kind=kind, index_mode=mode), budget, any_name=True)
+    if shown.blocked == "too_large" and budget < MAX_FILE_BYTES:
+        raise GitActionError("too_large")
+    if shown.blocked:
+        return FileState(change.kind, _unopened(repo, change.path, shown), committed), 0
+    forms = [data]
+    if b"\r\n" in data:
+        forms.append(data.replace(b"\r\n", b"\n"))
+    if any(key.startswith("filter.lfs.") for key in repo.config):
+        oid = hashlib.sha256(data).hexdigest()
+        forms.append(f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(data)}\n".encode())
+    ids = tuple(_blob(repo, mode, form) for form in forms)
+    return FileState(change.kind, ids[0], committed, ids), len(data)
+
+
+def _use_commit(repo: _Repo, changes: Mapping[str, _Change]) -> None:
+    """Correct what the present commit holds where ``git status`` does not say it.
+
+    In a conflict, Git can move the content of another path to a file, so the sides of the conflict do not tell it.
+    A deleted file that was only announced with ``git add -N`` looks like a file of the commit.
+
+    Args:
+        repo: The repository, with a commit.
+        changes: The changes by path. This changes them.
+    """
+    unsure = {
+        path: change
+        for path, change in changes.items()
+        if change.blocked == "conflict" or (change.kind == "deleted" and not change.staged)
+    }
+    if not unsure:
+        return
+    command = ("--literal-pathspecs", "ls-tree", "-z", str(repo.commit), "--", *unsure)
+    committed = {}
+    for entry in _must(_git(repo.root, *command)).out.decode("utf-8", "surrogateescape").split("\0")[:-1]:
+        about, _, path = entry.partition("\t")
+        mode, kind, blob = about.split(" ")
+        if kind == "blob" or (kind == "commit" and unsure[path].blocked != "conflict"):
+            committed[path] = (mode, blob)
+    for path, change in unsure.items():
+        change.head_mode, change.head_id = committed.get(path, ("000000", ""))
+
+
+def _sparse_paths(repo: _Repo) -> frozenset[str]:
+    """List what a sparse checkout keeps off the disk.
+
+    Args:
+        repo: The repository.
+
+    Returns:
+        The files, and with a slash at the end the folders. It is empty without a sparse checkout.
+    """
+    if _git(repo.root, "config", "--type=bool", "--get", "core.sparseCheckout").text != "true":
+        return frozenset()
+    # An index that is too large to read whole must not stop the comparison.
+    done = _must(_git(repo.root, "ls-files", "-t", "-z", "--sparse", cut_at=_MAX_OUTPUT_BYTES))
+    entries = done.out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    return frozenset(entry[2:] for entry in entries if entry.startswith("S "))
+
+
+def read_state(folder: str | os.PathLike[str]) -> FolderState:
+    """Read what each changed file holds, to compare it with a later state. It writes nothing.
+
+    Args:
+        folder: The top folder of the repository.
+
+    Returns:
+        The state.
+
+    Raises:
+        GitActionError: When the folder is not the top of a supported repository with a commit, or has too many
+            changes to read them all.
+    """
+    repo = _open(folder)
+    if repo.commit is None:
+        raise GitActionError("unborn_branch")
+    unlisted: set[str] = set()
+    changes = _changes(repo, unlisted)
+    if len(changes) > MAX_STATUS_FILES:
+        raise GitActionError("too_large")
+    _use_commit(repo, changes)
+    files = {}
+    budget = MAX_TOTAL_BYTES
+    for path, change in changes.items():
+        if change.blocked == "conflict":
+            # A conflict does not tell that the file on disk is different: Git can leave the user's file as it is.
+            change.kind = "added"
+        if change.blocked in ("partly_staged", "conflict"):
+            # Only a commit from the phone has a problem with these. Their content is as readable as any other.
+            change.blocked = None
+        files[path], size = _file_state(repo, change, budget)
+        if (files[path].content or "").startswith("too_large"):
+            raise GitActionError("too_large")
+        budget -= size
+    unlisted.update(path for path in files if path.endswith("/"))
+    return FolderState(repo.root, repo.commit, files, frozenset(unlisted), _sparse_paths(repo))
+
+
+def read_files(root: Path, known: Mapping[str, str | None]) -> dict[str, FileState]:
+    """Read files that ``git status`` does not list, in the same way as :func:`read_state`. It writes nothing.
+
+    Args:
+        root: The top folder of the repository, from :func:`read_state`.
+        known: The paths, each with its earlier content: the mode and blob id, or the reason.
+
+    Returns:
+        The state of each path.
+
+    Raises:
+        GitActionError: When there are too many files, or too much to read.
+    """
+    if len(known) > MAX_STATUS_FILES:
+        raise GitActionError("too_large")
+    files = {}
+    if known:
+        repo = _open(root)
+        budget = MAX_TOTAL_BYTES
+        for path, content in known.items():
+            mode = (content or "").split(" ")[0]
+            nested = mode in ("160000", "nested_repository")
+            # Without file modes in the repository, the earlier mode is the only one that is known.
+            change = _Change(path, "added", False, index_mode=mode, blocked="nested_repository" if nested else None)
+            files[path], size = _file_state(repo, change, budget)
+            budget -= size
+    return files
+
+
+def read_commit_changes(root: Path, old: str, new: str) -> dict[str, tuple[str | None, str | None]]:
+    """Compare the files of two commits without their content.
+
+    Args:
+        root: The top folder of the repository, from :func:`read_state`.
+        old: The first commit.
+        new: The second commit.
+
+    Returns:
+        For each different path, its mode and blob id in both commits; ``None`` where it does not exist.
+
+    Raises:
+        GitActionError: When Git cannot read one of the commits.
+    """
+    options = ("-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv")
+    parts = _must(_git(root, "diff-tree", *options, old, new)).out.decode("utf-8", "surrogateescape").split("\0")
+    found = {}
+    for entry, path in zip(parts[::2], parts[1::2], strict=False):
+        old_mode, new_mode, old_id, new_id, _ = entry.removeprefix(":").split(" ")
+        found[path] = (
+            None if old_mode == "000000" else f"{old_mode} {old_id}",
+            None if new_mode == "000000" else f"{new_mode} {new_id}",
+        )
+    return found
 
 
 def read_diff(folder: str | os.PathLike[str], path: str, bound: str) -> FileDiff:

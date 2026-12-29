@@ -54,7 +54,7 @@ from ...remote_control.session import HANDSHAKE_SECONDS, ComputerHandshake
 from ...storage.models import AgentConversationModel
 from .. import hosted_link
 from ..chat_providers.base import ChatMode
-from . import computer_key, policy
+from . import computer_key, policy, turn_changes
 from .command_log import StoredCommandLog, _is_id
 from .dialog_proof import Change
 from .handlers import attachments, changes, chats, controls, files, git, new_chat, route, tasks, terminal
@@ -513,6 +513,7 @@ class Bridge:
                 self._turns.desk_message = self._desk_message
                 self._turns.desk_request = self._desk_request
                 self._turns.keep_open = partial(keep_open, self._engine)
+                self._turns.look = self._look
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 state_dir = Path(settings.local_state_dir or tempfile.gettempdir())
                 if self._signals is None:
@@ -922,6 +923,23 @@ class Bridge:
             folders = chat_folders(row) if row is not None else []
         folder = approved_folder(limits, folders[0]) if limits is not None and folders else None
         return (folder.id, _folder_name(folder)) if folder is not None else ("", "")
+
+    def _look(self, turn: LiveTurn) -> Callable[[], None] | None:
+        """Read the files of a chat's folder before a turn. It runs in a worker thread.
+
+        Args:
+            turn: The turn.
+
+        Returns:
+            The function that compares them after the turn; ``None`` for a chat outside, and for one with more than
+            one repository, because a change in the others would stay unseen.
+        """
+        limits = self._limits
+        with Session(self._engine) as session:
+            row = session.get(AgentConversationModel, turn.chat_id)
+            folders = chat_folders(row) if row is not None else []
+        folder = approved_folder(limits, folders[0]) if limits is not None and len(folders) == 1 else None
+        return turn_changes.look(self._engine, turn, folders[0], folder.path) if folder is not None else None
 
     def _name_card(self, turn: LiveTurn, event: dict[str, Any]) -> dict[str, Any]:
         """Let the handler of the tasks name the subagent of a request.

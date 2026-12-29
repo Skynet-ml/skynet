@@ -330,7 +330,8 @@ event that it does not know, so that a newer computer can add one.
 command has a feature name, and `features` in `remote.ready` lists the names that the computer reads (`FEATURES` in
 `protocol.py`). The phone sends the field only when the name is there. In Swift, `RemoteCommand` takes the name and
 `RemoteChannel` throws `updateComputer` if the computer does not list it. A field that a command cannot work without
-needs a new version. The list is empty now.
+needs a new version. The list is empty now. A new optional field of an answer needs no name: an older phone does not read
+it, and a newer phone takes a missing field as "not known". So a value of an older field never gets a new meaning.
 
 **Parts.** Each message from the computer goes in 1 to 64 parts. A part is its number (4 bytes, big-endian, from 1), the
 count (4 bytes), and the bytes. The parts of two messages never mix. A command has no parts.
@@ -372,8 +373,14 @@ in the tasks of the chat and never uses it as a path. A `path` is a place inside
 no `.` or `..` step, no backslash and no colon. No step ends with a dot or a space, and no step is a device name of
 Windows, because Windows reads such a path as another file. The handler must still check links. Only the `path` of
 `changes.diff` has a wider form, with no start at the root and no `.` or `..` step, because a chat can change a file with
-such a name. The handler looks it up in the chat's own record of the edits and opens no file. The name of a file to send has no
+such a name. The handler looks it up in the chat's own records of the changes and opens no file. The name of a file to send has no
 separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
+
+**The changes of a chat.** A row of `changes.list` comes from an edit tool of the chat, or it has `during_turn`. Such a
+file changed while the chat worked, and no edit tool reported it. A command, the person or another chat can be the
+author, so the phone never names one. It has `note` `no_diff`, because the computer stores no content. `compared` tells
+that the computer looked at the Git state of the folder before and after each turn of the chat. Without it, changes of
+commands can be missing. Ignored files, and files of a repository inside the repository, are never in the list.
 
 **The address of a Git remote** has no user part after `://`, not even `git@`, because that part can be a token. The
 handler removes it before it sends a status. If this module refuses an answer of a handler as `malformed`, the caller

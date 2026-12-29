@@ -7,11 +7,18 @@ through the real stop route.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import hashlib
+import os
+import subprocess
+import threading
+import time
+import unicodedata
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
+from uuid import uuid4
 
 import pytest
 from fastapi.routing import APIRoute
@@ -28,8 +35,11 @@ from ...service_gateway.agents.generalist import ApprovalRegistry, _ask_native_a
 from ...service_gateway.agents.local_command_runner import CommandSession, SessionTable
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base
 from ...storage.remote import RemoteDBJobStore
+from .. import git_actions
 from ..chat_providers.claude import file_changes as claude_changes
 from ..chat_providers.codex import file_change_patch
+from ..remote import turn_changes
+from ..remote import turns as turns_module
 from ..remote.handlers import changes as changes_handler
 from ..remote.handlers import tasks as tasks_handler
 from ..remote.handlers.changes import MAX_DIFF_BYTES, MAX_FILES, ChangeRefusedError, list_changes, read_diff
@@ -42,6 +52,8 @@ from ..remote.handlers.tasks import (
     name_subagent,
     stop_task,
 )
+from ..remote.turn_changes import TurnFile
+from ..remote.turns import live_turns
 from . import test_remote_bridge as bridge_tests
 
 _USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
@@ -942,3 +954,854 @@ async def test_a_running_turn_shows_its_changes_and_names_the_subagent_that_asks
     assert turn.approvals["c1"]["subagent"] == {"id": "s1", "name": "Tests"}
     release.set()
     await desk.close()
+
+
+def test_a_task_from_before_a_restart_is_lost_and_not_running(
+    computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show a command as lost when the app that started it is gone, because nobody can say how it ended."""
+    computer.save("chat-1", _command(computer, "chat-1", "dev", "ready\n"))
+    [task] = list_tasks(computer.read("chat-1", ()))["tasks"]
+    assert (task["task_id"], task["state"], task["stoppable"]) == ("dev", "running", True)
+
+    # A new process starts with empty tables.
+    computer.tables["chat-1"] = SessionTable()
+    [task] = list_tasks(computer.read("chat-1", ()))["tasks"]
+    assert (task["task_id"], task["state"], task["stoppable"]) == ("dev", "lost", False)
+
+
+def _git(folder: Path, *args: str) -> str:
+    """Run Git as a command of a chat does.
+
+    Args:
+        folder: The folder.
+        *args: The arguments.
+
+    Returns:
+        The output.
+    """
+    names = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    done = subprocess.run(["git", *names, *args], cwd=folder, check=True, capture_output=True, text=True)
+    return done.stdout
+
+
+def _repository(folder: Path, **files: str) -> None:
+    """Make a repository with one commit.
+
+    Args:
+        folder: Its folder.
+        **files: More content by file name, without its ``.txt``.
+    """
+    _git(folder, "init", "-q", "-b", "main")
+    for name, text in {"base": "base\n", **files}.items():
+        (folder / f"{name}.txt").write_text(text)
+    (folder / ".gitignore").write_text("*.log\n")
+    _git(folder, "add", "-A")
+    _git(folder, "commit", "-qm", "first")
+
+
+def _working(*steps: Callable[[], Any]) -> Any:
+    """Build a CLI turn whose commands change files and that reports no edit.
+
+    Args:
+        *steps: What the commands do.
+
+    Returns:
+        The script for ``World.script``.
+    """
+
+    async def script(config: Any, provider: Any) -> AsyncIterator[Any]:
+        """Do the steps, and answer."""
+        for step in steps:
+            step()
+        async for event in bridge_tests.finish_turn(config, provider):
+            yield event
+
+    return script
+
+
+async def _send(world: bridge_tests.World, phone: Any, chat: str = bridge_tests.CHAT) -> dict[str, Any]:
+    """Run one turn to its end, and read the list.
+
+    Args:
+        world: The computer.
+        phone: The phone.
+        chat: The chat.
+
+    Returns:
+        The body of ``changes.list``.
+    """
+    sent = await phone.ask("chats.send", {"client_turn_id": uuid4().hex, "text": "go"}, chat=chat)
+    assert sent["code"] == "ok"
+    await bridge_tests.until(lambda: not live_turns.running(chat) and len(world.messages(chat)) % 2 == 0)
+    return (await phone.ask("changes.list", {}, chat=chat))["body"]
+
+
+def _seen(listed: dict[str, Any]) -> list[tuple[str, str]]:
+    """Read the files of a list that nobody reported.
+
+    Args:
+        listed: The body of ``changes.list``.
+
+    Returns:
+        The path and the change of each.
+    """
+    return [(file["path"], file["change"]) for file in listed["files"] if file.get("during_turn")]
+
+
+async def test_the_list_has_the_files_that_a_command_changed(built: None, world: bridge_tests.World) -> None:
+    """Compare the content before and after a turn, also over a commit, and never claim the author or the lines."""
+    project = world.project
+    _repository(project, gone="g\n", dirty="d\n", kept="k\n", staged="s\n")
+    for name in ("dirty", "kept", "staged"):
+        (project / f"{name}.txt").write_text("mine\n")
+
+    def commit() -> None:
+        """Commit a file that was dirty before the turn, and one that the turn makes."""
+        (project / "committed.txt").write_text("c\n")
+        _git(project, "add", "staged.txt", "committed.txt")
+        _git(project, "commit", "-qm", "second")
+
+    world.script = _working(
+        lambda: (project / "base.txt").write_text("changed\n"),
+        lambda: (project / "dirty.txt").write_text("more\n"),
+        (project / "gone.txt").unlink,
+        lambda: (project / "שלום.txt").write_text("n\n"),
+        lambda: (project / "build.log").write_text("ignored\n"),
+        commit,
+    )
+    phone = await world.phone()
+    listed = await _send(world, phone)
+
+    assert listed["compared"] is True
+    assert _seen(listed) == [
+        ("base.txt", "modified"),
+        ("committed.txt", "added"),
+        ("dirty.txt", "modified"),
+        ("gone.txt", "deleted"),
+        ("שלום.txt", "added"),
+    ]
+    row = {"path": "base.txt", "change": "modified", "added_lines": 0, "deleted_lines": 0, "hidden": False}
+    row = {**row, "note": "no_diff", "during_turn": True}
+    assert listed["files"][0] == row
+    read = await phone.ask("changes.diff", {"path": "base.txt"}, chat=bridge_tests.CHAT)
+    assert (read["code"], read["body"]) == ("ok", {"file": row, "diff": "", "truncated": False})
+
+    # A turn that changes nothing adds nothing, and a file that comes and goes over two turns is no change.
+    world.script = _working((project / "committed.txt").unlink)
+    listed = await _send(world, phone)
+    assert "committed.txt" not in dict(_seen(listed))
+    assert listed["compared"] is True
+
+    # Only the phone of the owner gets it.
+    _, detail = await bridge_tests.desk_answers(world.app, f"/agent/conversations/{bridge_tests.CHAT}", method="GET")
+    assert agent_history.FOLDER_CHANGES_KEY in str([message.router_metadata for message in world.messages()])
+    assert agent_history.FOLDER_CHANGES_KEY not in str([detail, world.calls])
+    assert "committed.txt" not in str([detail, world.calls])
+
+
+async def test_an_edit_tool_wins_over_the_comparison(built: None, world: bridge_tests.World) -> None:
+    """Show a file one time, with its lines, when an edit tool of the chat reported it."""
+    _repository(world.project)
+    world.script = _working(lambda: (world.project / "base.txt").write_text("changed\n"))
+    phone = await world.phone()
+    await _send(world, phone)
+    _store_reply(world, bridge_tests.CHAT, *_edits(_change("base.txt")))
+
+    listed = (await phone.ask("changes.list", {}, chat=bridge_tests.CHAT))["body"]
+    [file] = listed["files"]
+    assert (file["path"], file["added_lines"], "during_turn" in file) == ("base.txt", 2, False)
+
+
+async def test_a_private_file_of_a_command_has_no_name(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hide a private file, a link, and a file that the rules refuse only after the turn. Open none of them."""
+    project = world.project
+    _repository(project)
+    outside = project.parent / "outside.txt"
+    outside.write_text("outside")
+    opened: list[str] = []
+    real_open = git_actions.open_below
+
+    def watched(root: Path, path: str) -> Any:
+        """Note each file of the project that a look opens."""
+        if root == project.resolve():
+            opened.append(path)
+        return real_open(root, path)
+
+    monkeypatch.setattr(git_actions, "open_below", watched)
+    world.script = _working(
+        lambda: (project / ".env").write_text("KEY=1"),
+        lambda: (project / "link.txt").symlink_to(outside),
+        lambda: (project / "later.txt").write_text("x"),
+    )
+    phone = await world.phone()
+    listed = await _send(world, phone)
+    assert _seen(listed) == [("later.txt", "added")]
+    assert [file["path"] for file in listed["files"] if file["hidden"]] == ["", ""]
+    assert opened == ["later.txt"]
+
+    is_private = changes_handler.is_private_file
+    monkeypatch.setattr(
+        changes_handler, "is_private_file", lambda folder, path: path == "later.txt" or is_private(folder, path)
+    )
+    listed = (await phone.ask("changes.list", {}, chat=bridge_tests.CHAT))["body"]
+    assert [(file["path"], file["hidden"]) for file in listed["files"]] == [("", True)] * 3
+    for path in (".env", "link.txt", "later.txt"):
+        refused = await phone.ask("changes.diff", {"path": path}, chat=bridge_tests.CHAT)
+        assert (path, refused["code"], refused["body"]) == (path, "not_allowed", {})
+
+
+def test_a_file_that_was_private_at_the_turn_stays_hidden(folder: Path) -> None:
+    """The rules can get looser later, but the file was private when the chat changed it.
+
+    Args:
+        folder: The chat's folder.
+    """
+    files = {"notes.txt": TurnFile("modified", hidden=True)}
+    [row] = list_changes([], folder, files)["files"]
+    assert (row["path"], row["hidden"]) == ("", True)
+    with pytest.raises(ChangeRefusedError, match="not_allowed"):
+        read_diff([], folder, "notes.txt", files)
+
+
+async def test_a_chat_in_a_subfolder_has_only_its_own_files(built: None, world: bridge_tests.World) -> None:
+    """Leave out what changed beside the folder of the chat, and name the files from that folder."""
+    _repository(world.project)
+    inside = world.project / "app"
+    inside.mkdir()
+    with Session(world.engine) as session, session.begin():
+        chat = session.get(AgentConversationModel, bridge_tests.CHAT)
+        assert chat is not None
+        chat.repo_path = str(inside)
+    world.script = _working(
+        lambda: (inside / "a.txt").write_text("a"), lambda: (world.project / "beside.txt").write_text("b")
+    )
+    listed = await _send(world, await world.phone())
+    assert (_seen(listed), len(listed["files"]), listed["compared"]) == ([("a.txt", "added")], 1, True)
+
+
+async def test_two_turns_in_one_folder_both_show_the_file(built: None, world: bridge_tests.World) -> None:
+    """Give both chats the mark that says that nobody knows the author."""
+    _repository(world.project)
+    with Session(world.engine) as session, session.begin():
+        session.add(
+            AgentConversationModel(
+                id="second", username=bridge_tests.USER, repo_provider="local", repo_path=str(world.project)
+            )
+        )
+    release = asyncio.Event()
+    world.script = bridge_tests.holding(release)
+    phone = await world.phone()
+    chats = (bridge_tests.CHAT, "second")
+    for chat in chats:
+        sent = await phone.ask("chats.send", {"client_turn_id": chat, "text": "go"}, chat=chat)
+        assert sent["code"] == "ok"
+    await bridge_tests.until(lambda: len(world.calls) == 2)
+    (world.project / "shared.txt").write_text("who")
+    release.set()
+    await bridge_tests.until(lambda: not live_turns.all_running())
+    for chat in chats:
+        listed = (await phone.ask("changes.list", {}, chat=chat))["body"]
+        assert (_seen(listed), listed["compared"]) == ([("shared.txt", "added")], True)
+
+
+@pytest.mark.parametrize("problem", ["no_repository", "no_commit", "too_many", "error_after", "old_turn"])
+async def test_a_turn_that_cannot_be_compared_still_runs(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Run the turn as always, and say that the list is not complete."""
+    if problem == "no_commit":
+        _git(world.project, "init", "-q")
+    elif problem != "no_repository":
+        _repository(world.project)
+    if problem == "too_many":
+        monkeypatch.setattr(git_actions, "MAX_STATUS_FILES", 1)
+    if problem == "old_turn":
+        with Session(world.engine) as session, session.begin():
+            session.add(
+                AgentMessageModel(
+                    conversation_id=bridge_tests.CHAT, role="user", content="old", created_at=datetime.now(UTC)
+                )
+            )
+        _store_reply(world, bridge_tests.CHAT)
+
+    def work() -> None:
+        """Change two files, and break the repository in one case."""
+        (world.project / "new.txt").write_text("n")
+        (world.project / "new2.txt").write_text("n")
+        if problem == "error_after":
+            (world.project / ".git" / "HEAD").unlink()
+
+    world.script = _working(work)
+    listed = await _send(world, await world.phone())
+    assert listed["compared"] is False
+    assert len(_seen(listed)) == (2 if problem == "old_turn" else 0)
+    assert world.messages()[-1].content == "ok"
+
+
+@pytest.mark.parametrize("slow", ["first", "second"])
+async def test_a_slow_disk_does_not_hold_a_turn(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    """Go on after the limit, keep the event loop free, and store nothing when the late look ends."""
+    _repository(world.project)
+    phone = await world.phone()
+    release = threading.Event()
+    looks: list[Path] = []
+    real = git_actions.read_state
+
+    def read(folder: Path) -> Any:
+        """Wait in one of the looks until the test ends."""
+        looks.append(folder)
+        if len(looks) == (1 if slow == "first" else 2):
+            release.wait(10)
+        return real(folder)
+
+    monkeypatch.setattr(git_actions, "read_state", read)
+
+    def hurry() -> None:
+        """Make the limit short."""
+        monkeypatch.setattr(turns_module, "LOOK_SECONDS", 0.3)
+
+    if slow == "first":
+        hurry()
+    # The first look of the other case has its full time, also on a busy computer.
+    world.script = _working(hurry, lambda: (world.project / "new.txt").write_text("n"))
+    try:
+        listed = await asyncio.wait_for(_send(world, phone), 5)
+    finally:
+        release.set()
+    assert (listed["compared"], listed["files"]) == (False, [])
+    assert len(looks) == (1 if slow == "first" else 2)
+    assert world.messages()[-1].content == "ok"
+
+
+async def test_a_stop_during_the_first_look_ends_the_turn(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Start no program after the stop, and let the chat take its next message."""
+    _repository(world.project)
+    phone = await world.phone()
+    looking, release = threading.Event(), threading.Event()
+    real = git_actions.read_state
+
+    def read(folder: Path) -> Any:
+        """Wait in the first look."""
+        if not looking.is_set():
+            looking.set()
+            release.wait(10)
+        return real(folder)
+
+    monkeypatch.setattr(git_actions, "read_state", read)
+    try:
+        await phone.ask("chats.send", {"client_turn_id": "a", "text": "go"}, chat=bridge_tests.CHAT)
+        await bridge_tests.until(looking.is_set)
+        (turn,) = live_turns.running(bridge_tests.CHAT)
+        turn.stop()
+        await bridge_tests.until(lambda: not live_turns.running(bridge_tests.CHAT), 3)
+        assert world.calls == []
+    finally:
+        release.set()
+    sent = await phone.ask("chats.send", {"client_turn_id": "b", "text": "again"}, chat=bridge_tests.CHAT)
+    assert sent["code"] == "ok"
+    await bridge_tests.until(lambda: world.messages()[-1].content == "ok")
+
+
+async def test_a_chat_that_no_phone_controls_is_not_compared(
+    built: None, world: bridge_tests.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read no file of a chat outside the approved folders, and none while phone control is off."""
+    looks: list[Path] = []
+    monkeypatch.setattr(git_actions, "read_state", looks.append)
+    await bridge_tests.until(lambda: world.bridge.connection == "online")
+    await world.desk(bridge_tests.OUTSIDE, detach=True).task
+    await bridge_tests.until(lambda: not live_turns.all_running())
+    await world.change(enabled=False)
+    await world.desk(detach=True).task
+    await bridge_tests.until(lambda: len(world.messages()) == 2)
+    assert (len(world.calls), looks) == (2, [])
+
+
+def test_a_look_writes_nothing_to_the_repository(tmp_path: Path) -> None:
+    """Leave each file of the Git folder as it is: no index refresh and no new object."""
+    _repository(tmp_path, other="o\n")
+    (tmp_path / "base.txt").write_text("changed\n")
+    # The index has an old time for this file, so a plain ``git status`` writes the index.
+    os.utime(tmp_path / "other.txt", (1, 1))
+
+    def held() -> dict[str, tuple[int, bytes]]:
+        """Read the Git folder."""
+        files = (path for path in (tmp_path / ".git").rglob("*") if path.is_file())
+        return {str(path): (path.stat().st_mtime_ns, path.read_bytes()) for path in files}
+
+    before = held()
+    state = git_actions.read_state(tmp_path)
+    assert held() == before
+    assert {path: file.change for path, file in state.files.items()} == {"base.txt": "modified"}
+    # The id is the one that a commit gives.
+    content = state.files["base.txt"].content
+    assert content == f"100644 {_git(tmp_path, 'hash-object', 'base.txt').strip()}"
+
+
+def _difference(folder: Path, *steps: Callable[[], Any]) -> dict[str, tuple[str, bool]]:
+    """Compare a repository before and after some steps, as a turn does.
+
+    Args:
+        folder: The repository.
+        *steps: What the turn does.
+
+    Returns:
+        The change of each file, and whether its name is hidden.
+    """
+    before = git_actions.read_state(folder)
+    for step in steps:
+        step()
+    files = turn_changes._changed_files(before, git_actions.read_state(folder), folder.resolve())
+    return {file["path"]: (file["change"], file["hidden"]) for file in files}
+
+
+def _commit_all(folder: Path) -> None:
+    """Commit each file that is not ignored."""
+    _git(folder, "add", "-A")
+    _git(folder, "commit", "-qm", "next")
+
+
+def test_a_new_ignore_rule_deletes_no_file(tmp_path: Path) -> None:
+    """Show only a real delete when a turn makes untracked files ignored."""
+    _repository(tmp_path)
+    for name in ("same", "edited", "gone"):
+        (tmp_path / f"{name}.tmp").write_text("old\n")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / ".gitignore").write_text("*.tmp\n"),
+        lambda: (tmp_path / "edited.tmp").write_text("new\n"),
+        (tmp_path / "gone.tmp").unlink,
+    )
+    assert found == {
+        ".gitignore": ("modified", False),
+        "edited.tmp": ("modified", False),
+        "gone.tmp": ("deleted", False),
+    }
+
+
+@pytest.mark.parametrize("ignore", [False, True])
+@pytest.mark.parametrize("commit", [False, True])
+def test_a_file_out_of_the_index_is_still_there(tmp_path: Path, ignore: bool, commit: bool) -> None:
+    """Show no change for ``git rm --cached``, but show an edit or a delete that comes with it."""
+    _repository(tmp_path, same="s\n", edited="e\n", gone="g\n")
+    (tmp_path / "link").symlink_to("base.txt")
+    _commit_all(tmp_path)
+
+    def turn() -> None:
+        """Take the files out of the index, and change two of them."""
+        _git(tmp_path, "rm", "-q", "--cached", "same.txt", "edited.txt", "gone.txt", "link")
+        (tmp_path / "edited.txt").write_text("new\n")
+        (tmp_path / "gone.txt").unlink()
+        if ignore:
+            (tmp_path / ".git" / "info" / "exclude").write_text("same.txt\nedited.txt\ngone.txt\nlink\n")
+        if commit:
+            _git(tmp_path, "commit", "-qm", "next")
+
+    assert _difference(tmp_path, turn) == {"edited.txt": ("modified", False), "gone.txt": ("deleted", False)}
+
+
+@pytest.mark.parametrize("commit", [False, True])
+def test_a_removed_ignore_rule_adds_no_file(tmp_path: Path, commit: bool) -> None:
+    """Show only the file that the turn made, not the old files that became visible."""
+    _repository(tmp_path)
+    (tmp_path / "old.log").write_text("old\n")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "old.txt").write_text("old\n")
+    (tmp_path / ".gitignore").write_text("*.log\nout/\n")
+    _commit_all(tmp_path)
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / ".gitignore").write_text("\n"),
+        lambda: (tmp_path / "new.log").write_text("new\n"),
+        lambda: _commit_all(tmp_path) if commit else None,
+    )
+    assert found == {".gitignore": ("modified", False), "new.log": ("added", False)}
+
+
+def test_a_commit_with_other_line_ends_changes_no_file(tmp_path: Path) -> None:
+    """Compare the bytes on disk, because the commit of a CRLF file holds other bytes."""
+    _repository(tmp_path, dirty="d\n", clean="c\n", edited="e\n")
+    _git(tmp_path, "config", "core.autocrlf", "true")
+    (tmp_path / "dirty.txt").write_bytes(b"mine\r\n")
+    (tmp_path / "new.txt").write_bytes(b"new\r\n")
+    (tmp_path / "clean.txt").write_bytes(b"c\r\n")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "edited.txt").write_bytes(b"more\r\n"),
+        lambda: _commit_all(tmp_path),
+        lambda: _git(tmp_path, "rm", "-q", "--cached", "clean.txt"),
+    )
+    assert found == {"edited.txt": ("modified", False)}
+
+
+def test_a_commit_of_new_line_ends_is_a_change(tmp_path: Path) -> None:
+    """Show a file whose line ends the turn changed on disk, with and without a commit."""
+    _repository(tmp_path, one="1\n", two="2\n")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "one.txt").write_bytes(b"1\r\n"),
+        lambda: _commit_all(tmp_path),
+        lambda: (tmp_path / "two.txt").write_bytes(b"2\r\n"),
+    )
+    assert found == {"one.txt": ("modified", False), "two.txt": ("modified", False)}
+
+
+def test_a_commit_of_unopened_files_changes_none(tmp_path: Path) -> None:
+    """Show no row for a link and a private file that only got committed, and still show a real change."""
+    _repository(tmp_path)
+    (tmp_path / ".env.old").write_text("KEY=1")
+    _commit_all(tmp_path)
+    (tmp_path / "link").symlink_to("base.txt")
+    (tmp_path / ".env").write_text("KEY=1")
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / ".env.old").write_text("KEY=2"),
+        lambda: (tmp_path / "new").symlink_to("base.txt"),
+        lambda: _commit_all(tmp_path),
+    )
+    assert found == {".env.old": ("modified", True), "new": ("added", True)}
+
+
+def test_a_commit_of_a_large_file_pointer_changes_no_file(tmp_path: Path) -> None:
+    """Know a Git LFS file by its content, also where the commit holds only the pointer."""
+    _repository(tmp_path)
+    content = b"large\n"
+    pointer = (
+        f"version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(content).hexdigest()}\n"
+        f"size {len(content)}\n"
+    )
+    (tmp_path / "pointer").write_text(pointer)
+    _git(tmp_path, "config", "filter.lfs.clean", f"cat '{tmp_path / 'pointer'}'")
+    (tmp_path / ".gitattributes").write_text("*.bin filter=lfs\n")
+    (tmp_path / "old.bin").write_bytes(content)
+    _commit_all(tmp_path)
+    assert _git(tmp_path, "show", "HEAD:old.bin") == pointer
+    (tmp_path / "new.bin").write_bytes(content)
+    found = _difference(
+        tmp_path, lambda: _commit_all(tmp_path), lambda: _git(tmp_path, "rm", "-q", "--cached", "old.bin")
+    )
+    assert found == {}
+
+
+def test_a_folder_that_became_a_link_does_not_keep_its_files(tmp_path: Path) -> None:
+    """Look for a deleted file without a step through a link."""
+    _repository(tmp_path)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "file.txt").write_text("same\n")
+    _commit_all(tmp_path)
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "one").rename(tmp_path / "moved.log"),
+        lambda: (tmp_path / "one").symlink_to("two"),
+    )
+    assert found["one/file.txt"][0] == "deleted"
+
+
+def test_a_submodule_out_of_the_index_is_no_change(tmp_path: Path) -> None:
+    """Show no row for a nested repository that only left the index or came into it."""
+    _repository(tmp_path)
+    (tmp_path / "sub").mkdir()
+    _repository(tmp_path / "sub")
+    assert _difference(tmp_path, lambda: _commit_all(tmp_path)) == {}
+    assert _difference(tmp_path, lambda: _git(tmp_path, "rm", "-q", "--cached", "sub")) == {}
+
+
+def _fork(folder: Path, theirs: dict[str, str | None], ours: dict[str, str | None]) -> None:
+    """Commit different content on ``other`` and on ``main``, and stay on ``main``.
+
+    Args:
+        folder: The repository.
+        theirs: The content of each file on ``other``; ``None`` deletes it.
+        ours: The same for ``main``.
+    """
+    _git(folder, "branch", "other")
+    for branch, files in (("other", theirs), ("main", ours)):
+        _git(folder, "switch", "-q", branch)
+        for name, text in files.items():
+            (folder / name).unlink(missing_ok=True)
+            if text is not None:
+                (folder / name).write_text(text)
+        _commit_all(folder)
+
+
+def _conflict(folder: Path, *command: str) -> None:
+    """Run a Git command that stops at a conflict."""
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(folder, *command)
+    assert "\nu " in f"\n{_git(folder, 'status', '--porcelain=v2')}"
+
+
+@pytest.mark.parametrize("command", [("merge", "other"), ("cherry-pick", "other"), ("rebase", "other")])
+def test_a_conflict_is_an_edit_and_hides_no_delete(tmp_path: Path, command: tuple[str, ...]) -> None:
+    """Compare a file in a conflict with its content before the turn."""
+    _repository(tmp_path, edited="old\n", gone="old\n")
+    _fork(tmp_path, {"edited.txt": "theirs\n", "gone.txt": "theirs\n"}, {"edited.txt": "ours\n", "gone.txt": "ours\n"})
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, *command), (tmp_path / "gone.txt").unlink)
+    assert found == {"edited.txt": ("modified", False), "gone.txt": ("deleted", False)}
+
+
+def test_a_conflict_of_a_stash_is_an_edit(tmp_path: Path) -> None:
+    """Compare a file in a conflict of ``git stash pop`` with its content before the turn."""
+    _repository(tmp_path, edited="old\n", gone="old\n")
+    for text in ("theirs\n", "ours\n"):
+        for name in ("edited.txt", "gone.txt"):
+            (tmp_path / name).write_text(text)
+        if text == "theirs\n":
+            _git(tmp_path, "stash", "-q")
+    _commit_all(tmp_path)
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, "stash", "pop"), (tmp_path / "gone.txt").unlink)
+    assert found == {"edited.txt": ("modified", False), "gone.txt": ("deleted", False)}
+
+
+def test_a_conflict_with_one_side_tells_what_is_on_disk(tmp_path: Path) -> None:
+    """Add only a file that was not there, and give no row to one that Git left as it was."""
+    _repository(tmp_path, ours="old\n", theirs="old\n")
+    _git(tmp_path, "config", "core.autocrlf", "true")
+    _fork(tmp_path, {"ours.txt": None, "theirs.txt": "new\n"}, {"ours.txt": "new\r\n", "theirs.txt": None})
+    assert _difference(tmp_path, lambda: _conflict(tmp_path, "merge", "other")) == {"theirs.txt": ("added", False)}
+
+
+def test_a_conflict_at_a_new_name_adds_the_file(tmp_path: Path) -> None:
+    """Do not take the content that Git moved from the old name for an older file."""
+    lines = [f"{number}\n" for number in range(9)]
+    _repository(tmp_path, old="".join(lines))
+    _git(tmp_path, "branch", "other")
+    (tmp_path / "old.txt").write_text("".join(["ours\n", *lines[1:]]))
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "other")
+    _git(tmp_path, "mv", "old.txt", "new.txt")
+    (tmp_path / "new.txt").write_text("".join(["theirs\n", *lines[1:]]))
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "main")
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, "merge", "other"))
+    assert found == {"old.txt": ("deleted", False), "new.txt": ("added", False)}
+
+
+def test_a_conflict_that_makes_a_link_is_an_edit(tmp_path: Path) -> None:
+    """Show a file that a conflict replaced with a link."""
+    _repository(tmp_path, file="old\n")
+    _fork(tmp_path, {"base.txt": "other\n"}, {"file.txt": "ours\n"})
+    _git(tmp_path, "switch", "-q", "other")
+    (tmp_path / "file.txt").unlink()
+    (tmp_path / "file.txt").symlink_to("base.txt")
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "main")
+    found = _difference(tmp_path, lambda: _conflict(tmp_path, "merge", "other"))
+    assert found["file.txt"] == ("modified", True)
+
+
+def test_a_conflict_from_before_the_turn_shows_only_its_solution(tmp_path: Path) -> None:
+    """Compare a file that was already in a conflict with the content that it had there."""
+    _repository(tmp_path, solved="old\n", same="old\n")
+    _fork(tmp_path, {"solved.txt": "theirs\n", "same.txt": "theirs\n"}, {"solved.txt": "ours\n", "same.txt": "ours\n"})
+    _conflict(tmp_path, "merge", "other")
+    found = _difference(tmp_path, lambda: (tmp_path / "solved.txt").write_text("both\n"), lambda: _commit_all(tmp_path))
+    assert found == {"solved.txt": ("modified", False)}
+
+
+@pytest.mark.parametrize("options", [(), ("--sparse-index",)])
+def test_a_file_out_of_a_sparse_checkout_is_no_change(tmp_path: Path, options: tuple[str, ...]) -> None:
+    """Show only what a pull changes on disk, and also a file that comes on disk."""
+    _repository(tmp_path)
+    for name in ("in", "out"):
+        (tmp_path / name).mkdir()
+        for file in ("edited", "gone"):
+            (tmp_path / name / file).write_text("old\n")
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-qc", "other")
+    for name in ("in", "out"):
+        (tmp_path / name / "edited").write_text("new\n")
+        (tmp_path / name / "gone").unlink()
+        (tmp_path / name / "new").write_text("new\n")
+    _commit_all(tmp_path)
+    _git(tmp_path, "switch", "-q", "main")
+    _git(tmp_path, "sparse-checkout", "set", *options, "in")
+    inside = {"in/edited": ("modified", False), "in/gone": ("deleted", False), "in/new": ("added", False)}
+    assert _difference(tmp_path, lambda: _git(tmp_path, "merge", "-q", "--ff-only", "other")) == inside
+    _git(tmp_path, "reset", "-q", "--hard", "HEAD~1")
+    found = _difference(
+        tmp_path,
+        lambda: _git(tmp_path, "sparse-checkout", "disable"),
+        lambda: _git(tmp_path, "merge", "-q", "--ff-only", "other"),
+    )
+    assert found == {**inside, "out/edited": ("added", False), "out/new": ("added", False)}
+
+
+def test_a_file_that_was_only_announced_is_not_deleted(tmp_path: Path) -> None:
+    """Give no row to a file that came with ``git add -N`` and went in the same turn."""
+    _repository(tmp_path)
+    found = _difference(
+        tmp_path,
+        lambda: (tmp_path / "new.txt").write_text("new\n"),
+        lambda: _git(tmp_path, "add", "-N", "new.txt"),
+        (tmp_path / "new.txt").unlink,
+    )
+    assert found == {}
+
+
+# A phone may not open these names, and they are only names on macOS and Linux.
+_ODD_NAMES = ("aux.c", "Shot 1:2.png", "last.", "last ", "~first", "a\tb", "a\nb")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such names")
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_a_name_that_a_phone_cannot_open_is_compared_by_content(tmp_path: Path, name: str, tracked: bool) -> None:
+    """Give no row for the same bytes with a new time, and a row for other bytes with the same time."""
+    _repository(tmp_path)
+    file = tmp_path / name
+    if tracked:
+        file.write_text("old\n")
+        _commit_all(tmp_path)
+    file.write_text("one\n")
+    os.utime(file, (1, 1))
+    steps = (lambda: _git(tmp_path, "stash", "-qu"), lambda: _git(tmp_path, "stash", "pop", "-q"))
+    assert _difference(tmp_path, *steps) == {}
+    assert _difference(tmp_path, lambda: os.utime(file, (2, 2))) == {}
+    assert _difference(tmp_path, lambda: _commit_all(tmp_path)) == {}
+    file.write_text("one more\n")
+    os.utime(file, (2, 2))
+    changed = _difference(tmp_path, lambda: file.write_text("two more\n"), lambda: os.utime(file, (2, 2)))
+    assert changed == {name: ("modified", False)}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such names")
+def test_an_odd_name_opens_no_link_and_no_private_file(tmp_path: Path) -> None:
+    """Hold only the reason for a link and a private file, whatever their names are."""
+    _repository(tmp_path)
+    (tmp_path / "aux.c").symlink_to("base.txt")
+    (tmp_path / ".env.a:b").write_text("KEY=1")
+    files = git_actions.read_state(tmp_path).files
+    assert {path: (file.content, file.forms) for path, file in files.items()} == {
+        "aux.c": ("link", ()),
+        ".env.a:b": ("private", ()),
+    }
+
+
+def test_a_file_in_the_place_of_a_link_is_compared_by_content(tmp_path: Path) -> None:
+    """Read a file that is a link in the commit and a regular file on disk."""
+    _repository(tmp_path)
+    (tmp_path / "link").symlink_to("base.txt")
+    _commit_all(tmp_path)
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").write_text("one\n")
+    assert _difference(tmp_path, lambda: os.utime(tmp_path / "link", (1, 1))) == {}
+    changed = _difference(
+        tmp_path, lambda: (tmp_path / "link").write_text("two\n"), lambda: os.utime(tmp_path / "link", (1, 1))
+    )
+    assert changed == {"link": ("modified", False)}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="Needs a file that this user cannot read")
+@pytest.mark.parametrize("tracked", [False, True])
+def test_an_unreadable_file_is_compared_only_when_nothing_touched_it(tmp_path: Path, tracked: bool) -> None:
+    """Do not guess: the same times are the same file, and other times stop the comparison."""
+    _repository(tmp_path)
+    file = tmp_path / "locked.txt"
+    if tracked:
+        file.write_text("old\n")
+        _commit_all(tmp_path)
+
+    def write(text: str) -> None:
+        """Write the file as its owner can, and set back its time."""
+        file.touch()
+        file.chmod(0o600)
+        file.write_text(text)
+        os.utime(file, (1, 1))
+        file.chmod(0)
+
+    if tracked:
+        with pytest.raises(git_actions.GitActionError):
+            _difference(tmp_path, lambda: file.chmod(0))
+    write("one\n")
+    found = _difference(tmp_path, lambda: (tmp_path / "base.txt").write_text("new\n"))
+    assert found == {"base.txt": ("modified", False)}
+    for step in (lambda: write("two\n"), lambda: os.utime(file, (2, 2)), lambda: file.chmod(0o600)):
+        with pytest.raises(git_actions.GitActionError) as refused:
+            _difference(tmp_path, step)
+        assert refused.value.code == "file_refused"
+    file.chmod(0)
+    assert _difference(tmp_path, file.unlink) == {"locked.txt": ("deleted", False)}
+    assert _difference(tmp_path, lambda: write("new\n")) == {"locked.txt": ("added", False)}
+
+
+def _ignores_case(folder: Path) -> bool:
+    """Tell whether the disk opens a file also by a name in other letter case."""
+    (folder / "case.probe").touch()
+    found = (folder / "CASE.PROBE").exists()
+    (folder / "case.probe").unlink()
+    return found
+
+
+@pytest.mark.parametrize("state", ["committed", "staged", "untracked"])
+@pytest.mark.parametrize("names", [("Readme.md", "README.md"), ("dir/a.txt", "Dir/a.txt")])
+def test_a_rename_of_only_letter_case_deletes_the_old_name(
+    tmp_path: Path, state: str, names: tuple[str, str]
+) -> None:
+    """Show both names, also when the disk finds the new file by the old name."""
+    old, new = names
+    _repository(tmp_path)
+    (tmp_path / old).parent.mkdir(exist_ok=True)
+    (tmp_path / old).write_text("old\n")
+    parts = old.split("/")[0], new.split("/")[0]
+    # Git refuses to rename a folder directly to its own name in other letter case.
+    steps: list[Callable[[], Any]] = [
+        lambda: _git(tmp_path, "mv", parts[0], "between"),
+        lambda: _git(tmp_path, "mv", "between", parts[1]),
+    ]
+    if state == "untracked":
+        steps = [lambda: (tmp_path / parts[0]).rename(tmp_path / parts[1])]
+    else:
+        _commit_all(tmp_path)
+    if state == "committed":
+        steps.append(lambda: _git(tmp_path, "commit", "-qm", "rename"))
+    assert _difference(tmp_path, *steps) == {old: ("deleted", False), new: ("added", False)}
+    if state != "untracked":
+        assert _difference(tmp_path, lambda: _git(tmp_path, "rm", "-qf", new)) == {new: ("deleted", False)}
+
+
+def test_a_name_that_git_still_knows_is_not_deleted(tmp_path: Path) -> None:
+    """Follow Git: a rename of only letter case that the index does not have is no change."""
+    if not _ignores_case(tmp_path):
+        pytest.skip("Needs a disk that ignores letter case")
+    _repository(tmp_path)
+    (tmp_path / "dir").mkdir()
+    for name in ("Readme.md", "dir/a.txt"):
+        (tmp_path / name).write_text("old\n")
+    _commit_all(tmp_path)
+    for name in ("Readme.md", "dir/a.txt"):
+        (tmp_path / name).write_text("new\n")
+    assert _difference(
+        tmp_path,
+        lambda: (tmp_path / "Readme.md").rename(tmp_path / "README.md"),
+        lambda: (tmp_path / "dir").rename(tmp_path / "Dir"),
+    ) == {}
+    assert _difference(tmp_path, lambda: (tmp_path / "Dir" / "b.txt").write_text("b\n")) == {
+        "Dir/b.txt": ("added", False)
+    }
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_the_unicode_form_of_a_name_is_no_rename(tmp_path: Path, form: Literal["NFC", "NFD"]) -> None:
+    """Compare a file whose name the disk and Git can write in two ways."""
+    _repository(tmp_path)
+    file = tmp_path / unicodedata.normalize(form, "caf\u00e9.txt")
+    file.write_text("old\n")
+    found = _difference(tmp_path, lambda: file.write_text("new\n"))
+    assert [change for change, _ in found.values()] == ["modified"]
+
+
+def test_a_look_ends_at_its_moment(tmp_path: Path) -> None:
+    """Start no Git command after the end, however many a look needs."""
+    _repository(tmp_path)
+    with git_actions.finished_by(time.monotonic() - 1), pytest.raises(git_actions.GitActionError) as refused:
+        git_actions.read_state(tmp_path)
+    assert refused.value.code == "timed_out"

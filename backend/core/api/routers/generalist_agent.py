@@ -1992,6 +1992,7 @@ async def _run_with_phone_control(response: _TurnStreamingResponse, live: LiveTu
             # The stream of a stopped turn ends after 5 seconds. The CLI can need longer, and until then its tools
             # work, so a phone must not see "stopped".
             await asyncio.wait({live.work.task})
+        await live_turns.compare(live)
     except Exception as error:
         logger.warning("The message of a removed phone was not taken back (%s)", type(error).__name__)
     finally:

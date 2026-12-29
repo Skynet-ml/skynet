@@ -1880,6 +1880,14 @@ def test_the_running_turn_shows_to_the_owner_only_and_stays_out_of_a_fork() -> N
     assert _fork_metadata({agent_history.TURN_RUNS_KEY: True, "model_parts": [[0, 2]]}, {}) == {"model_parts": [[0, 2]]}
 
 
+def test_a_fork_does_not_name_the_changed_files_of_the_computer() -> None:
+    """Keep the paths of the owner's folder out of each copy of a chat."""
+    files = [{"path": "plans/secret-project.txt", "change": "added", "hidden": False}]
+    assert _fork_metadata({agent_history.FOLDER_CHANGES_KEY: files, "model_parts": [[0, 2]]}, {}) == {
+        "model_parts": [[0, 2]]
+    }
+
+
 def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
     """``POST /seen`` stores ``last_seen_at`` on an owned chat and refuses other users' chats."""
     client, store = _client(_ALICE)

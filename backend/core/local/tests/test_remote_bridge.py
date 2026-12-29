@@ -688,6 +688,8 @@ async def test_a_wider_turn_of_the_desk_refuses_work(world: World) -> None:
     phone = await world.phone()
     window = world.desk(mode="full_access")
     turn = await world.turn()
+    # The look at the files comes first, and a stop during it leaves no call.
+    await until(lambda: world.calls)
     text = {"text": MARKER}
     send = {"client_turn_id": "t", **text}
     for command, body, ids in (
@@ -1801,6 +1803,7 @@ async def test_the_queue_waits_for_the_person(world: World, way: str) -> None:
     world.script = breaks if way == "error" else holding(release)
     sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
     ids = [await put(phone, text) for text in ("two", "three")]
+    await until(lambda: world.calls)
     world.script = finish_turn
     if way == "stop":
         stopped = await phone.ask("chats.stop", chat=CHAT, turn=sent["body"]["turn_id"])
@@ -3294,10 +3297,14 @@ async def test_a_held_queue_does_not_keep_the_computer_awake(world: World) -> No
     turn = await world.turn()
     assert (await phone.ask("chats.queue", {"client_turn_id": "2", "text": "two"}, chat=CHAT))["code"] == "ok"
     assert (await phone.ask("chats.stop", chat=CHAT, turn=turn.id))["code"] == "ok"
-    await until(lambda: not live_turns.running(CHAT))
+    # The bridge holds the queue a moment after the turn leaves the list.
+    handler: Any = world.bridge.handlers["chats"]
+    await until(lambda: not live_turns.running(CHAT) and not handler._busy.get(CHAT))
     queue = (await phone.ask("chats.open", chat=CHAT))["body"]["queue"]
     assert (queue["held"], len(queue["messages"])) == (True, 1)
-    assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"] is False
+    async with asyncio.timeout(10):
+        while (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"]:  # noqa: ASYNC110 - no event tells it
+            await asyncio.sleep(0.01)
 
 
 async def test_a_normal_end_leaves_no_open_request(world: World) -> None:

@@ -2866,6 +2866,9 @@
                     "binary",
                     "no_diff"
                   ]
+                },
+                "during_turn": {
+                  "type": "boolean"
                 }
               }
             },
@@ -2873,6 +2876,9 @@
             "maxItems": 2000
           },
           "truncated": {
+            "type": "boolean"
+          },
+          "compared": {
             "type": "boolean"
           }
         }
@@ -2958,6 +2964,9 @@
                   "binary",
                   "no_diff"
                 ]
+              },
+              "during_turn": {
+                "type": "boolean"
               }
             }
           }

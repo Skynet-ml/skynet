@@ -2,7 +2,9 @@
 
 The list comes from the ``changes`` that each host CLI reports for its edit
 tools, which the chat keeps on its tool calls. A command that edits a file
-reports nothing, so its edits are not here.
+reports nothing. In a Git repository, the list also has the files that changed
+while the chat worked (:mod:`..turn_changes`), with the mark ``during_turn``: a
+command, the person or another chat can be the author.
 
 A diff is the text that the chat already stores. The handler opens no file and
 starts no program, so a link that changes later cannot lead it to another file.
@@ -15,12 +17,14 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
+from types import MappingProxyType
 from typing import Any
 
 from ....remote_control.pairing import RemoteControlError
 from ....remote_control.protocol import CHANGED_PATH, Code, Result, _check
 from ..policy import LimitError
 from ..private_files import is_private_file
+from ..turn_changes import TurnFile, read_turn_files
 from .base import CommandContext, GroupHandler, Run, Services
 from .tasks import chat_calls_reader, running_events
 
@@ -178,6 +182,29 @@ class _Changes:
         base = next((base for base in (self._folder, self._root) if full.is_relative_to(base)), None)
         return (full.relative_to(base) if base else full).as_posix()
 
+    def add_turn_files(self, files: Mapping[str, TurnFile]) -> dict[str, dict[str, Any]]:
+        """Add the files that changed while the chat worked and that no edit tool reported.
+
+        The rules for private files hold as they are now, and also as they were at the turn.
+
+        Args:
+            files: The files by their path in the folder.
+
+        Returns:
+            The row of each file that the phone may see, by its path. The others go to ``hidden``.
+        """
+        known = {*self.files, *self.hidden, *(file.origin for file in self.files.values())}
+        rows = {}
+        for path, file in files.items():
+            if path in known:
+                continue
+            if file.hidden or self.visible(path) != path:
+                self.hidden.add(path)
+                continue
+            row = {"path": path, "change": file.change, "added_lines": 0, "deleted_lines": 0, "hidden": False}
+            rows[path] = {**row, "note": "no_diff", "during_turn": True}
+        return rows
+
     def _add(self, change: dict[str, Any]) -> None:
         """Add one change of a call.
 
@@ -244,36 +271,48 @@ class _Changes:
             later.origin = later.origin or origin
 
 
-def list_changes(calls: Iterable[dict[str, Any]], folder: Path) -> dict[str, Any]:
-    """List the files that the chat changed.
+def list_changes(
+    calls: Iterable[dict[str, Any]], folder: Path, turn_files: Mapping[str, TurnFile] = MappingProxyType({})
+) -> dict[str, Any]:
+    """List the files that the chat changed, and the ones that changed while it worked.
 
     Args:
         calls: The tool calls of the chat, in order.
         folder: The chat's folder.
+        turn_files: The files that changed while the chat worked.
 
     Returns:
-        ``files`` with at most :data:`MAX_FILES` files in the order of their first change, and then one row with no
-        name for each changed file that the phone may not see. ``truncated`` tells that files are left out.
+        ``files`` with at most :data:`MAX_FILES` files, first the chat's own edits in the order of their first change,
+        and then one row with no name for each changed file that the phone may not see. ``truncated`` tells that files
+        are left out.
     """
     changes = _Changes(calls, folder)
-    files = [file.summary(path) for path, file in list(changes.files.items())[:MAX_FILES]]
+    seen = changes.add_turn_files(turn_files)
+    rows = [*(file.summary(path) for path, file in changes.files.items()), *seen.values()]
+    files = rows[:MAX_FILES]
     # Only the number of these rows has a meaning. The name of a private file can be private too.
     unnamed = {"path": "", "change": "modified", "added_lines": 0, "deleted_lines": 0, "hidden": True}
     hidden = [unnamed] * min(len(changes.hidden), _MAX_HIDDEN)
-    return {"files": files + hidden, "truncated": len(changes.files) > MAX_FILES}
+    return {"files": files + hidden, "truncated": len(rows) > MAX_FILES}
 
 
-def read_diff(calls: Iterable[dict[str, Any]], folder: Path, path: str) -> dict[str, Any]:
+def read_diff(
+    calls: Iterable[dict[str, Any]],
+    folder: Path,
+    path: str,
+    turn_files: Mapping[str, TurnFile] = MappingProxyType({}),
+) -> dict[str, Any]:
     """Read the edits of one changed file, one after the other.
 
     Args:
         calls: The tool calls of the chat, in order.
         folder: The chat's folder.
         path: The file's path from :func:`list_changes`.
+        turn_files: The files that changed while the chat worked.
 
     Returns:
-        ``file``, the row of the list, and ``diff``, the hunks as text, at most :data:`MAX_DIFF_BYTES`.
-        ``truncated`` tells that the diff goes on.
+        ``file``, the row of the list, and ``diff``, the hunks as text, at most :data:`MAX_DIFF_BYTES`. The diff is
+        empty for a file that no edit tool reported. ``truncated`` tells that the diff goes on.
 
     Raises:
         ChangeRefusedError: ``not_allowed`` or ``not_found``.
@@ -283,7 +322,12 @@ def read_diff(calls: Iterable[dict[str, Any]], folder: Path, path: str) -> dict[
         raise ChangeRefusedError("not_allowed")
     file = changes.files.get(name)
     if file is None:
-        raise ChangeRefusedError("not_found")
+        seen = changes.add_turn_files(turn_files)
+        if name in turn_files and name not in seen and name in changes.hidden:
+            raise ChangeRefusedError("not_allowed")
+        if name not in seen:
+            raise ChangeRefusedError("not_found")
+        return {"file": seen[name], "diff": "", "truncated": False}
     text = "" if file.binary else "\n".join(file.hunks)
     data = text.encode("utf-8", "replace")
     cut = len(data) > MAX_DIFF_BYTES
@@ -321,7 +365,9 @@ class Handler(GroupHandler):
         Returns:
             The result.
         """
-        answer = list_changes(*self._source(context))
+        calls, folder = self._source(context)
+        turn_files, compared = read_turn_files(self.services.engine, context.command.chat_id)
+        answer = {**list_changes(calls, folder, turn_files), "compared": compared}
         if any(turn.dropped for turn in context.turns):
             # A very long turn forgets its oldest events, so its first changes are missing until its reply is stored.
             answer["truncated"] = True
@@ -336,8 +382,10 @@ class Handler(GroupHandler):
         Returns:
             The result.
         """
+        calls, folder = self._source(context)
+        turn_files, _ = read_turn_files(self.services.engine, context.command.chat_id)
         try:
-            answer = read_diff(*self._source(context), context.body["path"])
+            answer = read_diff(calls, folder, context.body["path"], turn_files)
         except ChangeRefusedError as error:
             if error.code == "not_found":
                 return Result(Code.NOT_FOUND)
@@ -354,7 +402,7 @@ class Handler(GroupHandler):
             context: The command.
 
         Returns:
-            The calls, and the approved folder of the chat.
+            The calls, and the folder of the chat.
 
         Raises:
             LimitError: The chat has no approved folder.
