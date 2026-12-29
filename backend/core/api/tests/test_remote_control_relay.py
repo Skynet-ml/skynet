@@ -39,8 +39,8 @@ from redis import Redis
 from sqlalchemy import Engine, create_engine, event, select, update
 from sqlalchemy.orm import Session
 
+from ... import error_reporting
 from ...config import settings
-from ...error_reporting import configure_error_reporting
 from ...local.remote import relay_client
 from ...local.remote.relay import PairingText, PhonePresence, PhoneText, RemovedPhones, SessionWanted
 from ...notifications import dispatch
@@ -2595,6 +2595,7 @@ async def test_an_error_report_has_no_message(home: Home, monkeypatch: pytest.Mo
     """A fault in the relay reaches Sentry with the production settings, but no part of the batch does."""
     reports: list[str] = []
     real = sentry_sdk.init
+    before = sentry_sdk.get_global_scope().client
 
     def init(**options: Any) -> None:
         """Keep each report here."""
@@ -2602,6 +2603,7 @@ async def test_an_error_report_has_no_message(home: Home, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(sentry_sdk, "init", init)
     monkeypatch.setattr(settings, "sentry_dsn", SecretStr("http://key@127.0.0.1:1/1"))
+    monkeypatch.setattr(error_reporting, "_configured", False)
     computer = await home.computer()
     await computer.next("ready")
 
@@ -2611,7 +2613,7 @@ async def test_an_error_report_has_no_message(home: Home, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(RedisStore, "put", fault)
     try:
-        assert configure_error_reporting("test")
+        assert error_reporting.configure_error_reporting("test")
         sealed = home.stop_command()
         url = f"{home.second}{home.path}/commands"
         body = {"messages": [sealed]}
@@ -2622,7 +2624,9 @@ async def test_an_error_report_has_no_message(home: Home, monkeypatch: pytest.Mo
         assert await home.command(MARKER) == (400, "remote.invalid_message")
         sentry_sdk.flush(5)
     finally:
-        real()
+        # A new client would add trace variables to each process that a later test starts.
+        sentry_sdk.get_client().close(timeout=0)
+        sentry_sdk.get_global_scope().set_client(before)
     assert any("relay fault" in report for report in reports)
     ciphertext = json.loads(sealed)["ciphertext"]
     assert not [report for report in reports if MARKER in report or ciphertext[:20] in report]
