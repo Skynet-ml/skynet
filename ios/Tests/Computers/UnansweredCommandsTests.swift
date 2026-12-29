@@ -153,7 +153,9 @@ final class UnansweredCommandsTests {
     func theTextsEndWithThePairing(_ end: End, _ isBroken: Bool) throws {
         let item = WeakItem()
         let unanswered = store()
-        let saved = SavedComputers(item: item, account: "a@example.com", maker: .software, unanswered: unanswered)
+        let saved = SavedComputers(
+            item: item, account: "a@example.com", maker: .software,
+            routes: ComputerRouteStore(defaults: .forOneTest()), unanswered: unanswered)
         try saved.save(World.studio)
         try keep()
         unanswered.open(World.studio)
@@ -313,6 +315,44 @@ final class UnansweredCommandsTests {
         await model.sendAgain(entry)
         #expect(link.commands.count == 1)
         #expect(files.isEmpty)
+    }
+
+    /// The person can pick a model that sees no images between the two tries.
+    @Test func anImageForAModelThatSeesNoneDoesNotGoAgain() async throws {
+        try keep(mediaIDs: ["f1"])
+        let link = FakeChatLink()
+        let draftFiles = FakeFiles()
+        draftFiles.mediaIDs = ["f1"]
+        draftFiles.isImageUnseen = true
+        let model = await open(store(), link: link)
+        model.panels.context.draftFiles = draftFiles
+        let entry = try #require(model.unanswered.first)
+        await model.sendAgain(entry)
+        #expect(link.commands.isEmpty)
+        #expect(model.notice == .noImages)
+        #expect(model.unanswered.map(\.id) == [entry.id])
+        #expect(draftFiles.mediaIDs == ["f1"])
+        draftFiles.isImageUnseen = false
+        await model.sendAgain(entry)
+        #expect(link.commands.map(\.id) == [entry.id])
+        #expect(files.isEmpty && draftFiles.mediaIDs.isEmpty)
+    }
+
+    @Test(arguments: [("unknown_file", ["f2"]), ("no_images", ["f1", "f2"])])
+    func aRefusedFileOfTheSecondTryIsNamed(_ reason: String, _ left: [String]) async throws {
+        try keep(mediaIDs: ["f1", "f2"])
+        let link = FakeChatLink()
+        let draftFiles = FakeFiles()
+        draftFiles.mediaIDs = ["f1", "f2"]
+        draftFiles.missing = ["f1"]
+        let model = await open(store(), link: link)
+        await eventually("asked") { link.asked.count == 1 }
+        model.panels.context.draftFiles = draftFiles
+        link.errors = [RelayFailure.refused(code: "failed", reason: reason)]
+        await model.sendAgain(try #require(model.unanswered.first))
+        #expect(link.commands.count == 1)
+        #expect(model.notice == (reason == "no_images" ? .noImages : .filesMissing))
+        #expect(draftFiles.mediaIDs == left)
     }
 
     enum Other: CaseIterable { case approval, refusal, stop }

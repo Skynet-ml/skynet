@@ -2668,7 +2668,9 @@ async def test_a_text_that_waits_for_the_chat_does_not_hold_the_other_commands_o
         [message] = queue_of(world).messages
         assert (await phone.ask("chats.stop", chat=CHAT, turn=(await world.turn()).id))["code"] == "ok"
         await window.task
-        await until(lambda: not live_turns.running(CHAT))
+        # The chat still holds its lock for a moment after the turn ends.
+        chat_handler: Any = world.bridge.handlers["chats"]
+        await until(lambda: not live_turns.running(CHAT) and not chat_handler._busy.get(CHAT))
     loop, began, go = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
 
     def left_account(_req: Any) -> None:

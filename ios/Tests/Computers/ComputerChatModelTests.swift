@@ -366,6 +366,27 @@ struct ComputerChatModelTests {
         #expect(model.notice == .filesMissing)
     }
 
+    /// The end of the take-back comes while another text with a file goes.
+    @Test func aTakeBackOfFilesThatEndsDuringASendWaitsForTheSend() async {
+        let model = await open()
+        let files = FakeFiles()
+        model.panels.context.draftFiles = files
+        link.errors = [RelayFailure.answerLost]
+        await model.takeBack(Self.withFiles)
+        await write(model) { $0.queue = [] }
+        files.mediaIDs = ["f9"]
+        model.draft = "a"
+        await beforeTheAnswer({ await model.sendDraft(.send) }) {
+            self.link.takeBackEnd.continuation.yield(nil)
+            for _ in 0..<50 { await Task.yield() }
+            #expect(model.draft == "a")
+        }
+        #expect(link.sent.last == .send(ComputerChatText("a", mediaIDs: ["f9"])))
+        await eventually("text") { model.draft == "look" }
+        #expect(files.mediaIDs.isEmpty)
+        #expect(model.notice == .filesMissing)
+    }
+
     /// The late command takes the message out after a snapshot that still has it.
     @Test func aLostTakeBackThatTheComputerDidReturnsTheText() async {
         let model = await open()
