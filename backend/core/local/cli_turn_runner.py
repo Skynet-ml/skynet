@@ -413,7 +413,9 @@ async def _default_model(factory: ProviderFactory, account_id: str) -> str:
         by_account = getattr(factory, "list_account_models", None)
         listing = by_account(account_id) if by_account else factory.list_models()
         try:
-            models = await asyncio.wait_for(listing, _DEFAULT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_DEFAULT_SECONDS):
+                models = await listing
         except TimeoutError:
             models = []
         found = next((model.id for model in models if model.default), None)

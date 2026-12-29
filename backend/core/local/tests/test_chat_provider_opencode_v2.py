@@ -1392,3 +1392,52 @@ async def test_only_a_named_plan_limit_is_a_usage_limit(
         *[UsageLimitReached(window="opencode")] * limited,
         TurnCompleted("ses_new", "error", "quota gone"),
     ]
+
+
+@pytest.mark.parametrize("steps", range(4))
+@pytest.mark.parametrize("path", ["/api/plugin", "/api/model", "/api/mcp", "/api/command"])
+async def test_a_cancel_that_comes_with_a_server_answer_ends_the_read(path: str, steps: int) -> None:
+    """A cancel ends a read of the server's lists, also when the server answers with it.
+
+    Args:
+        path: The route whose answer comes with the cancel.
+        steps: The loop steps between the answer and the cancel.
+    """
+    asked = asyncio.Event()
+    answered = asyncio.Event()
+
+    async def call(_method: str, route: str) -> dict[str, Any]:
+        """Hold the answer of the tested route, and answer the others at once.
+
+        Args:
+            _method: Not used.
+            route: The route.
+
+        Returns:
+            A plugin, or an empty list, with which the read goes on.
+        """
+        if route == path:
+            asked.set()
+            await answered.wait()
+        return {"data": ["core"] if route == "/api/plugin" else []}
+
+    async def read() -> None:
+        """Read the list, and then go on with the turn."""
+        server = opencode_v2.OpenCodeV2(call)
+        if path == "/api/model":
+            await server.models()
+        else:
+            await anext(server.commands())
+        await asyncio.Event().wait()
+
+    reading = asyncio.create_task(read())
+    async with asyncio.timeout(5):
+        await asked.wait()
+    answered.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    reading.cancel()
+    await asyncio.wait({reading}, timeout=0.2)
+    ended = reading.cancelled()
+    reading.cancel()
+    assert ended

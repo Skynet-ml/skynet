@@ -1242,7 +1242,9 @@ class CodexChatSession:
         self._waiters[rpc_id] = future
         try:
             await self._send({"id": rpc_id, "method": method, "params": params})
-            return await asyncio.wait_for(future, wait)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(wait):
+                return await future
         except TimeoutError as exc:
             raise CodexRpcError(f"{method} timed out") from exc
         finally:
@@ -2510,7 +2512,9 @@ class CodexChatSession:
         rowless: dict[str, str | None] = {}
         while entry.open_tasks & holds or not self._events.empty():
             try:
-                event = await asyncio.wait_for(self._events.get(), _EXIT_POLL_SECONDS)
+                # Python 3.11's ``wait_for`` loses a cancel that comes together with an event.
+                async with asyncio.timeout(_EXIT_POLL_SECONDS):
+                    event = await self._events.get()
             except TimeoutError:
                 # A command that Codex started can hold stdout open after Codex died, and then no end of file comes.
                 if entry.proc.returncode is None:

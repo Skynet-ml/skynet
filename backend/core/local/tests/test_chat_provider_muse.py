@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1197,3 +1198,20 @@ async def test_only_a_quota_is_a_usage_limit(
         await session.close()
     assert events[:-1] == limits
     assert events[-1].stop_reason == "error"
+
+
+async def test_a_cancel_that_comes_with_the_answer_ends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel in the same loop step as the answer still cancels the request.
+
+    Args:
+        monkeypatch: Replaces the write to the CLI.
+    """
+    session = muse.MuseChatSession()
+    monkeypatch.setattr(session, "_send", AsyncMock())
+    request = asyncio.create_task(session._request("initialize", {}))
+    await asyncio.sleep(0)
+    (waiter,) = session._waiters.values()
+    waiter.set_result({})
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request

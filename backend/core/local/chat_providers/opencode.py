@@ -686,7 +686,9 @@ class OpenCodeSession:
             asyncio.create_task(self._read_output(self._proc.stderr, None)),
         ]
         try:
-            url = await asyncio.wait_for(ready, _START_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the URL.
+            async with asyncio.timeout(_START_TIMEOUT_SECONDS):
+                url = await ready
         except TimeoutError as exc:
             raise OpenCodeError(self._failure("opencode serve did not start in time")) from exc
         await self._connect(url, password, cwd, started)
@@ -972,7 +974,9 @@ class OpenCodeSession:
             await self._start(config.cwd, config.env, code_mode=config.code_mode, launcher=config.launcher)
             connected: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             self._tasks.append(asyncio.create_task(self._read_events(connected)))
-            await asyncio.wait_for(connected, _START_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the connection.
+            async with asyncio.timeout(_START_TIMEOUT_SECONDS):
+                await connected
             await self._open_session(config)
             self._prompt = await self._prompt_options(config, model)
             parts = [{"type": "text", "text": prompt}, *file_parts(config.attachments)]
@@ -1053,7 +1057,9 @@ class OpenCodeSession:
         if self._v2 is None:
             return [await self._events.get()]
         try:
-            event = await asyncio.wait_for(self._events.get(), _SETTLE_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with an event.
+            async with asyncio.timeout(_SETTLE_SECONDS):
+                event = await self._events.get()
         except TimeoutError:
             # The agent can still count as active when its last event arrives, and no other event follows.
             return await self._v2.settle()
@@ -1111,7 +1117,9 @@ class OpenCodeSession:
             Whether one is an agent. Each name counts when the server does not list its agents.
         """
         try:
-            listed = await asyncio.wait_for(self._call("GET", "/agent"), _ABORT_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_ABORT_TIMEOUT_SECONDS):
+                listed = await self._call("GET", "/agent")
         except (OpenCodeError, TimeoutError):
             return True
         if not isinstance(listed, list):
@@ -1164,7 +1172,9 @@ class OpenCodeSession:
         """
         if self._v2 is None:
             # OpenCode 1 answers only when its list is full.
-            listed = await asyncio.wait_for(self._call("GET", "/command"), _ABORT_TIMEOUT_SECONDS)
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_ABORT_TIMEOUT_SECONDS):
+                listed = await self._call("GET", "/command")
             yield self._take_commands(listed or []), True, True
             return
         async for entries, loaded, full in self._v2.commands():
@@ -1737,12 +1747,13 @@ class OpenCodeSession:
         if self._session_id is None:
             return
         with contextlib.suppress(OpenCodeError, TimeoutError):
-            if self._v2 is None:
-                path = f"/session/{self._session_id}/abort"
-                await asyncio.wait_for(self._call("POST", path), _ABORT_TIMEOUT_SECONDS)
-            elif not await asyncio.wait_for(self._v2.interrupt(), _ABORT_TIMEOUT_SECONDS):
-                stopped = {"sessionID": self._session_id, "reason": "user"}
-                self._events.put_nowait({"type": "session.execution.interrupted", "data": stopped})
+            # Python 3.11's ``wait_for`` loses a cancel that comes together with the answer.
+            async with asyncio.timeout(_ABORT_TIMEOUT_SECONDS):
+                if self._v2 is None:
+                    await self._call("POST", f"/session/{self._session_id}/abort")
+                elif not await self._v2.interrupt():
+                    stopped = {"sessionID": self._session_id, "reason": "user"}
+                    self._events.put_nowait({"type": "session.execution.interrupted", "data": stopped})
 
     async def close(self) -> None:
         """Kill the server's process group (SIGTERM, then SIGKILL after 1 s). Safe to call twice.
@@ -1754,11 +1765,13 @@ class OpenCodeSession:
             await self.interrupt()
         if self._v2 and self._session_id:
             with contextlib.suppress(OpenCodeError, TimeoutError):
-                await asyncio.wait_for(self._v2.stop_shells(), _STOP_GRACE_SECONDS)
+                async with asyncio.timeout(_STOP_GRACE_SECONDS):
+                    await self._v2.stop_shells()
         if self._discard and self._client is not None and self._session_id:
             path = f"/api/session/{self._session_id}" if self._v2 else f"/session/{self._session_id}"
             with contextlib.suppress(OpenCodeError, TimeoutError):
-                await asyncio.wait_for(self._call("DELETE", path), _ABORT_TIMEOUT_SECONDS)
+                async with asyncio.timeout(_ABORT_TIMEOUT_SECONDS):
+                    await self._call("DELETE", path)
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
