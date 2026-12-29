@@ -191,8 +191,10 @@ class PushSignals:
             self._wake.clear()
             await self.send_due()
             due = min((item.due for item in self._queue), default=None)
+            # Python 3.11's wait_for drops a cancel that comes together with the wake.
             with suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), None if due is None else max(due - self._now(), 0.0))
+                async with asyncio.timeout(None if due is None else max(due - self._now(), 0.0)):
+                    await self._wake.wait()
 
     async def send_due(self) -> None:
         """Send the signals whose time came, the oldest first and one at a time."""
