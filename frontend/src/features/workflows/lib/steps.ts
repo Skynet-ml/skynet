@@ -20,8 +20,11 @@ export function groupSteps(steps: WorkflowStep[]): WorkflowStep[][] {
 /** The name of a new workflow file, with `.ts` when the user gave no ending. */
 export function fileName(input: string): string {
   const name = input.trim();
-  return !name || /\.[cm]?[jt]s$/.test(name) ? name : `${name}.ts`;
+  return !name || /\.m?[jt]s$/.test(name) ? name : `${name}.ts`;
 }
+
+/** The engine takes only these names, in its own folder. */
+export const isFileName = (name: string) => /^[A-Za-z0-9_][\w.-]*$/.test(name);
 
 /** Seconds between two times; until now when the second is absent. */
 export function secondsBetween(from: string, to?: string): number {

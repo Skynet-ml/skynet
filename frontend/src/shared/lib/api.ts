@@ -1013,63 +1013,16 @@ export interface DesktopLinkInfo {
   scopes: string[];
   created_at: string;
   last_used_at: string | null;
-  client_kind: "desktop" | "phone";
 }
 
-/** List the Macs and iPhones that are linked to the caller's account now. */
+/** List the Macs that are linked to the caller's account now. */
 export function listDesktopLinks() {
   return request<DesktopLinkInfo[]>("/settings/desktop-links");
 }
 
-/** Remove a linked Mac or iPhone. It signs out on its next request. */
+/** Remove a linked Mac. It signs out on its next request. */
 export function removeDesktopLink(linkId: string) {
   return request<void>(`/settings/desktop-links/${encodeURIComponent(linkId)}`, {
-    method: "DELETE",
-  });
-}
-
-/** A phone that is paired with a computer for phone control. */
-export interface PairedPhone {
-  id: string;
-  name: string;
-  created_at: string;
-  /** True after a removal that the computer did not confirm yet. */
-  removed: boolean;
-  /** True when nobody removed the phone, but its sign-in ended. */
-  signed_out: boolean;
-}
-
-/** A computer with phone control and its paired phones. */
-export interface PhoneControlComputer {
-  id: string;
-  /** Names the computer in a removal. */
-  removal_id: string;
-  name: string;
-  platform: "mac" | "windows";
-  enabled: boolean;
-  /** True when the sign-in of the computer ended. */
-  signed_out: boolean;
-  /** True for a removed computer that did not confirm the end of its pairings. It leaves the list after 24 hours. */
-  removed: boolean;
-  last_seen_at: string;
-  phones: PairedPhone[];
-}
-
-/** List the computers with phone control of the caller, each with its paired phones. */
-export function listPhoneControlComputers() {
-  return request<PhoneControlComputer[]>("/remote-control/devices");
-}
-
-/** Remove a computer from phone control. It ends all its pairings; the computer stays signed in. */
-export function removePhoneControlComputer(removalId: string) {
-  return request<void>(`/remote-control/computers/${encodeURIComponent(removalId)}`, {
-    method: "DELETE",
-  });
-}
-
-/** Remove a paired phone. The server stops it at once; the computer confirms it later. */
-export function removePairedPhone(phoneId: string) {
-  return request<void>(`/remote-control/phones/${encodeURIComponent(phoneId)}`, {
     method: "DELETE",
   });
 }
@@ -1176,14 +1129,11 @@ export type NotificationEventType =
   | "approval_needed"
   | "question"
   | "answer_ready"
-  | "product_news"
-  | "phone_paired";
-/** An event with a row in the preference grid. A paired phone is a security notice, so it has no switch. */
-export type NotificationGridEvent = Exclude<NotificationEventType, "phone_paired">;
-export type NotificationChannel = "inbox" | "email" | "chrome" | "slack" | "ios";
+  | "product_news";
+export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
-type NotificationGrid = Record<NotificationGridEvent, Record<NotificationChannel, boolean>>;
+type NotificationGrid = Record<NotificationEventType, Record<NotificationChannel, boolean>>;
 
 export interface NotificationPreferences {
   /** Event type -> channel -> on. */
@@ -1194,13 +1144,11 @@ export interface NotificationPreferences {
   held_channels: NotificationHeldChannel[];
   stuck_fraction: number;
   budget_alert_fraction: number;
-  /** Whether the server can send to an iPhone; an older server does not say. */
-  ios_configured?: boolean;
 }
 
 export interface NotificationPreferencesPatch {
   /** Only the cells to change. */
-  grid?: Partial<Record<NotificationGridEvent, Partial<Record<NotificationChannel, boolean>>>>;
+  grid?: Partial<Record<NotificationEventType, Partial<Record<NotificationChannel, boolean>>>>;
   hold_minutes?: number;
   held_channels?: NotificationHeldChannel[];
 }
@@ -1220,9 +1168,9 @@ export function updateNotificationPreferences(patch: NotificationPreferencesPatc
 
 export interface LocalNotificationChannels {
   /** Delivery channel -> whether this Mac can deliver on it now. */
-  channels: Record<Exclude<NotificationHeldChannel, "ios"> | "macos", boolean>;
+  channels: Record<NotificationHeldChannel | "macos", boolean>;
   /** Event type -> whether it shows as a macOS notification. */
-  macos: Record<NotificationGridEvent, boolean>;
+  macos: Record<NotificationEventType, boolean>;
   /** Whether non-urgent macOS notifications wait the hold. */
   macos_held: boolean;
 }
@@ -1252,7 +1200,7 @@ export async function getLocalNotificationChannels(): Promise<LocalNotificationC
 }
 
 /** Change macOS cells in the Mac app; untouched cells keep their value. */
-export function updateLocalMacosCells(grid: Partial<Record<NotificationGridEvent, boolean>>) {
+export function updateLocalMacosCells(grid: Partial<Record<NotificationEventType, boolean>>) {
   return request<LocalNotificationChannels>("/local/notifications/macos", {
     method: "PATCH",
     body: JSON.stringify({ grid }),
@@ -1649,8 +1597,6 @@ interface NotificationFacts {
   /** A share's kind: an invite, a role change or an ownership transfer. */
   kind?: "invite" | "role" | "transfer" | null;
   role?: string | null;
-  /** The name of a phone that was paired. */
-  phone?: string | null;
 }
 
 export interface NotificationItem {
@@ -3112,8 +3058,8 @@ export interface StorageCleanupReport {
   kept: Array<{ path: string; reason: string }>;
 }
 
-/** The desktop app's own upkeep: the storage cleanup, and the turns that a restart cut. */
-export type UpkeepSwitch = "storage-cleanup" | "chat-restart";
+/** The desktop app's own upkeep: the storage cleanup, the turns that a restart cut, and the computer's sleep. */
+export type UpkeepSwitch = "storage-cleanup" | "chat-restart" | "keep-awake";
 
 export function getUpkeepSwitch(name: UpkeepSwitch) {
   return request<{ enabled: boolean }>(`/local/upkeep/${name}`);

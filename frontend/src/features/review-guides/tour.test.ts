@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DiffLine } from "@/features/submit";
+import type { DiffLine } from "@/features/submit/diff";
 import type { Guide, GuideExcerpt, GuideFile } from "./types.ts";
 import { excerptLines, guideView } from "./tour.ts";
 

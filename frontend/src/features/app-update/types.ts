@@ -1,4 +1,5 @@
-import type { UpdateProgress } from "@/shared/layout/update-button";
+/** How much of the update has arrived. `total` is null when the server sends no size. */
+export type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
 
 export type UpdateStep = "check" | "download" | "install";
 export type UpdateChannel = "stable" | "preview";
@@ -26,4 +27,17 @@ export interface UpdateActions {
   download: () => void;
   /** Stops the open chats, installs the update and opens the app again. */
   restart: () => void;
+}
+
+/** What the Mac app sends about its update. The same shape as in `desktop/src/main/update-state.ts`. */
+export interface UpdateSnapshot {
+  state: UpdateState;
+  /** The version that runs now. */
+  version: string;
+  /** When the last successful check ended, in milliseconds. */
+  checkedAt: number | null;
+  /** Null: the update server has one version line, so there is nothing to choose. */
+  channel: UpdateChannel | null;
+  /** What the found version changes, one line each. */
+  notes: string[];
 }

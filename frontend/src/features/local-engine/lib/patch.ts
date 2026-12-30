@@ -53,11 +53,16 @@ const isPrivate = (path: string) =>
  * Args:
  *   patch: The output of `git diff`, with the `a/` and `b/` prefixes.
  *   truncated: The engine cut the end of the patch.
+ *   maxLines: The limit of each file.
  *
  * Returns:
  *   All files of the patch. The lines of a file over the limit, a binary file or an environment file are left out.
  */
-export function readPatch(patch: string, truncated = false): ChatChangedFile[] {
+export function readPatch(
+  patch: string,
+  truncated = false,
+  maxLines = MAX_FILE_LINES,
+): ChatChangedFile[] {
   const lines = patch.split("\n");
   const files: ChatChangedFile[] = [];
   let file: ChatChangedFile | null = null;
@@ -101,7 +106,7 @@ export function readPatch(patch: string, truncated = false): ChatChangedFile[] {
           before -= 1;
           after -= 1;
         }
-        if (kept < MAX_FILE_LINES) shown.push(row || " ");
+        if (kept < maxLines) shown.push(row || " ");
         else file.cut = true;
         kept += 1;
       }

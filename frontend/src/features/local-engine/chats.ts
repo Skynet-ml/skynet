@@ -1,8 +1,10 @@
 /** The chat list, open, rewind and fork of engine chats, for the rest of the app. */
 export {
   deleteEngineChat,
+  dropUnusedSideChat,
   engineChatResumed,
   engineSummary,
+  engineHasChats,
   followEngineChats,
   isKnownEngineChat,
   knownEngineChat,
@@ -10,9 +12,12 @@ export {
   linkEngineChats,
   mergeEngineChats,
   noteEngineChat,
+  onEngineChats,
   patchEngineChat,
   readEngineChat,
+  regenerateEngineTitle,
   searchEngineChats,
+  startSideChat,
 } from "./lib/chats";
 export { engineWorktree, removeEngineWorktree, type EngineWorktree } from "./lib/worktree";
 export { planRewind, runRewind, type RewindOutcome, type RewindPlan } from "./lib/rewind";

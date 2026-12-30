@@ -392,7 +392,12 @@ void test("the menu has the actions that work in this place", async () => {
     ["web", hosted, undefined, ["Download", ...paths]],
     ["web, local files", local, undefined, ["Download", ...paths]],
     ["Mac, hosted", hosted, mac, ["Download", "Copy file", ...paths]],
-    ["Mac, local", local, mac, ["Open in default app", "Download", "Copy file", ...paths]],
+    [
+      "Mac, local",
+      local,
+      mac,
+      ["Open in default app", "Show in folder", "Download", "Copy file", ...paths],
+    ],
   ] as const) {
     if (desktop) window.skynetDesktop = desktop;
     const page = await chat("`src/a.py`", repo, { folder: repo === local ? FOLDER : null });
@@ -408,6 +413,53 @@ void test("the menu has the actions that work in this place", async () => {
     await page.unmount();
     delete window.skynetDesktop;
   }
+});
+
+void test("both menus of a local file open it in an editor and show it in its folder", async () => {
+  setDevicePrefs({ fileLinkTarget: "dialog" });
+  const list = {
+    editors: [
+      { id: "vscode", label: "VS Code" },
+      { id: "zed", label: "Zed" },
+    ],
+    chosen: "zed",
+  };
+  window.skynetDesktop = {
+    ...mac,
+    listEditors: async () => list,
+    openInEditor: async (...args: unknown[]) => (calls.push(["edit", ...args]), true),
+  } as unknown as Desktop;
+  const page = await chat("`src/a.py:12`", local, { folder: FOLDER });
+  const press = (el: Element, key: string) =>
+    React.act(async () => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+  const link = () => page.link("src/a.py:12");
+  const openMenus = [
+    () => fire(link(), "contextmenu"),
+    async () => {
+      await click(link());
+      await press(inDialog("File controls")!, "Enter");
+    },
+  ];
+  for (const open of openMenus) {
+    await open();
+    await flush();
+    const own = ["Open in Zed", "Open in another editor", "Show in folder"];
+    assert.deepEqual(labels().slice(0, 4), ["Open in default app", ...own]);
+    await press(items().find((el) => el.textContent === "Open in another editor")!, "ArrowRight");
+    await flush();
+    await choose("VS Code");
+    assert.deepEqual(calls.splice(0), [["edit", FOLDER, "src/a.py", 12, "vscode"]]);
+    if (dialog()) await press(inDialog("File controls")!, "Enter");
+    else await open();
+    await choose("Show in folder");
+    assert.deepEqual(calls.splice(0), [["open", FOLDER, "src/a.py", true]]);
+  }
+  await page.unmount();
+  // The list stays in the page, so give the next test a computer with no editor.
+  list.editors = [];
+  list.chosen = null as unknown as string;
 });
 
 void test("the menu opens from the keyboard", async () => {

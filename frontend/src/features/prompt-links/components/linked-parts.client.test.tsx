@@ -1,0 +1,176 @@
+/* The copy rows and the note of a prompt link, connected. linked-parts.render.test.ts runs it through jiti. */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+// The skeleton imports a stylesheet, which Node cannot load.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/new",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  customElements: dom.window.customElements,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  // next-auth's channel keeps the process alive after the last test.
+  BroadcastChannel: undefined,
+  // The tooltip measures its trigger; jsdom has no ResizeObserver.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+// The provider icons read a media query on import; jsdom has none.
+const matchMedia = () => ({
+  matches: false,
+  addEventListener() {},
+  removeEventListener() {},
+  addListener() {},
+  removeListener() {},
+});
+Object.assign(globalThis, { matchMedia });
+Object.assign(dom.window, { matchMedia });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+const env = { apiUrl: "http://127.0.0.1:1", localMode: true };
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = env;
+const engine = { state: "ready" };
+globalThis.fetch = (async (input: RequestInfo | URL) => {
+  if (!String(input).includes("/local/engine/status")) throw new Error(`unexpected request ${input}`);
+  return Response.json({ state: engine.state });
+}) as typeof fetch;
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+
+const copied: string[] = [];
+Object.defineProperty(dom.window.navigator, "clipboard", {
+  value: { writeText: async (text: string) => void copied.push(text) },
+});
+
+const { createRoot } = await import("react-dom/client");
+const { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } = await import(
+  "@/shared/ui/primitives/dropdown-menu"
+);
+const { CopyPromptLink } = await import("./CopyPromptLink");
+const { LinkedDraftNote } = await import("./LinkedDraftNote");
+const { isLinkedDraft, markLinkedDraft } = await import("../link-note");
+const { readPromptLink } = await import("../prompt-link");
+const { msg } = await import("@/shared/lib/messages");
+
+const roots: Array<() => Promise<void>> = [];
+const settle = () => React.act(() => new Promise<void>((r) => setTimeout(r, 20)));
+async function mount(node: React.ReactElement) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = async (next: React.ReactElement) => {
+    await React.act(async () => root.render(next));
+    await settle();
+  };
+  await render(node);
+  roots.push(async () => {
+    await React.act(async () => root.unmount());
+    container.remove();
+  });
+  return render;
+}
+const named = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find(
+    (e) => (e.getAttribute("aria-label") ?? e.textContent) === name,
+  );
+const click = async (name: string) => {
+  const target = named(name);
+  assert.ok(target, `no control "${name}"`);
+  await React.act(async () => target.click());
+  await settle();
+};
+
+afterEach(async () => {
+  while (roots.length) await roots.pop()!();
+  sessionStorage.clear();
+  engine.state = "ready";
+  copied.length = 0;
+});
+after(() => dom.window.close());
+
+const menu = (prompt: string) => (
+  <DropdownMenu open>
+    <DropdownMenuTrigger />
+    <DropdownMenuContent>
+      <CopyPromptLink prompt={prompt} repo="acme/site" model={null} />
+    </DropdownMenuContent>
+  </DropdownMenu>
+);
+
+// This runs first: the page remembers a ready engine.
+test("no copy row shows while the engine is off", async () => {
+  engine.state = "off";
+  await mount(menu("Fix the header"));
+  assert.equal(document.querySelectorAll("[role=menuitem]").length, 0);
+});
+
+test("the copy row puts a link with the draft in the clipboard, after the #", async () => {
+  await mount(menu("Fix the header"));
+  await click(msg("prompt_links.copy_context"));
+  const link = new URL(copied[0]!);
+  assert.equal(link.origin, "https://example.test");
+  assert.equal(link.search, "");
+  const read = JSON.stringify(readPromptLink(link.hash));
+  assert.match(read, /Fix the header/);
+  assert.match(read, /acme\/site/);
+});
+
+test("the note shows for a link's draft until it is closed", async () => {
+  markLinkedDraft();
+  const render = await mount(<LinkedDraftNote newChat draft="" />);
+  assert.equal(document.body.textContent, "");
+  await render(<LinkedDraftNote newChat draft="Fix it" />);
+  assert.ok(document.querySelector("button"));
+  await React.act(async () => document.querySelector("button")!.click());
+  assert.equal(document.body.textContent, "");
+  assert.equal(isLinkedDraft(), false);
+});
+
+test("the note goes away when the draft is sent, and never shows in another chat or for a typed draft", async () => {
+  markLinkedDraft();
+  const render = await mount(<LinkedDraftNote newChat draft="Fix it" />);
+  await render(<LinkedDraftNote newChat={false} draft="Fix it" />);
+  assert.equal(document.body.textContent, "");
+  await render(<LinkedDraftNote newChat draft="" />);
+  await render(<LinkedDraftNote newChat draft="Typed" />);
+  assert.equal(document.body.textContent, "");
+  assert.equal(isLinkedDraft(), false);
+});

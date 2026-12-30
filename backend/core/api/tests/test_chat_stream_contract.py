@@ -1,6 +1,6 @@
 """The server side of the chat stream contract in ``contracts/chat-stream`` (SKY-1726).
 
-The web and the Swift apps read the same schema and recorded streams, see ``contracts/README.md``.
+The web app reads the same schema and recorded streams, see ``contracts/README.md``.
 """
 
 from __future__ import annotations
@@ -147,7 +147,7 @@ def test_the_schema_is_valid_and_has_one_entry_for_each_event() -> None:
 
 @pytest.mark.parametrize("path", _FIXTURES, ids=lambda path: path.stem)
 def test_a_recorded_stream_matches_the_schema(path: Path) -> None:
-    """The streams that the web and Swift tests read are streams that the server can send.
+    """The streams that the web tests read are streams that the server can send.
 
     Args:
         path: The recorded stream.
@@ -157,7 +157,7 @@ def test_a_recorded_stream_matches_the_schema(path: Path) -> None:
 
 
 def test_the_recorded_streams_cover_every_event() -> None:
-    """An event with no recorded stream has no web or Swift test.
+    """An event with no recorded stream has no web test.
 
     The web sends undelivered answers again as a new turn, so no single stream can show that event.
     """

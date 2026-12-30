@@ -18,10 +18,20 @@ test("the report leaves out commands, logs and error texts", () => {
       },
     ],
     samples: [],
-    errors: [{ id: "1", message: "secret-error", count: 2, lastAt: "2026-01-01T09:30:00Z" }],
+    errors: [
+      { id: "1", message: "secret-error", count: 2, lastAt: "2026-01-01T09:30:00Z" },
+      {
+        id: "2",
+        code: "git.status",
+        message: "secret-error",
+        count: 3,
+        lastAt: "2026-01-01T09:31:00Z",
+      },
+    ],
     logs: [{ id: "1", at: "2026-01-01T09:30:00Z", level: "info", message: "secret-log" }],
   });
   assert.match(report, /Codex: 1\.3% CPU, 10 MB/);
   assert.match(report, /- 2x, last 2026-01-01T09:30:00Z/);
+  assert.match(report, /- git\.status: 3x, last 2026-01-01T09:31:00Z/);
   assert.doesNotMatch(report, /private-command|secret-log|secret-error/);
 });

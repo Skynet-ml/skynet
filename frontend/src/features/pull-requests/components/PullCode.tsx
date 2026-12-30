@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Caret, Counts, DiffView, FileGlyph, PathLabel } from "@/features/submit";
+import { Caret, Counts, DiffView, FileGlyph, PathLabel } from "@/features/submit/diff";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { CheckCircle } from "@/shared/ui/icons";
 import { IconAction } from "@/shared/ui/repo-item";
@@ -16,7 +16,7 @@ interface CodeProps {
   drafts: DraftComment[];
   setDrafts: (next: DraftComment[]) => void;
   onViewed: (path: string, viewed: boolean) => void;
-  onReply: (thread: string, body: string) => void;
+  onReply: (thread: string, body: string) => Promise<boolean>;
   onResolve: (thread: string, resolved: boolean) => void;
 }
 

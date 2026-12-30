@@ -370,6 +370,23 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         data, offset = await terminal.wait_output(since, 10.0)
         return {**app_terminal.state(terminal), "data": data, "offset": offset}
 
+    @router.get("/local/terminal/{chat_id}/activity", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def terminal_activity(chat_id: str, user: AuthenticatedUserDep, tab: TabQuery = 0) -> dict[str, Any]:
+        """Tell whether a program runs in one tab's shell, for the question before the tab closes.
+
+        Args:
+            chat_id: The chat.
+            user: The signed-in local user.
+            tab: The Terminal tab.
+
+        Returns:
+            ``{running, command}``; ``command`` is ``null`` when the program's name is not known.
+        """
+        _owned(user, chat_id)
+        terminal = app_terminal.get(app_terminal.key(chat_id, tab))
+        running, command = terminal.running_program() if terminal else (False, None)
+        return {"running": running, "command": command}
+
     @router.post("/local/terminal/{chat_id}/input", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def terminal_input(
         chat_id: str, body: HostLoginInput, user: AuthenticatedUserDep, tab: TabQuery = 0

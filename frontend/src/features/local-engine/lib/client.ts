@@ -1,7 +1,7 @@
 /** Calls the local chat engine through Skynet's own backend. The browser never sees the engine's address or token. */
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import type { InteractionMode, ModelChoice, PermissionMode, SendInput, Workspace } from "../types";
+import type { InteractionMode, McpSwitches, ModelChoice, PermissionMode, SendInput, Workspace } from "../types";
 
 const FIRST_WAIT_MS = 500;
 const LONGEST_WAIT_MS = 15_000;
@@ -227,6 +227,8 @@ export interface EngineTurnInput {
   /** `data` is base64. */
   readonly attachments?: ReadonlyArray<{ readonly name: string; readonly mimeType: string; readonly data: string }>;
   readonly delivery?: SendInput["delivery"];
+  /** The MCP servers that are on or off in a new chat. A chat of the engine has its own. */
+  readonly mcpServers?: McpSwitches;
 }
 
 /** Starts a turn and gives the chat id. */
@@ -242,12 +244,30 @@ export interface EngineForkInput {
   readonly afterTurnId?: string;
   readonly title?: string;
   readonly workspace?: Workspace;
+  readonly sideChat?: boolean;
 }
 
 /** Forks a chat and gives the new chat. */
 export async function forkEngineChat<T>(input: EngineForkInput): Promise<T> {
   const response = await post("fork", input);
   return ((await response.json()) as { result: T }).result;
+}
+
+export interface EngineMcpServers {
+  readonly servers: Array<{ name: string; on: boolean }>;
+  readonly chat: McpSwitches;
+  readonly folder: McpSwitches;
+}
+
+/** Reads the user's MCP servers that a chat can switch, and the switches of the chat and its folder. */
+export async function engineMcpServers(input: {
+  readonly chatId?: string;
+  readonly account: string;
+  readonly permissionMode: PermissionMode;
+  readonly folder: string;
+}): Promise<EngineMcpServers> {
+  const response = await post("mcp-servers", input);
+  return ((await response.json()) as { result: EngineMcpServers }).result;
 }
 
 export interface EngineStatus {

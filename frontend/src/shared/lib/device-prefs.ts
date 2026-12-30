@@ -14,6 +14,8 @@ import {
   CHAT_SIZE_MAX,
   CHAT_SIZE_MIN,
   CHAT_WIDTHS,
+  CONTRAST_MAX,
+  CONTRAST_MIN,
   DEVICE_PREFS_COOKIE,
   DEVICE_PREFS_KEY,
   MOTION_EVENT,
@@ -69,6 +71,16 @@ export interface DevicePrefs {
   renderMath: boolean;
   /** Open a chat with the user's last message at the top, not at the end of the reply. */
   openAtLastMessage: boolean;
+  /** What a screen reader hears from the open chat. */
+  announcements: "status" | "messages" | "everything";
+  /** Start the window title with the status and the name of the open chat. */
+  statusInWindowTitle: boolean;
+  /** How strong text and lines are, in percent. */
+  contrast: number;
+  /** Cover private details on the screen, for screen sharing. */
+  coverPrivate: boolean;
+  /** What the local chats may send about their use later. Nothing reads it to send: no receiver exists yet. */
+  localUsageData: "off" | "minimal" | "full";
 }
 
 export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
@@ -98,6 +110,11 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   timeFormat: "locale",
   renderMath: true,
   openAtLastMessage: false,
+  announcements: "status",
+  statusInWindowTitle: false,
+  contrast: 100,
+  coverPrivate: false,
+  localUsageData: "off",
 };
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
@@ -159,6 +176,11 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   timeFormat: oneOf("locale", "12-hour", "24-hour"),
   renderMath: isFlag,
   openAtLastMessage: isFlag,
+  announcements: oneOf("status", "messages", "everything"),
+  statusInWindowTitle: isFlag,
+  contrast: (v) => typeof v === "number" && v >= CONTRAST_MIN && v <= CONTRAST_MAX,
+  coverPrivate: isFlag,
+  localUsageData: oneOf("off", "minimal", "full"),
 };
 
 const KEYS = Object.keys(DEFAULT_DEVICE_PREFS) as Array<keyof DevicePrefs>;
@@ -241,6 +263,8 @@ function applyToPage(prefs: DevicePrefs): void {
   if (width) root.style.setProperty("--chat-width", width);
   else root.style.removeProperty("--chat-width");
   root.toggleAttribute("data-reduce-motion", prefs.reduceMotion === "on");
+  root.toggleAttribute("data-contrast", prefs.contrast !== DEFAULT_DEVICE_PREFS.contrast);
+  root.style.setProperty("--contrast", String(prefs.contrast));
   window.dispatchEvent(new Event(MOTION_EVENT));
 }
 

@@ -17,7 +17,7 @@ const electron = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => electron);
 
-const { goInHistory, openMenuOnAlt, startUpdater, windowsMenuTemplate, appMenuTemplate, checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+const { goInHistory, openMenuOnAlt, startUpdater, windowsMenuTemplate, appMenuTemplate, checkStep, downloadZip, feedUrl, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
 
 describe("appMenuTemplate", () => {
   type Item = { role?: string; label?: string; click?: () => void; accelerator?: string; submenu?: Item[] };
@@ -249,28 +249,6 @@ describe("readStamp", () => {
 
   it("returns null without a stamp", () => {
     expect(readStamp(dir)).toBeNull();
-  });
-});
-
-describe("nextUpdateStatus", () => {
-  it("shows the download, then the ready button", () => {
-    expect(nextUpdateStatus("none", "available")).toBe("downloading");
-    expect(nextUpdateStatus("downloading", "downloaded")).toBe("ready");
-  });
-
-  it("installs only a ready update", () => {
-    expect(nextUpdateStatus("ready", "install")).toBe("installing");
-    expect(nextUpdateStatus("none", "install")).toBe("none");
-    expect(nextUpdateStatus("downloading", "install")).toBe("downloading");
-  });
-
-  it("hides the button after a failed download", () => {
-    expect(nextUpdateStatus("downloading", "error")).toBe("none");
-  });
-
-  it("keeps the ready update after a failed install or a failed later check", () => {
-    expect(nextUpdateStatus("installing", "error")).toBe("ready");
-    expect(nextUpdateStatus("ready", "error")).toBe("ready");
   });
 });
 

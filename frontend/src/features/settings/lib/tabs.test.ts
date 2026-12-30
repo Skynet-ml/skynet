@@ -27,6 +27,12 @@ void test("an old connectors link that names a secret opens the Secrets tab", ()
   assert.equal(linkedSettingsTab("billing", new URLSearchParams()), "billing");
 });
 
+void test("the search has no row for the Home screen widgets while they are hidden", () => {
+  const { macRowKeys = [] } = SETTINGS_TABS.code;
+  assert.ok(macRowKeys.includes("devices.title"));
+  assert.ok(!macRowKeys.includes("home_widgets.title"));
+});
+
 type Tab = keyof typeof SETTINGS_TABS;
 
 /** Each file under Settings that draws row titles, and the tabs it draws them in. */
@@ -41,6 +47,8 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "local-usage/components/CliUpdateControls.tsx": ["usage"],
   "local-usage/components/LocalCliUsagePanel.tsx": ["usage"],
   "local-usage/components/TokenUsage.tsx": ["usage"],
+  "open-in-editor/components/EditorSetting.tsx": ["code"],
+  "open-in-editor/components/EditorSettingRow.tsx": ["code"],
   "settings/components/AccessRow.tsx": ["api", "security"],
   "settings/components/ApiTab.tsx": ["api"],
   "settings/components/ChatTab.tsx": ["chat"],
@@ -138,7 +146,7 @@ function titlesOf(source: string): Array<string | null> {
 void test("every row title in Settings is a search key of its tab", () => {
   const features = path.join(process.cwd(), "src/features");
   const problems: string[] = [];
-  for (const area of ["billing", "connectors", "experience", "local-usage", "settings"]) {
+  for (const area of ["billing", "connectors", "experience", "local-usage", "open-in-editor", "settings"]) {
     const files = readdirSync(path.join(features, area), { recursive: true, encoding: "utf8" });
     for (const name of files.sort()) {
       const file = `${area}/${name}`;

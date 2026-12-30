@@ -19,14 +19,6 @@
 #       env "dev" is the local development secret skynet/dev/<name>.
 #
 # The key list comes from the latest task definitions, so run Terraform first.
-#
-# iPhone push (SKY-1737): the task definitions read the APNs keys only when the
-# module variable apns_enabled is true, so template, put and check do not name
-# them before. Store them first, then set the variable and apply:
-#   secrets.sh set <env> app APNS_KEY_ID
-#   secrets.sh set <env> app APNS_TEAM_ID
-#   awk '{printf "%s\\n", $0}' AuthKey.p8 | secrets.sh set <env> app APNS_PRIVATE_KEY
-# "set" stores one line, so awk writes each line end of the key as \n.
 
 source "$(dirname "$0")/lib.sh"
 need aws jq

@@ -289,8 +289,8 @@ async function mountChat(messages: AgentMessage[], prior = "", more: Partial<Cha
 const KEEP = "Revert and keep changes";
 const FILES = "Revert files too";
 const BODY =
-  "Rewind chat to before this message. Your prompt and attachments return to the composer. " +
-  "“Revert files too” also undoes your own edits.";
+  "Rewind chat to before this message. Your prompt and attachments return to the composer.";
+const FILES_NOTE = " “Revert files too” also undoes your own edits.";
 const four = () => [user("first"), reply, user("second"), reply];
 
 void test("the dialog asks first, and Cancel changes nothing", async () => {
@@ -299,7 +299,7 @@ void test("the dialog asks first, and Cancel changes nothing", async () => {
   assert.match(server.previews.join(), /\/a1\/rewind\?user_turns=1$/);
   assert.match(chat.dialog()!.textContent!, /Edit from here\?/);
   assert.ok(chat.dialog()!.textContent!.includes(BODY));
-  assert.ok(chat.choice(FILES).disabled, "this rewind has no files to restore");
+  assert.ok(!chat.dialog()!.textContent!.includes(FILES), "this rewind promises no files");
   assert.equal(document.activeElement?.textContent, "Cancel", "Enter does not confirm");
   await chat.answer("Cancel");
   assert.equal(chat.dialog(), null);
@@ -316,7 +316,7 @@ void test("each choice tells the server whether to restore the files", async () 
   ] as const) {
     const chat = await mountChat(four());
     await chat.edit(1);
-    assert.ok(chat.dialog()!.textContent!.includes(BODY));
+    assert.ok(chat.dialog()!.textContent!.includes(BODY + FILES_NOTE));
     await chat.answer(label);
     assert.deepEqual(server.posts.at(-1), { user_turns: 1, restore_files });
     assert.equal(chat.pencils().length, 1);

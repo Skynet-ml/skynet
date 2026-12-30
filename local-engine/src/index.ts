@@ -1,4 +1,5 @@
 /** `openLocalChat` gives Skynet's UI and backend one object for all local CLI chats. */
+import { dirname, join } from "node:path";
 import { withAccountPolicy } from "./account-policy.ts";
 import { createApprovals } from "./approvals.ts";
 import { createChanges } from "./changes.ts";
@@ -6,35 +7,55 @@ import { createChatSettings } from "./chat-settings.ts";
 import { createCheckpoints } from "./checkpoints.ts";
 import { T3Connection, type ConnectOptions } from "./connection.ts";
 import type { Context } from "./context.ts";
+import { createDiagnostics } from "./diagnostics.ts";
+import { createDevices } from "./devices.ts";
+import type { Exposure } from "./exposure.ts";
 import { createFiles } from "./files.ts";
 import { createGit } from "./git.ts";
+import { createHandoff } from "./handoff.ts";
+import { createHomeWidgets } from "./home-widgets.ts";
 import { createImport } from "./import.ts";
+import { createIssueTrackers } from "./issue-trackers.ts";
+import { createIssues } from "./issues.ts";
+import { createKeepAwake } from "./keep-awake.ts";
 import { createMcp, detachInheritedTools } from "./mcp.ts";
+import { createMcpScope } from "./mcp-scope.ts";
 import { createMedia } from "./media.ts";
 import { createModels } from "./models.ts";
+import { createOrganise } from "./organise.ts";
 import { PendingImports } from "./pending-imports.ts";
+import { createPhoneAccess } from "./phone-access.ts";
 import { createProviders } from "./providers.ts";
 import { createPullRequests } from "./pull-requests.ts";
+import { createPullReviews } from "./pull-reviews.ts";
+import { createReviewGuides } from "./review-guides.ts";
 import { withSavedPicks } from "./saved-picks.ts";
 import { Shell } from "./shell.ts";
 import { createSlashCommands } from "./slash-commands.ts";
+import { createManagedPolicy } from "./managed-policy.ts";
 import { createStorage } from "./storage.ts";
 import { createStream } from "./stream.ts";
 import { createSuggestions } from "./suggestions.ts";
 import { createTerminal } from "./terminal.ts";
+import { createTextGeneration } from "./text-generation.ts";
 import { createThreads } from "./threads.ts";
 import { createTurns } from "./turns.ts";
 import type { LocalChat } from "./types.ts";
 import { createUsage } from "./usage.ts";
+import { createWorkflows } from "./workflows.ts";
 import { createWorktrees } from "./worktrees.ts";
+import { createWrapped } from "./wrapped.ts";
 
 export type * from "./types.ts";
 export type * from "./chat-stream.ts";
 export { LocalChatError } from "./types.ts";
 export { FATAL_EXIT_CODES, SidecarStartError, startSidecar, type Sidecar, type SidecarOptions } from "./sidecar.ts";
 
-/** `stateFile` remembers imported chats whose permission mode T3 did not confirm yet. Set it whenever `import` is used. */
-export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string }): Promise<LocalChat> {
+/**
+ * `stateFile` remembers imported chats whose permission mode T3 did not confirm yet. Set it whenever `import` is used.
+ * `exposure` belongs to the process that starts T3. Without it, `phoneAccess` cannot open the server to the network.
+ */
+export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string; readonly exposure?: Exposure }): Promise<LocalChat> {
   const connection = await T3Connection.connect(options);
   const shell = new Shell(connection);
   const context: Context = { connection, shell };
@@ -45,15 +66,20 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     threads: createThreads(context, mcp, pending),
     turns: withAccountPolicy(context, createTurns(context)),
   });
+  const guardedTurns = pending?.guard(turns) ?? turns;
+  const handoff = createHandoff(context);
   return {
     threads,
     stream: createStream(context),
     // The import guard is the outer one: no send passes it before T3 confirms approval-required.
-    turns: pending?.guard(turns) ?? turns,
+    turns: guardedTurns,
     approvals: createApprovals(context),
     checkpoints: createCheckpoints(context),
     worktrees: createWorktrees(context),
     chatSettings: createChatSettings(context),
+    textGeneration: createTextGeneration(context),
+    keepAwake: createKeepAwake(context),
+    organise: createOrganise(context),
     slashCommands: createSlashCommands(context),
     models: createModels(context),
     providers: createProviders(context),
@@ -61,13 +87,26 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     suggestions: createSuggestions(context),
     terminal: createTerminal(context),
     mcp,
+    mcpScope: createMcpScope(context),
     import: createImport(context, pending),
+    handoff: handoff.api,
+    homeWidgets: createHomeWidgets(context, guardedTurns, options.stateFile && join(dirname(options.stateFile), "skynet-widget-requests.json")),
     storage: createStorage(context),
+    managedPolicy: createManagedPolicy(context),
     changes: createChanges(context),
     git: createGit(context),
     pullRequests: createPullRequests(context),
+    pullReviews: createPullReviews(context),
+    reviewGuides: createReviewGuides(context),
+    issues: createIssues(context),
+    issueTrackers: createIssueTrackers(context),
     files: createFiles(context),
     media: createMedia(context),
+    devices: createDevices(context),
+    phoneAccess: createPhoneAccess(context, options.exposure),
+    diagnostics: createDiagnostics(context),
+    wrapped: createWrapped(context),
+    workflows: createWorkflows(context),
     get connectionState() {
       return connection.state;
     },
@@ -75,6 +114,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     async close() {
       pending?.close();
       stopDetaching();
+      handoff.close();
       shell.close();
       await connection.close();
     },

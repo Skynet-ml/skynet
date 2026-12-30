@@ -1,12 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { handleBadgeIpc } from "./badge";
+import { setupDesktopBehaviour } from "./desktop-behaviour";
+import { setupPopOuts } from "./pop-out";
 import { handleEditorIpc } from "./editors";
 import { keepAwake } from "./keep-awake";
+import { setupScreenCapture } from "./screen-capture-electron";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
+import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend";
 import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
@@ -20,6 +24,7 @@ import { ENGINE_DIR_ENV, engineEnv } from "./engine";
 import { allocatePorts, canBind, usePortBase, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
+import { cleanForHelp, helpDetails } from "./help-details";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -57,8 +62,7 @@ import {
 } from "./supervisor";
 import {
   handleUpdateIpc,
-  onUpdateProgress,
-  onUpdateStatus,
+  onUpdateChange,
   readStamp,
   removeUpdateDownload,
   openMenuOnAlt,
@@ -284,6 +288,10 @@ function applyTheme(): void {
   app.dock?.setIcon(path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png"));
   win?.setBackgroundColor(windowBackground());
   if (isWindows()) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+  for (const w of popOuts.windows()) {
+    w.setBackgroundColor(windowBackground());
+    if (isWindows()) w.setTitleBarOverlay(titleBarOverlay(currentTheme()));
+  }
 }
 
 /** `npm run dev`: reload the onboarding page or relaunch on a rebuild of out/. */
@@ -715,6 +723,7 @@ async function openApp(): Promise<void> {
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
   // The app opens on the chat, as Claude Code and Codex do.
   await loadAppUrl(new URL("/chat", frontendUrl).toString());
+  await showCustomFrontend();
 }
 
 /**
@@ -918,6 +927,7 @@ async function stopStack(): Promise<void> {
  * ends its open requests, so the web server does not wait for them to stop.
  */
 function hideForQuit(): void {
+  behaviour.end();
   for (const w of BrowserWindow.getAllWindows()) {
     // The main window takes the About window with it, and a second destroy() throws.
     if (!w.isDestroyed()) w.destroy();
@@ -931,7 +941,7 @@ function isAllowedUrl(target: string): boolean {
   return frontendUrl !== null && appWindowUrl(target, frontendUrl) !== null;
 }
 
-function guardNavigation(event: Electron.Event, url: string): void {
+function guardNavigation(event: Electron.Event, url: string, load: (url: string) => Promise<void> = loadAppUrl): void {
   if (url.startsWith("file://")) return;
   const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
   if (docsUrl !== null) {
@@ -943,7 +953,7 @@ function guardNavigation(event: Electron.Event, url: string): void {
   if (appUrl === url) return;
   event.preventDefault();
   if (appUrl !== null) {
-    loadAppUrl(appUrl).catch((err) => log(`app page load failed: ${err instanceof Error ? err.message : String(err)}`));
+    load(appUrl).catch((err) => log(`app page load failed: ${err instanceof Error ? err.message : String(err)}`));
   } else if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 }
 
@@ -964,6 +974,64 @@ async function loadAppUrl(url: string): Promise<void> {
 let agentBrowserBlocked: string[] = [];
 let stopAgentBrowser: (() => Promise<void>) | null = null;
 let stopAgentComputer: (() => Promise<void>) | null = null;
+
+/** The title bar room, the keyboard and the link rules of each window that shows the web app. */
+function setupAppPage(w: BrowserWindow, load: (url: string) => Promise<void>): void {
+  // Full screen hides the traffic lights, so the page needs no room for them.
+  const sendInset = () => w.webContents.send("titlebar:inset", process.platform === "darwin" && !w.isFullScreen());
+  w.webContents.on("dom-ready", sendInset);
+  // The page from a cross-origin load, or a window that comes back from the
+  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
+  w.webContents.on("did-finish-load", () => {
+    if (w.isFocused()) w.webContents.focus();
+  });
+  w.on("focus", () => w.webContents.focus());
+  behaviour.watchKeys(w);
+  w.on("enter-full-screen", sendInset);
+  w.on("leave-full-screen", sendInset);
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
+    if (docsUrl !== null) {
+      void shell.openExternal(docsUrl);
+    } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  w.webContents.on("will-navigate", (event, url) => guardNavigation(event, url, load));
+  // Frames (for example the sandboxed iframe of model-written HTML) keep their own redirects.
+  w.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame) guardNavigation(event, event.url, load);
+  });
+}
+
+const popOuts = setupPopOuts({
+  ipcMain,
+  fromAppPage,
+  appWindow: () => win,
+  frontendUrl: () => frontendUrl,
+  workArea: () => (win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()).workArea,
+  createWindow: (bounds, arg) => {
+    const w = new BrowserWindow({
+      ...bounds,
+      show: false,
+      title: "Skynet",
+      ...titleBarOptions(currentTheme()),
+      trafficLightPosition: { x: 18, y: 15 },
+      backgroundColor: windowBackground(),
+      webPreferences: {
+        preload: path.join(__dirname, "..", "preload", "index.js"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: true,
+        additionalArguments: [arg],
+      },
+    });
+    if (isWindows()) openMenuOnAlt(w);
+    setupAppPage(w, (url) => w.loadURL(url));
+    return w;
+  },
+  log,
+});
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -990,34 +1058,18 @@ function createWindow(): void {
   });
   if (isWindows()) openMenuOnAlt(win);
   win.once("ready-to-show", () => win?.show());
-  // Full screen hides the traffic lights, so the page needs no room for them.
-  const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
-  win.webContents.on("dom-ready", sendInset);
+  setupAppPage(win, loadAppUrl);
+  behaviour.watchClose(win);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
-  // The page from a cross-origin load, or a window that comes back from the
-  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
-  win.webContents.on("did-finish-load", () => {
-    if (win?.isFocused()) win.webContents.focus();
-  });
-  win.on("focus", () => win?.webContents.focus());
-  win.on("enter-full-screen", sendInset);
-  win.on("leave-full-screen", sendInset);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
-    if (docsUrl !== null) {
-      void shell.openExternal(docsUrl);
-    } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("will-navigate", guardNavigation);
-  // Frames (for example the sandboxed iframe of model-written HTML) keep their own redirects.
-  win.webContents.on("will-redirect", (event) => {
-    if (event.isMainFrame) guardNavigation(event, event.url);
+  // The sign-in page takes the place of the web app, so no chat may stay in a window of its own.
+  win.webContents.on("did-navigate", () => {
+    if (!showsWebApp()) popOuts.closeAll();
   });
   win.on("closed", () => {
     win = null;
-    // An open About window would keep the app running without its main window.
+    // An open About window or chat window would keep the app running without its main window.
     closeAbout();
+    popOuts.closeAll();
   });
   showOnboarding();
 }
@@ -1111,7 +1163,7 @@ function fromAppPage(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">):
   const frame = event.senderFrame;
   return isAppPageSender(
     {
-      fromAppWindow: win !== null && event.sender === win.webContents,
+      fromAppWindow: (win !== null && event.sender === win.webContents) || popOuts.chatOf(event.sender) !== null,
       fromMainFrame: frame !== null && frame === event.sender.mainFrame,
       frameUrl: frame?.url,
     },
@@ -1136,12 +1188,22 @@ ipcMain.handle("clis:on-host", (event) => {
     .map(([cli]) => cli);
 });
 handleUpdateIpc(ipcMain, fromAppPage);
-onUpdateProgress((progress) => {
-  if (showsWebApp()) win?.webContents.send("updates:progress", progress);
+onUpdateChange((update) => {
+  if (showsWebApp()) win?.webContents.send("updates:state", update);
 });
-onUpdateStatus((status) => {
-  if (showsWebApp()) win?.webContents.send("updates:status", status);
-});
+ipcMain.handle("help:details", (event) =>
+  fromAppPage(event)
+    ? helpDetails({
+        logsDir,
+        version: app.getVersion(),
+        system: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
+        home: app.getPath("home"),
+      })
+    : null,
+);
+ipcMain.handle("help:clean", (event, text: unknown) =>
+  fromAppPage(event) && typeof text === "string" ? cleanForHelp(text, app.getPath("home")) : null,
+);
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
@@ -1180,7 +1242,43 @@ handleEditorIpc({
   places: () => ({ dirs: searchDirs(userPath), home: app.getPath("home"), platform: process.platform }),
   env: () => buildChildEnv(process.env, { PATH: userPath }),
 });
-handleBadgeIpc({ app, ipcMain, fromAppPage, focused: () => BrowserWindow.getFocusedWindow() !== null });
+registerInterfaceScheme();
+const showCustomFrontend = setupCustomFrontend({
+  ipcMain,
+  fromAppPage,
+  appWindow: () => win,
+  stateDir: localStateDir,
+  blockedOrigins: () => agentBrowserBlocked,
+  quitting: () => quitting,
+  log,
+});
+const behaviour = setupDesktopBehaviour({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  appWindow: () => win,
+  showsWebApp,
+  quit: () => app.quit(),
+  addTray: (menu, open) => {
+    const icon = nativeImage.createFromPath(path.join(__dirname, "..", "icons", "dock-light.png")).resize({ width: 18, height: 18 });
+    const tray = new Tray(icon);
+    tray.setToolTip(app.name);
+    tray.setContextMenu(Menu.buildFromTemplate(menu));
+    // macOS opens the menu on a click; on Windows and Linux a click opens the window.
+    if (process.platform !== "darwin") tray.on("click", open);
+    return () => tray.destroy();
+  },
+  clearBadge: () => app.setBadgeCount(0),
+  platform: process.platform,
+  log,
+});
+handleBadgeIpc({
+  app,
+  ipcMain,
+  fromAppPage,
+  focused: () => BrowserWindow.getFocusedWindow() !== null,
+  allowed: () => behaviour.current().badge,
+});
 
 /**
  * Make this app the handler of its URL scheme (skynet://, or skynet-staging://
@@ -1221,7 +1319,7 @@ if (!app.requestSingleInstanceLock()) {
     // resolve the hosted sign-in page through the system resolver.
     app.configureHostResolver({ secureDnsMode: "automatic", secureDnsServers: ["https://cloudflare-dns.com/dns-query"] });
     setupUsercontent({
-      appWindow: () => win?.webContents ?? null,
+      isAppWindow: (contents) => contents === win?.webContents || popOuts.chatOf(contents) !== null,
       isAppSender: fromAppPage,
       preload: path.join(__dirname, "..", "preload", "usercontent.js"),
       dev: !app.isPackaged,
@@ -1236,11 +1334,12 @@ if (!app.requestSingleInstanceLock()) {
       (stop) => (stopAgentBrowser = stop),
       (err: Error) => log(`agent browser did not start: ${err.message}`),
     );
-    setupAgentComputer({ appWindow: () => win, isAppSender: fromAppPage, localStateDir, log }).then(
+    setupAgentComputer({ appWindow: () => win, popOuts, isAppSender: fromAppPage, localStateDir, log }).then(
       (stop) => (stopAgentComputer = stop),
       (err: Error) => log(`computer use did not start: ${err.message}`),
     );
     if (process.platform === "darwin") {
+      setupScreenCapture({ appWindow: () => win, fromAppPage, stateDir: localStateDir, log });
       const access = {
         status: () => systemPreferences.getMediaAccessStatus("microphone"),
         ask: () => systemPreferences.askForMediaAccess("microphone"),
@@ -1248,7 +1347,11 @@ if (!app.requestSingleInstanceLock()) {
       setupMicrophone(session.defaultSession, access, log);
     }
     createWindow();
-    stopKeepAwake = keepAwake({ working: async () => (await hostedLink?.agentWorking()) ?? false, blocker: powerSaveBlocker });
+    stopKeepAwake = keepAwake({
+      working: async () => (await hostedLink?.agentWorking()) ?? false,
+      allowed: async () => (await hostedLink?.keepAwakeAllowed()) ?? true,
+      blocker: powerSaveBlocker,
+    });
     applyTheme();
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
@@ -1256,6 +1359,12 @@ if (!app.requestSingleInstanceLock()) {
     const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
     void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`));
   });
+  // A window that stays in the menu bar comes back with the Dock icon, a link or a second launch.
+  app.on("activate", () => behaviour.reopen());
+  app.on("second-instance", () => behaviour.reopen());
+  app.on("open-url", () => behaviour.reopen());
+  // An update closes the windows before "before-quit", so the window may not stay.
+  autoUpdater.on("before-quit-for-update", () => behaviour.end());
   app.on("window-all-closed", () => app.quit());
   app.on(
     "before-quit",

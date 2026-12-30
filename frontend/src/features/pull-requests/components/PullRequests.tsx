@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Counts } from "@/features/submit";
+import { Counts } from "@/features/submit/diff";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { CountPill } from "@/shared/ui/count-badge";
@@ -21,17 +21,8 @@ import { SearchField } from "@/shared/ui/search-field";
 import { Segmented } from "@/shared/ui/segmented";
 import { ItemListBones, ItemPage, ItemRow, Mark, MenuChoice } from "@/shared/ui/repo-item";
 import { text } from "../text";
-import type {
-  DraftComment,
-  GuideSlot,
-  Load,
-  PullActions,
-  PullDetail,
-  PullState,
-  PullSummary,
-} from "../types";
+import type { Load, PullState, PullSummary } from "../types";
 import { CHECKS_TONE, REVIEW_TONE, StateIcon, stateName } from "./parts";
-import { PullView } from "./PullView";
 
 type Scope = "reviewing" | "mine" | "all";
 type Sort = "updated" | "ready" | "small";
@@ -54,24 +45,14 @@ const ORDER: Record<Sort, (a: PullSummary, b: PullSummary) => number> = {
 };
 
 export interface PullRequestsProps {
-  pulls: PullSummary[];
-  load: Load;
+  pulls: readonly PullSummary[];
+  /** `off`: the engine that reads the hosts does not run. */
+  load: Load | "off";
   openId: string | null;
-  onOpen: (id: string | null) => void;
-  /** The open pull request; null while it loads. */
-  detail: PullDetail | null;
-  detailLoad: Load;
-  actions: PullActions;
-  guide?: GuideSlot;
-}
-
-/** Line comments wait here, so they stay when the user reads another pull request. */
-function useDrafts() {
-  const [drafts, setDrafts] = React.useState<Record<string, DraftComment[]>>({});
-  return (id: string) => ({
-    drafts: drafts[id] ?? [],
-    setDrafts: (next: DraftComment[]) => setDrafts((all) => ({ ...all, [id]: next })),
-  });
+  onOpen: (id: string) => void;
+  onRetry: () => void;
+  /** The open pull request. */
+  view: React.ReactNode;
 }
 
 export function PullRequests({
@@ -79,18 +60,14 @@ export function PullRequests({
   load,
   openId,
   onOpen,
-  detail,
-  detailLoad,
-  actions,
-  guide,
+  onRetry,
+  view,
 }: PullRequestsProps) {
   const [scope, setScope] = React.useState<Scope>("reviewing");
   const [state, setState] = React.useState<PullState>("open");
   const [sort, setSort] = React.useState<Sort>("updated");
   const [query, setQuery] = React.useState("");
-  const draftsOf = useDrafts();
 
-  const current = pulls.find((pull) => pull.id === openId);
   const needle = query.trim().toLowerCase();
   const inState = pulls.filter((pull) => pull.state === state);
   const shown = inState
@@ -102,19 +79,6 @@ export function PullRequests({
           .includes(needle),
     )
     .sort(ORDER[sort]);
-
-  const view = current && (
-    <PullView
-      key={current.id}
-      pull={current}
-      detail={detail}
-      load={detailLoad}
-      actions={actions}
-      guide={guide}
-      {...draftsOf(current.id)}
-      onBack={() => onOpen(null)}
-    />
-  );
 
   const choice = (selected: boolean, label: string, onSelect: () => void) => (
     <MenuChoice key={label} selected={selected} onSelect={onSelect}>
@@ -129,7 +93,7 @@ export function PullRequests({
         label={text("title")}
         value={scope}
         onChange={setScope}
-        className={cn("w-full", !current && "md:w-96")}
+        className={cn("w-full", !openId && "md:w-96")}
         options={SCOPES.map((value) => ({
           value,
           label: text(value),
@@ -174,13 +138,15 @@ export function PullRequests({
   let body: React.ReactNode;
   if (load === "loading") {
     body = <LoadingState name="pull-requests" skeleton={<ItemListBones />} />;
+  } else if (load === "off") {
+    body = <EmptyState variant="compact" icon={GitPullRequest} title={text("off")} />;
   } else if (load === "failed") {
     body = (
       <EmptyState
         variant="compact"
         icon={WarningCircle}
         title={text("failed")}
-        action={{ label: text("retry"), onClick: actions.reload }}
+        action={{ label: text("retry"), onClick: onRetry }}
       />
     );
   } else if (!shown.length) {
@@ -270,32 +236,5 @@ function PullRows({
         </ItemRow>
       ))}
     </ul>
-  );
-}
-
-/** The pull request of a chat, in the pane beside it. */
-export function ChatPullRequest({
-  pull,
-  detail,
-  load,
-  actions,
-  guide,
-}: {
-  pull: PullSummary;
-  detail: PullDetail | null;
-  load: Load;
-  actions: PullActions;
-  guide?: GuideSlot;
-}) {
-  const draftsOf = useDrafts();
-  return (
-    <PullView
-      pull={pull}
-      detail={detail}
-      load={load}
-      actions={actions}
-      guide={guide}
-      {...draftsOf(pull.id)}
-    />
   );
 }

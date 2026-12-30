@@ -26,7 +26,6 @@ from .causes import cause_lines, describe, failure_lines
 
 PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
-SWIFT_IMAGE = "swift:6.4.4-noble"
 # PostgreSQL 16 with the vector extension, as in backend/docker-compose.yml.
 POSTGRES_IMAGE = "pgvector/pgvector:pg16"
 # The Docker engine of the image build test, and its command-line client.
@@ -923,7 +922,6 @@ class SkynetCi:
             self.usercontent_browser,
             self.backend_shard_coverage,
             self.backend_providers_prime,
-            self.ios_core,
             self.locale_drift,
             self.backend_run_once,
         ]
@@ -1035,35 +1033,6 @@ class SkynetCi:
 
     @function
     @check
-    async def ios_core(self) -> None:
-        """Run the package tests of the iPhone app that need no Mac. The app itself builds only on a Mac: ``just ios-check``."""
-        # Git ignores the generated constants, and the Swift image has no Python.
-        tokens = (
-            core()
-            .container()
-            .from_(PYTHON_IMAGE)
-            .with_workdir("/src")
-            .with_directory("/src", self.source, include=["design", "scripts", "frontend/src/app/globals.css"])
-            .with_exec(["python", "scripts/generate_design_tokens.py"])
-            .directory("/src/ios/Packages/SkynetUI/Sources/SkynetUI/Generated")
-        )
-        # The SkynetUI tests look for the fonts in ios/App.
-        packages = (
-            core()
-            .container()
-            .from_(SWIFT_IMAGE)
-            .with_directory("/src/ios", self.source.directory("ios"))
-            # The SkynetCore tests read the shared vectors by their place in the repository.
-            .with_directory("/src/contracts", self.source.directory("contracts"))
-            .with_directory("/src/ios/Packages/SkynetUI/Sources/SkynetUI/Generated", tokens)
-        )
-        await _sync_all(
-            packages.with_workdir("/src/ios/Packages/SkynetCore").with_exec(["swift", "test"]),
-            packages.with_workdir("/src/ios/Packages/SkynetUI").with_exec(["swift", "test"]),
-        )
-
-    @function
-    @check
     async def usercontent_browser(self) -> None:
         """Attack the user content host page in a real Chromium. The page needs no npm packages."""
         await (
@@ -1150,7 +1119,7 @@ class SkynetCi:
     @function
     @check
     async def locale_drift(self) -> None:
-        """Verify that the i18n artefacts match the catalog and the design tokens match the web CSS."""
+        """Verify that the i18n artefacts match the catalog."""
         await (
             core()
             .container()
@@ -1160,6 +1129,5 @@ class SkynetCi:
             .with_workdir("/src")
             .with_directory("/src", self.source)
             .with_exec(["python", "scripts/generate_i18n.py", "--check"])
-            .with_exec(["python", "scripts/generate_design_tokens.py", "--check"])
             .sync()
         )

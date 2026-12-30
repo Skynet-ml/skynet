@@ -1,2 +1,5 @@
-export { PopOutItem, PopOutWindow, PoppedOutNotice } from "./components/PopOut";
-export type { PopOutActions } from "./types";
+export { PopOutWindow } from "./components/PopOut";
+export { ChatPopOutItem } from "./components/ChatPopOutItem";
+export { AwayChat } from "./components/AwayChat";
+export { popOutBridge } from "./bridge";
+export { useOwnPopOutChat } from "./hooks";

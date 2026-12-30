@@ -1,103 +1,61 @@
+import type {
+  IssueDetail as TrackerIssue,
+  IssuePage,
+  IssueReactionContent,
+  IssueQuery,
+  IssueState,
+  IssueSummary,
+} from "@/features/local-engine/types";
+
+export type { IssueEvent, IssueState, IssueSummary } from "@/features/local-engine/types";
+
 export type Load = "ready" | "loading" | "failed";
+export type IssueLabel = IssueSummary["labels"][number];
+export type IssuePull = TrackerIssue["pulls"][number];
+export type LinkedChat = TrackerIssue["chats"][number];
 
-export interface IssueState {
-  id: string;
-  /** The own name of a tracker, "In Review". Empty for GitHub: then Skynet uses its own words. */
-  name: string;
-  category: "open" | "closed";
-  /** Why it is closed, when the tracker says so. */
-  reason: "completed" | "not-planned" | null;
+export interface IssueDetail extends TrackerIssue {
+  /** What the repository offers. Empty until it answers. */
+  allLabels: readonly IssueLabel[];
+  people: readonly string[];
 }
 
-export interface IssueLabel {
-  name: string;
-  /** A CSS color from the tracker. */
-  color: string;
-}
+/** A repository, or a team of a tracker without repositories. */
+export type IssuePlace = Pick<IssuePage["places"][number], "id" | "name" | "host" | "canCreate">;
 
-export interface IssueSummary {
-  id: string;
-  /** What people call it: "#41" or "ACME-41". */
-  key: string;
-  /** The repository, or the team of a tracker without repositories. */
-  repository: string;
-  title: string;
-  url: string;
-  author: string;
-  state: IssueState;
-  createdAt: string;
-  updatedAt: string;
-  assignees: string[];
-  labels: IssueLabel[];
-  comments: number;
-  assignedToMe: boolean;
-  openedByMe: boolean;
-  mentionsMe: boolean;
-}
-
-export type IssueChange =
-  | "closed"
-  | "reopened"
-  | "labeled"
-  | "unlabeled"
-  | "assigned"
-  | "unassigned"
-  | "renamed"
-  | "referenced"
-  | "moved";
-
-export type IssueEvent = { id: string; author: string; createdAt: string } & (
-  | { kind: "comment"; body: string }
-  | { kind: IssueChange; what: string }
-);
-
-export interface IssuePull {
-  id: string;
-  repository: string;
-  number: number;
-  title: string;
-  state: "open" | "closed" | "merged";
-  /** The merge of this pull request closes the issue. */
-  closes: boolean;
-}
-
-export interface LinkedChat {
-  id: string;
-  title: string;
-}
-
-export interface IssueDetail {
-  body: string;
-  /** What this account can change. Nothing in the list means read only. */
-  can: Array<"edit" | "comment" | "state" | "labels" | "assignees">;
-  states: IssueState[];
-  allLabels: IssueLabel[];
-  people: string[];
-  events: IssueEvent[];
-  hasOlder: boolean;
-  commentsFailed: boolean;
-  pulls: IssuePull[];
-  chats: LinkedChat[];
-}
+/** The tracker applies all of them, so they also find issues that no page showed yet. */
+export type IssueFilters = Pick<IssueQuery, "scope" | "state" | "sort"> & {
+  /** The id of a place. */
+  repository: string | null;
+  query: string;
+};
 
 export interface NewIssue {
+  /** The id of a place. */
   repository: string;
   title: string;
   body: string;
+  /** What the chosen template sets. */
+  labels?: readonly string[];
+  assignees?: readonly string[];
 }
 
+export type Reacts = (content: IssueReactionContent, on: boolean) => void;
+
+/** Each promise tells whether the tracker took the change. A refused change already showed its message. */
 export interface IssueActions {
   reload: () => void;
-  create: (issue: NewIssue) => void;
-  edit: (id: string, change: { title: string; body: string }) => void;
-  comment: (id: string, body: string) => void;
-  setState: (id: string, state: IssueState) => void;
-  setLabels: (id: string, labels: IssueLabel[]) => void;
-  setAssignees: (id: string, people: string[]) => void;
-  loadOlder: (id: string) => void;
-  startChat: (id: string) => void;
+  edit: (change: { title: string; body: string }) => Promise<boolean>;
+  comment: (body: string) => Promise<boolean>;
+  /** Null reacts to the issue itself. */
+  react: (comment: string | null, ...reaction: Parameters<Reacts>) => void;
+  setState: (state: IssueState) => void;
+  setLabels: (labels: readonly IssueLabel[]) => void;
+  setAssignees: (people: readonly string[]) => void;
+  loadOlder: () => void;
+  startChat: () => void;
   openChat: (chat: string) => void;
-  linkChat: (id: string, chat: LinkedChat) => void;
-  unlinkChat: (id: string, chat: string) => void;
+  linkChat: (chat: LinkedChat) => void;
+  unlinkChat: (chat: string) => void;
   openPull: (pull: string) => void;
 }

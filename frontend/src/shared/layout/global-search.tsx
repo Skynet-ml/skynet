@@ -15,6 +15,8 @@ import {
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
+import { helpEntries, openHelp } from "@/features/ask-for-help";
+import { useEngineReady } from "@/features/local-runtime";
 import {
   SETTINGS_TABS,
   settingsSearchEntries,
@@ -129,12 +131,16 @@ export function GlobalSearch() {
   const account = useLinkedAccount(open);
   const linkState = account === undefined ? undefined : account.linked;
   const { web } = useResourceMode();
+  const engineReady = useEngineReady();
 
   // Built from the same registries the sidebar and Settings rail render from,
   // so new pages and settings tabs become searchable without touching this file.
   const items = React.useMemo<SearchItem[]>(() => {
     const agent = isGeneralistAgentEnabled();
-    const pages: SearchItem[] = searchablePages(isLocalMode(), web, agent).map((page) => ({
+    const listed = searchablePages(isLocalMode(), web, agent).filter(
+      (page) => engineReady || !page.localOnly,
+    );
+    const pages: SearchItem[] = listed.map((page) => ({
       id: `page-${page.id}`,
       group: "pages",
       label: appPageLabel(page),
@@ -164,6 +170,16 @@ export function GlobalSearch() {
         icon: Plug,
         run: openMcpSetup,
       },
+      ...(isLocalMode()
+        ? helpEntries()
+            .filter((entry) => entry.kind === "feedback" || agentPanel)
+            .map(({ kind, ...entry }) => ({
+              id: `action-help-${kind}`,
+              group: "actions" as const,
+              ...entry,
+              run: () => openHelp(kind),
+            }))
+        : []),
       // The Mac app keeps its local session: Log out unlinks the hosted account.
       ...(!isLocalMode() || linkState === true
         ? [
@@ -207,6 +223,7 @@ export function GlobalSearch() {
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
   }, [
+    engineReady,
     agentPanel,
     isAdmin,
     hostedAvailable,

@@ -8,6 +8,7 @@
  *   [[always:name]] asks permission with only always and no
  *   [[once:name]]   asks permission with only once and no
  *   [[ask]]         asks a form: one choice, several choices, free text, optional text
+ * A request for a chat title gets "Title by <name>,<model>", or no JSON when the chat has [[no-title]].
  * Each answer that it gets comes back as text.
  */
 import { createInterface } from "node:readline";
@@ -72,9 +73,17 @@ async function ask(sessionId: string) {
   say(sessionId, `form=${JSON.stringify(result ?? error)}`);
 }
 
+/** The first lines of T3's two title prompts. T3 adds its own instructions to normal messages, and they speak of titles and JSON too. */
+const TITLE_PROMPT =
+  /^(?:Generate a title that will help the user recognize this T3 Code thread weeks later\.|Regenerate the title for an existing T3 Code thread so the user can recognize it weeks later\.)$/m;
+
 async function prompt(sessionId: string, session: Session, blocks: Json[]): Promise<string> {
   session.cancelled = false;
   const text = blocks.map((block) => block["text"] ?? "").join("\n");
+  if (TITLE_PROMPT.test(text)) {
+    say(sessionId, text.includes("[[no-title]]") ? "no" : JSON.stringify({ title: `Title by ${name},${session.model}` }));
+    return "end_turn";
+  }
   for (const [, step, value = ""] of text.matchAll(/\[\[(\w+)(?::([^\]]*))?\]\]/g)) {
     if (session.cancelled) break;
     if (step === "say") say(sessionId, value);

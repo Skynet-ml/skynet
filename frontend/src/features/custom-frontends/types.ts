@@ -5,7 +5,7 @@ export interface CustomFrontendRowProps {
   unavailable: boolean;
   /** The app looks for the saved source now. */
   checking: boolean;
-  /** Runs after the user trusts the source. The app reloads with it. */
+  /** Runs after the user trusts the source. It opens in place of the app. */
   onUse: (source: string) => void;
   onRestore: () => void;
   onRetry: () => void;

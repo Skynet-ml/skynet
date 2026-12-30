@@ -20,39 +20,40 @@ import {
 import { ItemListBones, ItemPage, ItemRow, MenuChoice } from "@/shared/ui/repo-item";
 import { SearchField } from "@/shared/ui/search-field";
 import { Segmented } from "@/shared/ui/segmented";
-import type { IssueActions, IssueDetail, IssueSummary, LinkedChat, Load } from "../types";
-import { IssueView } from "./IssueView";
+import { placeName } from "../lib/place-name";
+import type { IssueFilters, IssuePlace, IssueSummary, Load, NewIssue } from "../types";
 import { NewIssueDialog } from "./NewIssueDialog";
 import { LabelName, StateIcon } from "./parts";
 
-type Scope = "everyone" | "assigned" | "opened" | "mentions";
-type StateFilter = "open" | "closed" | "all";
-type Sort = "updated" | "newest";
+type Scope = IssueFilters["scope"];
 const SCOPES: Scope[] = ["everyone", "assigned", "opened", "mentions"];
-const STATES: StateFilter[] = ["open", "closed", "all"];
-const SORTS: Sort[] = ["updated", "newest"];
+const STATES: Array<IssueFilters["state"]> = ["open", "closed", "all"];
+const SORTS: Array<IssueFilters["sort"]> = ["updated", "newest"];
 
-const inScope = (issue: IssueSummary, scope: Scope) =>
-  ({
-    everyone: true,
-    assigned: issue.assignedToMe,
-    opened: issue.openedByMe,
-    mentions: issue.mentionsMe,
-  })[scope];
+export const NO_FILTERS: IssueFilters = {
+  scope: "everyone",
+  state: "open",
+  sort: "updated",
+  repository: null,
+  query: "",
+};
 
 export interface IssuesProps {
-  issues: IssueSummary[];
-  load: Load;
-  /** The places that can get a new issue. */
-  repositories: string[];
+  /** In the order of the tracker. */
+  issues: readonly IssueSummary[];
+  /** `off`: the engine that reads the trackers does not run. */
+  load: Load | "off";
+  /** Some projects or trackers did not answer. */
+  partial: boolean;
+  places: readonly IssuePlace[];
+  filters: IssueFilters;
+  onFilters: (filters: IssueFilters) => void;
   openId: string | null;
-  onOpen: (id: string | null) => void;
-  /** The open issue; null while it loads. */
-  detail: IssueDetail | null;
-  detailLoad: Load;
-  /** The chats that the user can link. */
-  chats: LinkedChat[];
-  actions: IssueActions;
+  onOpen: (id: string) => void;
+  /** The open issue, beside the list. */
+  view: React.ReactNode;
+  onRetry: () => void;
+  onCreate: (issue: NewIssue) => Promise<boolean>;
   /** Set when the tracker has more issues than the list. */
   onMore?: () => void;
 }
@@ -60,51 +61,29 @@ export interface IssuesProps {
 export function Issues({
   issues,
   load,
-  repositories,
+  partial,
+  places,
+  filters,
+  onFilters,
   openId,
   onOpen,
-  detail,
-  detailLoad,
-  chats,
-  actions,
+  view,
+  onRetry,
+  onCreate,
   onMore,
 }: IssuesProps) {
-  const [scope, setScope] = React.useState<Scope>("everyone");
-  const [state, setState] = React.useState<StateFilter>("open");
-  const [sort, setSort] = React.useState<Sort>("updated");
-  const [repository, setRepository] = React.useState<string | null>(null);
-  const [query, setQuery] = React.useState("");
   const [creating, setCreating] = React.useState(false);
+  const { scope, state, sort, repository, query } = filters;
+  const change = (part: Partial<IssueFilters>) => onFilters({ ...filters, ...part });
+  const open = places.filter((place) => place.canCreate);
 
-  const current = issues.find((issue) => issue.id === openId);
-  const needle = query.trim().toLowerCase();
-  const time = sort === "updated" ? "updatedAt" : "createdAt";
-  const shown = issues
-    .filter(
-      (issue) =>
-        (state === "all" || issue.state.category === state) &&
-        (!repository || issue.repository === repository) &&
-        inScope(issue, scope) &&
-        [
-          issue.title,
-          issue.repository,
-          issue.key,
-          issue.author,
-          ...issue.assignees,
-          ...issue.labels.map((label) => label.name),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(needle),
-    )
-    .sort((a, b) => b[time].localeCompare(a[time]));
-
-  const choice = (selected: boolean, label: string, onSelect: () => void) => (
-    <MenuChoice key={label} selected={selected} onSelect={onSelect}>
+  const choice = (selected: boolean, label: string, onSelect: () => void, key = label) => (
+    <MenuChoice key={key} selected={selected} onSelect={onSelect}>
       <bdi className="truncate">{label}</bdi>
     </MenuChoice>
   );
   const narrowed = state !== "open" || repository !== null;
+  const filtered = narrowed || scope !== "everyone" || query.trim() !== "";
   const toolbar = (
     <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
       <Segmented
@@ -112,13 +91,13 @@ export function Issues({
         fitLabels
         label={msg("issues.title")}
         value={scope}
-        onChange={setScope}
-        className={cn("w-full", !current && "md:w-[30rem]")}
+        onChange={(value) => change({ scope: value })}
+        className={cn("w-full", !view && "md:w-[30rem]")}
         options={SCOPES.map((value) => ({ value, label: msg(`issues.${value}`) }))}
       />
       <SearchField
         value={query}
-        onValueChange={setQuery}
+        onValueChange={(value) => change({ query: value })}
         placeholder={msg("issues.search")}
         className="min-w-40 flex-1"
       />
@@ -137,22 +116,27 @@ export function Issues({
         <DropdownMenuContent align="end" className="min-w-44">
           <DropdownMenuLabel>{msg("issues.state")}</DropdownMenuLabel>
           {STATES.map((value) =>
-            choice(state === value, msg(`issues.filter_${value}`), () => setState(value)),
+            choice(state === value, msg(`issues.filter_${value}`), () => change({ state: value })),
           )}
-          {repositories.length > 1 && (
+          {places.length > 1 && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>{msg("issues.repository")}</DropdownMenuLabel>
-              {choice(!repository, msg("issues.any_repository"), () => setRepository(null))}
-              {repositories.map((name) =>
-                choice(repository === name, name, () => setRepository(name)),
+              {choice(!repository, msg("issues.any_repository"), () => change({ repository: null }))}
+              {places.map((place) =>
+                choice(
+                  repository === place.id,
+                  placeName(place, places),
+                  () => change({ repository: place.id }),
+                  place.id,
+                ),
               )}
             </>
           )}
           <DropdownMenuSeparator />
           <DropdownMenuLabel>{msg("issues.sort")}</DropdownMenuLabel>
           {SORTS.map((value) =>
-            choice(sort === value, msg(`issues.sort_${value}`), () => setSort(value)),
+            choice(sort === value, msg(`issues.sort_${value}`), () => change({ sort: value })),
           )}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -168,10 +152,12 @@ export function Issues({
         variant="compact"
         icon={WarningCircle}
         title={msg("issues.failed")}
-        action={{ label: msg("issues.retry"), onClick: actions.reload }}
+        action={{ label: msg("issues.retry"), onClick: onRetry }}
       />
     );
-  } else if (!issues.length) {
+  } else if (load === "off") {
+    body = <EmptyState variant="compact" icon={Target} title={msg("issues.off")} />;
+  } else if (!issues.length && !filtered) {
     body = (
       <EmptyState
         variant="compact"
@@ -180,7 +166,7 @@ export function Issues({
         description={msg("issues.empty_more")}
       />
     );
-  } else if (!shown.length) {
+  } else if (!issues.length) {
     body = (
       <EmptyState
         variant="compact"
@@ -188,12 +174,7 @@ export function Issues({
         title={msg("issues.no_match")}
         action={{
           label: msg("issues.clear"),
-          onClick: () => {
-            setQuery("");
-            setState("open");
-            setRepository(null);
-            setScope("everyone");
-          },
+          onClick: () => onFilters({ ...NO_FILTERS, sort }),
         }}
       />
     );
@@ -201,7 +182,7 @@ export function Issues({
     body = (
       <>
         <ul>
-          {shown.map((issue) => (
+          {issues.map((issue) => (
             <IssueRow
               key={issue.id}
               issue={issue}
@@ -227,7 +208,7 @@ export function Issues({
         title={msg("issues.title")}
         action={
           load === "ready" &&
-          repositories.length > 0 && (
+          open.length > 0 && (
             <Button type="button" size="sm" onClick={() => setCreating(true)}>
               <Plus aria-hidden />
               {msg("issues.new")}
@@ -235,27 +216,20 @@ export function Issues({
           )
         }
         toolbar={toolbar}
-        view={
-          current && (
-            <IssueView
-              key={current.id}
-              issue={current}
-              detail={detail}
-              load={detailLoad}
-              chats={chats}
-              actions={actions}
-              onBack={() => onOpen(null)}
-            />
-          )
-        }
+        view={view}
       >
+        {load === "ready" && partial && (
+          <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">
+            {msg("issues.some_failed")}
+          </p>
+        )}
         {body}
       </ItemPage>
       {creating && (
         <NewIssueDialog
-          repositories={repositories}
+          repositories={open}
           onClose={() => setCreating(false)}
-          onCreate={actions.create}
+          onCreate={onCreate}
         />
       )}
     </>

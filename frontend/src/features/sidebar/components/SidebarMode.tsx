@@ -26,6 +26,8 @@ import {
   workspaceKey,
   workspaceShortName,
 } from "@/features/agent-panel";
+import { askBeforeDelete } from "@/features/desktop-behaviour";
+import { OrganisedChats, useOrganisedList } from "@/features/organise-chats";
 import { useForkPlace } from "@/features/local-engine/fork-place";
 import {
   Archive,
@@ -356,6 +358,8 @@ export async function deleteChat(
   return remove(id);
 }
 
+const SHOW_ALL = { filter: DEFAULT_CHAT_VIEW.filter, activity: DEFAULT_CHAT_VIEW.activity };
+
 /**
  * The sidebar's Chats view: the agent chat history. A click opens the chat full screen.
  *
@@ -395,6 +399,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         : chatActivity.busy.has(activeId)
           ? msg("sidebar.chats.status_working")
           : null,
+    main && activeId ? store.conversations.find((chat) => chat.id === activeId)?.title : null,
   );
 
   const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
@@ -585,6 +590,15 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     if (await store.setArchived(id, true)) toastArchived(() => void store.setArchived(id, false));
   };
 
+  const organised = useOrganisedList({
+    active,
+    rows,
+    order,
+    busy: chatActivity.busy,
+    waiting: chatActivity.waiting,
+    unread: unreadIds,
+    placeOf: chatPlace,
+  });
   // As the list shows them: pinned chats first in each group, and no chat of a closed group.
   const shownIds = (groups ?? [{ key: "", items: rows }]).flatMap(({ key, items }) => {
     if (groups && collapsed.has(key)) return [];
@@ -594,7 +608,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     return byDate.flatMap((group) => group.rows.map((row) => row.id));
   });
   useChatShortcuts(main, {
-    ids: shownIds,
+    ids: organised.on ? organised.shownIds : shownIds,
     activeId,
     onNew: () => startChat(null),
     onPick: pick,
@@ -707,6 +721,61 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         : workspaceShortName(group.folder!);
   const isDefaultView = isDefaultChatView(view, unreadGroups) && groupOrder.length === 0;
 
+  /** Render the choices of what shows, the other lists and "Mark all as read". */
+  const appMenuItems = (P: MenuParts) => (
+    <>
+      {menuSubmenu(
+        P,
+        Clock,
+        msg("sidebar.chats.last_activity"),
+        null,
+        activities.map((o) =>
+          menuChoice(
+            P,
+            `a-${o.value}`,
+            o.label,
+            o.value === view.activity,
+            () => changeView({ activity: o.value }),
+            false,
+            o.Icon,
+          ),
+        ),
+      )}
+      {menuSubmenu(
+        P,
+        FunnelSimple,
+        msg("sidebar.chats.show"),
+        null,
+        filters.map((o) =>
+          menuChoice(
+            P,
+            `f-${o.value}`,
+            o.label,
+            o.value === view.filter,
+            () => changeView({ filter: o.value }),
+            false,
+            o.Icon,
+          ),
+        ),
+      )}
+      <P.Separator />
+      {menuAction(P, "schedules", Repeat, msg("chat_schedule.all"), () => setListing(true))}
+      {menuAction(P, "archived", Archive, msg("sidebar.chats.archived_title"), () =>
+        setListingArchived(true),
+      )}
+      {menuAction(
+        P,
+        "mark-all-read",
+        Checks,
+        msg("sidebar.chats.mark_all_read"),
+        () => {
+          for (const id of unreadIds) markSeen(id);
+        },
+        { disabled: unreadIds.size === 0 },
+      )}
+    </>
+  );
+
   /**
    * Render the group and sort options. The list's right-click menu and each group
    * heading's right-click menu show them.
@@ -762,55 +831,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           )}
         </>,
       )}
-      {menuSubmenu(
-        P,
-        Clock,
-        msg("sidebar.chats.last_activity"),
-        null,
-        activities.map((o) =>
-          menuChoice(
-            P,
-            `a-${o.value}`,
-            o.label,
-            o.value === view.activity,
-            () => changeView({ activity: o.value }),
-            false,
-            o.Icon,
-          ),
-        ),
-      )}
-      {menuSubmenu(
-        P,
-        FunnelSimple,
-        msg("sidebar.chats.show"),
-        null,
-        filters.map((o) =>
-          menuChoice(
-            P,
-            `f-${o.value}`,
-            o.label,
-            o.value === view.filter,
-            () => changeView({ filter: o.value }),
-            false,
-            o.Icon,
-          ),
-        ),
-      )}
-      <P.Separator />
-      {menuAction(P, "schedules", Repeat, msg("chat_schedule.all"), () => setListing(true))}
-      {menuAction(P, "archived", Archive, msg("sidebar.chats.archived_title"), () =>
-        setListingArchived(true),
-      )}
-      {menuAction(
-        P,
-        "mark-all-read",
-        Checks,
-        msg("sidebar.chats.mark_all_read"),
-        () => {
-          for (const id of unreadIds) markSeen(id);
-        },
-        { disabled: unreadIds.size === 0 },
-      )}
+      {appMenuItems(P)}
       {menuAction(
         P,
         "reset",
@@ -828,6 +849,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   );
 
   const shapeHint = useLayoutHint<ChatListShape>(CHATS_LAYOUT_KEY);
+  const organisedShape = organised.on ? organised.shape : null;
   // The store is idle before its first read, so an empty list counts only after a read.
   const sawLoading = React.useRef(false);
   React.useEffect(() => {
@@ -836,7 +858,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     if (store.loading || store.loadFailed || store.swapping) return;
     if (rows.length === 0 && !sawLoading.current) return;
     const dates = showsDates && view.sort !== "manual";
-    const shape: ChatListShape = groups
+    const shape: ChatListShape = organisedShape
+      ? organisedShape
+      : groups
       ? {
           heading: "group",
           groups: groups.map((group) => {
@@ -865,6 +889,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     showsDates,
     listSort,
     view.sort,
+    organisedShape,
   ]);
 
   const groupBones =
@@ -878,6 +903,18 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     skeletonFirst: true,
   });
 
+  const chatActions = {
+    onPick: pick,
+    onRename: store.rename,
+    onToggleRead: (id: string, read: boolean) =>
+      read ? store.markSeen(id) : store.markUnread(id),
+    onFork: fork,
+    onNewOnBranch: startOnBranch,
+    onTogglePin: store.togglePin,
+    onRegenerateTitle: (id: string) => void store.regenerateTitle(id),
+    onArchive: (id: string) => void archive(id),
+    onDelete: remove,
+  };
   const list = (items: ChatRow[], flat: boolean) => (
     <ConversationList
       conversations={items}
@@ -893,15 +930,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       flat={flat || !showsDates}
       // The sidebar row shows only the title and the menu.
       hideWorkspace
-      onPick={pick}
-      onRename={store.rename}
-      onToggleRead={(id, read) => (read ? store.markSeen(id) : store.markUnread(id))}
-      onFork={fork}
-      onNewOnBranch={startOnBranch}
-      onTogglePin={store.togglePin}
-      onRegenerateTitle={(id) => void store.regenerateTitle(id)}
-      onArchive={(id) => void archive(id)}
-      onDelete={remove}
+      {...chatActions}
     />
   );
 
@@ -963,8 +992,14 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
               Trash,
               formatMsg("sidebar.chats.delete_all", { count: items.length }),
               () => {
-                setDeletingIds(items.map((row) => row.id));
-                setConfirmingDelete(true);
+                const ids = items.map((row) => row.id);
+                askBeforeDelete(
+                  () => {
+                    setDeletingIds(ids);
+                    setConfirmingDelete(true);
+                  },
+                  () => void removeAll(ids),
+                );
               },
               { destructive: true },
             )}
@@ -1034,45 +1069,90 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           The area fills the pane and takes focus, so the menu opens in every grouping and from
           an empty list. The space under the rows is for touch: a long press on a row does not
           open this menu, and a full list with no groups has no other free area. */}
-      <ContextMenu>
-        <ContextMenuTrigger
-          asChild
-          onContextMenu={ignoreForeignPress}
-          onPointerDown={ignoreForeignPress}
+      {organised.on ? (
+        <OrganisedChats
+          {...organised.list}
+          load={
+            store.loading || store.swapping ? "loading" : store.loadFailed ? "failed" : "ready"
+          }
+          onRetry={() => void store.refresh()}
+          // The rows of the other side must not show under this side's name.
+          chats={store.swapping ? [] : organised.list.chats}
+          order={order}
+          onOrder={(ids) => {
+            setOrder(ids);
+            writeIdList(CHAT_ORDER_KEY, ids);
+          }}
+          emptyText={emptyTitle}
+          skeletonShape={shapeHint}
+          moreItems={
+            <>
+              {appMenuItems(CONTEXT_MENU_PARTS)}
+              {menuAction(
+                CONTEXT_MENU_PARTS,
+                "reset",
+                ArrowCounterClockwise,
+                msg("sidebar.chats.reset_defaults"),
+                () => {
+                  organised.reset();
+                  changeView(SHOW_ALL);
+                },
+                {
+                  disabled:
+                    organised.isDefault &&
+                    view.filter === SHOW_ALL.filter &&
+                    view.activity === SHOW_ALL.activity,
+                },
+              )}
+            </>
+          }
+          onNewIn={startChat}
+          activeId={activeId}
+          list={chatActions}
         >
-          <div
-            role="group"
-            aria-label={msg("sidebar.mode.chats")}
-            tabIndex={0}
-            onKeyDown={openMenuByKey}
-            className="min-h-full rounded-lg pb-12 [&_.swap-in_div.uppercase]:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          <SharedChats active={active} onNavigate={onNavigate} />
+        </OrganisedChats>
+      ) : (
+        <ContextMenu>
+          <ContextMenuTrigger
+            asChild
+            onContextMenu={ignoreForeignPress}
+            onPointerDown={ignoreForeignPress}
           >
-            {groups && rows.length > 0 && !store.swapping ? (
-              groups.map((group, index, shown) => renderGroup(group, index, shown))
-            ) : rows.length === 0 && store.loadFailed && !store.swapping ? (
-              <SidebarListError
-                message={msg("sidebar.chats.load_failed")}
-                onRetry={() => void store.refresh()}
-                retrying={store.loading}
-              />
-            ) : rows.length === 0 && !store.loading && !store.swapping ? (
-              <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
-            ) : (
-              // The first heading sits as far from the mode switch as in the Optimizations list,
-              // and the date labels start on the line of the rows. The bones of group headings bring
-              // that space themselves, as the loaded groups do.
-              <div className={cn("relative", !groupBones && "pt-2", "[&_div.uppercase]:ps-2.5")}>
-                {list(rows, false)}
-                <WaitProgress wait={wait} label={msg("sidebar.chats.loading")} floating />
-              </div>
-            )}
-            <SharedChats active={active} onNavigate={onNavigate} />
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent className={VIEW_MENU_CLASS}>
-          {viewMenuItems(CONTEXT_MENU_PARTS)}
-        </ContextMenuContent>
-      </ContextMenu>
+            <div
+              role="group"
+              aria-label={msg("sidebar.mode.chats")}
+              tabIndex={0}
+              onKeyDown={openMenuByKey}
+              className="min-h-full rounded-lg pb-12 [&_.swap-in_div.uppercase]:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {groups && rows.length > 0 && !store.swapping ? (
+                groups.map((group, index, shown) => renderGroup(group, index, shown))
+              ) : rows.length === 0 && store.loadFailed && !store.swapping ? (
+                <SidebarListError
+                  message={msg("sidebar.chats.load_failed")}
+                  onRetry={() => void store.refresh()}
+                  retrying={store.loading}
+                />
+              ) : rows.length === 0 && !store.loading && !store.swapping ? (
+                <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
+              ) : (
+                // The first heading sits as far from the mode switch as in the Optimizations list,
+                // and the date labels start on the line of the rows. The bones of group headings bring
+                // that space themselves, as the loaded groups do.
+                <div className={cn("relative", !groupBones && "pt-2", "[&_div.uppercase]:ps-2.5")}>
+                  {list(rows, false)}
+                  <WaitProgress wait={wait} label={msg("sidebar.chats.loading")} floating />
+                </div>
+              )}
+              <SharedChats active={active} onNavigate={onNavigate} />
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent className={VIEW_MENU_CLASS}>
+            {viewMenuItems(CONTEXT_MENU_PARTS)}
+          </ContextMenuContent>
+        </ContextMenu>
+      )}
       <SchedulesDialog
         open={listing}
         onOpenChange={setListing}

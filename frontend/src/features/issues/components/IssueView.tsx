@@ -44,13 +44,15 @@ import type {
 } from "../types";
 import { IssueActivity } from "./IssueActivity";
 import { LabelName, StateIcon, stateName } from "./parts";
+import { Reactions } from "./Reactions";
 
 export interface IssueViewProps {
-  issue: IssueSummary;
+  /** Null while a pane opens an issue that no list gave. */
+  issue: IssueSummary | null;
   detail: IssueDetail | null;
   load: Load;
   /** The chats that the user can link. */
-  chats: LinkedChat[];
+  chats: readonly LinkedChat[];
   actions: IssueActions;
   onBack?: () => void;
 }
@@ -62,7 +64,7 @@ function StateButton({
   onPick,
 }: {
   now: IssueState;
-  states: IssueState[];
+  states: readonly IssueState[];
   onPick: (state: IssueState) => void;
 }) {
   const others = states.filter((state) => state.id !== now.id);
@@ -148,18 +150,24 @@ function EditIssue({
 }: {
   title: string;
   body: string;
-  onSave: (change: { title: string; body: string }) => void;
+  onSave: (change: { title: string; body: string }) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [name, setName] = React.useState(title);
   const [draft, setDraft] = React.useState(body);
+  const [saving, setSaving] = React.useState(false);
+  const save = async () => {
+    setSaving(true);
+    // The text stays here when the tracker does not take it.
+    if (await onSave({ title: name.trim(), body: draft })) onClose();
+    else setSaving(false);
+  };
   return (
     <form
       className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
-        onSave({ title: name.trim(), body: draft });
-        onClose();
+        void save();
       }}
       onKeyDown={(event) => event.key === "Escape" && onClose()}
     >
@@ -183,7 +191,7 @@ function EditIssue({
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>
           {msg("issues.cancel")}
         </Button>
-        <Button type="submit" size="sm" disabled={!name.trim()}>
+        <Button type="submit" size="sm" disabled={saving || !name.trim()}>
           {msg("issues.save")}
         </Button>
       </div>
@@ -202,10 +210,32 @@ const ROW =
 /** One issue. The page and the pane beside a chat both show this part. */
 export function IssueView({ issue, detail, load, chats, actions, onBack }: IssueViewProps) {
   const [editing, setEditing] = React.useState(false);
-  const { id } = issue;
   const ready = load === "ready" ? detail : null;
   const can = (what: IssueDetail["can"][number]) => Boolean(ready?.can.includes(what));
   const free = chats.filter((chat) => !ready?.chats.some((linked) => linked.id === chat.id));
+  const waits =
+    load === "failed" ? (
+      <EmptyState
+        variant="compact"
+        icon={WarningCircle}
+        title={msg("issues.failed_one")}
+        action={{ label: msg("issues.retry"), onClick: actions.reload }}
+      />
+    ) : (
+      <LoadingState name="issue" skeleton={<ItemBones />} />
+    );
+
+  if (!issue)
+    return (
+      <article className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        {onBack && (
+          <div className="px-4 pt-4 pb-3">
+            <BackLink label={msg("issues.back")} onClick={onBack} />
+          </div>
+        )}
+        {waits}
+      </article>
+    );
 
   return (
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col">
@@ -232,10 +262,10 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                   <StateButton
                     now={issue.state}
                     states={ready.states}
-                    onPick={(state) => actions.setState(id, state)}
+                    onPick={(state) => actions.setState(state)}
                   />
                 )}
-                <Button type="button" size="sm" onClick={() => actions.startChat(id)}>
+                <Button type="button" size="sm" onClick={() => actions.startChat()}>
                   {msg("issues.start")}
                 </Button>
               </div>
@@ -253,15 +283,8 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
           {ready && !ready.can.length && <span>{msg("issues.read_only")}</span>}
         </div>
       </header>
-      {load === "failed" ? (
-        <EmptyState
-          variant="compact"
-          icon={WarningCircle}
-          title={msg("issues.failed_one")}
-          action={{ label: msg("issues.retry"), onClick: actions.reload }}
-        />
-      ) : !ready ? (
-        <LoadingState name="issue" skeleton={<ItemBones />} />
+      {!ready ? (
+        waits
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           <div className="grid gap-x-10 gap-y-6 @4xl:grid-cols-[minmax(0,1fr)_16rem] @4xl:grid-rows-[auto_1fr]">
@@ -270,13 +293,21 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                 <EditIssue
                   title={issue.title}
                   body={ready.body}
-                  onSave={(change) => actions.edit(id, change)}
+                  onSave={actions.edit}
                   onClose={() => setEditing(false)}
                 />
               ) : ready.body ? (
                 <Markdown body={ready.body} />
               ) : (
                 <p className="text-sm text-muted-foreground">{msg("issues.no_description")}</p>
+              )}
+              {!editing && (
+                <Reactions
+                  reactions={ready.reactions}
+                  onReact={
+                    can("react") ? (...reaction) => actions.react(null, ...reaction) : undefined
+                  }
+                />
               )}
             </div>
             <div className="min-w-0 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1">
@@ -285,13 +316,13 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
             <div className="min-w-0 max-w-3xl">
               <section aria-label={msg("issues.activity")} className="flex flex-col gap-4">
                 <h3 className="text-sm! font-medium!">{msg("issues.activity")}</h3>
-                {ready.hasOlder && (
+                {ready.olderCursor !== null && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     className="-ms-3 self-start"
-                    onClick={() => actions.loadOlder(id)}
+                    onClick={actions.loadOlder}
                   >
                     {msg("issues.older")}
                   </Button>
@@ -301,7 +332,10 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                     {msg("issues.comments_failed")}
                   </p>
                 ) : ready.events.length ? (
-                  <IssueActivity events={ready.events} />
+                  <IssueActivity
+                    events={ready.events}
+                    onReact={can("react") ? actions.react : undefined}
+                  />
                 ) : (
                   <p className="text-sm text-muted-foreground">{msg("issues.no_activity")}</p>
                 )}
@@ -309,7 +343,7 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                   <WriteBox
                     hint={msg("issues.comment_hint")}
                     action={msg("issues.comment")}
-                    onSend={(body) => actions.comment(id, body)}
+                    onSend={actions.comment}
                   />
                 )}
               </section>
@@ -333,7 +367,7 @@ function Details({
   free: LinkedChat[];
   actions: IssueActions;
 }) {
-  const { id, labels, assignees } = issue;
+  const { labels, assignees } = issue;
   const { can, allLabels, people, chats, pulls } = detail;
   return (
     <div className="grid grid-cols-1 gap-x-10 gap-y-4 @md:grid-cols-2 @4xl:grid-cols-1">
@@ -344,7 +378,7 @@ function Details({
         menu={
           free.length > 0 &&
           free.map((chat) => (
-            <DropdownMenuItem key={chat.id} onSelect={() => actions.linkChat(id, chat)}>
+            <DropdownMenuItem key={chat.id} onSelect={() => actions.linkChat(chat)}>
               <bdi className="truncate">{chat.title}</bdi>
             </DropdownMenuItem>
           ))
@@ -359,7 +393,7 @@ function Details({
               <IconAction
                 label={msg("issues.unlink_chat", { title: chat.title })}
                 icon={LinkBreak}
-                onClick={() => actions.unlinkChat(id, chat.id)}
+                onClick={() => actions.unlinkChat(chat.id)}
               />
             </li>
           ))}
@@ -396,6 +430,7 @@ function Details({
         change={msg("issues.change_assignees")}
         menu={
           can.includes("assignees") &&
+          people.length > 0 &&
           people.map((person) => {
             const on = assignees.includes(person);
             return (
@@ -405,7 +440,6 @@ function Details({
                 selected={on}
                 onSelect={() =>
                   actions.setAssignees(
-                    id,
                     on ? assignees.filter((name) => name !== person) : [...assignees, person],
                   )
                 }
@@ -428,6 +462,7 @@ function Details({
         change={msg("issues.change_labels")}
         menu={
           can.includes("labels") &&
+          allLabels.length > 0 &&
           allLabels.map((label) => {
             const on = labels.some((one) => one.name === label.name);
             return (
@@ -437,7 +472,6 @@ function Details({
                 selected={on}
                 onSelect={() =>
                   actions.setLabels(
-                    id,
                     on ? labels.filter((one) => one.name !== label.name) : [...labels, label],
                   )
                 }

@@ -333,6 +333,24 @@ def test_the_terminal_opens_on_the_pick_or_gives_the_reason(
     assert terminal.last_exit == 0
 
 
+def test_the_close_question_names_the_program_in_the_users_shell(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle shell gives no program, and a running command gives its name."""
+    # The test guard refuses ps.
+    monkeypatch.setattr(app_terminal, "_ps", lambda column, _: {"tpgid": "4", "comm": "/bin/sleep"}[column])
+    monkeypatch.setattr(app_terminal.AppTerminal, "foreground_busy", lambda _: False)
+    path = "/local/terminal/chat-route/activity"
+    assert client.get(path).json() == {"running": False, "command": None}
+    client.post("/local/terminal/chat-route/run", json={"command": "true"})
+    deadline = time.monotonic() + 10
+    while client.get(path).json()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert client.get(path).json() == {"running": False, "command": None}
+    client.post("/local/terminal/chat-route/run", json={"command": "sleep 30"})
+    assert client.get(path).json() == {"running": True, "command": "sleep"}
+
+
 def test_agent_run_refuses_a_broken_line(client: TestClient) -> None:
     """A line that does not parse is refused before any key is typed."""
     reply = client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "echo 'x"}).json()

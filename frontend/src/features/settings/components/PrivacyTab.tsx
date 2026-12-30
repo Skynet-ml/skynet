@@ -67,6 +67,10 @@ import {
 } from "@/shared/ui/primitives/dialog";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { SETUP_SETTING_EVENT, type SetupSettingDetail } from "@/features/experience";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { BroadcastModeRow } from "@/features/broadcast-mode";
+import { ManagedRow } from "@/features/managed-policy";
+import { TelemetryRow } from "@/features/telemetry";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
@@ -200,6 +204,7 @@ export function PrivacyTab() {
   const email = session?.user?.email ?? "";
   // The Mac app's local user is a placeholder, so the copy rows show the linked hosted account.
   const local = isLocalMode();
+  const prefs = useDevicePrefs();
   const linkedAccount = useLinkedAccount();
   const linked = linkedAccount?.linked ? linkedAccount : null;
   const copyName = local ? (linked?.name ?? linked?.email ?? "") : (session?.user?.name ?? "");
@@ -298,6 +303,20 @@ export function PrivacyTab() {
             }}
           />
         </SettingsRow>
+        {local && (
+          <BroadcastModeRow
+            on={prefs.coverPrivate}
+            onChange={(coverPrivate) => setDevicePrefs({ coverPrivate })}
+          />
+        )}
+        {local && (
+          <ManagedRow paths={["telemetryTier"]}>
+            <TelemetryRow
+              level={prefs.localUsageData}
+              onChange={(localUsageData) => setDevicePrefs({ localUsageData })}
+            />
+          </ManagedRow>
+        )}
       </div>
 
       <Separator className="bg-border/40" />

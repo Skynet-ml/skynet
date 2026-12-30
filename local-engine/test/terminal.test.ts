@@ -110,9 +110,11 @@ test("a view tells whether a command runs in its own shell, also one that starte
   } as unknown as T3Connection;
   const seen: unknown[] = [];
   const terminal = await openPty(connection, { threadId: "t", terminalId: "one", cwd: "/", columns: 80, rows: 24 }, (output) => seen.push(output));
-  const shell = (terminalId: string, hasRunningSubprocess: boolean) => ({ threadId: "t", terminalId, hasRunningSubprocess });
-  list({ type: "snapshot", terminals: [shell("two", false), shell("one", true)] });
-  assert.deepEqual(seen.splice(0), [{ type: "activity", running: true }]);
+  const shell = (terminalId: string, hasRunningSubprocess: boolean, label = "Terminal 1") => ({ threadId: "t", terminalId, hasRunningSubprocess, label });
+  list({ type: "snapshot", terminals: [shell("two", false), shell("one", true, "npm")] });
+  assert.deepEqual(seen.splice(0), [{ type: "activity", running: true, command: "npm" }]);
+  list({ type: "upsert", terminal: shell("one", true, "vim") });
+  assert.deepEqual(seen.splice(0), [{ type: "activity", running: true, command: "vim" }]);
   list({ type: "upsert", terminal: shell("two", false) });
   assert.deepEqual(seen, []);
   list({ type: "upsert", terminal: shell("one", false) });

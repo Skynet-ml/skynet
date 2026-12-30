@@ -21,6 +21,7 @@ import { StorageQuotaModalHost } from "@/features/storage";
 import { PreflightNotifications } from "@/features/submit";
 import { BalanceProvider, ByokKeysProvider, InsufficientFundsModalHost } from "@/features/billing";
 import { AppSkeletonTheme } from "@/shared/ui/skeleton";
+import { BroadcastCover } from "@/features/broadcast-mode";
 import { DiffColorStyle } from "@/shared/ui/repo-files/diff-style";
 import { PlaceholderTabFill } from "@/shared/ui/placeholder-tab-fill";
 import { msg } from "@/shared/lib/messages";
@@ -75,6 +76,9 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
+  // Android: the on-screen keyboard makes the page shorter, so it does not cover the composer
+  // or a bottom sheet. iOS ignores this; useKeyboardInset handles it there.
+  interactiveWidget: "resizes-content",
   // --background of each theme in globals.css.
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#ffffff" },
@@ -248,6 +252,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </SessionProvider>
             <CjkFonts locale={locale} />
             <DiffColorStyle />
+            <BroadcastCover />
             <PlaceholderTabFill />
             <TelemetryProvider />
             <StorageQuotaModalHost />

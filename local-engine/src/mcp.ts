@@ -11,7 +11,7 @@ import { LocalChatError, type ChatToolServer, type McpApi, type McpSignInTarget,
 /** T3 allows `[a-z][a-z0-9_-]*`, 48 characters at most, so the chat id is hashed. */
 export const serverName = (chatId: string) => `${OWN_PREFIX}${createHash("sha256").update(chatId).digest("hex").slice(0, 16)}`;
 
-const OWN_PREFIX = "skynet-";
+export const OWN_PREFIX = "skynet-";
 /**
  * T3 has no call that only asks. "Complete" first looks whether the browser already finished, and then refuses this
  * address before it gives anything to the CLI.

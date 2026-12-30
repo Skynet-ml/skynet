@@ -36,15 +36,34 @@ test("the registry lists every tab kind", () => {
     "browser",
     "changes",
     "data",
+    "devices",
     "file",
+    "issue",
     "library",
     "optimizations",
     "overview",
+    "pull-request",
     "setup",
+    "side-chats",
     "subagents",
     "tasks",
     "terminal",
+    "workflow",
   ]);
+});
+
+test("another issue opens in the same tab", () => {
+  let state = openTab(EMPTY_TABS, { kind: "issue", ref: "a|1", preview: false });
+  state = openTab(state, { kind: "issue", ref: "a|2", preview: false });
+  assert.deepEqual(ids(state), ["issue"]);
+  assert.equal(state.tabs[0].ref, "a|2");
+});
+
+test("another pull request opens in the same tab", () => {
+  let state = openTab(EMPTY_TABS, { kind: "pull-request", ref: "a/1", preview: false });
+  state = openTab(state, { kind: "pull-request", ref: "a/2", preview: false });
+  assert.deepEqual(ids(state), ["pull-request"]);
+  assert.equal(state.tabs[0].ref, "a/2");
 });
 
 test("each tab has a fixed id", () => {

@@ -192,16 +192,12 @@ def resolve_effective_role(session: Session, dataset_id: str, user: Authenticate
 
     Returns:
         :attr:`ShareRole.owner` for the owner or an admin, the grant's role for
-        an invited member, or ``None`` when the caller has neither. A phone
-        gets no grant role.
+        an invited member, or ``None`` when the caller has neither.
     """
     username = _normalize_username(user.username)
     owner = dataset_owner(session, dataset_id)
     if (owner is not None and owner == username) or is_admin(user):
         return ShareRole.owner
-    # A phone opens only the person's own datasets (SKY-1718).
-    if user.phone:
-        return None
     grant = get_grant(session, dataset_id, username)
     if grant is not None and grant.role in MEMBER_ROLES:
         return ShareRole(grant.role)

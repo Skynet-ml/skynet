@@ -19,7 +19,6 @@ import { ListDetail } from "@/shared/ui/list-detail";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
-import { text } from "../text";
 import type { SideChat, SideChatActions } from "../types";
 
 type TranscriptParts = Pick<
@@ -46,6 +45,8 @@ export interface SideChatsProps {
   transcript: TranscriptParts;
   /** The skeleton of a chat that loads. */
   loading: React.ReactNode;
+  /** The approval and question cards of a side chat, as the main chat draws them. */
+  approvals?: (chat: SideChat) => React.ReactNode;
 }
 
 /** The side chats of a chat: the subagent list and view, with a message box. */
@@ -108,9 +109,9 @@ function SideChatList({
         <EmptyState
           icon={ChatsCircle}
           variant="compact"
-          title={text("empty_title")}
-          description={text("empty_body")}
-          action={{ label: text("new"), onClick: actions.create }}
+          title={msg("side_chats.empty_title")}
+          description={msg("side_chats.empty_body")}
+          action={{ label: msg("side_chats.new"), onClick: actions.create }}
         />
       </div>
     );
@@ -121,13 +122,13 @@ function SideChatList({
         <span className="font-medium">
           {running > 0 && formatMsg("agent.background.running_count", { count: running })}
         </span>
-        <IconAction label={text("new")} onClick={actions.create}>
+        <IconAction label={msg("side_chats.new")} onClick={actions.create}>
           <Plus className="size-3.5" aria-hidden="true" />
         </IconAction>
       </div>
       <ul className="flex flex-col">
         {chats.map((chat) => {
-          const name = chat.name ?? text("new");
+          const name = chat.name ?? msg("side_chats.new");
           const { allModels, models } = modelMenu(chat);
           return (
             <AgentChatRow
@@ -151,7 +152,7 @@ function SideChatList({
                 effort: chat.effort,
                 name: (allModels ?? models)?.find((model) => model.value === chat.model)?.label,
               }}
-              openLabel={`${text("open")}: ${name}`}
+              openLabel={`${msg("side_chats.open")}: ${name}`}
               onOpen={() => onOpen(chat.id)}
               onStop={() => actions.stop(chat.id)}
             />
@@ -172,6 +173,7 @@ function SideChatView({
   formatElapsed,
   transcript,
   loading,
+  approvals,
 }: Omit<SideChatsProps, "chats" | "openId" | "onOpen"> & {
   chat: SideChat;
   draft: string;
@@ -189,19 +191,19 @@ function SideChatView({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <AgentChatHeader
-        name={chat.name ?? text("new")}
+        name={chat.name ?? msg("side_chats.new")}
         state={chat.state}
         waiting={chat.waiting}
         elapsed={chat.elapsedMs}
         format={formatElapsed}
-        backLabel={text("back")}
+        backLabel={msg("side_chats.back")}
         onBack={onBack}
         actions={
           // Only a finished reply can go to the main chat.
           !running &&
           last?.role === "assistant" &&
           chat.load === "ready" && (
-            <IconAction label={text("add_to_chat")} onClick={() => actions.addToChat(id)}>
+            <IconAction label={msg("side_chats.add_to_chat")} onClick={() => actions.addToChat(id)}>
               <ArrowUUpLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
             </IconAction>
           )
@@ -216,8 +218,8 @@ function SideChatView({
             <EmptyState
               icon={ChatsCircle}
               variant="compact"
-              title={text("start_title")}
-              description={text("start_body")}
+              title={msg("side_chats.start_title")}
+              description={msg("side_chats.start_body")}
             />
           }
           scrollDeps={[
@@ -244,20 +246,21 @@ function SideChatView({
             loading
           ) : (
             <ChatErrorBanner
-              message={text("load_failed")}
+              message={msg("side_chats.load_failed")}
               retryLabel={msg("notifications.retry")}
               onRetry={() => actions.reload(id)}
             />
           )}
         </div>
       )}
+      {approvals?.(chat)}
       <Composer
         focusKey={1}
         value={draft}
         onChange={onDraft}
         onSubmit={submit}
         onStop={() => actions.stop(id)}
-        placeholder={text("placeholder")}
+        placeholder={msg("side_chats.placeholder")}
         disabled={chat.load !== "ready"}
         streaming={running}
         attachments={false}

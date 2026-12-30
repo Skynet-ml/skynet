@@ -86,6 +86,7 @@ registerHooks({
 
 const seam = await import("./engine-turns.ts");
 const { EngineError } = (await import(client)) as Any;
+const { engineTurn } = await import("./engine-turn-input.ts");
 const { engineMedia } = await import("./engine-media.ts");
 const real = JSON.parse(
   readFileSync(new URL("../../local-engine/lib/turn-stream.fixtures.json", import.meta.url), "utf8"),
@@ -264,6 +265,13 @@ test("only the first turn has the workspace", async () => {
   assert.equal(next.folder, "");
   assert.equal("workspace" in next, false);
   await turn.end();
+});
+
+test("only a chat that is new to the engine takes the MCP switches along", async () => {
+  const mcp_servers = { docs: false };
+  world.known.add("open");
+  assert.deepEqual((await engineTurn(request({ mcp_servers }))).input.mcpServers, mcp_servers);
+  assert.equal("mcpServers" in (await engineTurn(request({ conversation_id: "open", mcp_servers }))).input, false);
 });
 
 test("the lost session shows live, only for a chat that moves to the engine now", async () => {

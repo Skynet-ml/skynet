@@ -39,15 +39,22 @@ export function git(cwd: string, args: readonly string[], { env = {}, input, noM
   });
 }
 
-/** The repositories below `cwd`, submodules too, as relative paths with "/". A folder without Git has none. */
-export async function repositoriesBelow(cwd: string): Promise<string[]> {
+export interface RepositoryBelow {
+  /** Relative, with "/". */
+  readonly path: string;
+  /** The repository around it records which commit of it to use. */
+  readonly submodule: boolean;
+}
+
+/** The repositories below `cwd`, submodules too. A folder without Git has none. */
+export async function repositoriesBelow(cwd: string): Promise<RepositoryBelow[]> {
   const tracked = await git(cwd, ["ls-files", "--stage", "-z"]).catch(() => []);
   const submodules = tracked.filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1));
   // Git gives a repository that is no submodule as one name that ends in "/".
   const others = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).catch(() => [])).filter((path) => path.endsWith("/")).map((path) => path.slice(0, -1));
-  const here = [...submodules, ...others].filter((path) => existsSync(join(cwd, path, ".git")));
-  const below = await Promise.all(here.map(async (path) => [path, ...(await repositoriesBelow(join(cwd, path))).map((inner) => `${path}/${inner}`)]));
-  return below.flat().sort();
+  const here = [...submodules.map((path) => ({ path, submodule: true })), ...others.map((path) => ({ path, submodule: false }))].filter(({ path }) => existsSync(join(cwd, path, ".git")));
+  const below = await Promise.all(here.map(async (found) => [found, ...(await repositoriesBelow(join(cwd, found.path))).map((inner) => ({ ...inner, path: `${found.path}/${inner.path}` }))]));
+  return below.flat().sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 const isRules = (path: string) => basename(path).toLowerCase() === ".gitignore";

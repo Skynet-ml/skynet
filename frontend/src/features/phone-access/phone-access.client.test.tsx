@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import type { PhoneAccessState } from "@/features/local-engine/types";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  BroadcastChannel: undefined,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+// The provider-logo styles read matchMedia from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  DocumentFragment: dom.window.DocumentFragment,
+  ShadowRoot: dom.window.ShadowRoot,
+});
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
+  apiUrl: "https://api.example.test",
+  localMode: true,
+};
+
+type Call = { path: string; args: unknown[] };
+const calls: Call[] = [];
+const encoder = new TextEncoder();
+const closed: PhoneAccessState = {
+  network: false,
+  tailscale: false,
+  tailscalePort: 443,
+  canChange: true,
+  blocked: false,
+  addresses: [],
+  links: [],
+  devices: [],
+};
+const LAN = { kind: "network", url: "http://192.0.2.7:48140" } as const;
+const TAIL = { kind: "tailscale", url: "https://mac.example.ts.net" } as const;
+const SECRET = "one-time-code";
+const PHONE = {
+  id: "d1",
+  label: "My phone",
+  kind: "mobile",
+  connected: true,
+  pairedAt: "2026-12-30T08:00:00.000Z",
+  lastSeenAt: "2026-12-30T08:00:00.000Z",
+} as const;
+
+let state = closed;
+let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
+/** The answer to a call that the engine refuses. */
+let refusal: { code: string; message: string; reason?: string } | null = null;
+let linkLife = 300_000;
+const send = (line: unknown) => stream!.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+
+const json = (value: unknown, status = 200) =>
+  new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const path = new URL(String(input)).pathname;
+  if (path === "/local/engine/status") return json({ state: "on" });
+  if (path.endsWith("/phoneAccess/watch")) {
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller;
+          send({ type: "value", value: state });
+        },
+      }),
+    );
+  }
+  calls.push({
+    path: path.replace("/local/engine/v1/phoneAccess/", ""),
+    args: (JSON.parse(String(init!.body)) as { args: unknown[] }).args,
+  });
+  if (refusal) return json(refusal, 409);
+  if (path.endsWith("/createLink"))
+    return json({
+      result: {
+        id: "l1",
+        url: `${LAN.url}/pair#token=${SECRET}`,
+        appUrl: "t3code://pair",
+        expiresAt: new Date(Date.now() + linkLife).toISOString(),
+      },
+    });
+  return json({ result: null });
+}) as typeof fetch;
+// CSS has no behavior in this DOM test; the real component and controls still mount.
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+    return nextLoad(url, context);
+  },
+});
+const { createRoot } = await import("react-dom/client");
+const { LocaleProvider } = await import("@/shared/providers");
+const { PhoneAccessSection } = await import("./components/PhoneAccessSection");
+after(() => dom.window.close());
+
+const settle = (ms = 0) =>
+  React.act(async () => new Promise((done) => setTimeout(done, ms)));
+/** The engine tells a new state. */
+const tell = async (next: Partial<PhoneAccessState>) => {
+  state = { ...state, ...next };
+  await React.act(async () => send({ type: "value", value: state }));
+  await settle();
+};
+const button = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].findLast(
+    (node) => (node.getAttribute("aria-label") ?? node.textContent) === label,
+  );
+const click = async (label: string) => {
+  const found = button(label);
+  assert.ok(found, `a button "${label}"`);
+  await React.act(async () => found.click());
+  await settle();
+};
+const toggle = (index: number) =>
+  document.querySelectorAll<HTMLButtonElement>('[role="switch"]')[index]!;
+const flip = async (index: number) => {
+  await React.act(async () => toggle(index).click());
+  await settle();
+};
+const text = () => document.body.textContent!;
+
+/** Mount the section on a state, run `body`, and unmount it. */
+async function mounted(from: Partial<PhoneAccessState>, body: () => Promise<void>) {
+  state = { ...closed, ...from };
+  calls.length = 0;
+  refusal = null;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <PhoneAccessSection />
+        </LocaleProvider>,
+      ),
+    );
+    await settle();
+    await settle();
+    await body();
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+}
+
+void test("the network opens only after the confirmation, and a phone can pair only then", () =>
+  mounted({}, async () => {
+    assert.equal(toggle(0).getAttribute("aria-checked"), "false");
+    assert.equal(button("Pair a phone"), undefined);
+    await flip(0);
+    assert.deepEqual(calls, []);
+    assert.match(text(), /Turn on network access\?/);
+    await click("Restart and turn on");
+    assert.deepEqual(calls, [{ path: "setNetworkAccess", args: [true] }]);
+    await tell({ network: true, addresses: [LAN] });
+    assert.equal(toggle(0).getAttribute("aria-checked"), "true");
+    assert.ok(button("Pair a phone"));
+  }));
+
+void test("a refused change keeps the switch and the dialog", () =>
+  mounted({}, async () => {
+    refusal = { code: "refused", message: "raw engine text", reason: "port_in_use" };
+    await flip(0);
+    await click("Restart and turn on");
+    assert.equal(toggle(0).getAttribute("aria-checked"), "false");
+    assert.ok(button("Restart and turn on"));
+    assert.doesNotMatch(text(), /raw engine text/);
+  }));
+
+void test("Tailscale sends its port, and a silent Tailscale says what to check", () =>
+  mounted({ tailscalePort: 8443 }, async () => {
+    await flip(1);
+    await click("Restart and turn on");
+    assert.deepEqual(calls, [{ path: "setTailscale", args: [{ enabled: true, port: 8443 }] }]);
+    await tell({ tailscale: true });
+    assert.match(text(), /Tailscale did not answer yet/);
+    await tell({ addresses: [TAIL] });
+    assert.doesNotMatch(text(), /Tailscale did not answer yet/);
+  }));
+
+void test("the pairing code shows as a QR code, is never written out, and the dialog closes when a phone uses it", () =>
+  mounted({ network: true, addresses: [LAN, TAIL] }, async () => {
+    await click("Pair a phone");
+    assert.deepEqual(calls, [{ path: "createLink", args: [{ address: LAN.url }] }]);
+    assert.ok(document.querySelector('[role="dialog"] svg'));
+    assert.ok(!document.body.innerHTML.includes(SECRET));
+    const link = {
+      id: "l1",
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    };
+    await tell({ links: [link] });
+    assert.ok(document.querySelector('[role="dialog"]'));
+    await tell({ links: [], devices: [PHONE] });
+    await settle(300);
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.match(text(), /My phone/);
+    assert.match(text(), /Connected now/);
+  }));
+
+void test("an expired code goes away and a new one is one click away", async () => {
+  linkLife = 30;
+  try {
+    await mounted({ network: true, addresses: [LAN] }, async () => {
+      await click("Pair a phone");
+      await settle(60);
+      assert.match(text(), /The code expired/);
+      assert.equal(document.querySelector('[role="dialog"] svg[height="200"]'), null);
+      linkLife = 300_000;
+      await click("New code");
+      assert.equal(calls.length, 2);
+      assert.ok(document.querySelector('[role="dialog"] svg[height="200"]'));
+    });
+  } finally {
+    linkLife = 300_000;
+  }
+});
+
+void test("a device goes only after the confirmation", () =>
+  mounted({ network: true, addresses: [LAN], devices: [PHONE] }, async () => {
+    await click("Remove My phone");
+    assert.deepEqual(calls, []);
+    await click("Remove");
+    assert.deepEqual(calls, [{ path: "revokeDevice", args: ["d1"] }]);
+  }));
+
+void test("an organization's rule stops new access, but not turning it off", () =>
+  mounted({ network: true, blocked: true }, async () => {
+    assert.match(text(), /does not allow access from other devices/);
+    assert.equal(toggle(0).disabled, false);
+    assert.equal(toggle(1).disabled, true);
+  }));
+
+void test("the restart of the engine keeps the section on the screen", () =>
+  mounted({ network: true, addresses: [LAN] }, async () => {
+    await React.act(async () => {
+      send({ type: "error", error: { code: "disconnected", message: "gone" } });
+    });
+    await settle();
+    assert.equal(toggle(0).getAttribute("aria-checked"), "true");
+    state = { ...state, network: false, addresses: [] };
+    await settle(700);
+    assert.equal(toggle(0).getAttribute("aria-checked"), "false");
+  }));

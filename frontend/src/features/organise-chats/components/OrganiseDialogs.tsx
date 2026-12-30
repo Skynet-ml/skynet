@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { msg } from "@/shared/lib/messages";
 import { AppDatePicker, toISODate } from "@/shared/ui/app-date-picker";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -9,7 +10,6 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { TimePicker } from "@/shared/ui/schedule/time-picker";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
-import { text } from "../text";
 
 const HOUR_MS = 3_600_000;
 
@@ -17,7 +17,7 @@ function Actions({ save, disabled, onCancel }: { save: string; disabled: boolean
   return (
     <DialogFooter>
       <Button type="button" variant="ghost" onClick={onCancel}>
-        {text("cancel")}
+        {msg("organise_chats.cancel")}
       </Button>
       <Button type="submit" disabled={disabled}>
         {save}
@@ -54,7 +54,7 @@ export function NameDialog({
         >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={id} className="text-xs">
-              {text("name")}
+              {msg("organise_chats.name")}
             </Label>
             <Input
               id={id}
@@ -67,7 +67,7 @@ export function NameDialog({
               className={TOUCH_FIELD_SM}
             />
           </div>
-          <Actions save={text("create")} disabled={!name.trim()} onCancel={onClose} />
+          <Actions save={msg("organise_chats.create")} disabled={!name.trim()} onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>
@@ -90,7 +90,7 @@ export function WakeTimeDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-sm" aria-describedby={undefined}>
-        <DialogTitleRow title={text("wake_title")} />
+        <DialogTitleRow title={msg("organise_chats.wake_title")} />
         <form
           className="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -104,12 +104,12 @@ export function WakeTimeDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <span aria-hidden className="text-xs font-medium">
-                {text("wake_date")}
+                {msg("organise_chats.wake_date")}
               </span>
               <AppDatePicker
                 value={date}
                 min={toISODate(new Date())}
-                ariaLabel={text("wake_date")}
+                ariaLabel={msg("organise_chats.wake_date")}
                 onChange={(next) => {
                   if (next) setDate(next);
                   setPast(false);
@@ -118,7 +118,7 @@ export function WakeTimeDialog({
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={id} className="text-xs">
-                {text("wake_time")}
+                {msg("organise_chats.wake_time")}
               </Label>
               <TimePicker
                 id={id}
@@ -132,10 +132,10 @@ export function WakeTimeDialog({
           </div>
           {past && (
             <p role="alert" className="text-xs text-destructive">
-              {text("wake_past")}
+              {msg("organise_chats.wake_past")}
             </p>
           )}
-          <Actions save={text("wake_save")} disabled={false} onCancel={onClose} />
+          <Actions save={msg("organise_chats.wake_save")} disabled={false} onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>

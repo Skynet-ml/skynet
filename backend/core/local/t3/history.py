@@ -296,8 +296,8 @@ def link_chats(session: Session, username: str, chats: Iterable[Mapping[str, Any
     Returns:
         The number of new rows.
     """
-    # A chat that T3 imported has its own kind of id, which the table cannot hold.
-    missing = {chat["id"]: chat for chat in chats if len(chat["id"]) <= 36}
+    # A chat that T3 imported has its own kind of id, which the table cannot hold. A side chat is a part of its chat.
+    missing = {chat["id"]: chat for chat in chats if len(chat["id"]) <= 36 and not chat.get("sideChat")}
     if not missing:
         return 0
     known = session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.id.in_(missing)))

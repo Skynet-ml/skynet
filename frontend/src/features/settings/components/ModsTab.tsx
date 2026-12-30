@@ -11,6 +11,7 @@ import {
   type LookMod,
   type LookModResult,
 } from "@/shared/lib/api";
+import { CustomFrontendSetting } from "@/features/custom-frontends";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { parseCustomTheme } from "@/shared/lib/custom-theme";
@@ -261,6 +262,7 @@ export function ModsTab() {
           ))}
         </RowList>
       )}
+      <CustomFrontendSetting />
     </section>
   );
 }

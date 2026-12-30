@@ -1,18 +1,20 @@
 import type { ComponentType } from "react";
 import { workspaceKey, workspaceShortName } from "@/features/agent-panel";
 import { applyChatOrder } from "@/features/sidebar";
+import { msg } from "@/shared/lib/messages";
 import {
   Bell,
   ChatsCircle,
   ChatText,
   CheckCircle,
   Clock,
+  Cloud,
+  Desktop,
   Folder,
   Folders,
   Lightning,
   PushPin,
 } from "@/shared/ui/icons";
-import { text } from "./text";
 import type { ListGroupBy, ListView, OrganisedChat } from "./types";
 
 type Icon = ComponentType<{ className?: string }>;
@@ -24,6 +26,8 @@ interface SectionBody {
   key: string;
   chats: readonly OrganisedChat[];
   startOpen?: boolean;
+  /** The folder that all chats of the section share. */
+  folder?: NonNullable<OrganisedChat["chat"]["workspace"]>;
   /** The heading already says that its chats are pinned. */
   hidePin?: boolean;
   /** Whether the heading shows how many chats it has. */
@@ -61,7 +65,7 @@ function byGroup(chats: OrganisedChat[], groups: readonly string[]): Section[] {
   return [
     {
       key: "pinned",
-      label: text("pinned"),
+      label: msg("organise_chats.pinned"),
       icon: PushPin,
       chats: chats.filter(({ chat }) => chat.pinned),
       hidePin: true,
@@ -74,7 +78,7 @@ function byGroup(chats: OrganisedChat[], groups: readonly string[]): Section[] {
     })),
     {
       key: "other",
-      label: text("other"),
+      label: msg("organise_chats.other"),
       icon: ChatsCircle,
       chats: free.filter(({ group }) => group === null),
     },
@@ -85,7 +89,7 @@ const NEEDS = [
   { key: "needs_you", icon: Bell },
   { key: "working", icon: Lightning },
   { key: "idle", icon: ChatText },
-];
+] as const;
 
 /** The chats under what they need now. A chat moves by itself when its state changes. */
 function byNeed(chats: OrganisedChat[]): Section[] {
@@ -95,7 +99,7 @@ function byNeed(chats: OrganisedChat[]): Section[] {
   return NEEDS.map(({ key, icon }) => ({
     key,
     icon,
-    label: text(key),
+    label: msg(`organise_chats.${key}`),
     chats: chats.filter((chat) => need(chat) === key),
     count: true,
   }));
@@ -119,8 +123,26 @@ function byFolder(chats: OrganisedChat[]): Section[] {
       label: workspaceShortName(items[0]!.chat.workspace!),
       icon: Folder,
       chats: items,
+      folder: items[0]!.chat.workspace!,
     })),
-    { key: "other", label: text("other"), icon: ChatsCircle, chats: none },
+    { key: "other", label: msg("organise_chats.other"), icon: ChatsCircle, chats: none },
+  ];
+}
+
+function byEnvironment(chats: OrganisedChat[]): Section[] {
+  return [
+    {
+      key: "local",
+      label: msg("sidebar.chats.env_local"),
+      icon: Desktop,
+      chats: chats.filter(({ place }) => place === "local"),
+    },
+    {
+      key: "cloud",
+      label: msg("sidebar.chats.env_cloud"),
+      icon: Cloud,
+      chats: chats.filter(({ place }) => place === "cloud"),
+    },
   ];
 }
 
@@ -138,12 +160,14 @@ export function sectionsOf(
         ? byNeed(here)
         : groupBy === "folder"
           ? byFolder(here)
-          : [{ key: "all", chats: here }];
+          : groupBy === "environment"
+            ? byEnvironment(here)
+            : [{ key: "all", chats: here }];
   const sections: Section[] = [
     ...main,
     {
       key: "snoozed",
-      label: text("snoozed"),
+      label: msg("organise_chats.snoozed"),
       icon: Clock,
       chats: chats.filter(({ done, wakesAt }) => wakesAt !== null && !done),
       startOpen: false,
@@ -151,7 +175,7 @@ export function sectionsOf(
     },
     {
       key: "done",
-      label: text("done"),
+      label: msg("organise_chats.done"),
       icon: CheckCircle,
       chats: chats.filter(({ done }) => done),
       startOpen: false,
@@ -160,3 +184,13 @@ export function sectionsOf(
   ];
   return sections.filter((section) => section.chats.length > 0);
 }
+
+/** The key that remembers a section which the user opened or closed. */
+export const sectionKey = (groupBy: ListGroupBy, key: string) => `${groupBy}:${key}`;
+
+/** Whether a section shows its chats. The user's own choice turns its first state around. */
+export const isOpen = (
+  { key, startOpen = true }: Pick<Section, "key" | "startOpen">,
+  groupBy: ListGroupBy,
+  toggled: ReadonlySet<string>,
+) => startOpen !== toggled.has(sectionKey(groupBy, key));

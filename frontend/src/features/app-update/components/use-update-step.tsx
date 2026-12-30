@@ -13,7 +13,7 @@ export function useUpdateStep({
   actions,
 }: {
   state: UpdateState;
-  chats: OpenChat[];
+  chats: OpenChat[] | null;
   notes: string[];
   actions: UpdateActions;
 }): { run: (() => void) | null; dialog: ReactNode } {

@@ -8,8 +8,13 @@ import { ChartBar } from "@/shared/ui/icons";
 import { PrefSelect } from "@/shared/ui/pref-rows";
 import type { TelemetryLevel, TelemetryRowProps } from "../types";
 
-
 const LEVELS: TelemetryLevel[] = ["off", "minimal", "full"];
+
+/** The choice is only saved: Skynet has no receiver for this data yet, so the text must say so. */
+const hint = (level: TelemetryLevel) =>
+  level === "off"
+    ? msg("telemetry.hint_off")
+    : `${msg("telemetry.not_yet")} ${msg(`telemetry.hint_${level}`)}`;
 
 /** What the local chats send about their use. A higher level first says what it sends. */
 export function TelemetryRow({ level, onChange }: TelemetryRowProps) {
@@ -21,7 +26,7 @@ export function TelemetryRow({ level, onChange }: TelemetryRowProps) {
       <PrefSelect
         icon={ChartBar}
         label={msg("telemetry.label")}
-        description={level ? msg(`telemetry.hint_${level}`) : undefined}
+        description={level ? hint(level) : undefined}
         value={level}
         options={LEVELS.map((value) => ({ value, label: msg(`telemetry.${value}`) }))}
         onChange={(next) => {
@@ -34,7 +39,7 @@ export function TelemetryRow({ level, onChange }: TelemetryRowProps) {
         open={asking}
         onOpenChange={setAsking}
         title={msg("telemetry.confirm_title")}
-        description={msg(`telemetry.hint_${wanted}`)}
+        description={hint(wanted)}
         confirmLabel={msg("telemetry.confirm")}
         cancelLabel={msg("telemetry.cancel")}
         onConfirm={() => {

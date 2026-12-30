@@ -26,6 +26,8 @@ export interface UsageSample {
 
 export interface ErrorInfo {
   id: string;
+  /** The step of the chat service that failed. It never holds user text. */
+  code?: string | null;
   message: string;
   count: number;
   lastAt: string;
@@ -46,6 +48,7 @@ export interface DiagnosticsData {
   service: ServiceInfo;
   processes: ProcessInfo[];
   samples: UsageSample[];
-  errors: ErrorInfo[];
-  logs: LogLine[];
+  /** Null when the service could not read its own files. */
+  errors: ErrorInfo[] | null;
+  logs: LogLine[] | null;
 }

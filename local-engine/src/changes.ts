@@ -1,6 +1,5 @@
 /** Changes as patches: of turns, of the whole chat, of the working tree, of the branch and of one commit. */
-import { join } from "node:path";
-import { chatFolder } from "./chat-folder.ts";
+import { chatFolder, repositoryFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
 import { ORCHESTRATION, WS_METHODS, id, type RpcInput } from "./t3.ts";
 import { LocalChatError, type ChangesApi } from "./types.ts";
@@ -15,12 +14,6 @@ async function oldSide(cwd: string, baseRef: string | null | undefined): Promise
 
 export function createChanges(context: Context): ChangesApi {
   const { connection } = context;
-  const repositoryFolder = async (chatId: string, repository = "") => {
-    const cwd = await chatFolder(context, chatId);
-    if (!repository) return cwd;
-    if (!(await repositoriesBelow(cwd)).includes(repository)) throw new LocalChatError("not_found", "This repository is not in the folder of the chat.");
-    return join(cwd, repository);
-  };
   return {
     async turns(chatId, { from, to, ignoreWhitespace }) {
       await chatFolder(context, chatId);
@@ -35,12 +28,12 @@ export function createChanges(context: Context): ChangesApi {
     },
 
     async repositories(chatId) {
-      return repositoriesBelow(await chatFolder(context, chatId));
+      return (await repositoriesBelow(await chatFolder(context, chatId))).map(({ path }) => path);
     },
 
     async preview(chatId, { source, baseRef, commitSha, ignoreWhitespace, repository }) {
       if (source === "commit" && !commitSha) throw new LocalChatError("invalid", "A commit preview needs commitSha.");
-      const cwd = await repositoryFolder(chatId, repository);
+      const cwd = await repositoryFolder(context, chatId, repository);
       const input: RpcInput<typeof WS_METHODS.reviewGetDiffPreview> = {
         cwd,
         ignoreWhitespace: ignoreWhitespace === true,
@@ -61,7 +54,7 @@ export function createChanges(context: Context): ChangesApi {
 
     async commits(chatId, baseRef, repository) {
       const { commits, truncated } = await connection.call(WS_METHODS.reviewGetBranchCommits, {
-        cwd: await repositoryFolder(chatId, repository),
+        cwd: await repositoryFolder(context, chatId, repository),
         ...(baseRef ? { baseRef: id(baseRef) } : {}),
       });
       return { commits: commits.map(({ sha, subject, committedAt }) => ({ sha, subject, committedAt: String(committedAt) })), truncated };

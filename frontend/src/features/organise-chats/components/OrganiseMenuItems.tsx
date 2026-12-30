@@ -6,6 +6,7 @@ import {
   menuAction,
   menuChoice,
 } from "@/features/sidebar";
+import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -27,13 +28,12 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
-import { text } from "../text";
-import type { OrganiseActions, OrganisedChat, OrganisedChatsProps, SnoozePreset } from "../types";
+import { snoozeMenu, wakesAt } from "../snooze-choices";
+import type { OrganiseActions, OrganisedChat, OrganisedChatsProps } from "../types";
+import { choiceName } from "../choice-label";
 import { wakeLabel } from "../wake-label";
 
 type Icon = ComponentType<{ className?: string }>;
-
-const PRESETS: readonly SnoozePreset[] = ["3h", "evening", "tomorrow", "week"];
 
 function Row({ icon: IconOf, label, onClick }: { icon: Icon; label: string; onClick: () => void }) {
   return (
@@ -89,12 +89,12 @@ export function OrganiseMenuItems({
   item,
   groups,
   tags,
-  snoozeTimes,
+  snoozeChoices,
   organise,
   onPickTime,
   onNew,
   close,
-}: Pick<OrganisedChatsProps, "groups" | "tags" | "snoozeTimes"> & {
+}: Pick<OrganisedChatsProps, "groups" | "tags" | "snoozeChoices"> & {
   item: OrganisedChat;
   organise: OrganiseActions;
   onPickTime: () => void;
@@ -102,6 +102,7 @@ export function OrganiseMenuItems({
   close: () => void;
 }) {
   const id = item.chat.id;
+  const quick = snoozeMenu(snoozeChoices ?? [], new Date());
   const then = (act: () => void) => () => {
     act();
     close();
@@ -110,37 +111,35 @@ export function OrganiseMenuItems({
     <>
       <Row
         icon={item.done ? ArrowUUpLeft : CheckCircle}
-        label={text(item.done ? "mark_open" : "mark_done")}
+        label={msg(item.done ? "organise_chats.mark_open" : "organise_chats.mark_done")}
         onClick={then(() => organise.setDone(id, !item.done))}
       />
       {item.wakesAt !== null ? (
-        <Row icon={Clock} label={text("wake")} onClick={then(() => organise.snooze(id, null))} />
+        <Row icon={Clock} label={msg("organise_chats.wake")} onClick={then(() => organise.snooze(id, null))} />
       ) : (
         // A chat that waits for an answer cannot be snoozed: the question would go out of sight.
         !item.done &&
         !item.waiting && (
-          <MoreRow icon={Clock} label={text("snooze")}>
-            {PRESETS.map((preset) => {
-              const at = snoozeTimes[preset];
-              return (
-                at && (
-                  <P.Item
-                    key={preset}
-                    className="text-[0.8125rem]"
-                    onSelect={then(() => organise.snooze(id, at))}
-                  >
-                    <span className="flex-1">{text(`snooze_${preset}`)}</span>
-                    <span className="ps-4 text-muted-foreground tabular-nums">{wakeLabel(at)}</span>
-                  </P.Item>
-                )
-              );
-            })}
-            <P.Separator />
-            {menuAction(P, "custom", CalendarDots, text("snooze_custom"), then(onPickTime))}
+          <MoreRow icon={Clock} label={msg("organise_chats.snooze")}>
+            {quick.map(({ choice, at }) => (
+              <P.Item
+                key={at.toISOString()}
+                className="text-[0.8125rem]"
+                // "In 3 hours" counts from the click, not from when the menu opened.
+                onSelect={then(() => organise.snooze(id, wakesAt(choice, new Date()).toISOString()))}
+              >
+                <span className="flex-1">{choiceName(choice)}</span>
+                <span className="ps-4 text-muted-foreground tabular-nums">
+                  {wakeLabel(at.toISOString())}
+                </span>
+              </P.Item>
+            ))}
+            {quick.length > 0 && <P.Separator />}
+            {menuAction(P, "custom", CalendarDots, msg("organise_chats.snooze_custom"), then(onPickTime))}
           </MoreRow>
         )
       )}
-      <MoreRow icon={Folders} label={text("group")} value={item.group}>
+      <MoreRow icon={Folders} label={msg("organise_chats.group")} value={item.group}>
         {groups.map((group) =>
           menuChoice(
             P,
@@ -151,17 +150,17 @@ export function OrganiseMenuItems({
           ),
         )}
         {groups.length > 0 && <P.Separator />}
-        {menuAction(P, "new", Plus, text("group_new"), then(() => onNew("group")))}
+        {menuAction(P, "new", Plus, msg("organise_chats.group_new"), then(() => onNew("group")))}
         {item.group !== null &&
           menuAction(
             P,
             "leave",
             ArrowUUpLeft,
-            text("group_leave"),
+            msg("organise_chats.group_leave"),
             then(() => organise.setGroup(id, null)),
           )}
       </MoreRow>
-      <MoreRow icon={Tag} label={text("tags")} value={item.tags.join(", ") || null}>
+      <MoreRow icon={Tag} label={msg("organise_chats.tags")} value={item.tags.join(", ") || null}>
         {tags.map((tag) =>
           menuChoice(
             P,
@@ -172,7 +171,7 @@ export function OrganiseMenuItems({
           ),
         )}
         {tags.length > 0 && <P.Separator />}
-        {menuAction(P, "new", Plus, text("tag_new"), then(() => onNew("tag")))}
+        {menuAction(P, "new", Plus, msg("organise_chats.tag_new"), then(() => onNew("tag")))}
       </MoreRow>
     </>
   );

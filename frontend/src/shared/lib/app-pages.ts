@@ -12,6 +12,9 @@
 
 export type AppPageId =
   | "dashboard"
+  | "issues"
+  | "pull-requests"
+  | "workflows"
   | "analytics"
   | "data"
   | "submit"
@@ -37,6 +40,8 @@ export type AppPage = {
    * chat, which opens the page. Without the agent, search lists it.
    */
   unlisted?: boolean;
+  /** Works on the data of this Mac, so the web and a Mac on the web account never show it. */
+  localOnly?: boolean;
   /** Route prefixes that mark the sidebar item active (defaults to `href`). */
   match?: readonly string[];
 };
@@ -48,6 +53,30 @@ export const APP_PAGES: readonly AppPage[] = [
     label: { key: "auto.features.sidebar.components.sidebar.literal.1" },
     keywordsKey: "app.shell.search.kw.dashboard",
     sidebar: true,
+  },
+  {
+    id: "issues",
+    href: "/issues",
+    label: { key: "issues.title" },
+    keywordsKey: "issues.title",
+    sidebar: true,
+    localOnly: true,
+  },
+  {
+    id: "pull-requests",
+    href: "/pull-requests",
+    label: { key: "pull_requests.title" },
+    keywordsKey: "pull_requests.title",
+    sidebar: true,
+    localOnly: true,
+  },
+  {
+    id: "workflows",
+    href: "/workflows",
+    label: { key: "workflows.title" },
+    keywordsKey: "workflows.title",
+    sidebar: true,
+    localOnly: true,
   },
   {
     id: "data",
@@ -127,7 +156,9 @@ export function searchablePages(
   webData: boolean,
   agent: boolean,
 ): readonly AppPage[] {
-  const listed = APP_PAGES.filter((page) => !(agent && page.unlisted));
+  const listed = APP_PAGES.filter(
+    (page) => !(agent && page.unlisted) && !(page.localOnly && (!localMode || webData)),
+  );
   if (!localMode) return listed;
   return listed.filter((page) => page.id !== "download" && (webData || page.id !== "storage"));
 }

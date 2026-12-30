@@ -200,7 +200,7 @@ function FileCard({
               <DotsThree className="size-4" weight="bold" />
             </MenuButton>
             <PaneMenuContent align="end" className="min-w-52">
-              <FileActionRows target={target} />
+              <FileActionRows target={{ ...target, line: shown.line ?? undefined }} />
             </PaneMenuContent>
           </DropdownMenu>
           {onOpenInPanel && (

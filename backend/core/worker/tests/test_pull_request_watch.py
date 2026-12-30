@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -331,18 +330,17 @@ def test_a_wake_keeps_the_mode_of_the_watch_and_a_user_turn_only_narrows_it(mac:
 
 
 @pytest.mark.parametrize(
-    ("away", "phone", "header", "offered"),
+    ("away", "header", "offered"),
     [
-        (False, False, "Bearer session", True),
-        (True, False, "Bearer session", False),
-        (False, True, "Bearer session", False),
-        (False, False, "Bearer skyd_token", False),
+        (False, "Bearer session", True),
+        (True, "Bearer session", False),
+        (False, "Bearer skyd_token", False),
     ],
 )
 async def test_only_a_turn_of_the_user_at_the_mac_can_start_a_watch(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, away: bool, phone: bool, header: str, offered: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, away: bool, header: str, offered: bool
 ) -> None:
-    """A woken turn, a phone turn and an API token's turn get no watch tools, so a watch cannot renew itself."""
+    """A woken turn and an API token's turn get no watch tools, so a watch cannot renew itself."""
     seen: set[str] = set()
 
     @asynccontextmanager
@@ -392,7 +390,6 @@ async def test_only_a_turn_of_the_user_at_the_mac_can_start_a_watch(
         auth_header=header,
         cli_model="claude-code/sonnet",
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", 1),
-        save_setup=AsyncMock() if phone else None,
         away=away,
         command_variables=True,
     )
@@ -422,6 +419,19 @@ def test_a_wake_of_an_engine_chat_goes_to_the_engine_only(
     assert mac.hub.turns == []
     assert [row.stopped for row in mac.rows] == [stopped]
     engine.closed[0].assert_awaited_once()
+
+
+def test_the_sweep_ends_a_watch_in_a_chat_that_the_engine_runs(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine watches the pull requests of its own chats, so no second watch reads GitHub or starts a turn."""
+    known = {"chat-1"}
+    monkeypatch.setattr(
+        pull_request_follow_up, "get_chat_tools", lambda: SimpleNamespace(knows=lambda chat_id: chat_id in known)
+    )
+    mac.call(WATCH_PULL_REQUEST_TOOL)
+    mac.fail(2)
+    mac.hub.check()
+    assert mac.messages == []
+    assert [(row.follow_up, row.stopped) for row in mac.rows] == [(False, "moved")]
 
 
 def test_a_busy_engine_chat_gets_the_event_later(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:

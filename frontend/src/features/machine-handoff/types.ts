@@ -1,5 +1,7 @@
+import type { HandoffFailure } from "@/features/local-engine/types";
+
 /** Why a computer cannot take the chat now. */
-export type MachineBlock = "offline" | "old_app" | "no_agent" | "busy";
+export type MachineBlock = "no_agent" | "busy" | HandoffFailure;
 
 /** One of the user's own computers, linked in the settings. */
 export interface Machine {
@@ -14,7 +16,13 @@ export interface Machine {
 export interface HandoffContents {
   messages: number;
   /** Null for a chat with no repository. */
-  code: { branch: string; commitsNotPushed: number; filesNotCommitted: number } | null;
+  code: {
+    /** Null when no branch is checked out. */
+    branch: string | null;
+    /** Null when Git does not know it. */
+    commitsNotPushed: number | null;
+    filesNotCommitted: number;
+  } | null;
 }
 
 /** Where the move of one chat is. Null: no move. */

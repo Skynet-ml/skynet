@@ -75,14 +75,20 @@ vi.mock("electron", () => {
       setAppUserModelId: (id: string) => (fake.appUserModelId = id),
       requestSingleInstanceLock: () => true,
       whenReady: async () => undefined,
-      on: (event: string, run: (...args: unknown[]) => unknown) => fake.appEvents.set(event, run),
+      // Like Electron, an event runs each of its listeners, in order.
+      on: (event: string, run: (...args: unknown[]) => unknown) => {
+        const earlier = fake.appEvents.get(event);
+        fake.appEvents.set(event, (...args) => (earlier?.(...args), run(...args)));
+      },
       exit: () => fake.exited(),
       relaunch: (options: unknown) => fake.relaunches.push(options),
     }),
+    autoUpdater: anything,
     BrowserWindow,
     ClipboardItem: class {},
     clipboard: anything,
     dialog: anything,
+    protocol: anything,
     ipcMain: over({ handle: (name: string, run: (...args: unknown[]) => unknown) => fake.handlers.set(name, run) }),
     nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system", on: (_event: string, run: () => void) => (fake.themeUpdated = run) }),
     safeStorage: { encryptString: (text: string) => Buffer.from(text), decryptString: (data: Buffer) => data.toString() },
@@ -102,8 +108,7 @@ vi.mock("../src/main/agent-browser-electron", () => ({ setupAgentBrowser: async 
 vi.mock("../src/main/agent-computer-electron", () => ({ setupAgentComputer: async () => async () => undefined }));
 vi.mock("../src/main/updater", () => ({
   handleUpdateIpc: () => undefined,
-  onUpdateProgress: () => undefined,
-  onUpdateStatus: () => undefined,
+  onUpdateChange: () => undefined,
   openMenuOnAlt: () => fake.altMenus++,
   readStamp: () => null,
   removeUpdateDownload: () => undefined,

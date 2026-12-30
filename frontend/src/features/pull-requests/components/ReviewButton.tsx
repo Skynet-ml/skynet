@@ -22,10 +22,12 @@ export function ReviewButton({
   pending: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (verdict: Verdict, body: string) => void;
+  /** False when the host did not take the review, so the words stay. */
+  onSubmit: (verdict: Verdict, body: string) => Promise<boolean>;
 }) {
   const [verdict, setVerdict] = React.useState<Verdict>(verdicts[0] ?? "comment");
   const [body, setBody] = React.useState("");
+  const [sending, setSending] = React.useState(false);
   // An approval needs no words. The other verdicts need a reason or a line comment.
   const ready = verdict === "approve" || Boolean(body.trim()) || pending > 0;
   return (
@@ -60,11 +62,15 @@ export function ReviewButton({
           <Button
             type="button"
             size="sm"
-            disabled={!ready}
+            disabled={!ready || sending}
             onClick={() => {
-              onSubmit(verdict, body.trim());
-              setBody("");
-              setOpen(false);
+              setSending(true);
+              void onSubmit(verdict, body.trim()).then((sent) => {
+                setSending(false);
+                if (!sent) return;
+                setBody("");
+                setOpen(false);
+              });
             }}
           >
             {text("review_submit")}

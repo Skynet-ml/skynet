@@ -85,13 +85,19 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[local_m
     made.close()
 
 
-async def _tools(provider: str = "claude-code", folder: Path | None = None, engine_mode: str = "") -> set[str]:
+async def _tools(
+    provider: str = "claude-code",
+    folder: Path | None = None,
+    engine_mode: str = "",
+    switches: dict[str, bool] | None = None,
+) -> set[str]:
     """Build the tools of one message, as the engine's tool server does.
 
     Args:
         provider: The CLI of the chat.
         folder: The chat's folder.
         engine_mode: The chat's permission mode in the engine.
+        switches: The servers that are on or off for this chat.
 
     Returns:
         The names of the user's MCP tools.
@@ -108,6 +114,7 @@ async def _tools(provider: str = "claude-code", folder: Path | None = None, engi
         allowed=set(),
         emit=lambda event: None,
         engine_mode=engine_mode,
+        mcp_switches=switches or {},
     )
     async with AsyncExitStack() as stack:
         return {str(tool.name) for tool in await tools_mod.build_tools(chat, stack) if "__" in str(tool.name)}
@@ -224,8 +231,9 @@ async def test_a_new_mode_changes_the_cursor_servers_from_the_next_message(
         """
         return [SimpleNamespace(engine_id="cursor", provider_id="acp:cursor", account_id="default")]
 
-    async def call(*_: Any) -> None:
-        """Take a call to the engine."""
+    async def call(*_: Any) -> dict[str, Any]:
+        """Take a call to the engine, and tell that no switch of a server is set."""
+        return {"chat": {}, "folder": {}}
 
     monkeypatch.setattr(tools_mod, "sync", accounts)
     client: Any = SimpleNamespace(call=call)

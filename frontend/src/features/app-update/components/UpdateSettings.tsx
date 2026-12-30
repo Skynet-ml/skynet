@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 
-import { updateProgressLabel } from "@/shared/layout/update-button";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
@@ -22,6 +21,7 @@ import { TextBone } from "@/shared/ui/skeleton";
 import { BusyLabel } from "@/shared/ui/spinner";
 import { TaskProgress } from "@/shared/ui/task-progress";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { updateProgressLabel } from "../lib/progress";
 import type { OpenChat, UpdateActions, UpdateChannel, UpdateState } from "../types";
 import { useUpdateStep } from "./use-update-step";
 
@@ -38,10 +38,11 @@ export function UpdateSettings({
   /** The installed version, or null while it loads. */
   version: string | null;
   checkedAt: string | null;
-  channel: UpdateChannel;
+  /** Null hides the choice: there is only one version line. */
+  channel: UpdateChannel | null;
   onChannelChange: (channel: UpdateChannel) => void;
   state: UpdateState;
-  chats: OpenChat[];
+  chats: OpenChat[] | null;
   notes: string[];
   actions: UpdateActions;
 }) {
@@ -117,36 +118,40 @@ export function UpdateSettings({
           />
         </div>
       )}
-      <SettingsRow icon={Stack} label={msg("app_update.channel")} description={msg(`app_update.${channel}_help`)}>
-        <Select value={channel} onValueChange={(value) => setNextChannel(value as UpdateChannel)}>
-          <SelectTrigger
-            size="sm"
-            aria-label={msg("app_update.channel")}
-            className={`${TOUCH_FIELD_SM} ${SETTINGS_SELECT_CLASS}`}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {CHANNELS.map((option) => (
-              <SelectItem key={option} value={option}>
-                {msg(`app_update.${option}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </SettingsRow>
-      <ConfirmDialog
-        open={nextChannel !== null}
-        onOpenChange={(open) => !open && setNextChannel(null)}
-        title={msg(nextChannel === "preview" ? "app_update.to_preview" : "app_update.to_stable")}
-        description={msg(nextChannel === "preview" ? "app_update.to_preview_help" : "app_update.to_stable_help")}
-        confirmLabel={msg("app_update.switch")}
-        cancelLabel={msg("app_update.cancel")}
-        onConfirm={() => {
-          if (nextChannel) onChannelChange(nextChannel);
-          setNextChannel(null);
-        }}
-      />
+      {channel && (
+        <>
+          <SettingsRow icon={Stack} label={msg("app_update.channel")} description={msg(`app_update.${channel}_help`)}>
+            <Select value={channel} onValueChange={(value) => setNextChannel(value as UpdateChannel)}>
+              <SelectTrigger
+                size="sm"
+                aria-label={msg("app_update.channel")}
+                className={`${TOUCH_FIELD_SM} ${SETTINGS_SELECT_CLASS}`}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CHANNELS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {msg(`app_update.${option}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <ConfirmDialog
+            open={nextChannel !== null}
+            onOpenChange={(open) => !open && setNextChannel(null)}
+            title={msg(nextChannel === "preview" ? "app_update.to_preview" : "app_update.to_stable")}
+            description={msg(nextChannel === "preview" ? "app_update.to_preview_help" : "app_update.to_stable_help")}
+            confirmLabel={msg("app_update.switch")}
+            cancelLabel={msg("app_update.cancel")}
+            onConfirm={() => {
+              if (nextChannel) onChannelChange(nextChannel);
+              setNextChannel(null);
+            }}
+          />
+        </>
+      )}
       {dialog}
     </div>
   );

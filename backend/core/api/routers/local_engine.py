@@ -2,9 +2,10 @@
 
 * ``GET  /local/engine/status`` — whether the engine runs.
 * ``POST /local/engine/v1/{group}/{method}`` — one method of the engine; a streamed method answers with lines of JSON.
-* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in or terminal.
+* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in, terminal or device screen.
 * ``POST /local/engine/turns`` — send a message; the chat is created when it does not exist.
 * ``POST /local/engine/fork`` — copy a chat.
+* ``POST /local/engine/mcp-servers`` — the user's MCP servers that a chat can turn on or off.
 
 Only the desktop app has these routes, and only for its one user: the engine works with the CLIs and accounts of that
 person. The browser never gets the engine's address or token, and none of its headers go to the engine. The pass-through
@@ -30,18 +31,39 @@ from ...config import settings
 from ...local import worktrees
 from ...local.picked_folders import is_picked
 from ...local.t3 import accounts
+from ...local.t3.arguments import check_arguments
 from ...local.t3.client import T3Client, T3EngineError
+from ...local.t3.devices import check_device
 from ...local.t3.engine import get_engine
+from ...local.t3.issues import check_issue
+from ...local.t3.mcp_scope import chat_mcp_servers
+from ...local.t3.phone_access import check_phone_access
+from ...local.t3.pull_reviews import check_pull_review
 from ...local.t3.tools import tool_server_for
 from ...local.t3.turns import EngineTurn, start_turn
+from ...local.t3.workflows import check_workflow
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .local_runtime import require_local_mode
 
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
+# Also not here, because no screen calls them: keepAwake.set, slashCommands.list, providers.startUpdate,
+# providers.updateState, providers.setOrder, mcpScope.get, import.used and storage.database.
 _CALLS = {
-    "threads": {"list", "get", "loadEarlier", "rename", "setArchived", "setPinned", "delete", "search"},
+    "threads": {
+        "list",
+        "get",
+        "loadEarlier",
+        "rename",
+        "regenerateTitle",
+        "setArchived",
+        "setPinned",
+        "delete",
+        "search",
+        "mergeBack",
+        "dropUnused",
+    },
     "stream": {"loadEarlier"},
     "turns": {
         "stop",
@@ -59,17 +81,66 @@ _CALLS = {
     "checkpoints": {"list", "diff", "rewindOptions", "rewind"},
     "worktrees": {"listRefs", "create", "remove", "info", "move", "fastCheckout"},
     "chatSettings": {"get", "change"},
+    "textGeneration": {"get", "set"},
+    "managedPolicy": {"get"},
+    "organise": {"setDone", "snooze", "setGroup", "setTag", "settings", "changeSettings"},
     "models": {"list", "listClis", "preferences", "setFavorite", "setDefault"},
     "providers": {"list", "refresh", "save", "remove", "searchRegistry", "signOut", "setUsageAccess"},
     "usage": {"limits", "accounts", "context", "redeemReset"},
     "suggestions": {"enabled"},
+    "handoff": {"linked", "options", "start", "retry", "cancel"},
+    "homeWidgets": {"track", "refresh", "dismiss", "remove"},
     "import": {"scan", "import"},
     "changes": {"turns", "repositories", "preview", "commits"},
     "git": {"createBranch", "switchBranch", "pull", "init"},
     "pullRequests": {"link", "unlink", "setWatching", "resolve", "prepare"},
+    "pullReviews": {
+        "list",
+        "locate",
+        "get",
+        "merge",
+        "run",
+        "comment",
+        "reply",
+        "setResolved",
+        "setViewed",
+        "submitReview",
+    },
+    "reviewGuides": {"get", "write", "settings", "changeSettings"},
+    "issues": {
+        "list",
+        "get",
+        "olderComments",
+        "choices",
+        "create",
+        "edit",
+        "comment",
+        "setState",
+        "setLabels",
+        "setAssignees",
+        "states",
+        "link",
+        "unlink",
+        "templates",
+        "react",
+    },
+    "issueTrackers": {"list", "connect", "disconnect", "bind"},
     "files": {"list", "find", "searchText", "read", "save"},
     "media": {"readFile", "attachments", "readAttachment"},
+    "devices": {"setUp", "refresh", "setAgentsAllowed", "start", "stop", "picture"},
+    "phoneAccess": {
+        "setNetworkAccess",
+        "setTailscale",
+        "createLink",
+        "cancelLink",
+        "revokeDevice",
+        "revokeAllDevices",
+    },
+    "diagnostics": {"read", "stopProcess", "openLogs"},
+    "wrapped": {"read"},
     "mcp": {"failures", "signIn", "signInFinished"},
+    "mcpScope": {"setChat", "setFolder"},
+    "workflows": {"enabled", "run", "runOfChat", "answer", "resume", "cancel", "files", "saveFile", "deleteFile"},
 }
 _Opened = AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]
 _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
@@ -78,11 +149,21 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("providers", "watch"): lambda client: client.watch("providers"),
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
     ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
-    ("git", "watchStatus"): lambda client, chat_id: client.watch("git", chat_id),
+    ("handoff", "watch"): lambda client, chat_id: client.watch("handoff", chat_id),
+    ("homeWidgets", "watch"): lambda client: client.watch("homeWidgets"),
+    ("git", "watchStatus"): lambda client, chat_id, *repository: client.watch("git", chat_id, *repository),
+    ("git", "watchRepositories"): lambda client, chat_id: client.watch("repositories", chat_id),
     ("pullRequests", "watchLinks"): lambda client, chat_id: client.watch("pullRequests", chat_id),
+    ("pullReviews", "watch"): lambda client: client.watch("pullReviews"),
+    ("issues", "watchLinks"): lambda client, chat_id: client.watch("issues", chat_id),
     ("git", "run"): lambda client, *args: client.open_session("git", "run", *args),
     ("providers", "signIn"): lambda client, *args: client.open_session("providers", "signIn", *args),
     ("terminal", "open"): lambda client, *args: client.open_session("terminal", "open", *args),
+    ("devices", "watch"): lambda client: client.watch("devices"),
+    ("phoneAccess", "watch"): lambda client: client.watch("phoneAccess"),
+    ("workflows", "watch"): lambda client: client.watch("workflows"),
+    ("workflows", "watchCount"): lambda client: client.watch("workflowCount"),
+    ("devices", "openScreen"): lambda client, *args: client.open_session("devices", "openScreen", *args),
 }
 # These take a folder, or an object with one, in the place of a chat.
 _FOLDER_METHODS = {
@@ -91,6 +172,7 @@ _FOLDER_METHODS = {
     ("worktrees", "remove"),
     ("pullRequests", "resolve"),
     ("pullRequests", "prepare"),
+    ("mcpScope", "setFolder"),
 }
 _STATUS = {
     "invalid": 400,
@@ -137,6 +219,7 @@ class EngineTurnRequest(BaseModel):
     title: str
     attachments: list[EngineAttachment] = []
     delivery: Literal["queue", "steer", "restart"] | None = None
+    mcp_servers: dict[str, bool] | None = None
 
 
 class EngineForkRequest(BaseModel):
@@ -147,6 +230,17 @@ class EngineForkRequest(BaseModel):
     after_turn_id: str | None = None
     title: str | None = None
     workspace: dict[str, Any] | None = None
+    side_chat: bool | None = None
+
+
+# What the composer shows now. A new chat has no id in the engine yet, and its folder can be empty.
+class EngineMcpServersRequest(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    chat_id: _ChatId | None = None
+    account: Annotated[str, StringConstraints(max_length=200)]
+    permission_mode: Annotated[str, StringConstraints(max_length=100)]
+    folder: Annotated[str, StringConstraints(max_length=4096)] = ""
 
 
 def _local_user(user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)]) -> AuthenticatedUser:
@@ -213,6 +307,26 @@ def _check_folder(folder: Any) -> None:
     """
     if not isinstance(folder, str) or not is_picked(folder, settings.local_state_dir):
         raise DomainError("local.folder_not_picked", status=403)
+
+
+def _check_repository(repository: Any) -> None:
+    """Refuse a repository that is not a path inside the chat's folder. The engine then compares it with its own list.
+
+    Args:
+        repository: The repository from the request. ``None`` or an empty text is the chat's folder.
+
+    Raises:
+        T3EngineError: ``invalid`` for another value.
+    """
+    if repository is None or repository == "":
+        return
+    if (
+        not isinstance(repository, str)
+        or len(repository) > 4096
+        or "\0" in repository
+        or {"", ".", ".."}.intersection(repository.split("/"))
+    ):
+        raise T3EngineError("invalid", "The repository is not a path inside the folder.")
 
 
 def _check_worktree(folder: str, workspace: dict[str, Any] | None) -> None:
@@ -336,10 +450,20 @@ def create_local_engine_router() -> APIRouter:
             first = body.args[0] if body.args else None
             await asyncio.to_thread(_check_folder, first.get("folder") if isinstance(first, dict) else first)
         try:
+            if (group, method) == ("git", "watchStatus") and len(body.args) > 1:
+                _check_repository(body.args[1])
+            if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
+                _check_repository(body.args[0].get("repository"))
+            check_device(group, method, body.args)
             if (group, method) in _STREAMS:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
+            check_arguments(group, method, body.args)
+            check_pull_review(group, method, body.args)
+            check_workflow(group, method, body.args)
+            check_issue(group, method, body.args)
+            check_phone_access(group, method, body.args)
             result = await get_engine().client().call(group, method, *body.args)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
@@ -355,7 +479,7 @@ def create_local_engine_router() -> APIRouter:
         body: EngineCall,
         user: LocalUserDep,
     ) -> Response:
-        """Act on an open sign-in or terminal.
+        """Act on an open sign-in, terminal or device screen.
 
         Args:
             session_id: The id from the first line of the session's stream.
@@ -400,6 +524,7 @@ def create_local_engine_router() -> APIRouter:
             attachments=[item.model_dump(by_alias=True) for item in body.attachments],
             delivery=body.delivery,
             unattended=False,
+            mcp_servers=body.mcp_servers,
         )
         try:
             return JSONResponse({"chatId": await start_turn(user.username, turn)})
@@ -428,6 +553,34 @@ def create_local_engine_router() -> APIRouter:
             if tool_server is not None:
                 request["toolServer"] = tool_server
             return JSONResponse({"result": await client.call("threads", "fork", request)})
+        except T3EngineError as error:
+            return _refusal(error)
+
+    @router.post("/mcp-servers")
+    async def mcp_servers(body: EngineMcpServersRequest, user: LocalUserDep) -> Response:
+        """List the user's MCP servers that a chat can turn on or off, with the switches of the chat and its folder.
+
+        Args:
+            body: The chat, its folder, and the account and permission mode of the composer.
+            user: The person of this app.
+
+        Returns:
+            ``{"result": {"servers", "chat", "folder"}}`` or the engine's error.
+        """
+        if body.folder:
+            await asyncio.to_thread(_check_folder, body.folder)
+        try:
+            return JSONResponse(
+                {
+                    "result": await chat_mcp_servers(
+                        user.username,
+                        chat_id=body.chat_id,
+                        engine_id=body.account,
+                        permission_mode=body.permission_mode,
+                        folder=body.folder,
+                    )
+                }
+            )
         except T3EngineError as error:
             return _refusal(error)
 

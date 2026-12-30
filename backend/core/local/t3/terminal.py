@@ -51,6 +51,7 @@ class EngineTerminal(app_terminal.AppTerminal):
         self._loop = loop
         self._calls: asyncio.Queue[tuple[Any, ...]] = asyncio.Queue()
         self._busy = False
+        self._program: str | None = None
         # A command can run already. The engine tells it a moment after the view opens.
         self._entered = time.monotonic()
         self._opened = asyncio.Event()
@@ -86,6 +87,7 @@ class EngineTerminal(app_terminal.AppTerminal):
                             self.feed(value["data"].encode(errors="replace"))
                         elif value["type"] == "activity":
                             self._busy = value["running"]
+                            self._program = value.get("command")
                         else:
                             code, ended = value["code"] or 0, True
                             return
@@ -151,6 +153,15 @@ class EngineTerminal(app_terminal.AppTerminal):
             What the engine saw last.
         """
         return self.status == "running" and (self._busy or time.monotonic() - self._entered < _ACTIVITY_SECONDS)
+
+    def running_program(self) -> tuple[bool, str | None]:
+        """Tell whether a program runs in the shell, for the question before the user closes it.
+
+        Returns:
+            What the engine saw last. A view that just opened does not count as busy here.
+        """
+        running = self.status == "running" and self._busy
+        return running, self._program if running else None
 
     def kill(self) -> None:
         """End the engine's shell and delete its output."""

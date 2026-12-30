@@ -48,7 +48,7 @@ const EFFORT_IDS = new Set(["reasoningEffort", "effort"]);
 // These come from the engine for each CLI or model.
 const ENGINE_CAPABILITIES = new Set(["effort", "fast_mode", "plan_mode", "steer"]);
 
-const isEffort = (option: EngineOption): boolean =>
+export const isEffort = (option: EngineOption): boolean =>
   option.type === "select" &&
   (option.role === "reasoning" || EFFORT_IDS.has(option.id)) &&
   option.choices.some(({ id }) => EFFORT_ORDER.includes(id));
@@ -90,7 +90,7 @@ function modelOption(option: EngineOption): ModelOption {
   };
 }
 
-function engineRow(provider: string, cli: EngineCli, model: EngineModel, own: readonly HostCliModel[]): HostCliModel {
+export function engineRow(provider: string, cli: EngineCli, model: EngineModel, own: readonly HostCliModel[]): HostCliModel {
   const value = `${provider}/${model.id}`;
   const same = own.find((row) => row.value === value);
   const like = same ?? own[0]!;

@@ -49,6 +49,7 @@ export function ProcessTable({
           { key: "pid", label: msg("diagnostics.pid") },
           {
             key: "stop",
+            displayOnly: true,
             label: msg("diagnostics.action"),
             render: ({ pid }) => {
               const item = byPid.get(pid);
@@ -73,6 +74,7 @@ export function ProcessTable({
           },
           {
             key: "command",
+            displayOnly: true,
             label: msg("diagnostics.command"),
             render: ({ pid }) => (
               <bdi

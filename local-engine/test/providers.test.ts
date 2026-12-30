@@ -222,7 +222,15 @@ FAKE_VERSION=$(cat '${version}') exec '${fake.cli}' "$@"
     return state.status === "running" ? undefined : state;
   }, "end of the update");
 
-  const starts = await Promise.all([fake.chat.providers.startUpdate("codex_up"), fake.chat.providers.startUpdate("codex_up")]);
+  // T3 finds how to update the CLI a moment after it reports the sign-in. Until then the engine refuses the update.
+  const starts = await eventually(
+    () =>
+      Promise.all([fake.chat.providers.startUpdate("codex_up"), fake.chat.providers.startUpdate("codex_up")]).catch((error) => {
+        if (error.code === "unsupported") return undefined;
+        throw error;
+      }),
+    "a CLI that T3 can update",
+  );
   assert.deepEqual(starts.map(({ status }) => status), ["running", "running"]);
   assert.equal((await ended()).status, "updated");
   assert.equal(readFileSync(runs, "utf8"), "run\n");

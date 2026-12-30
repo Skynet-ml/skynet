@@ -3105,6 +3105,7 @@ class LocalMcpManager:
         cli: tuple[str, Mapping[str, str]] | None = None,
         project: Path | None = None,
         engine_mode: str | None = None,
+        switches: Mapping[str, bool] | None = None,
     ) -> list[str]:
         """Return the enabled servers a local run gets.
 
@@ -3115,17 +3116,19 @@ class LocalMcpManager:
                 loads itself stay out.
             project: The chat's folder, whose servers ``cli`` can load too.
             engine_mode: The engine's permission mode of the chat, or ``None`` when Skynet starts the CLI itself.
+            switches: The servers that the user turned on or off for this chat, by name. They win over the list.
 
         Returns:
             The names.
         """
         self._sync_plugins()
+        chosen = switches or {}
         held = {server_key(url) for url in account_urls if url}
         source, names, places = self._loaded_by(*cli, project, engine_mode) if cli else ("", set(), set())
         return [
             server.name
             for server in self.store.read()
-            if server.enabled
+            if chosen.get(server.name, server.enabled)
             and (plugins or not server.plugin)
             and not (server.url and server_key(server.url) in held)
             and not (source and server.source == source and (server.cli_name or server.name) in names)
@@ -3149,6 +3152,7 @@ class LocalMcpManager:
         *,
         check_admission: Callable[[], None],
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
+        switched_on: bool = False,
     ) -> LocalStdioBroker | LocalHttpBroker:
         """Open a run broker for one enabled server.
 
@@ -3156,6 +3160,7 @@ class LocalMcpManager:
             name: The server name.
             check_admission: The run's admission guard.
             authorize_tool: The approval gate.
+            switched_on: Whether the user turned the server on for this chat, also when the list has it off.
 
         Returns:
             The broker; a stdio broker must be closed when the run ends.
@@ -3164,7 +3169,7 @@ class LocalMcpManager:
             McpOAuthError: When the server is off or missing.
         """
         config = self._get(name)
-        if not config.enabled:
+        if not config.enabled and not switched_on:
             raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if config.type == "stdio":
             return LocalStdioBroker(

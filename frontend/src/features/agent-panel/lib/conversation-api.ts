@@ -21,6 +21,7 @@ import {
   patchEngineChat,
   planRewind,
   readEngineChat,
+  regenerateEngineTitle,
   runRewind,
   searchEngineChats,
   turnAfter,
@@ -36,6 +37,7 @@ import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
+import { closePopOut } from "@/features/pop-out/bridge";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import {
@@ -644,6 +646,7 @@ export async function deleteConversation(conversationId: string): Promise<boolea
       deletedChats.add(conversationId);
       endComputerChat(conversationId);
       void computerBridge()?.chatDeleted?.(conversationId).catch(() => {});
+      closePopOut(conversationId);
       forgetChatDraft(conversationId);
     }
     return gone;
@@ -746,6 +749,7 @@ export async function setConversationArchived(
   if (isKnownEngineChat(conversationId)) {
     try {
       const chat = await patchEngineChat(conversationId, { archived });
+      if (archived) closePopOut(conversationId);
       // The engine holds the archive; the server's row follows it, as well as it can.
       await fetchWithAuthRetry(conversationUrl(conversationId, "/archive"), {
         method: archived ? "PUT" : "DELETE",
@@ -785,6 +789,12 @@ export function isArchivedChat(
 export async function regenerateConversationTitle(conversationId: string): Promise<string | null> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return null;
   try {
+    if (isKnownEngineChat(conversationId)) {
+      const title = await regenerateEngineTitle(conversationId);
+      // The engine holds the title; the server's row follows it, as well as it can.
+      await patchRow(conversationId, { title });
+      return title;
+    }
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/title"), {
       method: "POST",
     });

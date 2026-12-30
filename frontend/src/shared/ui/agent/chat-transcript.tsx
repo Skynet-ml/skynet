@@ -72,6 +72,8 @@ interface ChatTranscriptProps {
   rewindFrom?: number;
   /** Start a new chat after the reply at `index`; no fork button without it. */
   onFork?: (index: number) => void;
+  /** An action beside Copy under an agent message. Keep it stable: a new function draws every turn again. */
+  renderReplyAction?: (msg: AgentMessage) => React.ReactNode;
   /** False hides Regenerate, as T3 does for a CLI with no rollback. */
   editable?: boolean;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
@@ -278,6 +280,7 @@ const Turn = React.memo(function Turn({
   rewindDisabled,
   rewindFrom = 0,
   onFork,
+  renderReplyAction,
   editable = true,
   compactions,
   renderCompaction,
@@ -392,6 +395,7 @@ const Turn = React.memo(function Turn({
                     : undefined
                 }
                 onFork={onFork && agentIndex >= 0 ? () => onFork(agentIndex) : undefined}
+                afterCopy={renderReplyAction?.(agentMsg)}
               />
             )}
           </div>

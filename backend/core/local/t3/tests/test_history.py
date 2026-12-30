@@ -269,7 +269,8 @@ def test_each_engine_chat_gets_one_row(folder: Path, db: Session) -> None:
         "createdAt": "2026-01-03T00:00:00.000Z",
         "updatedAt": "2026-01-04T00:00:00.000Z",
     }
-    chats = [chat, {**chat, "id": _CHAT}, {**chat, "id": f"import:{'x' * 40}"}]
+    side = {**chat, "id": "33333333-3333-4333-8333-333333333333", "sideChat": True}
+    chats = [chat, {**chat, "id": _CHAT}, {**chat, "id": f"import:{'x' * 40}"}, side]
 
     assert [history.link_chats(db, "alice", chats) for _ in range(2)] == [1, 0]
     row = db.get(AgentConversationModel, chat["id"])

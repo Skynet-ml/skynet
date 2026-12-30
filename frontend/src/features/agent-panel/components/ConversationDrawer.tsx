@@ -8,7 +8,6 @@ import {
   Archive,
   ArrowsClockwise,
   CalendarDots,
-  Code,
   DotsThree,
   Envelope,
   EnvelopeOpen,
@@ -33,7 +32,10 @@ import {
   COMPACT_POPOVER_PANEL_CLASS,
   moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
+import { askBeforeDelete, behaviourBridge, DeleteChatDialog } from "@/features/desktop-behaviour";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { ChatHandoffItem } from "@/features/machine-handoff";
+import { ChatPopOutItem } from "@/features/pop-out";
 import {
   keepLongPress,
   SIDEBAR_ROW_ACTIVE_CLASS,
@@ -51,9 +53,9 @@ import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { notifyCopied } from "@/shared/lib/notify";
-import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { cn } from "@/shared/lib/utils";
 import { openInEditor } from "@/shared/ui/agent/file-actions";
+import { OpenInEditorItems } from "@/shared/ui/agent/open-in-editor-items";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -204,8 +206,14 @@ export function ConversationList({
   const [moveStatus, setMoveStatus] = React.useState("");
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
+  // It stays while the dialog fades out.
+  const [deletingTitle, setDeletingTitle] = React.useState("");
   // Only a deleted chat fades out: a search, a pin or a new date moves rows at once.
   const [removed, setRemoved] = React.useState<string | null>(null);
+  const remove = (id: string) => {
+    setRemoved(id);
+    onDelete(id);
+  };
   const gone = (id: string | undefined) => id !== undefined && id === removed;
 
   const groups = React.useMemo(
@@ -239,7 +247,16 @@ export function ConversationList({
     newOnBranch: (workspace) => onNewOnBranch?.(workspace),
     regenerateTitle: (id) => onRegenerateTitle(id),
     archive: (id) => onArchive(id),
-    remove: (row) => setDeleting(row),
+    remove: (row) =>
+      askBeforeDelete(
+        () => {
+          setDeleting(row);
+          setDeletingTitle(
+            row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled"),
+          );
+        },
+        () => remove(row.id),
+      ),
   });
 
   const skeleton = swapping || (loading && conversations.length === 0);
@@ -259,6 +276,16 @@ export function ConversationList({
       />
     );
   }
+  const question = {
+    open: deleting !== null,
+    onOpenChange: (open: boolean) => {
+      if (!open) setDeleting(null);
+    },
+    onConfirm: () => {
+      if (deleting) remove(deleting.id);
+      setDeleting(null);
+    },
+  };
   return (
     <div className="swap-in">
       <RowPresence gone={gone}>
@@ -317,22 +344,18 @@ export function ConversationList({
           {moveStatus}
         </div>
       )}
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
-        variant="danger"
-        title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
-        description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
-        confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
-        cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
-        onConfirm={() => {
-          if (deleting) {
-            setRemoved(deleting.id);
-            onDelete(deleting.id);
-          }
-          setDeleting(null);
-        }}
-      />
+      {behaviourBridge() ? (
+        <DeleteChatDialog {...question} title={deletingTitle} />
+      ) : (
+        <ConfirmDialog
+          {...question}
+          variant="danger"
+          title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
+          description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
+          confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+          cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
+        />
+      )}
     </div>
   );
 }
@@ -675,7 +698,7 @@ const ConversationRow = React.memo(function ConversationRow({
                 <div role="separator" className={menuSeparatorClass} />
               </>
             )}
-            {target && (
+            {target && !editable && (
               <PopoverPrimitive.Close asChild>
                 <button type="button" onClick={target.open} className={COMPACT_POPOVER_ITEM_CLASS}>
                   <target.icon className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -684,16 +707,14 @@ const ConversationRow = React.memo(function ConversationRow({
               </PopoverPrimitive.Close>
             )}
             {editable && (
-              <PopoverPrimitive.Close asChild>
-                <button
-                  type="button"
-                  onClick={() => openInEditor(editable)}
-                  className={COMPACT_POPOVER_ITEM_CLASS}
-                >
-                  <Code className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                  <span className="flex-1 text-start">{msg("sidebar.chats.open_in_editor")}</span>
-                </button>
-              </PopoverPrimitive.Close>
+              <OpenInEditorItems
+                menu="popover"
+                onOpen={(editor) => {
+                  openInEditor(editable, null, null, editor);
+                  setMenuOpen(false);
+                }}
+                onShowInFiles={target?.open}
+              />
             )}
             <PopoverPrimitive.Close asChild>
               <button
@@ -742,19 +763,16 @@ const ConversationRow = React.memo(function ConversationRow({
                 </span>
               </button>
             </PopoverPrimitive.Close>
-            {/* The server writes the title from its own messages, and an engine chat has none there. */}
-            {!isKnownEngineChat(row.id) && (
-              <PopoverPrimitive.Close asChild>
-                <button
-                  type="button"
-                  onClick={() => actions.regenerateTitle(row.id)}
-                  className={COMPACT_POPOVER_ITEM_CLASS}
-                >
-                  <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                  <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
-                </button>
-              </PopoverPrimitive.Close>
-            )}
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                onClick={() => actions.regenerateTitle(row.id)}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
+              </button>
+            </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
               <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
                 <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -787,6 +805,8 @@ const ConversationRow = React.memo(function ConversationRow({
                 <span className="flex-1 text-start">{msg("sidebar.chats.copy_link")}</span>
               </button>
             </PopoverPrimitive.Close>
+            <ChatPopOutItem chat={row.id} />
+            <ChatHandoffItem chat={row.id} />
             <div role="separator" className={menuSeparatorClass} />
             <PopoverPrimitive.Close asChild>
               {/* The reply of a chat that works would bring it back at once. */}

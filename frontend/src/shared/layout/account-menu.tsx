@@ -21,6 +21,8 @@ import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
+import { helpEntries, openHelp } from "@/features/ask-for-help";
 import { useSettingsActions } from "@/features/settings";
 import {
   type LinkedAccount,
@@ -257,6 +259,24 @@ export function AccountMenu({
           <Gear className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
           {msg("app.shell.account.settings")}
         </button>
+
+        {local &&
+          helpEntries()
+            .filter((entry) => entry.kind === "feedback" || isGeneralistAgentEnabled())
+            .map(({ kind, label, icon: Icon }) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => {
+                  close();
+                  openHelp(kind);
+                }}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <Icon className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                {label}
+              </button>
+            ))}
 
         {/* The Mac app updates itself, so it has no Downloads page (SKY-1304). */}
         {!local && (

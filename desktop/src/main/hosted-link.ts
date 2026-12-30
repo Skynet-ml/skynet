@@ -87,6 +87,13 @@ export class HostedLinkClient {
     return ((await res.json()) as { working?: boolean }).working === true;
   }
 
+  /** Whether the user lets a working agent keep the computer awake. */
+  async keepAwakeAllowed(): Promise<boolean> {
+    const res = await this.call("GET", "/local/upkeep/keep-awake");
+    if (!res.ok) throw new Error(`Sleep switch check failed (HTTP ${res.status})`);
+    return ((await res.json()) as { enabled?: boolean }).enabled !== false;
+  }
+
   /**
    * Check the link with hosted. The local link row can outlive a link that
    * hosted revoked or let expire; hosted whoami then answers 401 (the local

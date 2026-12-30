@@ -56,7 +56,7 @@ export function Readiness({
   const [showChecks, setShowChecks] = React.useState(false);
   const base = pull.baseBranch;
   const conflict = CONFLICT[pull.mergeability];
-  const fix = (task: ChatTask, name: string) => (
+  const fix = (task: ChatTask, name: Parameters<typeof text>[0]) => (
     <Button type="button" variant="ghost" size="xs" onClick={() => onChat(task)}>
       {text(name)}
     </Button>

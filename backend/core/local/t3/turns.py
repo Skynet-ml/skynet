@@ -69,6 +69,8 @@ class EngineTurn:
     delivery: str | None = None
     # Nobody can answer a card, so the turn gets a refusal in its place.
     unattended: bool = False
+    # The user's MCP servers that are on or off in a new chat, by name. An existing chat has its own.
+    mcp_servers: Mapping[str, bool] | None = None
 
 
 def uses_engine(pick: str | None) -> bool:
@@ -357,6 +359,8 @@ async def _create(
             chat["toolServer"] = server
             await get_chat_tools().renew(turn.chat_id, away=turn.unattended)
     continues = await create_chat(client, turn.chat_id, chat, old)
+    if turn.mcp_servers:
+        await client.call("mcpScope", "setChat", turn.chat_id, dict(turn.mcp_servers))
     return turn.text if continues or old is None else first_message(old, turn.text)
 
 

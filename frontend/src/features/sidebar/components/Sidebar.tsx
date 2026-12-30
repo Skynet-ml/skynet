@@ -80,7 +80,9 @@ import {
   useHostedRetry,
 } from "@/features/sidebar";
 import { AccountMenu } from "@/shared/layout/account-menu";
-import { UpdateButton } from "@/shared/layout/update-button";
+import { AppUpdateControl } from "@/features/app-update";
+import { useEngineReady } from "@/features/local-runtime";
+import { useWaitingWorkflows } from "@/features/workflows";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
@@ -149,6 +151,7 @@ const NAV_ITEMS = perLocale(() =>
     label: appPageLabel(page),
     icon: APP_PAGE_ICONS[page.id],
     match: page.match ?? [page.href],
+    localOnly: page.localOnly,
   })),
 );
 
@@ -334,6 +337,9 @@ export function Sidebar() {
   const [retrying, setRetrying] = React.useState(false);
   const hostedRetry = useHostedRetry();
   const { web } = useResourceMode();
+  const engineReady = useEngineReady();
+  const localPages = engineReady && isLocalMode() && !web;
+  const waitingWorkflows = useWaitingWorkflows(localPages);
   // The side the listed runs belong to; the other side's runs never show.
   const [jobsSide, setJobsSide] = React.useState(web);
   const swapping = useSourceSwap(web) || jobsSide !== web;
@@ -779,7 +785,7 @@ export function Sidebar() {
             tooltipSide={tooltipSide}
             menuSide={isDesktop ? tooltipSide : "bottom"}
           />
-          {NAV_ITEMS.map((item) => (
+          {NAV_ITEMS.filter((item) => !item.localOnly || localPages).map((item) => (
             <NavItem
               key={item.href}
               href={item.href}
@@ -792,7 +798,11 @@ export function Sidebar() {
                   ? pathname === "/"
                   : item.match.some((prefix) => pathname.startsWith(prefix))
               }
-              badge={item.href === "/" && activeCount > 0 ? activeCount : null}
+              badge={
+                (item.href === "/" && activeCount) ||
+                (item.href === "/workflows" && waitingWorkflows) ||
+                null
+              }
             />
           ))}
         </nav>
@@ -995,7 +1005,7 @@ export function Sidebar() {
               <AccountMenu collapsed={isCollapsed} />
             </div>
             {/* The Mac app's update control sits at the end of the account row, as in Codex. */}
-            <UpdateButton tooltipSide={isCollapsed ? tooltipSide : "top"} />
+            <AppUpdateControl tooltipSide={isCollapsed ? tooltipSide : "top"} />
           </div>
         </div>
       </div>

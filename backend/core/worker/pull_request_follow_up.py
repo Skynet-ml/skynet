@@ -6,7 +6,8 @@ restart can lose a turn but never run it twice. The turn is the chat router's
 own: the router puts its start in :attr:`PullRequestFollowUpRunner.start_turn`.
 
 In the Mac app the same sweep serves the pull requests that a local chat's agent
-watches. It reads GitHub with the Mac's own ``gh`` login, and also tells about a
+watches. A chat of the local engine has the engine's own watch, so the sweep ends
+an old one there. It reads GitHub with the Mac's own ``gh`` login, and also tells about a
 merge conflict, a merge and a close. Ported from T3 Code
 (``orchestration-v2/pullRequestWatch.ts``), MIT License, Copyright (c) 2026 T3 Tools Inc.
 """
@@ -44,6 +45,7 @@ from ..connectors.github_repo import NoToken, RepoFetchError, github_token, load
 from ..connectors.transport import no_answer
 from ..i18n import t_locale
 from ..local.github_reader import GH_READER
+from ..local.t3.tools import get_chat_tools
 from ..service_gateway.agents.chat_environment import had_variables
 from ..service_gateway.agents.chat_pull_requests import (
     FollowedPull,
@@ -311,6 +313,10 @@ class PullRequestFollowUpRunner:
         if pull is None:
             return None
         if settings.local_mode:
+            if get_chat_tools().knows(pull.conversation_id):
+                # The chat engine has its own watch, and two watches would start each turn twice.
+                stop(self._engine, pull, "moved")
+                return None
             return self._new_local_events(pull)
         loaded = load_token(partial(github_token, self._engine, pull.username))
         if loaded.token is None:

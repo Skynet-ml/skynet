@@ -616,22 +616,6 @@ class Settings(BaseSettings):
         alias="VAPID_SUBJECT",
         description="VAPID contact claim, a mailto: or https: URL push services can reach the sender at. Unset falls back to APP_PUBLIC_URL.",
     )
-    apns_private_key: SecretStr | None = Field(
-        default=None,
-        alias="APNS_PRIVATE_KEY",
-        description="Text of the APNs auth key (.p8 file) that signs iPhone pushes. Unset (or APNS_KEY_ID / APNS_TEAM_ID unset) turns the iPhone notification channel off.",
-    )
-    apns_key_id: str | None = Field(
-        default=None, alias="APNS_KEY_ID", description="10-character key id of the APNs auth key."
-    )
-    apns_team_id: str | None = Field(
-        default=None, alias="APNS_TEAM_ID", description="10-character Apple Developer team id that owns the key."
-    )
-    apns_topic: str = Field(
-        default="com.skynetml.ios",
-        alias="APNS_TOPIC",
-        description="Bundle id of the iPhone app that signs in to this server.",
-    )
     slack_client_id: str | None = Field(
         default=None,
         alias="SLACK_CLIENT_ID",
@@ -1698,21 +1682,6 @@ class Settings(BaseSettings):
             "Per-email cap on email sign-in requests (code send and code check) "
             "per rolling hour, enforced across replicas via Redis. 0 disables the cap."
         ),
-    )
-    remote_control_max_computers: int = Field(
-        default=5, ge=1, description="Computers with phone control that one account can have at one time."
-    )
-    remote_control_max_phones: int = Field(
-        default=5, ge=1, description="Paired phones that one account can have at one time."
-    )
-    remote_control_commands_per_minute: int = Field(
-        default=60, ge=1, description="Commands that one phone can send to a computer in a minute."
-    )
-    remote_control_max_batch_bytes: int = Field(
-        default=256 * 1024, ge=1, description="Largest batch of encrypted phone control messages, in bytes."
-    )
-    remote_control_pairing_tries: int = Field(
-        default=5, ge=1, description="Pairing tries that one pairing secret allows."
     )
     backend_auth_secret: SecretStr | None = Field(
         default=None,

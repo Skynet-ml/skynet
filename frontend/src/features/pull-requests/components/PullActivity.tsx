@@ -14,7 +14,7 @@ export function Thread({
   onResolve,
 }: {
   thread: PullThread;
-  onReply: (thread: string, body: string) => void;
+  onReply: (thread: string, body: string) => Promise<boolean>;
   onResolve: (thread: string, resolved: boolean) => void;
 }) {
   // A resolved talk stays closed until the user opens it.
@@ -83,7 +83,7 @@ export function PullActivity({
   onResolve,
 }: {
   events: PullEvent[];
-  onReply: (thread: string, body: string) => void;
+  onReply: (thread: string, body: string) => Promise<boolean>;
   onResolve: (thread: string, resolved: boolean) => void;
 }) {
   return (

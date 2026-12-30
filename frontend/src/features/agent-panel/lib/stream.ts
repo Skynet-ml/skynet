@@ -109,6 +109,8 @@ export interface GeneralistAgentRequest {
   workspace?: RawWorkspace;
   /** The environment a new web chat runs in; absent for the user's default one. */
   environment_id?: string;
+  /** The MCP servers that are on or off in a chat that the local engine does not have yet. */
+  mcp_servers?: Readonly<Record<string, boolean>>;
   /** The repositories that the user added to a new web chat's own one. */
   extra_repositories?: RawExtraRepository[];
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */

@@ -23,7 +23,7 @@ from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
 from ..cli_probe import cli_env
-from . import accounts
+from . import accounts, keep_awake
 from .client import T3Client, T3DisconnectedError
 from .data_guard import DataGuardError, Version, bundle_version, mark_ready, prepare
 
@@ -223,7 +223,7 @@ class T3Engine:
             logger.info("Chat engine is ready")
             if version is not None:
                 await asyncio.to_thread(mark_ready, Path(data_dir), version)
-            sync = asyncio.create_task(_sync_accounts(client))
+            sync = asyncio.create_task(_sync_choices(client))
             return await process.wait()
         finally:
             self._client = None
@@ -242,8 +242,8 @@ class T3Engine:
             await log
 
 
-async def _sync_accounts(client: T3Client) -> None:
-    """Give a new engine the user's accounts. A failure leaves the engine ready: the next account action tries again.
+async def _sync_choices(client: T3Client) -> None:
+    """Give a new engine the user's accounts and sleep switch. A failure leaves the engine ready.
 
     Args:
         client: The client of the engine that just became ready.
@@ -253,6 +253,10 @@ async def _sync_accounts(client: T3Client) -> None:
     except Exception as error:
         # Only the type: the text can name an account.
         logger.warning("The chat engine did not get the accounts: %s", type(error).__name__)
+    try:
+        await keep_awake.sync(client)
+    except Exception as error:
+        logger.warning("The chat engine did not get the sleep switch: %s", type(error).__name__)
 
 
 async def _end_leftovers(process: Process, seconds: float) -> None:

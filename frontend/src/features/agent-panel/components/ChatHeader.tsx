@@ -6,6 +6,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
+import { ChatPopOutItem, popOutBridge } from "@/features/pop-out";
 import { chatToMarkdown, downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -78,7 +79,8 @@ export function ChatHeader({
         hasMessages && "border-b border-border/40",
       )}
     >
-      {!hasMessages ? null : renaming && onRename ? (
+      {/* A small window has the title in its own header. */}
+      {!hasMessages || popOutBridge()?.chat ? null : renaming && onRename ? (
         <TitleField
           title={title?.trim() ?? ""}
           onEnd={(next) => {
@@ -264,6 +266,7 @@ function ShareMenu({
                 <span className="flex-1 text-start">{msg("agent.chat_header.export")}</span>
               </button>
             </PopoverPrimitive.Close>
+            {conversationId ? <ChatPopOutItem chat={conversationId} /> : null}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>

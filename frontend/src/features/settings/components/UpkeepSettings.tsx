@@ -3,6 +3,8 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { KeepAwakeRow } from "@/features/keep-awake";
+import { ManagedRow } from "@/features/managed-policy";
 import {
   getStorageSizes,
   getUpkeepSwitch,
@@ -124,6 +126,7 @@ function StorageSizeRows({ sizes }: { sizes: StorageSizes }) {
 export function UpkeepSettings() {
   const [restart, setRestart] = useUpkeepSwitch("chat-restart");
   const [cleanup, setCleanup] = useUpkeepSwitch("storage-cleanup");
+  const [awake, setAwake] = useUpkeepSwitch("keep-awake");
   const [asking, setAsking] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [report, setReport] = React.useState<StorageCleanupReport | null>(null);
@@ -138,7 +141,7 @@ export function UpkeepSettings() {
       gone = true;
     };
   }, [report]);
-  if (restart === null || cleanup === null) return null;
+  if (restart === null || cleanup === null || awake === null) return null;
   const run = () => {
     setRunning(true);
     runStorageCleanup()
@@ -161,6 +164,9 @@ export function UpkeepSettings() {
         checked={restart}
         onChange={setRestart}
       />
+      <ManagedRow paths={["keepAwakeWhileAgentsWork"]}>
+        <KeepAwakeRow on={awake} onChange={setAwake} />
+      </ManagedRow>
       <PrefSwitch
         icon={Trash}
         label={msg("settings.upkeep.cleanup")}

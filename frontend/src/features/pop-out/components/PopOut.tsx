@@ -1,21 +1,27 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { Popover as PopoverPrimitive } from "radix-ui";
 import { msg } from "@/shared/lib/messages";
+import {
+  COMPACT_POPOVER_ICON_CLASS,
+  COMPACT_POPOVER_ITEM_CLASS,
+} from "@/shared/ui/compact-popover-menu";
 import { AppWindow, ArrowUUpLeft } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Button } from "@/shared/ui/primitives/button";
-import { DropdownMenuItem } from "@/shared/ui/primitives/dropdown-menu";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import type { PopOutActions } from "../types";
 
 /** The row of a chat menu that moves the chat to its own window. */
 export function PopOutItem({ onPopOut }: { onPopOut: () => void }) {
   return (
-    <DropdownMenuItem onSelect={onPopOut}>
-      <AppWindow className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      {msg("pop_out.open")}
-    </DropdownMenuItem>
+    <PopoverPrimitive.Close asChild>
+      <button type="button" onClick={onPopOut} className={COMPACT_POPOVER_ITEM_CLASS}>
+        <AppWindow className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+        <span className="flex-1 text-start">{msg("pop_out.open")}</span>
+      </button>
+    </PopoverPrimitive.Close>
   );
 }
 
@@ -32,7 +38,8 @@ export function PopOutWindow({
   const back = msg("pop_out.return");
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/40 ps-4 pe-2">
+      {/* `app-shell-header` keeps room for the window buttons and moves the window. */}
+      <header className="app-shell-header flex h-11 shrink-0 items-center gap-2 border-b border-border/40 ps-4 pe-2">
         <h1 dir="auto" className="min-w-0 flex-1 truncate text-start text-sm! font-medium!">
           {title}
         </h1>

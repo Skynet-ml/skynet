@@ -12,6 +12,7 @@ import {
   PathLabel,
   type DiffLine,
 } from "@/features/submit";
+import { openPaneTab } from "@/features/artifacts";
 import { EngineError } from "@/features/local-engine";
 import { isKnownEngineChat } from "@/features/local-engine/chats";
 import {
@@ -380,7 +381,12 @@ export function WorkspaceChanges({
           remember={remember}
         />
       ))}
-      {local && isKnownEngineChat(id) && <EngineGitCard chatId={id} />}
+      {local && isKnownEngineChat(id) && (
+        <EngineGitCard
+          chatId={id}
+          onOpenPull={(url) => openPaneTab({ kind: "pull-request", ref: url, preview: false })}
+        />
+      )}
     </>
   );
 }

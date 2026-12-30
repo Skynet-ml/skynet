@@ -1,5 +1,6 @@
 "use client";
 
+import { ManagedRow } from "@/features/managed-policy";
 import { msg } from "@/shared/lib/messages";
 import { CheckCircle, GitMerge } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
@@ -16,51 +17,57 @@ export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRow
   const days = settings?.doneAfterDays ?? null;
   return (
     <>
-      <SettingsRow
-        inline={days === null}
-        icon={CheckCircle}
-        label={msg("organise_chats_settings.auto_done")}
-        description={msg("organise_chats_settings.auto_done_description")}
-      >
-        {settings ? (
-          <>
-            {days !== null && (
-              <span className="flex items-center gap-2 pe-1">
-                <NumberInput
-                  size="sm"
-                  className="w-28"
-                  min={1}
-                  max={90}
-                  value={days}
-                  aria-label={msg("organise_chats_settings.days_label")}
-                  onChange={(doneAfterDays) => onChange({ doneAfterDays })}
-                />
-                <span className="text-xs text-muted-foreground">{msg("organise_chats_settings.days")}</span>
-              </span>
-            )}
-            <Switch
-              checked={days !== null}
-              aria-label={msg("organise_chats_settings.auto_done")}
-              onCheckedChange={(on) =>
-                onChange({ doneAfterDays: on ? DEFAULT_CHAT_LIST_SETTINGS.doneAfterDays : null })
-              }
-            />
-          </>
-        ) : (
-          <Bone className="h-5 w-9 rounded-full" />
-        )}
-      </SettingsRow>
-      <PrefSwitch
-        icon={GitMerge}
-        label={msg("organise_chats_settings.on_merge")}
-        description={msg("organise_chats_settings.on_merge_description")}
-        checked={settings?.doneOnMerge ?? null}
-        onChange={(doneOnMerge) => onChange({ doneOnMerge })}
-      />
-      <SnoozeChoicesRow
-        choices={settings?.snoozeChoices ?? null}
-        onChange={(snoozeChoices) => onChange({ snoozeChoices })}
-      />
+      <ManagedRow paths={["sidebarAutoSettleAfterDays"]}>
+        <SettingsRow
+          inline={days === null}
+          icon={CheckCircle}
+          label={msg("organise_chats_settings.auto_done")}
+          description={msg("organise_chats_settings.auto_done_description")}
+        >
+          {settings ? (
+            <>
+              {days !== null && (
+                <span className="flex items-center gap-2 pe-1">
+                  <NumberInput
+                    size="sm"
+                    className="w-28"
+                    min={1}
+                    max={90}
+                    value={days}
+                    aria-label={msg("organise_chats_settings.days_label")}
+                    onChange={(doneAfterDays) => onChange({ doneAfterDays })}
+                  />
+                  <span className="text-xs text-muted-foreground">{msg("organise_chats_settings.days")}</span>
+                </span>
+              )}
+              <Switch
+                checked={days !== null}
+                aria-label={msg("organise_chats_settings.auto_done")}
+                onCheckedChange={(on) =>
+                  onChange({ doneAfterDays: on ? DEFAULT_CHAT_LIST_SETTINGS.doneAfterDays : null })
+                }
+              />
+            </>
+          ) : (
+            <Bone className="h-5 w-9 rounded-full" />
+          )}
+        </SettingsRow>
+      </ManagedRow>
+      <ManagedRow paths={["sidebarAutoSettleOnMerge"]}>
+        <PrefSwitch
+          icon={GitMerge}
+          label={msg("organise_chats_settings.on_merge")}
+          description={msg("organise_chats_settings.on_merge_description")}
+          checked={settings?.doneOnMerge ?? null}
+          onChange={(doneOnMerge) => onChange({ doneOnMerge })}
+        />
+      </ManagedRow>
+      <ManagedRow paths={["snoozePresets"]}>
+        <SnoozeChoicesRow
+          choices={settings?.snoozeChoices ?? null}
+          onChange={(snoozeChoices) => onChange({ snoozeChoices })}
+        />
+      </ManagedRow>
     </>
   );
 }

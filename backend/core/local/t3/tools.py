@@ -56,7 +56,6 @@ from ...service_gateway.agents.local_secret_request import ChatSecretScope, loca
 from ...service_gateway.agents.mcp_connector_tools import account_connector_tools
 from ...service_gateway.agents.other_chats import other_chat_tools
 from ...service_gateway.agents.pi_bridge import _LoopbackServer
-from ...service_gateway.agents.pull_request_watch import pull_request_watch_tools
 from ...service_gateway.agents.secret_manage import secret_current_hosts, secret_manage_tools, secret_save_hosts
 from ...service_gateway.agents.skills import discover_skills, listed_skills, skill_tool
 from ...storage.artifacts import ArtifactStore
@@ -112,6 +111,8 @@ class ChatTools:
     emit: Callable[[dict[str, Any]], None]
     # The engine's own mode. ``mode`` is Supervised in plan mode, but the engine still loads what this mode allows.
     engine_mode: str = ""
+    # The user's MCP servers that are on or off for this chat, by name: the chat's switches over its folder's.
+    mcp_switches: Mapping[str, bool] = field(default_factory=dict)
 
 
 @dataclass
@@ -590,6 +591,10 @@ class ChatToolServers:
                 except AccountError:
                     accounts = []
                 account = next((entry for entry in accounts if entry.engine_id == engine_id), None)
+                # An error here stops the build: the chat must not get a server that the user turned off for it.
+                scope = await self._client().call(
+                    "mcpScope", "get", {"chatId": chat_id, "folder": str(chat.get("folder") or "")}
+                )
                 state.session = _Session(
                     ChatTools(
                         chat_id=chat_id,
@@ -603,6 +608,7 @@ class ChatToolServers:
                         allowed=state.allowed,
                         emit=partial(self._emit, state),
                         engine_mode=engine_mode,
+                        mcp_switches={**scope["folder"], **scope["chat"]},
                     ),
                     owner["token"],
                     self._build,
@@ -807,10 +813,6 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
         send_feedback_tool(FeedbackTarget(engine, username, chat_id, None), agent="generalist"),
         ask_user_tool(flag),
     ]
-    if chat.provider_id and not chat.away:
-        # A watch starts a later turn with nobody there, so such a turn cannot make another one.
-        options = {"model": f"{chat.provider_id}/{chat.model}", "trust_mode": chat.mode.value}
-        own += pull_request_watch_tools(engine, chat_id, options)
     if chat.provider_id == CLAUDE:
         # Only Claude shortens the text that it writes before a tool call.
         own.append(send_to_user_tool())
@@ -832,6 +834,7 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
         cli=(chat.provider_id, env) if chat.provider_id else None,
         project=folder,
         engine_mode=chat.engine_mode,
+        switches=chat.mcp_switches,
     )
     stack.callback(connectors.close)
     tools += [wrap(tool, needs_approval=connectors.needs_approval) for tool in connectors.tools]

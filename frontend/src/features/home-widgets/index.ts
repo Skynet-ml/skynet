@@ -1,4 +1,4 @@
-export { HomeWidgetsSettings } from "./components/HomeWidgetsSettings";
+export { HomeWidgetsSection } from "./components/HomeWidgetsSection";
 export type {
   HomeWidget,
   WidgetActions,

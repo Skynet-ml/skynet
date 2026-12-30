@@ -42,7 +42,8 @@ export interface WorkflowStep {
   detail?: string;
   /** The agent's closing words, or what the step gave back; markdown. */
   output?: string;
-  agent?: { cli: UsageCli; chatId: string };
+  /** The app is absent when the chat is gone. */
+  agent?: { cli?: UsageCli; chatId: string };
   /** Runs before this one in the queue. */
   ahead?: number;
   wakesAt?: string;

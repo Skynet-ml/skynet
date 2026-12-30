@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import type { HelpDetails } from "../main/help-details";
+import type { UpdateSnapshot } from "../main/update-state";
 
 // The same window later shows the web app from http://127.0.0.1; the bridge
 // exists only on the bundled onboarding page.
@@ -43,8 +45,6 @@ if (window.location.protocol === "file:") {
       if (connectorsListeners.size === 0) pendingConnectorsChange = change;
       for (const listener of connectorsListeners) listener(change);
     });
-    type UpdateStatus = "none" | "downloading" | "ready" | "installing";
-    type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
     // A chart webview is a separate page that the web app cannot reach. The
     // web app posts its port here, and the main process checks the webview
     // and hands the port to it.
@@ -54,25 +54,48 @@ if (window.location.protocol === "file:") {
       if (data?.type !== "skynet-usercontent-bridge" || typeof data.guestId !== "number") return;
       ipcRenderer.postMessage("usercontent:connect", { guestId: data.guestId }, [...event.ports]);
     });
+    // The chat of this window, when it is a small window of one chat. The main process gives it.
+    const popOutArg = process.argv.find((arg) => arg.startsWith("--skynet-pop-out="));
+    const popOutChat = popOutArg ? decodeURIComponent(popOutArg.slice(popOutArg.indexOf("=") + 1)) : null;
     contextBridge.exposeInMainWorld("skynetDesktop", {
       usercontentWebview: true,
-      updateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke("updates:status"),
+      popOut: {
+        chat: popOutChat,
+        state: (): Promise<string[] | null> => ipcRenderer.invoke("pop-out:state"),
+        open: (chat: string): Promise<boolean> => ipcRenderer.invoke("pop-out:open", chat),
+        close: (chat: string): Promise<void> => ipcRenderer.invoke("pop-out:close", chat),
+        // Close the small window and show its chat in the main window.
+        back: (chat: string): Promise<boolean> => ipcRenderer.invoke("pop-out:return", chat),
+        // Open a page of the app in the main window.
+        go: (path: string): Promise<boolean> => ipcRenderer.invoke("pop-out:go", path),
+        onChanged: (listener: (chats: string[]) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, chats: string[]) => listener(chats);
+          ipcRenderer.on("pop-out:changed", handler);
+          return () => {
+            ipcRenderer.removeListener("pop-out:changed", handler);
+          };
+        },
+        onGo: (listener: (path: string) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, path: string) => listener(path);
+          ipcRenderer.on("pop-out:go", handler);
+          return () => {
+            ipcRenderer.removeListener("pop-out:go", handler);
+          };
+        },
+      },
+      updateState: (): Promise<UpdateSnapshot | null> => ipcRenderer.invoke("updates:state"),
+      checkForUpdate: (): Promise<void> => ipcRenderer.invoke("updates:check"),
+      downloadUpdate: (): Promise<void> => ipcRenderer.invoke("updates:download"),
       installUpdate: (): Promise<void> => ipcRenderer.invoke("updates:install"),
-      onUpdateStatus: (listener: (status: UpdateStatus) => void): (() => void) => {
-        const handler = (_event: IpcRendererEvent, status: UpdateStatus) => listener(status);
-        ipcRenderer.on("updates:status", handler);
+      onUpdateState: (listener: (update: UpdateSnapshot | null) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, update: UpdateSnapshot | null) => listener(update);
+        ipcRenderer.on("updates:state", handler);
         return () => {
-          ipcRenderer.removeListener("updates:status", handler);
+          ipcRenderer.removeListener("updates:state", handler);
         };
       },
-      updateProgress: (): Promise<UpdateProgress | null> => ipcRenderer.invoke("updates:progress"),
-      onUpdateProgress: (listener: (progress: UpdateProgress | null) => void): (() => void) => {
-        const handler = (_event: IpcRendererEvent, progress: UpdateProgress | null) => listener(progress);
-        ipcRenderer.on("updates:progress", handler);
-        return () => {
-          ipcRenderer.removeListener("updates:progress", handler);
-        };
-      },
+      helpDetails: (): Promise<HelpDetails | null> => ipcRenderer.invoke("help:details"),
+      cleanForHelp: (text: string): Promise<string | null> => ipcRenderer.invoke("help:clean", text),
       pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
       pickPath: (kind: "file" | "folder"): Promise<string | null> => ipcRenderer.invoke("paths:pick", kind),
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
@@ -87,7 +110,11 @@ if (window.location.protocol === "file:") {
       listEditors: (): Promise<{ editors: { id: string; label: string }[]; chosen: string | null }> => ipcRenderer.invoke("editors:list"),
       openInEditor: (folder: string, file: string | null, line: number | null, editor: string | null): Promise<boolean> =>
         ipcRenderer.invoke("editors:open", folder, file, line, editor),
-      setBadgeCount: (count: number): Promise<void> => ipcRenderer.invoke("badge:set", count),
+      chooseEditor: (editor: string): Promise<boolean> => ipcRenderer.invoke("editors:choose", editor),
+      // The main window owns the badge, the agent's browser, the screen pictures and the user's interface.
+      ...(popOutChat === null && {
+        setBadgeCount: (count: number): Promise<void> => ipcRenderer.invoke("badge:set", count),
+      }),
       // It only names the path. The folder still needs a pick before an agent or an action may use it.
       pathForFile: (file: File): string | null => webUtils.getPathForFile(file) || null,
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
@@ -102,30 +129,78 @@ if (window.location.protocol === "file:") {
           connectorsListeners.delete(listener);
         };
       },
-      // The agent's browser: the main process owns its pages, the web app shows
-      // the active one in its Browser tab at the bounds it sends.
-      browser: {
-        state: (): Promise<unknown> => ipcRenderer.invoke("browser:state"),
-        command: (command: { type: string; url?: string; tabId?: string }): Promise<{ ok?: true; error?: string }> =>
-          ipcRenderer.invoke("browser:command", command),
-        setBounds: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> =>
-          ipcRenderer.invoke("browser:bounds", bounds),
-        // Cookie import (macOS). The site list carries no cookie values; the import needs its ticket.
-        importInfo: (): Promise<unknown> => ipcRenderer.invoke("browser:import-info"),
-        importSites: (source: string, texts: unknown): Promise<unknown> => ipcRenderer.invoke("browser:import-sites", { source, texts }),
-        importRun: (ticket: string, sites: string[]): Promise<unknown> => ipcRenderer.invoke("browser:import-run", { ticket, sites }),
-        importRemove: (sites: string[] | null): Promise<unknown> => ipcRenderer.invoke("browser:import-remove", sites),
-        importPrompt: (action: "snooze" | "dismiss"): Promise<unknown> => ipcRenderer.invoke("browser:import-prompt", action),
-        clearData: (): Promise<unknown> => ipcRenderer.invoke("browser:clear-data"),
-        openPrivacySettings: (): Promise<unknown> => ipcRenderer.invoke("browser:open-privacy-settings"),
-        onChanged: (listener: (state: unknown) => void): (() => void) => {
-          const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
-          ipcRenderer.on("browser:changed", handler);
+      ...(popOutChat === null && {
+        // The user's own interface. It opens in another window that has no bridge.
+        customInterface: {
+          state: (): Promise<unknown> => ipcRenderer.invoke("interface:state"),
+          use: (source: string): Promise<unknown> => ipcRenderer.invoke("interface:use", source),
+          retry: (): Promise<unknown> => ipcRenderer.invoke("interface:retry"),
+          restore: (): Promise<unknown> => ipcRenderer.invoke("interface:restore"),
+          onChanged: (listener: (state: unknown) => void): (() => void) => {
+            const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+            ipcRenderer.on("interface:changed", handler);
+            return () => {
+              ipcRenderer.removeListener("interface:changed", handler);
+            };
+          },
+        },
+        // The app's own choices: the quit keys, the questions before a delete or a close, the menu bar and the badge.
+      behaviour: {
+        get: (): Promise<unknown> => ipcRenderer.invoke("behaviour:get"),
+        save: (change: unknown): Promise<unknown> => ipcRenderer.invoke("behaviour:save", change),
+        onQuitHint: (listener: (hint: unknown) => void): (() => void) => {
+          const handler = (_event: IpcRendererEvent, hint: unknown) => listener(hint);
+          ipcRenderer.on("behaviour:quit-hint", handler);
           return () => {
-            ipcRenderer.removeListener("browser:changed", handler);
+            ipcRenderer.removeListener("behaviour:quit-hint", handler);
           };
         },
       },
+      // The agent's browser: the main process owns its pages, the web app shows
+        // the active one in its Browser tab at the bounds it sends.
+        browser: {
+          state: (): Promise<unknown> => ipcRenderer.invoke("browser:state"),
+          command: (command: { type: string; url?: string; tabId?: string }): Promise<{ ok?: true; error?: string }> =>
+            ipcRenderer.invoke("browser:command", command),
+          setBounds: (bounds: { x: number; y: number; width: number; height: number } | null): Promise<void> =>
+            ipcRenderer.invoke("browser:bounds", bounds),
+          // Cookie import (macOS). The site list carries no cookie values; the import needs its ticket.
+          importInfo: (): Promise<unknown> => ipcRenderer.invoke("browser:import-info"),
+          importSites: (source: string, texts: unknown): Promise<unknown> => ipcRenderer.invoke("browser:import-sites", { source, texts }),
+          importRun: (ticket: string, sites: string[]): Promise<unknown> => ipcRenderer.invoke("browser:import-run", { ticket, sites }),
+          importRemove: (sites: string[] | null): Promise<unknown> => ipcRenderer.invoke("browser:import-remove", sites),
+          importPrompt: (action: "snooze" | "dismiss"): Promise<unknown> => ipcRenderer.invoke("browser:import-prompt", action),
+          clearData: (): Promise<unknown> => ipcRenderer.invoke("browser:clear-data"),
+          openPrivacySettings: (): Promise<unknown> => ipcRenderer.invoke("browser:open-privacy-settings"),
+          onChanged: (listener: (state: unknown) => void): (() => void) => {
+            const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+            ipcRenderer.on("browser:changed", handler);
+            return () => {
+              ipcRenderer.removeListener("browser:changed", handler);
+            };
+          },
+        },
+      }),
+      // Pictures of the screen for the message box (macOS). The main process takes them and owns the shortcut.
+      ...(process.platform === "darwin" && popOutChat === null && {
+        capture: {
+          state: (): Promise<unknown> => ipcRenderer.invoke("capture:state"),
+          windows: (): Promise<unknown> => ipcRenderer.invoke("capture:windows"),
+          take: (target: { kind: "window"; id: string } | { kind: "area" }): Promise<unknown> => ipcRenderer.invoke("capture:take", target),
+          save: (change: unknown): Promise<unknown> => ipcRenderer.invoke("capture:save", change),
+          // The shortcut works only while the page asks for it.
+          listen: (on: boolean): Promise<void> => ipcRenderer.invoke("capture:listen", on),
+          openPermission: (): Promise<void> => ipcRenderer.invoke("capture:open-permission"),
+          restart: (): Promise<void> => ipcRenderer.invoke("capture:restart"),
+          onShot: (listener: (shot: unknown) => void): (() => void) => {
+            const handler = (_event: IpcRendererEvent, shot: unknown) => listener(shot);
+            ipcRenderer.on("capture:shot", handler);
+            return () => {
+              ipcRenderer.removeListener("capture:shot", handler);
+            };
+          },
+        },
+      }),
       // Computer use: the access cards and the "using" bar. The main process owns the grants.
       computer: {
         state: (): Promise<unknown> => ipcRenderer.invoke("computer:state"),

@@ -258,7 +258,6 @@ from ..model_router import (
     route_agent_model,
     route_local_byok_model,
 )
-from ..phone_turn import PhoneTurn
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
 from ._chat_window import misses_newest_turn, misses_scheduled_turn, stored_window
@@ -3813,7 +3812,6 @@ async def _wrap_with_persistence(
     late_subagents: LateSubagents | None = None,
     turn_end: TurnEnd | None = None,
     on_end: Callable[[TurnCause | None, bool], None] | None = None,
-    phone_turn: PhoneTurn | None = None,
     turn_id: str | None = None,
     turn_notices: TurnNotices | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -3865,9 +3863,6 @@ async def _wrap_with_persistence(
         late_subagents: Stores the ends of the subagents that work on after the reply.
         turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
         on_end: Gets the cause of the turn's end, ``None`` for a complete turn, and whether it waited for the user.
-        phone_turn: The setup of a turn from a phone, which its tools save.
-            This generator starts it and renews and frees its lease. ``None``
-            for any other turn, whose page saves the setup.
         turn_id: The id with which a client can follow the turn again, or ``None`` when none can.
         turn_notices: Tells the person that the chat waits or is done, or ``None`` when the turn tells nobody.
 
@@ -3937,10 +3932,7 @@ async def _wrap_with_persistence(
         with lease_lock:
             if lease_closed or conversation_id is None:
                 return
-            if phone_turn is not None:
-                phone_turn.hold()
-            else:
-                hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS)
+            hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS)
 
     def _release_lease_sync() -> None:
         """Release the agent's setup lease once; later renews write nothing.
@@ -3951,9 +3943,7 @@ async def _wrap_with_persistence(
         nonlocal lease_closed
         with lease_lock:
             lease_closed = True
-            if phone_turn is not None:
-                phone_turn.release()
-            elif conversation_id is not None:
+            if conversation_id is not None:
                 release_agent_setup_lock(job_store.engine, conversation_id)
 
     async def _hold_lease() -> None:
@@ -4009,7 +3999,7 @@ async def _wrap_with_persistence(
         while True:
             await asyncio.sleep(ACTIVITY_BEAT_SECONDS)
             await _mark(activity_state)
-            if lease_started or (phone_turn is not None and phone_turn.held):
+            if lease_started:
                 await _hold_lease()
 
     def _settle_sync(release: bool, end_activity: bool) -> None:
@@ -4040,9 +4030,9 @@ async def _wrap_with_persistence(
         nonlocal tracking
         if beat_task is not None:
             beat_task.cancel()
-        # A cancel can land while the first hold or a phone's save still runs in its thread, so
-        # the release keys on the start: it waits for that thread, then frees the agent's lease only.
-        release = (lease_started or (phone_turn is not None and phone_turn.used)) and not lease_closed
+        # A cancel can land while the first hold still runs in its thread, so
+        # the release keys on the start: it waits for that hold, then frees it.
+        release = lease_started and not lease_closed
         end_activity = tracking
         tracking = False
         if not (release or end_activity):
@@ -4277,8 +4267,6 @@ async def _wrap_with_persistence(
             await _save_on_user_row({"helpers": None})
 
     try:
-        if phone_turn is not None:
-            await asyncio.to_thread(phone_turn.start)
         if conversation_id and job_store is not None:
             meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or "", **(saved_times or {})}
             if user_message_id is not None:
@@ -7275,12 +7263,6 @@ def create_generalist_agent_router(
         compaction_cents: float | None = None
         sandbox_cents = 0
         turn_context = TurnContext()
-        # A guest's turn names no chat, so it saves nothing in the owner's setup and its agent learns that.
-        phone_turn = (
-            PhoneTurn(job_store, current_user.username, None if guest else conversation_id)
-            if current_user.phone
-            else None
-        )
         sent_state: dict[str, Any] = {}
         steer_ids: dict[str, int] = {}
         # The agent offers its stored-chat tools (scratch files, checkout box, Mac shell and folder, connectors,
@@ -7298,7 +7280,6 @@ def create_generalist_agent_router(
 
         # The setup screens' chat is not saved, a guest never spends the owner's money, and a host CLI
         # has its own schedules. A schedule would outlive an API token and run with wider rights than it.
-        # Its turns are not bound to the closed route list of a phone either (SKY-1709).
         schedule_target = (
             ScheduleTarget(
                 engine=engine,
@@ -7316,7 +7297,6 @@ def create_generalist_agent_router(
             and not guest
             and not cli_turn
             and not is_api_token((authorization or "").removeprefix("Bearer ").strip())
-            and not current_user.phone
             and wizard_state.get("wizard_screen") is None
             else None
         )
@@ -7542,7 +7522,6 @@ def create_generalist_agent_router(
                 max_output_tokens=max_output,
                 context_state=context_state,
                 turn_context=turn_context,
-                save_setup=phone_turn.save if phone_turn is not None else None,
                 subagents=subagents,
                 code_mode=req.code_mode,
                 command_sandbox=sandbox,
@@ -7796,7 +7775,6 @@ def create_generalist_agent_router(
             saved_times=saved_times,
             turn_end=turn_end,
             on_end=on_end,
-            phone_turn=phone_turn,
             # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
             # Only the chat's owner can follow a turn.
             turn_id=turn_id if logged and not guest else None,

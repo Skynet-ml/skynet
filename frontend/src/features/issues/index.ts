@@ -1,4 +1,4 @@
-export { ChatIssueLinks } from "./components/ChatIssueLinks";
-export { Issues, type IssuesProps } from "./components/Issues";
-export { IssueView, type IssueViewProps } from "./components/IssueView";
-export type * from "./types";
+export { ChatIssues } from "./components/ChatIssues";
+export { IssuesPage } from "./components/IssuesPage";
+export { OpenIssue } from "./components/OpenIssue";
+export { IssueTrackersSection } from "./components/IssueTrackers";

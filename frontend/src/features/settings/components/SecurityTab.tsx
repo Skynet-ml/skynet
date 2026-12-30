@@ -58,7 +58,6 @@ import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
-import { PairedPhonesSection, prefetchPairedPhones } from "@/features/desktop-link";
 import { ConnectedAccounts } from "./ConnectedAccounts";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
@@ -88,7 +87,6 @@ const readSecurity = timedRead(SECURITY_KEY, getSecurityStatus);
 export function prefetchSecurity(): void {
   void prefetchResource(SECURITY_KEY, readSecurity).catch(() => undefined);
   prefetchLinkedMacs();
-  prefetchPairedPhones();
 }
 
 /**
@@ -257,7 +255,6 @@ export function SecurityTab() {
         onChange={refresh}
       />
       <LinkedMacsSection formatDate={formatDate} />
-      <PairedPhonesSection formatDate={formatDate} />
     </React.Fragment>
   );
   if (!status) {

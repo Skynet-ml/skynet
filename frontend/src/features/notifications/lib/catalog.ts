@@ -8,13 +8,12 @@ import type {
   LocalNotificationChannels,
   NotificationChannel,
   NotificationEventType,
-  NotificationGridEvent,
   NotificationHeldChannel,
   NotificationItem,
 } from "@/shared/lib/api";
 import type { MessageKey } from "@/shared/lib/messages";
 
-export type GridEventType = NotificationGridEvent;
+export type GridEventType = NotificationEventType;
 
 /** Grid row order: what needs the user first, product news last. */
 export const EVENT_TYPES: readonly GridEventType[] = [
@@ -36,13 +35,7 @@ const TRAFFIC_CAUSES: ReadonlySet<string> = new Set([
   "sandbox_traffic_unmeasured",
 ]);
 
-export const CHANNELS: readonly NotificationChannel[] = [
-  "inbox",
-  "email",
-  "chrome",
-  "slack",
-  "ios",
-];
+export const CHANNELS: readonly NotificationChannel[] = ["inbox", "email", "chrome", "slack"];
 
 /** A grid column: the hosted channels, plus macOS in the Mac app. */
 export type GridChannel = NotificationChannel | "macos";
@@ -50,7 +43,7 @@ export type GridChannel = NotificationChannel | "macos";
 /** The Mac app's columns: every hosted channel stays, macOS is added. */
 export const LOCAL_CHANNELS: readonly GridChannel[] = [...CHANNELS, "macos"];
 
-export const HELD_CHANNELS: readonly NotificationHeldChannel[] = ["email", "chrome", "slack", "ios"];
+export const HELD_CHANNELS: readonly NotificationHeldChannel[] = ["email", "chrome", "slack"];
 
 /** The channels the hold can apply to: every delivery channel, so macOS too in the Mac app. */
 export function heldChannels(local: LocalNotificationChannels | null): readonly GridChannel[] {
@@ -69,18 +62,12 @@ export function channelHeld(
 
 /*
  * Channels every server delivers on. Slack is live only where the server has
- * a Slack app set up, and the iPhone where it has an Apple push key; elsewhere
- * the column stays visible and disabled.
+ * a Slack app set up; elsewhere the column stays visible and disabled.
  */
 const LIVE_CHANNELS: ReadonlySet<GridChannel> = new Set(["inbox", "email", "chrome"]);
 
 /** Whether a channel's column is usable on this server. */
-export function channelLive(
-  channel: GridChannel,
-  slackConfigured: boolean,
-  iosReady = false,
-): boolean {
-  if (channel === "ios") return iosReady;
+export function channelLive(channel: GridChannel, slackConfigured: boolean): boolean {
   return channel === "slack" ? slackConfigured : LIVE_CHANNELS.has(channel);
 }
 
@@ -97,16 +84,14 @@ export function localOffReason(
 }
 
 /**
- * Preserve hosted preferences. Only unavailable native or iPhone delivery shows
- * off: their cells are on by default, so a lit one would promise a notification.
+ * Preserve hosted preferences. Only unavailable native delivery shows off:
+ * its cells are on by default, so a lit one would promise a notification.
  */
 export function cellShownOn(
   stored: boolean,
   channel: GridChannel,
   local: LocalNotificationChannels | null,
-  iosReady = false,
 ): boolean {
-  if (channel === "ios" && !iosReady) return false;
   return stored && localOffReason(channel, local) === null;
 }
 
@@ -119,27 +104,18 @@ export function slackGridReady(slackConfigured: boolean, localGrid: boolean): bo
   return slackConfigured && !localGrid;
 }
 
-/** Whether the grid's iPhone cells take effect. The phone signs in to the web account only, so the rule is Slack's. */
-export function iosGridReady(iosConfigured: boolean, localGrid: boolean): boolean {
-  return iosConfigured && !localGrid;
-}
-
 /**
- * Use hosted Slack and iPhone availability and local native delivery availability.
+ * Use hosted Slack availability and local native delivery availability.
  */
 export function channelHeaderTip(
   channel: GridChannel,
   slackReady: boolean,
   local: LocalNotificationChannels | null,
   localGrid = false,
-  iosReady = false,
 ): MessageKey[] {
   if (channel === "slack" && localGrid) return ["notifications.slack.local_grid"];
-  if (channel === "ios" && !iosReady) {
-    return [localGrid ? "notifications.ios.local_grid" : "notifications.ios.unavailable"];
-  }
   if (channel !== "macos") {
-    return channelLive(channel, slackReady, iosReady)
+    return channelLive(channel, slackReady)
       ? [CHANNEL_KEYS[channel]]
       : ["notifications.slack.unavailable"];
   }
@@ -166,13 +142,12 @@ export function cellEditable(
   channel: GridChannel,
   slackConfigured = false,
   local: LocalNotificationChannels | null = null,
-  iosReady = false,
 ): boolean {
   // News is always in the inbox: the backend adds every entry for every user.
   if (event === "product_news") return false;
   if (!cellExists(event, channel)) return false;
   if (channel === "macos") return local !== null && localOffReason(channel, local) === null;
-  return channelLive(channel, slackConfigured, iosReady);
+  return channelLive(channel, slackConfigured);
 }
 
 export const EVENT_KEYS: Record<GridEventType, { label: MessageKey; tip: MessageKey }> = {
@@ -205,7 +180,6 @@ export const CHANNEL_KEYS: Record<GridChannel, MessageKey> = {
   email: "notifications.channel.email",
   chrome: "notifications.channel.chrome",
   slack: "notifications.channel.slack",
-  ios: "notifications.channel.ios",
   macos: "notifications.channel.macos",
 };
 
@@ -286,8 +260,6 @@ export function itemLine(item: NotificationItem, fmt: FactFormatters): ItemLine 
       return { key: `notifications.item.${item.event_type}`, params: {} };
     case "product_news":
       return { text: item.title };
-    case "phone_paired":
-      return { key: "notifications.item.phone_paired", params: { phone: facts.phone ?? "" } };
     default:
       // A type from a server that is newer than this app.
       return { key: "notifications.bell.label", params: {} };

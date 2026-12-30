@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
 import { ClockCountdown, Plus, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -13,35 +12,10 @@ import {
   MAX_SNOOZE_CHOICES,
   sameChoice,
   sortSnoozeChoices,
-  wakesAt,
   type SnoozeChoice,
 } from "../snooze-choices";
+import { choiceLabel } from "../choice-label";
 import { SnoozeChoiceForm } from "./SnoozeChoiceForm";
-
-
-/** The words of one choice, such as "In 3 hours" or "Monday at 9:00 AM". */
-function choiceLabel(choice: SnoozeChoice, now: Date): string {
-  const locale = getActiveIntlLocale();
-  if (choice.kind === "after") {
-    const { minutes } = choice;
-    const [amount, unit] =
-      minutes % 1440 === 0
-        ? [minutes / 1440, "day" as const]
-        : minutes % 60 === 0
-          ? [minutes / 60, "hour" as const]
-          : [minutes, "minute" as const];
-    const label = new Intl.RelativeTimeFormat(locale).format(amount, unit);
-    // Hebrew adds the number in brackets after its own words for one and two.
-    return label.replace(/\s\(\d+\)/, "").replace(/^./, (first) => first.toUpperCase());
-  }
-  const at = wakesAt(choice, now);
-  const day =
-    choice.day === "today" || choice.day === "tomorrow"
-      ? msg(`organise_chats_settings.${choice.day}`)
-      : new Intl.DateTimeFormat(locale, { weekday: "long" }).format(at);
-  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(at);
-  return msg("organise_chats_settings.at", { day, time });
-}
 
 /** The user's own list for the Snooze menu, with the soonest first. */
 export function SnoozeChoicesRow({

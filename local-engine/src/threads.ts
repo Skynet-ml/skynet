@@ -11,12 +11,16 @@ import {
   applyThreadStreamItem,
   id,
   initialThreadStreamState,
+  resolveLatestMergeBackRun,
   type T3Projection,
 } from "./t3.ts";
 import { LocalChatError, type ChatSnapshot, type CreateChatInput, type McpApi, type ThreadsApi, type Workspace } from "./types.ts";
 
 /** A fetch and a checkout of a large repository take time. */
 const WORKTREE_TIMEOUT_MS = 10 * 60_000;
+
+/** T3 stops the CLI itself before this. */
+const TITLE_TIMEOUT_MS = 4 * 60_000;
 
 /** T3 gives no session list for these CLIs, so it cannot tell if a session exists. */
 const UNLISTED_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
@@ -248,6 +252,24 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
       await shell.until(() => (find(chatId)?.title === title.trim() ? true : undefined));
     },
 
+    async regenerateTitle(chatId) {
+      await requireChat(chatId);
+      const commandId = newCommandId();
+      await connection.command({ type: "thread.metadata.update", commandId, threadId: id(chatId), regenerateTitle: true });
+      let seen = false;
+      const { failed } = await shell.until(() => {
+        const { titleRegeneration, lastTitleRegeneration } = shell.thread(chatId);
+        if (lastTitleRegeneration?.requestId === commandId) return { failed: lastTitleRegeneration.status === "failed" };
+        const working = titleRegeneration?.requestId === commandId;
+        // A rename during the work ends it without a result.
+        if (seen && !working) return { failed: false };
+        seen = working;
+        return undefined;
+      }, TITLE_TIMEOUT_MS);
+      if (failed) throw new LocalChatError("refused", "The CLI could not write a title.");
+      return summary(chatId).title;
+    },
+
     async setArchived(chatId, archived) {
       await requireChat(chatId);
       if (summary(chatId).archived === archived) return;
@@ -264,10 +286,39 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
 
     async delete(chatId) {
       await requireChat(chatId);
+      // T3 deletes the side chats of a chat with it.
+      const sideChats = shell.summaries().filter((chat) => chat.sideChat && chat.parentId === chatId);
       await connection.command({ type: "thread.delete", commandId: newCommandId(), threadId: id(chatId) });
       await shell.until(() => (find(chatId) ? undefined : true));
-      loadedPages.delete(chatId);
-      await mcp.unregister(chatId);
+      for (const { id: gone } of [{ id: chatId }, ...sideChats]) {
+        loadedPages.delete(gone);
+        await mcp.unregister(gone);
+      }
+    },
+
+    async mergeBack(chatId) {
+      const { lineage } = await requireChat(chatId);
+      if (!lineage.sideChat || !lineage.parentThreadId) throw new LocalChatError("invalid", "Only a side chat goes back to its chat.");
+      const projection = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId) });
+      const run = resolveLatestMergeBackRun(projection);
+      if (!run) throw new LocalChatError("refused", "The side chat has no finished answer, or it works now.");
+      await connection.command({
+        type: "thread.merge_back",
+        ...origin,
+        commandId: newCommandId(),
+        sourceThreadId: id(chatId),
+        targetThreadId: lineage.parentThreadId,
+        sourcePoint: { type: "run", runId: run.id },
+      });
+    },
+
+    async dropUnused(chatId) {
+      const { lineage } = await requireChat(chatId);
+      if (!lineage.sideChat) throw new LocalChatError("invalid", "Only a side chat goes away by itself.");
+      if (summary(chatId).started) return;
+      await connection.command({ type: "thread.delete", commandId: newCommandId(), threadId: id(chatId), onlyIfUnused: true });
+      const kept = await shell.until(() => (find(chatId) ? (summary(chatId).started ? true : undefined) : false));
+      if (!kept) await mcp.unregister(chatId);
     },
 
     async fork(input) {
@@ -293,6 +344,7 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
           targetThreadId: id(input.newChatId),
           sourcePoint: input.afterTurnId ? { type: "run", runId: id(input.afterTurnId) } : { type: "latest_stable" },
           ...(input.title ? { title: input.title } : {}),
+          ...(input.sideChat ? { sideChat: true } : {}),
         });
       } catch (error) {
         if (server && error instanceof LocalChatError && error.code === "refused") await mcp.unregister(input.newChatId);

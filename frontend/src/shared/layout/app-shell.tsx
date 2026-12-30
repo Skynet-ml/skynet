@@ -17,6 +17,7 @@ import { revealFocused } from "@/shared/lib/reveal-focused";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
+import { PopOutShell } from "@/shared/layout/pop-out-shell";
 import { SessionGate } from "@/shared/layout/session-gate";
 import { SidebarSkeleton } from "@/shared/layout/app-skeleton";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -31,7 +32,11 @@ import {
   WizardStateProvider,
   isGeneralistAgentEnabled,
 } from "@/features/agent-panel";
+import { HelpHost } from "@/features/ask-for-help";
+import { QuitNoticeHost } from "@/features/desktop-behaviour";
 import { IntakeHost } from "@/features/experience";
+import { MoveChatHost } from "@/features/machine-handoff";
+import { useOwnPopOutChat } from "@/features/pop-out";
 
 // The rail's bones hold its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
@@ -57,6 +62,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const dir = dirForLocale(locale);
   const isPhone = useIsPhone();
   const { status } = useSession();
+  const popOutChat = useOwnPopOutChat();
   const [hadSession, setHadSession] = React.useState(status === "authenticated");
   if (status === "authenticated" && !hadSession) setHadSession(true);
   // A page that lost its session is not a signed-out visit, and the Mac app has
@@ -138,6 +144,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // Every page below needs a signed-in user.
   if (status !== "authenticated") return <SessionGate />;
+
+  // A small chat window of the Mac app shows only its chat.
+  if (popOutChat !== null) {
+    return (
+      <PopOutShell chat={popOutChat} dir={dir}>
+        {children}
+      </PopOutShell>
+    );
+  }
 
   // Phones get the view-first shell (bottom tabs, no sidebar); see mobile-shell.tsx.
   if (isPhone) return <MobileShell>{children}</MobileShell>;
@@ -314,6 +329,10 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
       <WizardStateProvider>
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <IntakeHost />
+        <QuitNoticeHost />
+        <React.Suspense fallback={null}>
+          <HelpHost />
+        </React.Suspense>
       </WizardStateProvider>
     );
   }
@@ -324,6 +343,11 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <GeneralistPanel />
         <IntakeHost />
+        <QuitNoticeHost />
+        <MoveChatHost />
+        <React.Suspense fallback={null}>
+          <HelpHost />
+        </React.Suspense>
       </GeneralistPanelProvider>
     </WizardStateProvider>
   );

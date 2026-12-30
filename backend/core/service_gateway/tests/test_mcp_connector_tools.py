@@ -2410,7 +2410,7 @@ def test_only_a_connected_connection_replaces_a_server_of_the_mac(monkeypatch: p
     names = [connection.name for connection in module._local_servers(account, plugins=False)]
 
     assert names == ["notes"]
-    options = {"plugins": False, "cli": None, "project": None, "engine_mode": None}
+    options = {"plugins": False, "cli": None, "project": None, "engine_mode": None, "switches": {}}
     assert asked == [{**options, "account_urls": ["https://linear.test/mcp"]}]
 
 
@@ -2431,7 +2431,7 @@ async def test_the_address_of_a_connection_never_reaches_the_chat(monkeypatch: p
     cli = ("codex-cli", {"CODEX_HOME": "/other"})
     toolset = await module.account_connector_tools(None, "bob", "chat-1", plugins=False, cli=cli)
 
-    options = {"plugins": False, "cli": cli, "project": None, "engine_mode": None}
+    options = {"plugins": False, "cli": cli, "project": None, "engine_mode": None, "switches": {}}
     assert asked == [{**options, "account_urls": [address]}]
     assert toolset.tools
     shown = [(tool.name, tool.desc, tool.args) for tool in toolset.tools]

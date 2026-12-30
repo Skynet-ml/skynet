@@ -70,10 +70,15 @@ export type {
 } from "@t3tools/contracts/orchestrationV2";
 export type { DesktopBackendBootstrap } from "@t3tools/contracts/desktopBootstrap";
 export type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
+export { isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 
 // Usage, context and terminals.
 export { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+export { AvccDemuxer, avcCodecString, parseSemuPacket, scanAccessUnit } from "@t3tools/client-runtime/device/stream";
+export { extractPng } from "@t3tools/shared/png";
 export { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+export { buildWrappedReport, type WrappedReport as T3WrappedReport } from "@t3tools/shared/wrappedReport";
+export type { ServerTraceDiagnosticsResult as T3TraceDiagnostics } from "@t3tools/contracts/server";
 export { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 export { projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 export { withLegacyUltracodeEffort } from "@t3tools/shared/model";
@@ -82,8 +87,27 @@ export {
   keptProviderTurns,
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
-export { globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch } from "@t3tools/contracts/settings";
+export { DEFAULT_SNOOZE_PRESETS, globalIdleCompaction, IDLE_COMPACTION_MODES, idleCompactionPatch } from "@t3tools/contracts/settings";
+export { presentThreadShell } from "@t3tools/client-runtime/state/models";
+export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+export { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 export { chunkTerminalWrite } from "@t3tools/contracts/terminal";
+export { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPerformPullRequestAction } from "@t3tools/client-runtime/pull-request-actions";
+
+export {
+  readWorkflowQuestion,
+  workflowAgentSummary,
+  workflowAnswer,
+  workflowReferenceLabel,
+  workflowResultLines,
+} from "@t3tools/client-runtime/workflows";
+export { applyWorkflowRunsUpdate } from "@t3tools/contracts/workflow";
+export type {
+  WorkflowQuestion as T3WorkflowQuestion,
+  WorkflowRun as T3WorkflowRun,
+  WorkflowRunsSnapshot as T3WorkflowRunsSnapshot,
+  WorkflowStep as T3WorkflowStep,
+} from "@t3tools/contracts/workflow";
 
 /** T3 ids are branded strings. This gives a plain string the id type that the call expects. */
 export const id = <T extends string>(value: string): T => value as T;
@@ -101,3 +125,7 @@ export * as Stream from "effect/Stream";
 export * as RpcClient from "effect/rpc/RpcClient";
 export * as RpcSerialization from "effect/rpc/RpcSerialization";
 export * as Socket from "effect/socket/Socket";
+
+// Pairing of T3's own phone app.
+export type { AuthClientSession, AuthPairingLink } from "@t3tools/contracts/auth";
+export { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";

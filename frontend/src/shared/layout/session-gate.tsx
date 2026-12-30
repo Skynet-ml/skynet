@@ -4,6 +4,7 @@ import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { askSession } from "@/shared/lib/ask-session";
 import { isEndingSession } from "@/shared/lib/end-session";
+import { keepHash } from "@/shared/lib/kept-hash";
 import { AppSkeleton } from "@/shared/layout/app-skeleton";
 import { PageLoading } from "@/shared/ui/page-loading";
 
@@ -21,8 +22,10 @@ export function SessionGate() {
         // A sign-out opens its own page; if it fails, the next check decides.
         if (isEndingSession()) return false;
         const { pathname, search, hash } = window.location;
+        const promptLink = pathname === "/new";
+        if (promptLink) keepHash(hash);
         window.location.replace(
-          `/login?callbackUrl=${encodeURIComponent(pathname + search + hash)}`,
+          `/login?callbackUrl=${encodeURIComponent(pathname + search + (promptLink ? "" : hash))}`,
         );
         return true;
       }),

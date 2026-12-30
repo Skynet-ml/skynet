@@ -1,4 +1,4 @@
-import type { DiffLine } from "@/features/submit";
+import type { DiffLine } from "@/features/submit/diff";
 
 /** One changed file of the pull request. `hunks` is null when there are no lines to show. */
 export interface GuideFile {

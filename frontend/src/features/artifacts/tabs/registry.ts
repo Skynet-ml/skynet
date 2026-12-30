@@ -24,10 +24,15 @@ export type TabKind =
   | "setup"
   | "data"
   | "file"
+  | "issue"
+  | "pull-request"
   | "subagents"
+  | "side-chats"
   | "optimizations"
   | "terminal"
-  | "browser";
+  | "browser"
+  | "devices"
+  | "workflow";
 
 export const TAB_KINDS: readonly TabKind[] = [
   "overview",
@@ -38,14 +43,22 @@ export const TAB_KINDS: readonly TabKind[] = [
   "setup",
   "data",
   "file",
+  "issue",
+  "pull-request",
   "subagents",
+  "side-chats",
   "optimizations",
   "terminal",
   "browser",
+  "devices",
+  "workflow",
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
 const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
+
+/** The kinds with one tab that shows the last opened ref. */
+const ONE_TAB_KINDS: readonly TabKind[] = ["subagents", "issue", "pull-request"];
 
 /** One opened tab, as `pane_tabs` stores it. */
 export interface OpenTab {
@@ -162,7 +175,7 @@ export function tabId(kind: TabKind, ref: string | null): string {
 
 // An extra tab's id is its kind's first id with a number: `tasks#2`.
 const INSTANCE =
-  /^(overview|changes|tasks|library|data|setup|subagents|optimizations|terminal|browser)#[1-9]\d*$/;
+  /^(overview|changes|tasks|library|data|setup|subagents|optimizations|terminal|browser|devices|workflow)#[1-9]\d*$/;
 
 /**
  * Check that an id names an extra tab of a kind, opened beside its first tab.
@@ -257,7 +270,8 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
     // An automatic open uses the first Subagents tab, so another subagent shows in that tab.
-    if (request.kind === "subagents" && existing.ref !== request.ref)
+    // Another issue or pull request of the chat also takes the place of the first.
+    if (ONE_TAB_KINDS.includes(request.kind) && existing.ref !== request.ref)
       return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };
   }
@@ -628,4 +642,6 @@ export interface TabView {
   Body: React.ComponentType<TabProps>;
   /** Frees what the tab held, when the user closes it. */
   onClose?: (tab: OpenTab, ctx: TabContext) => void;
+  /** The name of the program that a close stops, or null when none runs. No check: a close stops nothing. */
+  running?: (tab: OpenTab, ctx: TabContext) => Promise<string | null> | null;
 }

@@ -198,12 +198,15 @@ export function WriteBox({
 }: {
   hint: string;
   action: string;
-  onSend: (body: string) => void;
+  /** False brings the text back, because the host did not take it. */
+  onSend: (body: string) => void | Promise<boolean>;
 }) {
   const [body, setBody] = React.useState("");
   const send = () => {
     if (!body.trim()) return;
-    onSend(body.trim());
+    void Promise.resolve(onSend(body.trim())).then((sent) => {
+      if (sent === false) setBody((now) => now || body);
+    });
     setBody("");
   };
   return (

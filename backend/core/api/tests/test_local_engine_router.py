@@ -65,6 +65,7 @@ with (
     patch("core.api.app.get_worker", return_value=_make_mock_worker()),
     patch("core.local.t3.engine.cli_env", lambda: {"PATH": os.environ["PATH"]}),
     patch("core.local.t3.engine.accounts.sync"),
+    patch("core.local.t3.engine.keep_awake.sync"),
 ):
     app = create_app(registry=ServiceRegistry())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username="u", role="user", groups=())
@@ -184,12 +185,218 @@ async def test_a_used_reset_ends_the_saved_limit_of_its_account(
     assert forgotten == ["claudeAgent"]
 
 
+async def test_the_policy_of_the_computer_is_read_only(api: httpx.AsyncClient) -> None:
+    """The app can read what an organization locked, but it has no call that changes it."""
+    answer = await api.post("/v1/managedPolicy/get", json={"args": []})
+    assert answer.json() == {"result": {"path": "/v1/managedPolicy/get", "args": []}}
+    assert (await api.post("/v1/managedPolicy/set", json={"args": [{}]})).status_code == 404
+
+
 @pytest.mark.parametrize("method", ["failures", "signIn", "signInFinished"])
 async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.AsyncClient, method: str) -> None:
     """The browser reads the failures and signs in, but never sees a chat's own tool server."""
     answer = await api.post(f"/v1/mcp/{method}", json={"args": []})
     assert answer.status_code == 200
     assert answer.json()["result"]["path"].endswith(f"/mcp/{method}")
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("setDone", ["c1", True]),
+        ("snooze", ["c1"]),
+        ("setGroup", ["c1", "Launch"]),
+        ("setTag", ["c1", "later", False]),
+        ("settings", []),
+        ("changeSettings", [{"doneAfterDays": None}]),
+    ],
+)
+async def test_the_organise_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """Each call that organises the chat list goes to the engine with its arguments."""
+    answer = await api.post(f"/v1/organise/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/organise/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("path", "args"),
+    [
+        ("textGeneration/get", []),
+        ("textGeneration/set", [{"account": "codex", "model": "small"}]),
+        ("threads/regenerateTitle", ["c1"]),
+    ],
+)
+async def test_the_title_calls_reach_the_engine(api: httpx.AsyncClient, path: str, args: list[object]) -> None:
+    """The model for titles and a new title go to the engine with their arguments."""
+    answer = await api.post(f"/v1/{path}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{path}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("diagnostics/read", []),
+        ("diagnostics/read", [True]),
+        ("diagnostics/stopProcess", [4242, "2026-12-01T09:08:07.000Z"]),
+        ("diagnostics/openLogs", []),
+        ("wrapped/read", ["Asia/Jerusalem"]),
+        ("handoff/linked", []),
+        ("handoff/options", ["c1"]),
+        ("handoff/start", ["c1", "env-2"]),
+        ("handoff/start", ["c1", "env-2", "p1"]),
+        ("handoff/retry", ["c1"]),
+        ("handoff/cancel", ["c1"]),
+        ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "My open pull requests"}]),
+        ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "Add a bar", "widgetId": "w1"}]),
+        ("homeWidgets/refresh", ["w1", "c1", "Read the data again."]),
+        ("homeWidgets/dismiss", ["r1"]),
+        ("homeWidgets/remove", ["w1"]),
+    ],
+)
+async def test_diagnostics_and_the_year_reach_the_engine(
+    api: httpx.AsyncClient, method: str, args: list[object]
+) -> None:
+    """Each call goes to the engine with its arguments."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+_PULL = {"project": "p", "host": "github.com", "repository": "acme/demo", "number": 7}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("pullReviews/list", []),
+        ("pullReviews/locate", ["https://github.com/acme/demo/pull/7", None]),
+        ("pullReviews/get", [_PULL, True]),
+        ("pullReviews/merge", [_PULL, {"method": "squash", "head": "abc"}]),
+        ("pullReviews/run", [_PULL, {"action": "close", "head": None}]),
+        ("pullReviews/comment", [_PULL, "Thanks"]),
+        ("pullReviews/reply", [_PULL, "T_1", "Yes"]),
+        ("pullReviews/setResolved", [_PULL, "T_1", True]),
+        ("pullReviews/setViewed", [_PULL, "a.txt", True]),
+        ("pullReviews/submitReview", [_PULL, {"body": "", "comments": [{"path": "a.txt", "body": "Here"}]}]),
+        ("reviewGuides/get", [_PULL]),
+        ("reviewGuides/write", [_PULL]),
+        ("reviewGuides/settings", []),
+        ("reviewGuides/changeSettings", [{"enabled": True}]),
+    ],
+)
+async def test_the_pull_request_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """Each call goes to the engine with its arguments."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("pullReviews/list", [1]),
+        ("pullReviews/locate", [""]),
+        ("pullReviews/get", [{**_PULL, "number": True}]),
+        ("pullReviews/get", [{**_PULL, "number": 0}]),
+        ("pullReviews/get", [{**_PULL, "host": None}]),
+        ("pullReviews/merge", [_PULL]),
+        ("pullReviews/run", ["acme/demo#7", {"action": "close"}]),
+        ("pullReviews/comment", [_PULL, "  "]),
+        ("pullReviews/comment", [_PULL, "a" * 65_537]),
+        ("pullReviews/setViewed", [_PULL, "a.txt", "yes"]),
+        ("pullReviews/submitReview", [_PULL, {"body": "", "comments": [{"path": "", "body": "Here"}]}]),
+        ("reviewGuides/write", []),
+        ("reviewGuides/changeSettings", ["on"]),
+    ],
+)
+async def test_wrong_pull_request_arguments_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, method: str, args: list[object]
+) -> None:
+    """A change with a wrong address or text never reaches the engine, and so never reaches GitHub."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.status_code == 400
+    assert answer.json()["code"] == "invalid"
+    assert noted("requests") == []
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("diagnostics/read", ["yes"]),
+        ("diagnostics/stopProcess", [4242]),
+        ("diagnostics/stopProcess", [True, "2026-12-01T09:08:07.000Z"]),
+        ("diagnostics/stopProcess", [-1, "2026-12-01T09:08:07.000Z"]),
+        ("diagnostics/stopProcess", [1, "2026-12-01T09:08:07.000Z"]),
+        ("diagnostics/stopProcess", [4242, "now"]),
+        ("diagnostics/openLogs", ["/etc"]),
+        ("wrapped/read", []),
+        ("wrapped/read", ["../../etc/passwd"]),
+        ("wrapped/read", ["Mars/Base"]),
+        ("handoff/linked", ["c1"]),
+        ("handoff/options", []),
+        ("handoff/start", ["c1"]),
+        ("handoff/start", ["c1", ""]),
+        ("handoff/start", ["c1", "env-2", None]),
+        ("handoff/cancel", [{"id": "c1"}]),
+        ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": " "}]),
+        ("homeWidgets/track", [{"kind": "new", "chatId": "c1", "request": "x", "widgetId": "w1"}]),
+        ("homeWidgets/track", [{"kind": "changing", "chatId": "c1", "request": "x"}]),
+        ("homeWidgets/refresh", ["w1", "c1", "x" * 20_001]),
+        ("homeWidgets/remove", ["w" * 201]),
+    ],
+)
+async def test_wrong_diagnostics_arguments_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, method: str, args: list[object]
+) -> None:
+    """A process id or a time zone that cannot be real never reaches the engine."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.status_code == 400
+    assert answer.json()["code"] == "invalid"
+    assert f"/v1/{method}" not in [request["path"] for request in noted("requests")]
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("workflows/enabled", [True]),
+        ("workflows/run", ["run-1"]),
+        ("workflows/runOfChat", ["chat-1"]),
+        ("workflows/answer", ["run-1", "ship", "yes"]),
+        ("workflows/answer", ["run-1", "ship", "no", "Not today"]),
+        ("workflows/resume", ["run-1"]),
+        ("workflows/cancel", ["run-1"]),
+        ("workflows/files", []),
+        ("workflows/saveFile", ["review.ts", ""]),
+        ("workflows/deleteFile", ["review.ts"]),
+    ],
+)
+async def test_the_workflow_calls_reach_the_engine(
+    api: httpx.AsyncClient, method: str, args: list[object]
+) -> None:
+    """The page can use each workflow call, and the engine gets the same arguments."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("workflows/enabled", ["yes"]),
+        ("workflows/run", [""]),
+        ("workflows/answer", ["run-1", "ship"]),
+        ("workflows/answer", ["run-1", "ship", "no", 4]),
+        ("workflows/saveFile", ["../review.ts", ""]),
+        ("workflows/saveFile", ["review.ts\n", ""]),
+        ("workflows/saveFile", ["review.cts", ""]),
+        ("workflows/saveFile", ["review.ts", "x" * 400_001]),
+        ("workflows/deleteFile", ["/etc/hosts.js"]),
+    ],
+)
+async def test_wrong_workflow_arguments_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, method: str, args: list[object]
+) -> None:
+    """A path in the place of a file name never reaches the engine."""
+    answer = await api.post(f"/v1/{method}", json={"args": args})
+    assert answer.status_code == 400
+    assert answer.json()["code"] == "invalid"
+    assert f"/v1/{method}" not in [request["path"] for request in noted("requests")]
 
 
 @pytest.mark.parametrize(
@@ -201,7 +408,14 @@ async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.As
         "mcp/register",
         "mcp/unregister",
         "mcp/serverName",
+        "keepAwake/set",
+        "slashCommands/list",
+        "providers/startUpdate",
+        "providers/updateState",
         "providers/setOrder",
+        "mcpScope/get",
+        "import/used",
+        "storage/database",
         "a/b",
         "session/x",
     ],
@@ -276,6 +490,202 @@ async def test_no_header_of_the_browser_reaches_the_engine(api: httpx.AsyncClien
         assert "browser-token" not in str(request)
 
 
+async def test_a_device_call_names_one_device(api: httpx.AsyncClient, noted: Noted) -> None:
+    """A device call reaches the engine, and an id that a tool could read as an option stops in the backend."""
+    target = {"chatId": "c1", "deviceId": "adb-1A2._adb-tls-connect._tcp", "platform": "android"}
+    for method in ("start", "stop", "picture"):
+        answer = await api.post(f"/v1/devices/{method}", json={"args": [target]})
+        assert answer.json() == {"result": {"path": f"/v1/devices/{method}", "args": [target]}}
+    for method, args in (("watch", []), ("openScreen", [target])):
+        async with asyncio.timeout(5), api.stream("POST", f"/v1/devices/{method}", json={"args": args}) as opened:
+            assert opened.status_code == 200
+            await anext(opened.aiter_lines())
+    requests = noted("requests")
+    assert [request["path"] for request in requests][-2:] == ["/v1/watch/devices", "/v1/devices/openScreen"]
+    ids = ("-s", "a;b", "", 7, "a" * 300)
+    wrong: list[Any] = [[], ["A"], [{**target, "platform": "web"}], *([{**target, "deviceId": value}] for value in ids)]
+    for args in wrong:
+        for method in ("start", "stop", "picture", "openScreen"):
+            answer = await api.post(f"/v1/devices/{method}", json={"args": args})
+            assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), (method, args)
+    assert len(noted("requests")) == len(requests)
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("setNetworkAccess", [True]),
+        ("setTailscale", [{"enabled": True, "port": 8443}]),
+        ("setTailscale", [{"enabled": False}]),
+        ("createLink", [{"address": "http://192.0.2.7:48140"}]),
+        ("createLink", [{"address": "https://mac.example.ts.net", "label": "טלפון"}]),
+        ("cancelLink", ["l1"]),
+        ("revokeDevice", ["d1"]),
+        ("revokeAllDevices", []),
+    ],
+)
+async def test_the_phone_access_calls_reach_the_engine(
+    api: httpx.AsyncClient, method: str, args: list[object]
+) -> None:
+    """Each call of the phone section goes to the engine with its arguments."""
+    answer = await api.post(f"/v1/phoneAccess/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/phoneAccess/{method}", "args": args}}
+
+
+async def test_the_phone_access_state_streams(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The phone section follows the engine's own state."""
+    async with asyncio.timeout(5), api.stream("POST", "/v1/phoneAccess/watch", json={"args": []}) as opened:
+        assert opened.status_code == 200
+        await anext(opened.aiter_lines())
+    assert noted("requests")[-1]["path"] == "/v1/watch/phoneAccess"
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("setNetworkAccess", []),
+        ("setNetworkAccess", ["true"]),
+        ("setNetworkAccess", [1]),
+        ("setTailscale", [True]),
+        ("setTailscale", [{"port": 443}]),
+        ("setTailscale", [{"enabled": True, "port": 0}]),
+        ("setTailscale", [{"enabled": True, "port": 65536}]),
+        ("setTailscale", [{"enabled": True, "port": True}]),
+        ("setTailscale", [{"enabled": True, "path": "/"}]),
+        ("createLink", []),
+        ("createLink", [{"address": "file:///etc/hosts"}]),
+        ("createLink", [{"address": "http://"}]),
+        ("createLink", [{"address": "http://[1"}]),
+        ("createLink", [{"address": "http://192.0.2.7", "label": "a" * 300}]),
+        ("cancelLink", [""]),
+        ("revokeDevice", [7]),
+        ("revokeAllDevices", ["d1"]),
+    ],
+)
+async def test_wrong_phone_access_calls_stop_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, method: str, args: list[object]
+) -> None:
+    """A value that does not fit never reaches the switch that opens the network."""
+    answer = await api.post(f"/v1/phoneAccess/{method}", json={"args": args})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert not [request for request in noted("requests") if "phoneAccess" in request["path"]]
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("list", [{"scope": "all", "state": "open", "sort": "updated", "query": "חיפוש"}]),
+        ("get", ["i1", True]),
+        ("olderComments", ["i1", "next"]),
+        ("choices", ["i1"]),
+        ("create", [{"repository": "p1", "title": "A title", "body": ""}]),
+        ("edit", ["i1", {"title": "A title", "body": "Text"}]),
+        ("comment", ["i1", "Text"]),
+        ("setState", ["i1", "closed"]),
+        ("setLabels", ["i1", ["bug"]]),
+        ("setAssignees", ["i1", []]),
+        ("states", [["i1", "i2"]]),
+        ("link", ["c1", "i1"]),
+        ("unlink", ["c1", "i1"]),
+        ("templates", ["p1"]),
+        ("react", ["i1", {"content": "heart", "on": True}]),
+        ("react", ["i1", {"comment": "r1", "content": "eyes", "on": False}]),
+    ],
+)
+async def test_the_issue_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """Each call of the issues page goes to the engine with its arguments."""
+    answer = await api.post(f"/v1/issues/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/issues/{method}", "args": args}}
+
+
+async def test_wrong_reactions_stop_in_the_backend(api: httpx.AsyncClient, noted: Noted) -> None:
+    """Only the eight known reactions go to the engine, with an issue and a direction."""
+    wrong: list[Any] = [[], ["i1"], ["i1", {"content": "party", "on": True}], ["i1", {"content": "heart"}]]
+    wrong += [["", {"content": "heart", "on": True}], ["i1", {"content": "heart", "on": True, "comment": 7}]]
+    for args in wrong:
+        answer = await api.post("/v1/issues/react", json={"args": args})
+        assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), args
+    assert noted("requests") == []
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("list", []),
+        ("connect", [{"tracker": "linear", "key": "a-typed-key"}]),
+        ("connect", [{"tracker": "jira", "accountId": "a2", "key": "k", "fields": {"site": "acme.example"}}]),
+        ("connect", [{"tracker": "linear", "add": True, "key": "k"}]),
+        ("disconnect", [{"tracker": "linear"}]),
+        ("bind", [{"folder": "p1", "tracker": "linear", "scopes": ["APP", "WEB"]}]),
+        ("bind", [{"folder": "p1", "tracker": "linear", "accountId": "a2", "scopes": []}]),
+    ],
+)
+async def test_the_tracker_calls_reach_the_engine(api: httpx.AsyncClient, method: str, args: list[object]) -> None:
+    """Each call of the tracker settings goes to the engine with its arguments."""
+    answer = await api.post(f"/v1/issueTrackers/{method}", json={"args": args})
+    assert answer.json() == {"result": {"path": f"/v1/issueTrackers/{method}", "args": args}}
+
+
+@pytest.mark.parametrize(
+    ("method", "change"),
+    [
+        ("connect", {"key": "typed-secret " * 400}),
+        ("connect", {"key": ["typed-secret"]}),
+        ("connect", {"key": "typed-secret", "fields": {"site": 7}}),
+        ("connect", {"key": "typed-secret", "url": "https://other.example"}),
+        ("disconnect", {"key": "typed-secret"}),
+        ("bind", {"folder": "p1", "scopes": ["typed-secret"] * 252}),
+        ("bind", {"folder": "", "scopes": []}),
+        ("read", {"key": "typed-secret"}),
+    ],
+)
+async def test_a_wrong_tracker_call_stops_and_never_repeats_the_key(
+    api: httpx.AsyncClient, noted: Noted, caplog: pytest.LogCaptureFixture, method: str, change: dict[str, object]
+) -> None:
+    """The engine gets nothing, and neither the answer nor the log holds what the user typed."""
+    caplog.set_level("DEBUG")
+    answer = await api.post(f"/v1/issueTrackers/{method}", json={"args": [{"tracker": "linear", **change}]})
+    assert answer.status_code >= 400
+    assert "typed-secret" not in answer.text + caplog.text
+    assert noted("requests") == []
+
+
+async def test_the_issue_links_of_a_chat_are_a_stream(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The links of one chat come as lines, and an unknown issues method does not reach the engine."""
+    async with asyncio.timeout(5), api.stream("POST", "/v1/issues/watchLinks", json={"args": ["c1"]}) as answer:
+        assert answer.status_code == 200
+        await anext(answer.aiter_lines())
+    assert (await api.post("/v1/issues/delete", json={"args": ["i1"]})).status_code >= 400
+    assert [request["path"] for request in noted("requests")] == ["/v1/watch/issues/c1"]
+
+
+async def test_a_git_call_names_one_repository_of_the_chat(api: httpx.AsyncClient, noted: Noted) -> None:
+    """The repository is one escaped part of the path, and a path out of the folder stops in the backend."""
+
+    async def first_line(method: str, args: list[Any]) -> None:
+        async with asyncio.timeout(5), api.stream("POST", f"/v1/git/{method}", json={"args": args}) as answer:
+            assert answer.status_code == 200
+            await anext(answer.aiter_lines())
+
+    await first_line("watchStatus", ["c1"])
+    await first_line("watchStatus", ["c1", "libs/מודול"])
+    await first_line("watchRepositories", ["c1"])
+    await first_line("run", [{"chatId": "c1", "action": "commit", "repository": "libs/a"}])
+    requests = noted("requests")
+    assert [request["path"] for request in requests] == [
+        "/v1/watch/git/c1",
+        "/v1/watch/git/c1/libs%2F%D7%9E%D7%95%D7%93%D7%95%D7%9C",
+        "/v1/watch/repositories/c1",
+        "/v1/git/run",
+    ]
+    assert json.loads(requests[-1]["body"])[0]["repository"] == "libs/a"
+    for repository in ("..", "../other", "/etc", "libs/../../x", "libs//a", "a\0b", "a" * 5000, 7, ["libs"]):
+        for method, args in (("watchStatus", ["c1", repository]), ("run", [{"chatId": "c1", "repository": repository}])):
+            answer = await api.post(f"/v1/git/{method}", json={"args": args})
+            assert (answer.status_code, answer.json()["code"]) == (400, "invalid"), (method, repository)
+    assert len(noted("requests")) == 4
+
+
 async def test_a_folder_must_be_a_picked_one(api: httpx.AsyncClient, noted: Noted, tmp_path: Path) -> None:
     """The page cannot send a CLI into a folder that the user did not open in the app."""
     assert (await api.post("/v1/worktrees/listRefs", json={"args": [str(tmp_path / "project")]})).status_code == 200
@@ -291,10 +701,14 @@ async def test_a_folder_must_be_a_picked_one(api: httpx.AsyncClient, noted: Note
         await api.post("/v1/worktrees/create", json={"args": []}),
         await api.post("/v1/pullRequests/resolve", json={"args": [str(tmp_path), "1"]}),
         await api.post("/v1/pullRequests/prepare", json={"args": [{"folder": str(tmp_path), "reference": "1"}]}),
+        await api.post("/v1/mcpScope/setFolder", json={"args": [str(tmp_path), {"notes": False}]}),
+        await api.post(
+            "/mcp-servers", json={"account": "codex", "permissionMode": "approval-required", "folder": str(tmp_path)}
+        ),
         await api.post("/turns", json={**turn, "folder": str(tmp_path)}),
         await api.post("/turns", json={**turn, "folder": str(tmp_path / "project"), "workspace": outside}),
     ]
-    assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(403, "local.folder_not_picked")] * 7
+    assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(403, "local.folder_not_picked")] * 9
     assert len(noted("requests")) == count
 
 
@@ -341,13 +755,14 @@ async def test_a_turn_and_a_fork_go_through_the_tools_of_skynet(
     ((user, got),) = sent
     assert (user, got.permission_mode, got.unattended) == (_USER, "auto", False)
     assert got.attachments == turn["attachments"]
-    fork = await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})
+    fork = await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1", "sideChat": True})
     assert fork.status_code == 200
     assert json.loads(noted("requests")[-1]["body"]) == [
         {
             "chatId": "c1",
             "newChatId": "c2",
             "afterTurnId": "t1",
+            "sideChat": True,
             "toolServer": {"url": "http://tools/c2", "token": _USER},
         }
     ]
@@ -366,6 +781,7 @@ async def test_a_second_user_and_a_hosted_backend_are_refused(
         ("POST", "/sessions/s-1/close", {"args": []}),
         ("POST", "/turns", {}),
         ("POST", "/fork", {}),
+        ("POST", "/mcp-servers", {}),
     ]
     for user, local_mode, status in (("other@example.com", True, 403), (_USER, False, 404)):
         monkeypatch.setattr(settings, "local_mode", local_mode)
@@ -481,6 +897,7 @@ async def test_a_real_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(settings, "engine_data_dir", t3["baseDir"])
     monkeypatch.setattr(engine_mod, "cli_env", lambda: t3["env"])
     monkeypatch.setattr(engine_mod.accounts, "sync", AsyncMock())
+    monkeypatch.setattr(engine_mod.keep_awake, "sync", AsyncMock())
     engine = T3Engine({"wrapper": t3["wrapper"], "initialSettings": t3["initialSettings"]})
 
     async def start_turn(_user_id: str, turn: Any) -> str:

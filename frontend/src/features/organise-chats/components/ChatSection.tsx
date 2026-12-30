@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
 import { ConversationList } from "@/features/agent-panel";
-import { SidebarGroupHeader } from "@/features/sidebar";
+import { GroupNewButton, SidebarGroupHeader } from "@/features/sidebar";
+import { msg } from "@/shared/lib/messages";
 import { CountPill } from "@/shared/ui/count-badge";
 import type { Section } from "../list-view";
 import type { OrganisedChat, SectionProps } from "../types";
@@ -16,7 +16,6 @@ export function ChatSection({
   label,
   icon,
   chats,
-  startOpen = true,
   count = false,
   hidePin,
   view,
@@ -25,8 +24,11 @@ export function ChatSection({
   menuItems,
   viewMenu,
   onReorder,
+  folder,
+  open,
+  onToggle,
+  onNewIn,
 }: SectionProps & Section) {
-  const [open, setOpen] = useState(startOpen);
   const manual = view.sort === "manual";
   // As in the app: only a date sort shows the date labels.
   const dates = !label && view.groupBy === "date" && !manual && view.sort !== "name";
@@ -38,8 +40,19 @@ export function ChatSection({
           label={label}
           icon={icon}
           open={open}
-          onToggle={() => setOpen(!open)}
-          actions={count && <CountPill className="me-1 text-[0.8125rem]">{chats.length}</CountPill>}
+          onToggle={onToggle}
+          actions={
+            count ? (
+              <CountPill className="me-1 text-[0.8125rem]">{chats.length}</CountPill>
+            ) : (
+              folder && (
+                <GroupNewButton
+                  label={msg("sidebar.chats.new_session")}
+                  onClick={() => onNewIn(folder)}
+                />
+              )
+            )
+          }
           menu={viewMenu}
         />
       )}

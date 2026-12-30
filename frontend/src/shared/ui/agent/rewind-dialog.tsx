@@ -67,7 +67,7 @@ function ChangedFiles({ files, total, otherEdits }: FileChanges) {
  * Asks before "Edit from here" takes turns out of the chat.
  *
  * Args:
- *   files: The rewind can undo the file changes too; false turns that choice off.
+ *   files: The rewind can undo the file changes too; false leaves that choice and its note out.
  *   changes: The files that change, when the chat can name them.
  *   again: The files changed after the user confirmed, so the dialog asks again.
  *   onConfirm: Runs the rewind; true also undoes the file changes.
@@ -102,9 +102,13 @@ export function RewindDialog({
       >
         <DialogTitleRow
           title={msg("agent.rewind.title")}
-          description={`${msg("agent.rewind.body")} ${formatMsg("agent.rewind.files_note", {
-            action: msg("agent.rewind.with_files"),
-          })}`}
+          description={
+            files
+              ? `${msg("agent.rewind.body")} ${formatMsg("agent.rewind.files_note", {
+                  action: msg("agent.rewind.with_files"),
+                })}`
+              : msg("agent.rewind.body")
+          }
         />
         {again && (
           <p role="alert" className="text-sm text-destructive">
@@ -116,9 +120,11 @@ export function RewindDialog({
           <Button ref={cancelRef} variant="outline" onClick={onClose}>
             {msg("shared.agent.cancel")}
           </Button>
-          <Button variant="destructive" disabled={!files} onClick={() => onConfirm(true)}>
-            {msg("agent.rewind.with_files")}
-          </Button>
+          {files && (
+            <Button variant="destructive" onClick={() => onConfirm(true)}>
+              {msg("agent.rewind.with_files")}
+            </Button>
+          )}
           <Button onClick={() => onConfirm(false)}>{msg("agent.rewind.keep_files")}</Button>
         </DialogFooter>
       </DialogContent>

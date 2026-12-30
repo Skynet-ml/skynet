@@ -392,6 +392,8 @@ declare global {
         line: number | null,
         editor: string | null,
       ) => Promise<boolean>;
+      /** Save the default editor and open nothing. False for an editor that is not on this computer. */
+      chooseEditor?: (editor: string) => Promise<boolean>;
       /** Show how many chats wait for the user on the Dock icon. It shows none while the app has the focus. */
       setBadgeCount?: (count: number) => Promise<void>;
       /** The path of a file or folder that the user dropped; null for a file with no path. */

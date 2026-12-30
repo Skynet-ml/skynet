@@ -11,7 +11,7 @@ import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { LazyCodeEditor } from "@/shared/ui/lazy-code-editor";
 import { Button } from "@/shared/ui/primitives/button";
 import type { FileActions, WorkflowFile } from "../types";
-import { IconAction } from "./parts";
+import { IconAction, Problems } from "./parts";
 
 /** Text that is not saved, and the saved text it started from. */
 export interface FileDraft {
@@ -24,12 +24,15 @@ export function FileView({
   file,
   draft,
   setDraft,
+  refused,
   actions,
   onBack,
 }: {
   file: WorkflowFile;
   draft: FileDraft | undefined;
   setDraft: (draft: FileDraft | undefined) => void;
+  /** Why the last save was refused. */
+  refused: WorkflowFile["problems"];
   actions: FileActions;
   onBack: () => void;
 }) {
@@ -95,20 +98,19 @@ export function FileView({
         </p>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        {failed && <InlineErrorRow message={msg("workflows.save_failed")} />}
+        {failed &&
+          (refused.length ? (
+            <InlineErrorRow
+              title={msg("workflows.save_refused")}
+              message={<Problems problems={refused} />}
+            />
+          ) : (
+            <InlineErrorRow message={msg("workflows.save_failed")} />
+          ))}
         {!dirty && file.problems.length > 0 && (
           <InlineErrorRow
             title={msg("workflows.problems")}
-            message={
-              <ul>
-                {file.problems.map((problem) => (
-                  <li key={`${problem.line} ${problem.message}`}>
-                    {problem.line !== undefined && `${msg("workflows.line", { n: problem.line })} `}
-                    <bdi dir="ltr">{problem.message}</bdi>
-                  </li>
-                ))}
-              </ul>
-            }
+            message={<Problems problems={file.problems} />}
           />
         )}
         {moved && (

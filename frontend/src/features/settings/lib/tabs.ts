@@ -28,6 +28,7 @@ import {
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { splitKeywords } from "@/shared/lib/app-pages";
+import { HOME_WIDGETS_ON } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -106,6 +107,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "app.shell.account.docs",
       "legal.source_link",
     ],
+    macRowKeys: ["app_update.title"],
     linkedRowKeys: ["settings.account.username.label"],
     wordKeys: ["settings.account.custom_theme.title"],
     group: "account",
@@ -158,9 +160,26 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     ],
     macRowKeys: [
       "settings.chat.compact_background",
+      "text_generation.label",
+      "review_guides.setting",
+      "read_aloud.setting",
       "settings.chat.links",
       "settings.chat.browser_home",
+      "snap_shot.setting",
+      "snap_shot.shortcut",
+      "snap_shot.sound",
+      "desktop_behaviour.quit",
+      "desktop_behaviour.ask_delete",
+      "desktop_behaviour.ask_terminal",
+      "desktop_behaviour.menu_bar",
+      "desktop_behaviour.badge",
       "settings.agent.command_sandbox.label",
+      "accessibility.announcements",
+      "accessibility.contrast",
+      "accessibility.window_title",
+      "organise_chats_settings.auto_done",
+      "organise_chats_settings.on_merge",
+      "organise_chats_settings.snooze",
     ],
     group: "workflows",
   },
@@ -175,6 +194,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.code.markers",
     ],
     macRowKeys: [
+      "open_in_editor.setting",
       "settings.terminal.title",
       "settings.terminal.cursor",
       "settings.terminal.blink",
@@ -189,6 +209,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.worktrees.setup",
       "settings.upkeep.title",
       "settings.upkeep.restart",
+      "keep_awake.label",
       "settings.upkeep.cleanup",
       "settings.upkeep.run",
       "settings.upkeep.size.worktrees",
@@ -196,6 +217,16 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.upkeep.size.engine_files",
       "settings.upkeep.size.app_database",
       "settings.upkeep.size.app_files",
+      "devices.title",
+      "devices.agents",
+      "devices.platform_ios",
+      "devices.platform_android",
+      "devices.on_this_computer",
+      "phone_access.title",
+      "phone_access.network",
+      "phone_access.tailscale",
+      "phone_access.devices",
+      ...(HOME_WIDGETS_ON ? (["home_widgets.title"] as const) : []),
     ],
     group: "workflows",
   },
@@ -229,6 +260,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.mods",
     keywordsKey: "app.shell.search.kw.mods",
     rowKeys: ["settings.mods.title"],
+    macRowKeys: ["custom_frontends.label"],
     group: "account",
   },
   security: {
@@ -256,6 +288,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "legal.terms_link",
       "legal.privacy_link",
     ],
+    macRowKeys: ["broadcast_mode.label", "telemetry.label"],
     linkedRowKeys: ["settings.privacy.copy_username.label", "settings.privacy.copy_email.label"],
     group: "account",
   },
@@ -291,6 +324,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "localUsage.reset.weekly",
       "localUsage.updateAllTitle",
       "localUsage.autoUpdate",
+      "wrapped.name",
     ],
     group: "billing",
   },
@@ -299,7 +333,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.clis",
     keywordsKey: "app.shell.search.kw.clis",
     rowKeys: ["cli_settings.program.title", "cli_settings.env.title"],
-    wordKeys: ["cli_accounts.title"],
+    wordKeys: ["cli_accounts.title", "diagnostics.title"],
     group: "integrations",
   },
   providers: {
@@ -314,6 +348,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
     rowKeys: ["connectors.mcp.heading"],
+    macRowKeys: ["issues.trackers.title"],
     group: "integrations",
   },
   secrets: {

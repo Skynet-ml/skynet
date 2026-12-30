@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { DiffLine } from "@/features/submit";
+import type { DiffLine } from "@/features/submit/diff";
 
 export type Load = "ready" | "loading" | "failed";
 export type PullState = "open" | "closed" | "merged";
@@ -20,7 +20,7 @@ export type PullAction =
   | "approve-workflows";
 
 export interface PullSummary {
-  /** `owner/name#number`, one for each pull request of all repositories. */
+  /** The address of the pull request on its host. */
   id: string;
   repository: string;
   number: number;
@@ -132,13 +132,14 @@ export interface PullActions {
   openInChat: (id: string, task: ChatTask) => void;
   merge: (id: string, method: MergeMethod) => void;
   run: (id: string, action: PullAction) => void;
-  comment: (id: string, text: string) => void;
-  reply: (id: string, thread: string, text: string) => void;
+  /** False when the host did not take it, so the box keeps the text. */
+  comment: (id: string, text: string) => Promise<boolean>;
+  reply: (id: string, thread: string, text: string) => Promise<boolean>;
   resolve: (id: string, thread: string, resolved: boolean) => void;
   setViewed: (id: string, path: string, viewed: boolean) => void;
   submitReview: (
     id: string,
     review: { verdict: Verdict; body: string; comments: DraftComment[] },
-  ) => void;
+  ) => Promise<boolean>;
   loadNewCommits: (id: string) => void;
 }

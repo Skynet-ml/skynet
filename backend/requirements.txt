@@ -167,7 +167,6 @@ httpx==0.28.1
     #   litellm
     #   mcp
     #   openai
-    #   skynet
 httpx-sse==0.4.3
     # via mcp
 httpx2==2.16.0

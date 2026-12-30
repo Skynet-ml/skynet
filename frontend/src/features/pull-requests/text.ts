@@ -1,15 +1,9 @@
-import { getActiveLocale } from "@/shared/lib/runtime-locale";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
-export type Texts = Record<string, { en: string; he: string }>;
+type Name<Key> = Key extends `pull_requests.${infer Rest}` ? Rest : never;
 
-let texts: Texts = {};
-
-/** Give the screen its texts. At the join, `text` becomes `msg` and this goes away. */
-export function provideTexts(next: Texts) {
-  texts = next;
-}
-
-export function text(name: string, values: Record<string, string | number> = {}): string {
-  const found = texts[`pull_requests.${name}`]?.[getActiveLocale() === "he" ? "he" : "en"] ?? name;
-  return found.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ""));
+/** A text of this feature, with or without values. */
+export function text(name: Name<MessageKey>, values?: Record<string, string | number>): string {
+  const key: MessageKey = `pull_requests.${name}`;
+  return values ? formatMsg(key, values) : msg(key);
 }

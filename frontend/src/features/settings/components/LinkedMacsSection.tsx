@@ -53,7 +53,6 @@ export function LinkedMacsList({
           onRemove={() => onRemove(link)}
         >
           <p className="text-xs text-muted-foreground">
-            {link.client_kind === "phone" && `${msg("settings.security.macs.iphone")} · `}
             {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
             {" · "}
             {link.last_used_at
@@ -77,7 +76,7 @@ export function prefetchLinkedMacs(): void {
 }
 
 /**
- * Settings > Security: the Macs and iPhones linked to this account. The link
+ * Settings > Security: the Macs linked to this account. The link
  * notice email sends the user here to remove a device they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
@@ -93,13 +92,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
     setRemoving(link.link_id);
     try {
       await removeDesktopLink(link.link_id);
-      toast.success(
-        msg(
-          link.client_kind === "phone"
-            ? "settings.security.macs.iphone_removed"
-            : "settings.security.macs.removed",
-        ),
-      );
+      toast.success(msg("settings.security.macs.removed"));
       setConfirm(null);
       setLinks(links?.filter((l) => l.link_id !== link.link_id) ?? []);
     } catch (err) {
@@ -108,8 +101,6 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       setRemoving(null);
     }
   }
-
-  const confirmPhone = confirm?.client_kind === "phone";
 
   // A first load that fails hides the section; the rest of the Security tab still works.
   if (links === null && failed) return null;
@@ -146,17 +137,10 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={msg(
-          confirmPhone
-            ? "settings.security.macs.iphone_confirm_title"
-            : "settings.security.macs.confirm_title",
-        )}
-        description={formatMsg(
-          confirmPhone
-            ? "settings.security.macs.iphone_confirm_body"
-            : "settings.security.macs.confirm_body",
-          { name: confirm?.device_name ?? "" },
-        )}
+        title={msg("settings.security.macs.confirm_title")}
+        description={formatMsg("settings.security.macs.confirm_body", {
+          name: confirm?.device_name ?? "",
+        })}
         confirmLabel={msg("settings.security.macs.remove")}
         cancelLabel={msg("settings.security.macs.cancel")}
         onConfirm={() => confirm && void remove(confirm)}

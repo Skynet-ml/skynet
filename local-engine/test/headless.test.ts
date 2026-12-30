@@ -73,11 +73,21 @@ test("the method list has every method of types.ts, and every stream has a route
     "providers.watch": ["GET", "watch/providers"],
     "worktrees.watchSetup": ["GET", "watch/worktrees/x"],
     "suggestions.watch": ["GET", "watch/suggestions/x"],
+    "handoff.watch": ["GET", "watch/handoff/x"],
+    "homeWidgets.watch": ["GET", "watch/homeWidgets"],
+    "issues.watchLinks": ["GET", "watch/issues/x"],
     "git.watchStatus": ["GET", "watch/git/x"],
+    "git.watchRepositories": ["GET", "watch/repositories/x"],
     "pullRequests.watchLinks": ["GET", "watch/pullRequests/x"],
+    "pullReviews.watch": ["GET", "watch/pullReviews"],
     "git.run": ["POST", "git/run", [{}]],
     "providers.signIn": ["POST", "providers/signIn", ["x"]],
     "terminal.open": ["POST", "terminal/open", [{}]],
+    "workflows.watch": ["GET", "watch/workflows"],
+    "workflows.watchCount": ["GET", "watch/workflowCount"],
+    "devices.watch": ["GET", "watch/devices"],
+    "phoneAccess.watch": ["GET", "watch/phoneAccess"],
+    "devices.openScreen": ["POST", "devices/openScreen", [{}]],
   };
   assert.deepEqual(Object.keys(routes).sort(), all.filter(([, kinds]) => kinds === "streamed").map(([name]) => name).sort());
   const group = new Proxy({}, { get: () => () => () => {} });

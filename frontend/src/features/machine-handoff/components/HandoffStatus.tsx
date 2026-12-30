@@ -26,7 +26,8 @@ export function HandoffStatus({
 }: {
   handoff: Handoff;
   onKeepHere: () => void;
-  onOpenThere: () => void;
+  /** Left out while this app cannot open a chat on the other computer. */
+  onOpenThere?: () => void;
   onRetry: () => void;
   /** Closes the message of a failed move. */
   onDismiss: () => void;
@@ -54,10 +55,12 @@ export function HandoffStatus({
         title={msg("machine_handoff.moved", values)}
         detail={msg("machine_handoff.moved_hint")}
       >
-        <Button size="sm" onClick={onOpenThere}>
-          {msg("machine_handoff.open_there")}
-          <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-        </Button>
+        {onOpenThere && (
+          <Button size="sm" onClick={onOpenThere}>
+            {msg("machine_handoff.open_there")}
+            <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+          </Button>
+        )}
       </Row>
     );
   return (

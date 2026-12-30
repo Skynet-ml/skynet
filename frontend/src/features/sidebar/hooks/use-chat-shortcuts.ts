@@ -2,6 +2,9 @@
 
 import * as React from "react";
 
+import { useBroadcastOn } from "@/features/broadcast-mode";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { NEXT_CHAT_EVENT, requestSidebarToggle } from "@/shared/lib/sidebar-toggle";
 import { chatShortcut, steppedChat } from "../lib/chat-shortcuts";
 
@@ -66,17 +69,26 @@ export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): vo
 
 /**
  * Put the open chat's status before the window title, for a screen reader and the window switcher.
- * The chat's name stays out of it, because a shared screen shows the title.
+ * The chat's name stays out of it, because a shared screen shows the title. In the Mac app the user
+ * chooses both together in Settings, and broadcast mode takes them out again.
  */
-export function useStatusTitle(status: string | null): void {
+export function useStatusTitle(status: string | null, chatName?: string | null): void {
+  const { statusInWindowTitle } = useDevicePrefs();
+  const broadcasting = useBroadcastOn();
+  const local = isLocalMode();
+  const shown = local
+    ? statusInWindowTitle && !broadcasting
+      ? [status, chatName].filter(Boolean).join(" · ")
+      : ""
+    : status;
   React.useEffect(() => {
-    if (!status) return;
+    if (!shown) return;
     const base = document.title;
-    const title = `${status} · ${base}`;
+    const title = `${shown} · ${base}`;
     document.title = title;
     return () => {
       // A page that opened in the meantime has its own title.
       if (document.title === title) document.title = base;
     };
-  }, [status]);
+  }, [shown]);
 }

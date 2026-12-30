@@ -2,6 +2,8 @@
 
 import type * as React from "react";
 
+import { AwayChat } from "@/features/pop-out";
+
 import { AgentPanelDock } from "./AgentPanelDock";
 
 /**
@@ -23,7 +25,11 @@ export function AgentChatPage({
 }) {
   return (
     <div className="relative h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px))]">
-      {layout(<AgentPanelDock className="absolute inset-0" />)}
+      {layout(
+        <AwayChat>
+          <AgentPanelDock className="absolute inset-0" />
+        </AwayChat>,
+      )}
     </div>
   );
 }

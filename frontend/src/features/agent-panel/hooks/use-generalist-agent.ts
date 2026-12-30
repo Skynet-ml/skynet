@@ -290,6 +290,8 @@ export interface GeneralistAgentState {
   savedAt: string | null;
   /** Drop a conversation's session (aborting its stream) after deletion. */
   discardConversation: (id: string) => void;
+  /** Drop a conversation's session that another window shows now; its turn goes on. */
+  leaveConversation: (id: string) => void;
   /** Drop the displayed session (aborting its stream), even one with no server id yet. */
   discardActive: () => void;
   /** Conversation ids with a stream running or waiting in the queue. */
@@ -324,6 +326,10 @@ export interface UseGeneralistAgentArgs {
   workspace?: ChatWorkspace | null;
   /** The environment a new web chat runs in; null for the default one. */
   environmentId?: string | null;
+  /** The MCP switches of a chat that the local engine does not have yet. */
+  mcpServers?: React.RefObject<Readonly<Record<string, boolean>>>;
+  /** A chat beside the open one: its picks do not become the picks of a new chat. */
+  side?: boolean;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => void;
@@ -461,6 +467,8 @@ interface PendingRun {
   workspace: ChatWorkspace | null;
   /** The environment the turn gives the chat when it creates it. */
   environmentId: string | null;
+  /** The MCP switches the turn gives the chat when it creates it in the local engine. */
+  mcpServers?: Readonly<Record<string, boolean>>;
 }
 
 /** A turn that another tab, or this page before a reload, started. */
@@ -827,7 +835,7 @@ function localFolderOf(workspace: ChatWorkspace | null | undefined): string | nu
  * projected from whichever session is currently displayed.
  */
 export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgentState {
-  const { wizardState, trustMode, workspace = null, environmentId = null } = args;
+  const { wizardState, trustMode, workspace = null, environmentId = null, mcpServers, side = false } = args;
 
   const keyCounterRef = React.useRef(1);
   const nextKey = React.useCallback(() => `session-${keyCounterRef.current++}`, []);
@@ -926,10 +934,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
   // programmatic send sees the latest props.
-  const snapshotRef = React.useRef({ wizardState, trustMode, workspace, environmentId });
+  const snapshotRef = React.useRef({ wizardState, trustMode, workspace, environmentId, mcpServers });
   React.useEffect(() => {
-    snapshotRef.current = { wizardState, trustMode, workspace, environmentId };
-  }, [wizardState, trustMode, workspace, environmentId]);
+    snapshotRef.current = { wizardState, trustMode, workspace, environmentId, mcpServers };
+  }, [wizardState, trustMode, workspace, environmentId, mcpServers]);
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
@@ -1498,7 +1506,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session?.inputs.some((entry) => entry.state === "open")) return msg("agent.input.waiting");
         return busy;
       };
-      if (!joined) rememberComposerPick(isLocalMode(), turnPick.model, turnPick.effort);
+      if (!joined && !side) rememberComposerPick(isLocalMode(), turnPick.model, turnPick.effort);
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
       const [pickedEffort, pickedFast, pickedUltrafast] = [turnPick.effort, fastRef.current, ultrafastRef.current];
       const optionPicks = readOptionPicks();
@@ -1566,6 +1574,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               ? { extra_repositories: rawExtras(workspace) }
               : {}),
             ...(!saved && run.environmentId ? { environment_id: run.environmentId } : {}),
+            ...(run.mcpServers && Object.keys(run.mcpServers).length ? { mcp_servers: run.mcpServers } : {}),
             ...(detached ? { detach: true, client_turn_id: run.clientTurnId } : {}),
           },
           {
@@ -2398,6 +2407,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ),
         workspace: ws0,
         environmentId: env0,
+        mcpServers: snapshotRef.current.mcpServers?.current,
       };
 
       // The meter showed the old turns and the old model's window: an edit, a retry
@@ -3177,6 +3187,26 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [discardSession],
   );
 
+  const leaveConversation = React.useCallback(
+    (id: string) => {
+      const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
+      if (!session) return;
+      const { key } = session;
+      const rt = runtimesRef.current.get(key);
+      // The engine does not have this turn yet, and only this window can still send it.
+      if (rt?.pendingRun || (rt && !rt.started && (rt.controller || session.status === "error"))) return;
+      // Without `USER_STOP` the turn goes on, and only this window stops to follow it.
+      rt?.controller?.abort();
+      if (rt) rt.controller = null;
+      steerQueues.get(key)?.leave();
+      if (streamingKeysRef.current.delete(key)) requestPump();
+      // The chat did not close, so the effect above must not end its computer access.
+      openChatsRef.current = new Set([...openChatsRef.current].filter((chat) => chat !== id));
+      discardSession(key);
+    },
+    [discardSession, requestPump, steerQueues],
+  );
+
   const discardActive = React.useCallback(() => discardSession(activeKeyRef.current), [discardSession]);
 
   const active = sessions.get(activeKey) ?? blankSession(activeKey);
@@ -3593,6 +3623,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     openConversation,
     reloadConversation,
     discardConversation,
+    leaveConversation,
     discardActive,
     busyConversationIds,
     waitingConversationIds,

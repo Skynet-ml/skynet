@@ -6,7 +6,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { FILE_BYTES_MAX, FileReadError } from "@/shared/lib/file-source";
 import { cn } from "@/shared/lib/utils";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
-import { drawnType, fetchFile, fileActions, type FileTarget } from "@/shared/ui/agent/file-actions";
+import { drawnType, fetchFile, FileMenuRows, type FileTarget } from "@/shared/ui/agent/file-actions";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { DropdownMenuItem, DropdownMenuTrigger } from "@/shared/ui/primitives/dropdown-menu";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -111,17 +111,24 @@ export function MenuRow({
   );
 }
 
-/** The file's own actions as menu rows: open, download and copy. */
+/** The file's own actions as menu rows: open, show in Finder, download and copy. */
 export function FileActionRows({ target }: { target: FileTarget }) {
-  return fileActions(target).map((action) => (
-    <MenuRow
-      key={action.id}
-      icon={action.icon}
-      label={action.label}
-      disabled={action.disabled}
-      onSelect={action.run}
+  return (
+    <FileMenuRows
+      target={target}
+      menu="dropdown"
+      className={MENU_ROW}
+      row={(action) => (
+        <MenuRow
+          key={action.id}
+          icon={action.icon}
+          label={action.label}
+          disabled={action.disabled}
+          onSelect={action.run}
+        />
+      )}
     />
-  ));
+  );
 }
 
 /** A Markdown file as the reader will see it, for "Rich preview". */

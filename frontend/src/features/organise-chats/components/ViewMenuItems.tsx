@@ -14,6 +14,7 @@ import {
   CalendarBlank,
   CalendarDots,
   Clock,
+  Devices,
   DotsSixVertical,
   Folder,
   Folders,
@@ -24,7 +25,6 @@ import {
   SortDescending,
   TextAa,
 } from "@/shared/ui/icons";
-import { text } from "../text";
 import type { ListGroupBy, ListView } from "../types";
 
 type Choice<T> = { value: T; label: string; Icon: ComponentType<{ className?: string }> };
@@ -40,10 +40,11 @@ export function ViewMenuItems({
   onView: (view: ListView) => void;
 }) {
   const groupBys: Array<Choice<ListGroupBy>> = [
-    { value: "order", label: text("by_group"), Icon: Folders },
+    { value: "order", label: msg("organise_chats.by_group"), Icon: Folders },
     { value: "need", label: msg("sidebar.chats.group_status"), Icon: Pulse },
     { value: "date", label: msg("sidebar.chats.group_date"), Icon: CalendarDots },
     { value: "folder", label: msg("sidebar.chats.group_folder"), Icon: Folder },
+    { value: "environment", label: msg("sidebar.chats.group_environment"), Icon: Devices },
     { value: "none", label: msg("sidebar.chats.group_none"), Icon: List },
   ];
   const sorts: Array<Choice<ChatSort>> = [

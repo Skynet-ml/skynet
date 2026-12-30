@@ -1,0 +1,119 @@
+/** How much of the update zip has arrived. `total` is null when the server sends no size. */
+export type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
+
+export type UpdateState =
+  | { kind: "current" }
+  | { kind: "checking" }
+  | { kind: "available"; version: string }
+  | { kind: "downloading"; version: string; progress: UpdateProgress | null }
+  | { kind: "ready"; version: string }
+  | { kind: "installing"; version: string }
+  | { kind: "failed"; version: string | null; step: "check" | "download" | "install" };
+
+/** Everything the page shows about the update of this app. */
+export type UpdateSnapshot = {
+  state: UpdateState;
+  /** The version that runs now. */
+  version: string;
+  /** When the last successful check ended, or null before the first one. */
+  checkedAt: number | null;
+  /** Null: the update server has one version line, so there is nothing to choose. */
+  channel: "stable" | "preview" | null;
+  /** What the found version changes, one line each. */
+  notes: string[];
+};
+
+export type UpdateEvent =
+  | { type: "check" }
+  | { type: "none"; at: number }
+  | { type: "found"; at: number; version: string; notes: string[] }
+  | { type: "download" }
+  | { type: "progress"; progress: UpdateProgress }
+  | { type: "downloaded" }
+  | { type: "install" }
+  | { type: "error" };
+
+/** The first snapshot of an app that can update. */
+export function firstSnapshot(version: string): UpdateSnapshot {
+  return { state: { kind: "current" }, version, checkedAt: null, channel: null, notes: [] };
+}
+
+/** True when the found version can download now, also after a failed download. */
+export function canDownload(state: UpdateState): state is UpdateState & { version: string } {
+  return state.kind === "available" || (state.kind === "failed" && state.step === "download");
+}
+
+/** True when the downloaded version can install now, also after a failed install. */
+export function canInstall(state: UpdateState): state is UpdateState & { version: string } {
+  return state.kind === "ready" || (state.kind === "failed" && state.step === "install");
+}
+
+/**
+ * The snapshot after one updater event. An event that does not fit the
+ * current state changes nothing, and returns the same object.
+ */
+export function nextSnapshot(now: UpdateSnapshot, event: UpdateEvent): UpdateSnapshot {
+  const { state } = now;
+  const to = (next: UpdateState): UpdateSnapshot => ({ ...now, state: next });
+  switch (event.type) {
+    case "check":
+      // A downloaded update stays: a check must not take the restart away.
+      if (state.kind === "downloading" || state.kind === "installing" || canInstall(state)) return now;
+      return { ...to({ kind: "checking" }), notes: [] };
+    case "none":
+      return state.kind === "checking" ? { ...to({ kind: "current" }), checkedAt: event.at } : now;
+    case "found":
+      if (state.kind !== "checking") return now;
+      return { ...to({ kind: "available", version: event.version }), checkedAt: event.at, notes: event.notes };
+    case "download":
+      return canDownload(state) ? to({ kind: "downloading", version: state.version, progress: null }) : now;
+    case "progress":
+      return state.kind === "downloading" ? to({ ...state, progress: event.progress }) : now;
+    case "downloaded":
+      return state.kind === "downloading" ? to({ kind: "ready", version: state.version }) : now;
+    case "install":
+      return canInstall(state) ? to({ kind: "installing", version: state.version }) : now;
+    case "error":
+      if (state.kind === "checking") return to({ kind: "failed", version: null, step: "check" });
+      if (state.kind === "downloading") return to({ kind: "failed", version: state.version, step: "download" });
+      if (state.kind === "installing") return to({ kind: "failed", version: state.version, step: "install" });
+      return now;
+  }
+}
+
+const MAX_NOTES = 8;
+const MAX_NOTE_LENGTH = 220;
+const ENTITIES: Record<string, string> = { amp: "&", apos: "'", gt: ">", lt: "<", nbsp: " ", quot: '"' };
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
+    if (!name.startsWith("#")) return ENTITIES[name.toLowerCase()] ?? whole;
+    const code = /^#x/i.test(name) ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+/** The lines of the feed's release notes that say what changed, without markup, credits and links. */
+export function releaseNotes(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const text = decodeEntities(
+    raw
+      .replace(/<br\s*\/?>|<\/(?:p|li|h[1-6]|ul|ol|div)>/gi, "\n")
+      .replace(/<li[^>]*>/gi, "- ")
+      .replace(/<h[1-6][^>]*>/gi, "# ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\*\*|__/g, ""),
+  );
+  const notes: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const note = line.trim().replace(/^(?:[-*•]|\d+\.)\s+/, "").replace(/\s+/g, " ").trim();
+    const lower = note.toLowerCase().replace(/^#+\s*/, "");
+    if (lower.startsWith("new contributors") || lower.startsWith("full changelog")) break;
+    if (!note || note.startsWith("#") || /^what.?s changed/.test(lower)) continue;
+    if (lower.startsWith("compare: ") || lower.includes("/compare/")) continue;
+    notes.push(note.length > MAX_NOTE_LENGTH ? `${note.slice(0, MAX_NOTE_LENGTH - 3)}...` : note);
+    if (notes.length === MAX_NOTES) break;
+  }
+  return notes;
+}

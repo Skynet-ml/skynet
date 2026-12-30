@@ -2,7 +2,10 @@
 
 import * as React from "react";
 
+import { onlyChoice, RepositoryPicker } from "@/features/nested-commit";
+import { msg } from "@/shared/lib/messages";
 import { DotsThree, GitBranch } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -10,11 +13,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone, TextBone } from "@/shared/ui/skeleton";
 import { BusyLabel, Spinner } from "@/shared/ui/spinner";
 
 import { engineCall, engineWatch, openEngineSession } from "../lib/client";
-import type { GitPhase, GitRunEvent, GitStatus } from "../lib/files-types";
-import { gitSteps, makesCommit, type GitStep } from "../lib/git-actions";
+import type { GitPhase, GitRunEvent, RepositoryGitStatus } from "../lib/files-types";
+import { gitSteps, makesCommit, nestedSteps, type GitStep } from "../lib/git-actions";
 import { engineMsg } from "../lib/text";
 import { useWorktreeProgress } from "../lib/workspace";
 import { EngineCommitDialog, type GitRunInput } from "./EngineCommitDialog";
@@ -24,6 +30,7 @@ import { EngineLinkedPulls, failureText } from "./EngineLinkedPulls";
 const HOOK_LINES = 8;
 
 interface Run {
+  repository: string;
   step: GitStep;
   phase: GitPhase | null;
   output: string;
@@ -33,31 +40,73 @@ interface Run {
 
 /**
  * Commit, push, pull and pull request of an engine chat's folder, and the pull requests that the chat follows.
+ * A folder with repositories below it first gets the choice of the repository.
  *
  * The caller keys it with the chat, so another chat starts empty.
  */
-export function EngineGitCard({ chatId }: { chatId: string }) {
-  const [status, setStatus] = React.useState<GitStatus | null>(null);
+export function EngineGitCard({
+  chatId,
+  onOpenPull,
+}: {
+  chatId: string;
+  /** Shows a linked pull request beside the chat; false when there is no pane. */
+  onOpenPull?: (url: string) => boolean;
+}) {
+  const [repositories, setRepositories] = React.useState<readonly RepositoryGitStatus[] | null>(null);
+  const [problem, setProblem] = React.useState<"off" | "failed" | null>(null);
+  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  const [picked, setPicked] = React.useState<string | null>(null);
   const [run, setRun] = React.useState<Run | null>(null);
   const [asks, setAsks] = React.useState<Exclude<GitStep, "pull" | "init"> | null>(null);
   const [adding, setAdding] = React.useState(false);
   const setup = useWorktreeProgress(chatId);
+  // The folder is there only after its setup, so the state is read again then.
+  const ready = !setup || setup.phase === "done";
   const leave = React.useRef<() => void>(() => undefined);
 
-  React.useEffect(
-    () =>
-      engineWatch<GitStatus>("git", "watchStatus", [chatId], setStatus, (error) => {
+  React.useEffect(() => {
+    setProblem(null);
+    return engineWatch<readonly RepositoryGitStatus[]>(
+      "git",
+      "watchRepositories",
+      [chatId],
+      setRepositories,
+      (error) => {
+        const off = error.reason === "off" || error.reason === "failed";
+        if (error.code === "disconnected" && !off) return;
         // Old numbers must not offer an action after the folder or the engine is gone.
-        if (error.code !== "disconnected") setStatus(null);
-      }),
-    [chatId],
-  );
+        setRepositories(null);
+        setProblem(off ? "off" : "failed");
+      },
+    );
+  }, [chatId, attempt, ready]);
   // The action goes on without this card: a stop in the middle can leave a commit without its push.
   React.useEffect(() => () => leave.current(), []);
 
+  const many = (repositories?.length ?? 0) > 1;
+  const stepsOf = ({ path, status }: RepositoryGitStatus) =>
+    path ? nestedSteps(status) : gitSteps(status);
+  const choices = (repositories ?? []).map((each) => ({
+    path: each.path,
+    submodule: each.submodule,
+    changed: each.status.files.length,
+    ahead: each.status.remote?.ahead ?? 0,
+    open: nestedSteps(each.status).length > 0,
+  }));
+  const wanted = many ? (picked ?? onlyChoice(choices)) : "";
+  const chosen = repositories?.find(({ path }) => path === wanted) ?? null;
+  const status = chosen?.status ?? null;
+  const pick = (path: string) => {
+    setAsks(null);
+    setPicked(path);
+  };
+
   const change = (part: Partial<Run>) => setRun((now) => now && { ...now, ...part });
-  const begin = (step: GitStep) =>
-    setRun({ step, phase: null, output: "", failure: null, done: null });
+  const begin = (step: GitStep) => {
+    // Hold the choice: after the action another repository can become the only one with work.
+    if (chosen) setPicked(chosen.path);
+    setRun({ repository: chosen?.path ?? "", step, phase: null, output: "", failure: null, done: null });
+  };
 
   const start = (input: GitRunInput) => {
     setAsks(null);
@@ -66,7 +115,7 @@ export function EngineGitCard({ chatId }: { chatId: string }) {
     const session = openEngineSession<GitRunEvent>(
       "git",
       "run",
-      [{ chatId, ...input }],
+      [{ chatId, ...(chosen?.path ? { repository: chosen.path } : {}), ...input }],
       (event) => {
         if (event.type === "end") {
           if (!over) change({ failure: failureText(event.error) });
@@ -101,14 +150,19 @@ export function EngineGitCard({ chatId }: { chatId: string }) {
   };
   const choose = (step: GitStep) => {
     if (step === "pull" || step === "init") void simple(step);
-    else if (makesCommit(step) || status?.isDefaultBranch) setAsks(step);
+    else if (makesCommit(step) || status?.isDefaultBranch) {
+      if (chosen) setPicked(chosen.path);
+      setAsks(step);
+    }
     else start({ action: step, ...(status?.branch ? { expectedBranch: status.branch } : {}) });
   };
 
   const working = run !== null && run.failure === null && run.done === null;
-  const steps = status ? gitSteps(status) : [];
+  // The result of an action stays with its repository when the user looks at another one.
+  const shown = run && run.repository === chosen?.path ? run : null;
+  const steps = chosen ? stepsOf(chosen) : [];
   const [first, ...others] = steps;
-  const pull = run?.done?.pullRequest ?? status?.remote?.pullRequest ?? null;
+  const pull = shown?.done?.pullRequest ?? status?.remote?.pullRequest ?? null;
   const { ahead = 0, behind = 0 } = status?.remote ?? {};
   return (
     <>
@@ -128,13 +182,40 @@ export function EngineGitCard({ chatId }: { chatId: string }) {
           {setup.error && <bdi className="min-w-0 break-words text-destructive">{setup.error}</bdi>}
         </p>
       )}
-      {status && (
+      {ready && !repositories && problem === null && (
+        <SkeletonStatus className="px-4 py-1">
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">
+              <TextBone>{msg("nested_commit.choose")}</TextBone>
+            </span>
+            <Bone className="h-6 w-24" />
+          </div>
+        </SkeletonStatus>
+      )}
+      {ready && problem === "failed" && (
+        <div className="px-4 py-1">
+          <InlineErrorRow
+            message={msg("nested_commit.failed_load")}
+            action={<RetryIconButton label={msg("nested_commit.retry")} onClick={retry} />}
+          />
+        </div>
+      )}
+      {repositories && (
         <div className="px-4 py-1">
           <div className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
             <div className="flex items-center gap-2">
-              <GitBranch className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              {many ? (
+                <RepositoryPicker
+                  repositories={choices}
+                  chosen={chosen?.path ?? null}
+                  disabled={working}
+                  onPick={pick}
+                />
+              ) : (
+                <GitBranch className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              )}
               <div className="min-w-0 flex-1 truncate">
-                {status.branch ? (
+                {!status ? null : status.branch ? (
                   <bdi dir="ltr">{status.branch}</bdi>
                 ) : (
                   engineMsg(
@@ -143,7 +224,7 @@ export function EngineGitCard({ chatId }: { chatId: string }) {
                       : "local_engine.git.no_repository",
                   )
                 )}
-                {status.isRepository && (
+                {status?.isRepository && (
                   <span className="text-xs text-muted-foreground">
                     {" "}
                     {[
@@ -174,7 +255,7 @@ export function EngineGitCard({ chatId }: { chatId: string }) {
                   </BusyLabel>
                 </Button>
               )}
-              {status.isRepository && (
+              {status?.isRepository && (others.length > 0 || chosen?.path === "") && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -192,41 +273,62 @@ export function EngineGitCard({ chatId }: { chatId: string }) {
                         {engineMsg(`local_engine.git.${step}`)}
                       </DropdownMenuItem>
                     ))}
-                    <DropdownMenuItem onSelect={() => setAdding(true)}>
-                      {engineMsg("local_engine.pulls.link")}
-                    </DropdownMenuItem>
+                    {chosen?.path === "" && (
+                      <DropdownMenuItem onSelect={() => setAdding(true)}>
+                        {engineMsg("local_engine.pulls.link")}
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
             </div>
-            {working && run.phase && (
+            {working && shown?.phase && (
               <p role="status" className="pt-1 text-xs text-muted-foreground">
-                {engineMsg(`local_engine.git.phase.${run.phase}`)}
+                {engineMsg(`local_engine.git.phase.${shown.phase}`)}
               </p>
             )}
-            {run?.output && !run.done && (
+            {shown?.output && !shown.done && (
               <pre dir="ltr" className="overflow-x-auto pt-1 font-mono text-xs text-muted-foreground">
-                {run.output}
+                {shown.output}
               </pre>
             )}
-            {run?.failure && (
+            {shown?.failure && (
               <p role="alert" className="pt-1 text-xs break-words text-destructive">
-                {run.failure}
+                {shown.failure}
               </p>
             )}
-            {run?.done && (
+            {shown?.done && (
               <p role="status" className="pt-1 text-xs text-muted-foreground">
                 {engineMsg("local_engine.git.done")}
+                {chosen?.submodule && makesCommit(shown.step) && (
+                  <>
+                    {" "}
+                    {msg("nested_commit.main_too")}{" "}
+                    <button
+                      type="button"
+                      className="cursor-pointer text-foreground underline underline-offset-4"
+                      onClick={() => pick("")}
+                    >
+                      {msg("nested_commit.go_main")}
+                    </button>
+                  </>
+                )}
               </p>
             )}
           </div>
         </div>
       )}
-      <EngineLinkedPulls chatId={chatId} adding={adding} onAdded={() => setAdding(false)} />
+      <EngineLinkedPulls
+        chatId={chatId}
+        adding={adding}
+        onAdded={() => setAdding(false)}
+        onOpen={onOpenPull}
+      />
       {asks && status && (
         <EngineCommitDialog
           action={asks}
           status={status}
+          {...(many ? { repository: chosen?.path || msg("nested_commit.main") } : {})}
           onRun={start}
           onClose={() => setAsks(null)}
         />

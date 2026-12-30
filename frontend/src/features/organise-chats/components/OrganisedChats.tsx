@@ -19,8 +19,7 @@ import {
 } from "@/shared/ui/primitives/context-menu";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { ignoreForeignPress, openMenuByKey } from "@/shared/ui/sidebar-row";
-import { sectionsOf, sortChats } from "../list-view";
-import { text } from "../text";
+import { isOpen, sectionKey, sectionsOf, sortChats } from "../list-view";
 import type { OrganisedChatsProps, SectionProps } from "../types";
 import { ChatSection } from "./ChatSection";
 import { ViewMenuItems } from "./ViewMenuItems";
@@ -48,7 +47,14 @@ export function OrganisedChats({
   chats,
   groups,
   tags,
-  snoozeTimes,
+  snoozeChoices,
+  toggled,
+  onToggle,
+  emptyText,
+  skeletonShape,
+  moreItems,
+  onNewIn,
+  children,
   activeId,
   organise,
   list,
@@ -66,12 +72,12 @@ export function OrganisedChats({
   const menuItems: SectionProps["menuItems"] = (row, closeMenu) => {
     const item = chats.find(({ chat }) => chat.id === row.id);
     return (
-      item && (
+      item?.canOrganise && (
         <OrganiseMenuItems
           item={item}
           groups={groups}
           tags={tags}
-          snoozeTimes={snoozeTimes}
+          snoozeChoices={snoozeChoices}
           organise={organise}
           onPickTime={() => setQuestion({ kind: "time", id: row.id })}
           onNew={(kind) => setQuestion({ kind, id: row.id })}
@@ -81,7 +87,12 @@ export function OrganisedChats({
     );
   };
   const sorted = sortChats(chats, view, order);
-  const viewMenu = <ViewMenuItems parts={CONTEXT_MENU_PARTS} view={view} onView={onView} />;
+  const viewMenu = (
+    <>
+      <ViewMenuItems parts={CONTEXT_MENU_PARTS} view={view} onView={onView} />
+      {moreItems}
+    </>
+  );
   const onReorder = (moved: string[]) =>
     onOrder(
       reorderChatIds(
@@ -112,7 +123,7 @@ export function OrganisedChats({
                 <ConversationList
                   conversations={[]}
                   loading
-                  skeletonShape={{ heading: "group", groups: [1, 3, 2, 2] }}
+                  skeletonShape={skeletonShape ?? { heading: "group", groups: [1, 3, 2, 2] }}
                   activeId={null}
                   unreadIds={NO_IDS}
                   busyIds={NO_IDS}
@@ -129,11 +140,11 @@ export function OrganisedChats({
               />
             )}
             {bare && load === "ready" && (
-              <SidebarListEmpty icon={ChatsCircle} title={text("empty")} />
+              <SidebarListEmpty icon={ChatsCircle} title={emptyText} />
             )}
             {sectionsOf(sorted, view.groupBy, groups).map(({ key, ...section }) => (
               <ChatSection
-                key={`${view.groupBy}:${key}`}
+                key={sectionKey(view.groupBy, key)}
                 {...section}
                 view={view}
                 activeId={activeId}
@@ -141,8 +152,12 @@ export function OrganisedChats({
                 menuItems={menuItems}
                 viewMenu={viewMenu}
                 onReorder={onReorder}
+                open={isOpen({ key, ...section }, view.groupBy, toggled)}
+                onToggle={() => onToggle(sectionKey(view.groupBy, key))}
+                onNewIn={onNewIn}
               />
             ))}
+            {children}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent className={VIEW_MENU_CLASS}>{viewMenu}</ContextMenuContent>
@@ -152,7 +167,7 @@ export function OrganisedChats({
       )}
       {(question?.kind === "group" || question?.kind === "tag") && (
         <NameDialog
-          title={text(`${question.kind}_new`)}
+          title={msg(`organise_chats.${question.kind}_new`)}
           maxLength={NAME_MAX[question.kind]}
           onSave={(name) =>
             question.kind === "group"

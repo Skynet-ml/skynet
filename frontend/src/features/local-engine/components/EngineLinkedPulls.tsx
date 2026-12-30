@@ -23,15 +23,18 @@ export const failureText = (error: unknown) =>
  *   chatId: The chat.
  *   adding: The user asked for the address field.
  *   onAdded: The field closes.
+ *   onOpen: Shows the pull request beside the chat; false when there is no pane.
  */
 export function EngineLinkedPulls({
   chatId,
   adding,
   onAdded,
+  onOpen,
 }: {
   chatId: string;
   adding: boolean;
   onAdded: () => void;
+  onOpen?: (url: string) => boolean;
 }) {
   const [pulls, setPulls] = React.useState<readonly LinkedPullRequest[]>([]);
   const [url, setUrl] = React.useState("");
@@ -83,6 +86,10 @@ export function EngineLinkedPulls({
                 href={pull.url}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+                  if (onOpen?.(pull.url)) event.preventDefault();
+                }}
                 className="block truncate underline-offset-2 hover:underline"
               >
                 <bdi dir="ltr">

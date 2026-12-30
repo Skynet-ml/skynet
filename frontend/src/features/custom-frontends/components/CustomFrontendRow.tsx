@@ -14,7 +14,7 @@ import { readSource } from "../read-source";
 import type { CustomFrontendRowProps } from "../types";
 
 
-/** The field for a new source. It asks for trust, because the page gets the access of the app. */
+/** The field for a new source. It asks for trust, because the page takes the place of the app. */
 function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
   const id = useId();
   const [written, setWritten] = useState("");
@@ -64,7 +64,7 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
         open={asking}
         onOpenChange={setAsking}
         title={msg("custom_frontends.trust_title")}
-        description={msg("custom_frontends.trust_text")}
+        description={msg("custom_frontends.trust_text_isolated")}
         confirmLabel={msg("custom_frontends.trust")}
         cancelLabel={msg("custom_frontends.cancel")}
         onConfirm={() => {

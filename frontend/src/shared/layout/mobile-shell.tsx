@@ -12,6 +12,7 @@ import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { APP_NAME } from "@/shared/lib/brand";
+import { useKeyboardInset } from "@/shared/hooks/use-keyboard-inset";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import {
   GeneralistPanel,
@@ -19,6 +20,7 @@ import {
   WizardStateProvider,
   isGeneralistAgentEnabled,
 } from "@/features/agent-panel";
+import { HelpHost } from "@/features/ask-for-help";
 import { IntakeHost } from "@/features/experience";
 import { NotificationBell } from "@/features/notifications";
 import { ChatHistoryButton } from "@/features/sidebar";
@@ -69,13 +71,20 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
   const { locale } = useLocale();
   const dir = dirForLocale(locale);
   const generalistEnabled = isGeneralistAgentEnabled();
+  // Null while the on-screen keyboard is closed.
+  const keyboardInset = useKeyboardInset();
 
   const shell = (
     <div
       className="flex min-h-dvh flex-col"
       style={{
         ["--header-height" as string]: `${HEADER_HEIGHT_PX}px`,
-        ["--tabbar-height" as string]: `calc(${TABBAR_HEIGHT_PX}px + env(safe-area-inset-bottom))`,
+        // With the keyboard open the tab bar gives its room to the page, and the chat ends
+        // where the keyboard starts.
+        ["--tabbar-height" as string]:
+          keyboardInset === null
+            ? `calc(${TABBAR_HEIGHT_PX}px + env(safe-area-inset-bottom))`
+            : `${keyboardInset}px`,
       }}
     >
       <header
@@ -108,7 +117,10 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       <nav
         aria-label={msg("mobile.nav.aria")}
         data-toast-clearance
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-border/40 bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl"
+        className={cn(
+          "fixed inset-x-0 bottom-0 z-30 border-t border-border/40 bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl",
+          keyboardInset !== null && "hidden",
+        )}
         dir={dir}
       >
         <ul className={cn("grid h-[56px]", generalistEnabled ? "grid-cols-4" : "grid-cols-3")}>
@@ -166,6 +178,9 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       <WizardStateProvider>
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <IntakeHost />
+        <React.Suspense fallback={null}>
+          <HelpHost />
+        </React.Suspense>
       </WizardStateProvider>
     );
   }
@@ -176,6 +191,9 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
         <JobsStreamProvider>{shell}</JobsStreamProvider>
         <GeneralistPanel />
         <IntakeHost />
+        <React.Suspense fallback={null}>
+          <HelpHost />
+        </React.Suspense>
       </GeneralistPanelProvider>
     </WizardStateProvider>
   );

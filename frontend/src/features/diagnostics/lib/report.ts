@@ -18,7 +18,9 @@ export function reportText(data: DiagnosticsData): string {
       (item) => `- ${item.name}: ${item.cpu.toFixed(1)}% CPU, ${megabytes(item.memoryBytes)}`,
     ),
     "",
-    `Errors: ${data.errors.length}`,
-    ...data.errors.map((item) => `- ${item.count}x, last ${item.lastAt}`),
+    `Errors: ${data.errors ? data.errors.length : "not readable"}`,
+    ...(data.errors ?? []).map(
+      (item) => `- ${item.code ? `${item.code}: ` : ""}${item.count}x, last ${item.lastAt}`,
+    ),
   ].join("\n");
 }

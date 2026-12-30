@@ -1,3 +1,3 @@
-export { ChatPullRequest, PullRequests } from "./components/PullRequests";
-export { provideTexts, type Texts } from "./text";
+export { OpenPull } from "./components/OpenPull";
+export { PullRequestsPage } from "./components/PullRequestsPage";
 export type * from "./types";

@@ -242,7 +242,6 @@ function Detail({
         </p>
       )}
       <PhonePreview widget={widget} />
-      <p className="text-xs text-pretty text-muted-foreground">{msg("home_widgets.add_hint")}</p>
     </div>
   );
 }

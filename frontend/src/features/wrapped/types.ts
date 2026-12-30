@@ -1,4 +1,6 @@
 export const MIN_PROMPTS = 20;
+/** The one year that the engine counts. The row needs it before the answer comes. */
+export const WRAPPED_YEAR = 2026;
 
 export type WrappedTitle =
   | "controller"

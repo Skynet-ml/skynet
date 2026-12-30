@@ -10,7 +10,7 @@ import { InfoRows } from "@/shared/ui/info-rows";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
-import { counted } from "../text";
+import { blockText, counted } from "../text";
 import type { HandoffContents, Machine } from "../types";
 
 interface MoveChatDialogProps {
@@ -133,7 +133,7 @@ function Machines({
               {name}
             </span>
             {block && (
-              <span className="text-xs text-muted-foreground">{msg(`machine_handoff.block_${block}`)}</span>
+              <span className="text-xs text-muted-foreground">{blockText(block)}</span>
             )}
           </span>
         </label>
@@ -152,7 +152,7 @@ function Contents({
   const changes = code
     ? [
         code.filesNotCommitted > 0 && counted("files", code.filesNotCommitted),
-        code.commitsNotPushed > 0 && counted("commits", code.commitsNotPushed),
+        !!code.commitsNotPushed && counted("commits", code.commitsNotPushed),
       ].filter((line) => line !== false)
     : [];
   return (
@@ -164,18 +164,25 @@ function Contents({
           { icon: ChatText, label: msg("machine_handoff.chat"), value: counted("messages", messages) },
           ...(code
             ? [
-                { icon: GitBranch, label: msg("machine_handoff.branch"), value: code.branch, dir: "ltr" as const },
-                {
-                  icon: PencilSimple,
-                  label: msg("machine_handoff.changes"),
-                  value: changes.length
-                    ? changes.map((line) => (
-                        <span key={line} className="block">
-                          {line}
-                        </span>
-                      ))
-                    : msg("machine_handoff.no_changes"),
-                },
+                ...(code.branch === null
+                  ? []
+                  : [{ icon: GitBranch, label: msg("machine_handoff.branch"), value: code.branch, dir: "ltr" as const }]),
+                // With no count of the commits, "all pushed" could be false.
+                ...(changes.length === 0 && code.commitsNotPushed === null
+                  ? []
+                  : [
+                      {
+                        icon: PencilSimple,
+                        label: msg("machine_handoff.changes"),
+                        value: changes.length
+                          ? changes.map((line) => (
+                              <span key={line} className="block">
+                                {line}
+                              </span>
+                            ))
+                          : msg("machine_handoff.no_changes"),
+                      },
+                    ]),
               ]
             : []),
         ]}

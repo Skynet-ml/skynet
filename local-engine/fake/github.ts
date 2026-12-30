@@ -7,6 +7,8 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import type { SidecarOptions } from "../src/sidecar.ts";
+import { fakeIssues } from "./github-issues.ts";
+import { fakePulls } from "./github-pulls.ts";
 
 export interface FakePull {
   number: number;
@@ -49,6 +51,7 @@ esac`,
   script(
     "fake-writer",
     `case "$*" in
+  *--json-schema*'"stops"'*) cat > "${join(base, "guide-prompt")}"; pwd > "${join(base, "guide-folder")}"; cp a.txt "${join(base, "guide-copy")}"; cat "${join(base, "guide-answer")}" ;;
   *--json-schema*) cat > /dev/null; echo '{"type":"result","structured_output":{"title":"A title","body":"A text"}}' ;;
   --version) echo "2.9.0 (Claude Code)" ;;
   *) exit 1 ;;
@@ -59,6 +62,8 @@ esac`,
   const pulls: FakePull[] = [];
   const requests: string[] = [];
   const unknown: string[] = [];
+  const issues = fakeIssues();
+  const reviews = fakePulls();
   const repository = (name: string) => ({
     id: 1, node_id: "R_1", name, full_name: `acme/${name}`, private: false, fork: false, default_branch: "main",
     html_url: `https://github.com/acme/${name}`, clone_url: `https://github.com/acme/${name}.git`, ssh_url: `git@github.com:acme/${name}.git`,
@@ -84,7 +89,11 @@ esac`,
       requests.push(`${request.method} ${url.pathname}`);
       const answer = (status: number, body: unknown) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       if (url.pathname === "/graphql") {
-        const { operationName, variables } = JSON.parse(text) as { operationName: string; variables: Record<string, unknown> };
+        const { operationName, variables, query } = JSON.parse(text) as { operationName: string; variables: Record<string, unknown>; query: string };
+        const issue = issues.graphql(operationName, variables);
+        if (issue) return answer(200, issue);
+        const review = reviews.graphql(operationName, variables, query);
+        if (review) return answer(200, review);
         // T3 numbers the variables of each question in a batch: `_0_head`, `_1_head`.
         const data: Record<string, unknown> = { rateLimit: { cost: 1 } };
         for (const [key, value] of Object.entries(variables)) {
@@ -100,6 +109,9 @@ esac`,
       const [, name, rest] = /^\/repos\/acme\/([^/]+)(\/.*)?$/.exec(url.pathname) ?? [];
       if (url.pathname === "/user") return answer(200, { login: "tester", id: 2, type: "User" });
       if (name && !rest) return answer(200, repository(name));
+      const review = name && rest ? reviews.rest(request.method!, name, rest, text, request.headers.accept ?? "") : undefined;
+      if (typeof review === "string") return void response.writeHead(200, { "content-type": "text/plain" }).end(review);
+      if (review) return answer(200, review);
       if (name && rest === "/pulls" && request.method === "POST") {
         const { title, body, head, base: target } = JSON.parse(text) as Omit<FakePull, "number">;
         const pull = { number: 100 + pulls.length, title, body, head, base: target };
@@ -112,6 +124,8 @@ esac`,
       }
       const pull = pulls.find((entry) => rest === `/pulls/${entry.number}`);
       if (name && pull) return answer(200, toPull(name, pull));
+      const written = name && rest ? issues.rest(request.method!, name, rest, text) : undefined;
+      if (written) return answer(request.method === "POST" ? 201 : 200, written);
       unknown.push(`${request.method} ${request.url} ${text}`);
       return answer(404, { message: "Not Found" });
     });
@@ -121,6 +135,8 @@ esac`,
     options: { ...options, initialSettings: withWriter(options.initialSettings ?? {}, join(bin, "fake-writer")), env: { ...options.env, PATH: `${bin}${delimiter}${options.env["PATH"]}` } },
     repositories,
     pulls,
+    issues,
+    reviews,
     requests,
     unknown,
     stop: () => void server.close(),

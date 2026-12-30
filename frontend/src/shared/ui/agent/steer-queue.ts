@@ -667,6 +667,12 @@ export class SteerQueue {
     this.emit();
   }
 
+  /** Let go of the chat: another window has it now, so its record keeps the queued follow-ups. */
+  leave(): void {
+    this.record = null;
+    this.clear();
+  }
+
   /** Hold pending input after a user Stop, including steers still being withdrawn. */
   pause(): void {
     // An empty tray has nothing to hold; pausing it would hold later Tab input.

@@ -3,7 +3,7 @@ import type { ConversationSummary } from "@/features/agent-panel";
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ChatSnapshot, ChatSummary } from "../types";
 import { isEngineChat, watchEngineChats } from "./active";
-import { engineCall } from "./client";
+import { engineCall, forkEngineChat } from "./client";
 import { ownSnippet } from "./search-snippet";
 
 /** Every list in the window reads again on it; `use-conversation-store.ts` listens. */
@@ -46,6 +46,17 @@ function keep(chats: readonly ChatSummary[]): void {
 /** The engine's chats. Until its first list arrives, the list from the last time, so no row jumps in later. */
 export function knownEngineChats(): readonly ChatSummary[] {
   return live ?? savedChats();
+}
+
+/** Whether the engine gives chats now, or gave them the last time and is not off now. */
+export function engineHasChats(): boolean {
+  return live !== null || (!engineEnded && window.localStorage.getItem(SAVED_KEY) !== null);
+}
+
+/** Calls back after each change of the known chats. Call the result to stop. */
+export function onEngineChats(cb: () => void): () => void {
+  window.addEventListener(CHATS_CHANGED, cb);
+  return () => window.removeEventListener(CHATS_CHANGED, cb);
 }
 
 export function knownEngineChat(id: string): ChatSummary | undefined {
@@ -136,6 +147,11 @@ export function mergeEngineChats(
   const byId = new Map(rows.map((row) => [row.id, row]));
   const merged = new Map(byId);
   for (const chat of chats) {
+    // A side chat shows only in its chat's side pane.
+    if (chat.sideChat) {
+      merged.delete(chat.id);
+      continue;
+    }
     const row = byId.get(chat.id);
     if (!row && found && !found.has(chat.id)) continue;
     const summary = engineSummary(chat, row);
@@ -148,10 +164,12 @@ export function mergeEngineChats(
 export async function searchEngineChats(query: string): Promise<Map<string, string | null>> {
   const wanted = query.trim().toLowerCase();
   const found = new Map<string, string | null>();
-  for (const chat of knownEngineChats()) if (chat.title.toLowerCase().includes(wanted)) found.set(chat.id, null);
+  for (const chat of knownEngineChats())
+    if (!chat.sideChat && chat.title.toLowerCase().includes(wanted)) found.set(chat.id, null);
   try {
     const hits = await engineCall<ReadonlyArray<{ chatId: string; snippet: string }>>("threads", "search", query);
     for (const { chatId, snippet } of hits) {
+      if (knownEngineChat(chatId)?.sideChat) continue;
       const own = ownSnippet(snippet, query);
       if (own !== null && !found.get(chatId)) found.set(chatId, own);
     }
@@ -164,7 +182,9 @@ export async function searchEngineChats(query: string): Promise<Map<string, stri
 /** Asks the server to make its row for each chat that has none, once per chat: the read mark needs the row. */
 export function linkEngineChats(rows: readonly ConversationSummary[]): void {
   const known = new Set(rows.map((row) => row.id));
-  const missing = (live ?? []).map((chat) => chat.id).filter((id) => !known.has(id) && !linked.has(id));
+  const missing = (live ?? [])
+    .filter((chat) => !chat.sideChat && !known.has(chat.id) && !linked.has(chat.id))
+    .map((chat) => chat.id);
   if (missing.length === 0) return;
   for (const id of missing) linked.add(id);
   void fetchWithAuthRetry(apiUrl("/local/cli-sessions/links", "local"), { method: "POST" })
@@ -189,6 +209,14 @@ export async function patchEngineChat(
   return chat;
 }
 
+/** Lets the engine write a new title from the chat's messages. The engine has saved it when this ends. */
+export async function regenerateEngineTitle(chatId: string): Promise<string> {
+  const title = await engineCall<string>("threads", "regenerateTitle", chatId);
+  const chat = knownEngineChat(chatId);
+  if (chat) noteEngineChat({ ...chat, title });
+  return title;
+}
+
 /** Deletes a chat in the engine. A chat that is gone already counts as deleted. */
 export async function deleteEngineChat(chatId: string): Promise<void> {
   try {
@@ -197,6 +225,18 @@ export async function deleteEngineChat(chatId: string): Promise<void> {
     if ((error as { code?: string }).code !== "not_found") throw error;
   }
   forgetEngineChat(chatId);
+}
+
+/** Starts a side chat of `chatId`. It works beside its chat, also while that chat works. */
+export async function startSideChat(chatId: string): Promise<ChatSummary> {
+  const chat = await forkEngineChat<ChatSummary>({ chatId, newChatId: crypto.randomUUID(), sideChat: true });
+  noteEngineChat(chat);
+  return chat;
+}
+
+/** Deletes a side chat that got no message. One with a message stays. */
+export async function dropUnusedSideChat(chatId: string): Promise<void> {
+  await engineCall("threads", "dropUnused", chatId);
 }
 
 /** Reads a chat with all its earlier messages. */

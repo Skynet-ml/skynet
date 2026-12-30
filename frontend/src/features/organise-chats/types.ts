@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import type { ConversationList } from "@/features/agent-panel";
 import type { ChatSort, ChatSortDirection } from "@/features/sidebar";
+import type { SnoozeChoice } from "./snooze-choices";
 
 type ConversationListProps = ComponentProps<typeof ConversationList>;
 export type ConversationSummary = ConversationListProps["conversations"][number];
@@ -11,6 +12,10 @@ export interface OrganisedChat {
   /** The chat waits for the user's answer or approval. */
   waiting: boolean;
   busy: boolean;
+  /** Where the chat runs. */
+  place: "local" | "cloud";
+  /** Only a chat of the engine can be done, snoozed, grouped or tagged. */
+  canOrganise: boolean;
   unread: boolean;
   /** The ISO time when a snoozed chat comes back. Null when it is not snoozed. */
   wakesAt: string | null;
@@ -19,9 +24,7 @@ export interface OrganisedChat {
   tags: readonly string[];
 }
 
-export type SnoozePreset = "3h" | "evening" | "tomorrow" | "week";
-
-/** What the user can do to organise a chat. The engine session connects each one later. */
+/** What the user can do to organise a chat. */
 export interface OrganiseActions {
   setDone: (id: string, done: boolean) => void;
   /** Hide the chat until an ISO time, or show it again with null. */
@@ -37,6 +40,7 @@ export type ChatListActions = Pick<
   | "onRename"
   | "onToggleRead"
   | "onFork"
+  | "onNewOnBranch"
   | "onTogglePin"
   | "onRegenerateTitle"
   | "onArchive"
@@ -44,7 +48,7 @@ export type ChatListActions = Pick<
 >;
 
 /** The sections of the list: the user's groups, what each chat needs, or the app's usual ways. */
-export type ListGroupBy = "order" | "need" | "date" | "folder" | "none";
+export type ListGroupBy = "order" | "need" | "date" | "folder" | "environment" | "none";
 
 /** How the list shows its chats. The app keeps it between visits. */
 export interface ListView {
@@ -70,8 +74,20 @@ export interface OrganisedChatsProps {
   chats: readonly OrganisedChat[];
   groups: readonly string[];
   tags: readonly string[];
-  /** The ISO time of each snooze preset. A preset whose time is over today is missing. */
-  snoozeTimes: Partial<Record<SnoozePreset, string>>;
+  /** The user's own choices for the Snooze menu. Null while they load or when they cannot load. */
+  snoozeChoices: readonly SnoozeChoice[] | null;
+  /** The sections that the user opened or closed, by `sectionKey`. */
+  toggled: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+  /** The text of a list with no chat to show. */
+  emptyText: string;
+  skeletonShape: ConversationListProps["skeletonShape"];
+  /** The app's own choices of the list menu, under the sections and the order. */
+  moreItems?: ReactNode;
+  /** Starts a chat in the folder of a section. */
+  onNewIn: (workspace: NonNullable<ConversationSummary["workspace"]>) => void;
+  /** What shows under the chats, such as the chats of other users. */
+  children?: ReactNode;
   activeId: string | null;
   organise: OrganiseActions;
   list: ChatListActions;
@@ -85,6 +101,9 @@ export interface SectionProps {
   menuItems: NonNullable<ConversationListProps["menuItems"]>;
   /** The list's own menu, which a right-click on a heading also opens. */
   viewMenu: ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  onNewIn: OrganisedChatsProps["onNewIn"];
   /** Gets the chats of one section in their new order. */
   onReorder: (ids: string[]) => void;
 }

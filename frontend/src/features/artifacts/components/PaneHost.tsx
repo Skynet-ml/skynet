@@ -2,6 +2,9 @@
 
 import * as React from "react";
 
+import { CloseTerminalDialog, useTerminalClose } from "@/features/desktop-behaviour";
+import { useEngineOn } from "@/features/devices";
+import { useRunOfChat } from "@/features/workflows";
 import type { Message } from "@/shared/ui/agent/model-parts";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
@@ -10,6 +13,7 @@ import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
 import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import type { SidebarRowStatus } from "@/shared/ui/sidebar-row-status";
@@ -25,7 +29,10 @@ import {
   ArrowLineRight,
   Books,
   ClockCounterClockwise,
+  FlowArrow,
   FolderOpen,
+  ChatsCircle,
+  DeviceMobile,
   Globe,
   Plus,
   Pulse,
@@ -53,6 +60,8 @@ import { artifactTab } from "../tabs/artifact-tab";
 import { changesTab } from "../tabs/changes-tab";
 import { dataTab, useDatasetLink, useDatasetNames } from "../tabs/data-tab";
 import { fileTab } from "../tabs/file-tab";
+import { issueTab } from "../tabs/issue-tab";
+import { pullRequestTab } from "../tabs/pull-request-tab";
 import { libraryTab, useLibraryLink } from "../tabs/library-tab";
 import { overviewTab } from "../tabs/overview-tab";
 import {
@@ -87,6 +96,9 @@ import { adoptTerminals, terminalTab, useMovedShells } from "../tabs/terminal-ta
 import { needsOwnShell, newPaneChat, terminalId, terminalsFull } from "../tabs/terminal-tabs";
 import { browserBridge, browsersFull, parseBrowserState } from "../tabs/browser-state";
 import { browserTab, closing, markFreshBrowserTab } from "../tabs/browser-tab";
+import { devicesTab } from "../tabs/devices-tab";
+import { sideChatsTab, useTakesSideChats } from "../tabs/side-chats-tab";
+import { workflowTab } from "../tabs/workflow-tab";
 
 // The record type makes every tab kind register a view.
 const TAB_VIEWS: Record<TabKind, TabView> = {
@@ -98,10 +110,15 @@ const TAB_VIEWS: Record<TabKind, TabView> = {
   setup: setupTab,
   data: dataTab,
   file: fileTab,
+  issue: issueTab,
+  "pull-request": pullRequestTab,
   subagents: subagentsTab,
+  "side-chats": sideChatsTab,
   optimizations: optimizationsTab,
   terminal: terminalTab,
   browser: browserTab,
+  devices: devicesTab,
+  workflow: workflowTab,
 };
 
 // The artifact pane state names the fixed tabs with its own keys.
@@ -111,16 +128,21 @@ const PANE_KEYS: Partial<Record<TabKind, string>> = {
   library: LIBRARY_TAB,
 };
 
-// Overview, Setup, Data, File, Subagents, Optimizations, Terminal and Browser tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+// Overview, Setup, Data, File, Subagents, Optimizations, Terminal, Browser, Devices and Workflow tabs keep their selection in the opened tabs; the artifact pane holds the rest.
 const ownKind = (kind: TabKind) =>
   kind === "overview" ||
   kind === "setup" ||
   kind === "data" ||
   kind === "file" ||
+  kind === "issue" ||
+  kind === "pull-request" ||
   kind === "subagents" ||
+  kind === "side-chats" ||
   kind === "optimizations" ||
   kind === "terminal" ||
-  kind === "browser";
+  kind === "browser" ||
+  kind === "devices" ||
+  kind === "workflow";
 // An extra Files, Tasks or Library tab also keeps its selection in the opened tabs.
 const ownTab = (tab: OpenTab) => ownKind(tab.kind) || isInstance(tab.id);
 // The Changes pane draws the Changes tab and every File tab, so one mounted pane serves them all.
@@ -145,7 +167,7 @@ const reopens = (tab: OpenTab) =>
   (tab.kind !== "artifact" || tab.ref !== null);
 
 // These tabs run on this Mac, so a hosted chat does not offer or restore them.
-const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser"];
+const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser", "devices", "side-chats", "issue", "pull-request", "workflow"];
 
 // With no tab selected, as in an empty pane, the row shows this Overview tab. It is not in the
 // opened tabs, so it is not saved, and it leaves when another tab opens.
@@ -170,8 +192,11 @@ const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => 
   { kind: "data", Icon: Table, label: () => msg("artifacts.data_tab") },
   { kind: "setup", Icon: SlidersHorizontal, label: () => msg("artifacts.setup_tab") },
   { kind: "subagents", Icon: Stack, label: () => msg("agent.background.tab") },
+  { kind: "side-chats", Icon: ChatsCircle, label: () => msg("side_chats.title") },
   { kind: "terminal", Icon: Terminal, label: () => msg("agent.terminal.tab") },
   { kind: "browser", Icon: Globe, label: () => msg("agent.browser.tab") },
+  { kind: "devices", Icon: DeviceMobile, label: () => msg("devices.title") },
+  { kind: "workflow", Icon: FlowArrow, label: () => msg("workflows.tab") },
 ];
 
 // An artifact tab's row id follows its slot, which a draft's takeover keeps.
@@ -305,6 +330,8 @@ export function PaneHost({
   const [opened, setOpened] = React.useState<PaneTabs>(EMPTY_TABS);
   // The Terminal and Browser run on this Mac, so a hosted chat (or a new one that will be) has neither.
   const localTabs = isLocalMode() && (chatKey === null ? !webPicked() : conversationId !== null);
+  const engineOn = useEngineOn();
+  const takesSideChats = useTakesSideChats(chatKey);
   const localTabsRef = React.useRef(localTabs);
   React.useLayoutEffect(() => {
     localTabsRef.current = localTabs;
@@ -426,6 +453,11 @@ export function PaneHost({
 
   const [jobDetail, setJobDetail] = React.useState<string | null>(null);
   const currentKind = row.find((t) => t.id === current)?.kind;
+  // Most chats have no workflow run, and those do not offer the tab.
+  const { run: chatRun } = useRunOfChat(
+    engineOn && localTabs ? (chatKey ?? null) : null,
+    currentKind === "overview",
+  );
   const background = useArtifactJobs(
     conversationId,
     true,
@@ -816,7 +848,7 @@ export function PaneHost({
             opened.tabs,
             closedShells.has(paneChat) || (!!conversationId && closedShells.has(conversationId)),
           )
-        : opened.tabs.some((t) => t.id === first);
+        : kind !== "side-chats" && opened.tabs.some((t) => t.id === first);
     const id = extra ? (addInstance(opened, kind).active ?? first) : first;
     if (kind === "browser") markFreshBrowserTab(id);
     if (extra) {
@@ -854,9 +886,12 @@ export function PaneHost({
   };
 
   // Chrome's "Close other tabs" and "Close tabs to the right": the tab that was right-clicked stays and shows.
-  const closeAround = (keep: OpenTab, which: "others" | "right") => {
+  const tabsAround = (keep: OpenTab, which: "others" | "right") => {
     const at = row.findIndex((t) => t.id === keep.id);
-    const gone = row.filter((_, i) => (which === "others" ? i !== at : i > at));
+    return row.filter((_, i) => (which === "others" ? i !== at : i > at));
+  };
+  const closeAround = (keep: OpenTab, which: "others" | "right") => {
+    const gone = tabsAround(keep, which);
     if (gone.length === 0) return;
     refocus.current = true;
     setClosed([...reopenable, ...gone].filter(reopens));
@@ -876,6 +911,17 @@ export function PaneHost({
     );
     if (gone.some((t) => t.id === current)) select(keep);
   };
+
+  const terminalClose = useTerminalClose();
+  // The question can wait for a while, so the close then works on the newest row.
+  const latest = useStableHandlers({ close, closeAround });
+  const askClose = (tabs: readonly OpenTab[], go: () => void) =>
+    terminalClose.closing(
+      () => tabs.flatMap((tab) => TAB_VIEWS[tab.kind]?.running?.(tab, ctx) ?? []),
+      go,
+    );
+  const askCloseAround = (keep: OpenTab, which: "others" | "right") =>
+    askClose(tabsAround(keep, which), () => latest.closeAround(keep, which));
 
   // A tab asks for its own close; the close runs after render, where it may touch refs.
   React.useEffect(() => {
@@ -1050,8 +1096,8 @@ export function PaneHost({
                           onClick={(e) => {
                             // The last tab closes the pane, and the row then shows an Overview
                             // tab: a chip that already left would stay invisible there.
-                            if (row.length === 1) close(tab);
-                            else leave(e.currentTarget.parentElement, () => close(tab));
+                            const chip = row.length === 1 ? null : e.currentTarget.parentElement;
+                            askClose([tab], () => leave(chip, () => latest.close(tab)));
                           }}
                         >
                           <X className="size-3" aria-hidden />
@@ -1060,21 +1106,21 @@ export function PaneHost({
                     </div>
                   </ContextMenuTrigger>
                   <ContextMenuContent className="min-w-48">
-                    <ContextMenuItem onSelect={() => close(tab)}>
+                    <ContextMenuItem onSelect={() => askClose([tab], () => latest.close(tab))}>
                       <X className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                       {msg("artifacts.tab_menu.close")}
                     </ContextMenuItem>
                     <ContextMenuSeparator />
                     <ContextMenuItem
                       disabled={row.length < 2}
-                      onSelect={() => closeAround(tab, "others")}
+                      onSelect={() => askCloseAround(tab, "others")}
                     >
                       <XSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                       {msg("artifacts.tab_menu.close_others")}
                     </ContextMenuItem>
                     <ContextMenuItem
                       disabled={row.at(-1)?.id === tab.id}
-                      onSelect={() => closeAround(tab, "right")}
+                      onSelect={() => askCloseAround(tab, "right")}
                     >
                       <ArrowLineRight
                         className="size-4 shrink-0 text-muted-foreground rtl:-scale-x-100"
@@ -1149,6 +1195,9 @@ export function PaneHost({
               (t) =>
                 (hasFiles || t.kind !== "changes") &&
                 (!LOCAL_ONLY_KINDS.includes(t.kind) || localTabs) &&
+                (t.kind !== "devices" || engineOn) &&
+                (t.kind !== "side-chats" || (engineOn && takesSideChats)) &&
+                (t.kind !== "workflow" || chatRun !== null) &&
                 (t.kind !== "terminal" || !terminalsFull(opened.tabs)) &&
                 (t.kind !== "browser" || !browsersFull(opened.tabs)),
             ).map(({ kind, Icon, label }) => {
@@ -1184,6 +1233,16 @@ export function PaneHost({
           />
         )}
       </div>
+      <CloseTerminalDialog
+        open={terminalClose.question.open}
+        command={terminalClose.question.command}
+        onOpenChange={(open) => !open && terminalClose.drop()}
+        onConfirm={() => {
+          // A second click while the dialog fades out must not close again.
+          if (terminalClose.question.open) terminalClose.question.close();
+          terminalClose.drop();
+        }}
+      />
     </FileTabsContext.Provider>
   );
 }

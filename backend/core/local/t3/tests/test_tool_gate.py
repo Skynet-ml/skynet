@@ -28,7 +28,9 @@ class _Client:
         self.mode = "approval-required"
 
     async def call(self, _group: str, _method: str, *_args: Any) -> Any:
-        """Return the chats."""
+        """Return the chats, or no switch of an MCP server."""
+        if _group == "mcpScope":
+            return {"chat": {}, "folder": {}}
         return [{"id": chat, "status": "running", "permissionMode": self.mode} for chat in ("one", "two")]
 
 

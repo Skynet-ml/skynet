@@ -9,6 +9,7 @@ import {
   CaretLeft,
   CaretRight,
   Check,
+  File as FileIcon,
   FolderOpen,
   Microphone,
   Plus,
@@ -26,6 +27,12 @@ import { effortLabel } from "@/shared/lib/model-efforts";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/shared/ui/primitives/dropdown-menu";
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -258,6 +265,8 @@ interface ComposerProps {
   /** False hides the + attach button and turns off file paste. The upload
    *  and transcribe endpoints need sign-in, so public pages (the docs) opt out. */
   attachments?: boolean;
+  /** More rows (`DropdownMenuItem`) for the + button, which then opens a menu with Attach first. */
+  addMenuItems?: React.ReactNode;
   /** False hides the dictation mic. */
   dictation?: boolean;
   /** Opts the chat into slash commands: "/" lists `commands`, and a sent
@@ -521,6 +530,7 @@ export function Composer({
   sendBlocked = null,
   suggest,
   attachments = true,
+  addMenuItems,
   dictation: showMic = true,
   slash,
   chips,
@@ -2228,19 +2238,51 @@ export function Composer({
                     attachFiles(picked);
                   }}
                 />
-                <TooltipButton tooltip={msg("agent.composer.attach")} side="top">
-                  <Button
-                    type="button"
-                    size={null}
-                    variant="ghost"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={disabled || locked}
-                    className={cn(COMPOSER_ACTION, "text-muted-foreground hover:text-foreground")}
-                    aria-label={msg("agent.composer.attach")}
-                  >
-                    <Plus className="size-5" />
-                  </Button>
-                </TooltipButton>
+                {React.Children.toArray(addMenuItems).length > 0 ? (
+                  <DropdownMenu>
+                    <TooltipButton tooltip={msg("agent.composer.add")} side="top">
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          size={null}
+                          variant="ghost"
+                          disabled={disabled || locked}
+                          className={cn(
+                            COMPOSER_ACTION,
+                            "text-muted-foreground hover:text-foreground",
+                          )}
+                          aria-label={msg("agent.composer.add")}
+                        >
+                          <Plus className="size-5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                    </TooltipButton>
+                    <DropdownMenuContent side="top" align="start">
+                      <DropdownMenuItem onSelect={() => fileInputRef.current?.click()}>
+                        <FileIcon
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        {msg("agent.composer.attach")}
+                      </DropdownMenuItem>
+                      {addMenuItems}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <TooltipButton tooltip={msg("agent.composer.attach")} side="top">
+                    <Button
+                      type="button"
+                      size={null}
+                      variant="ghost"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={disabled || locked}
+                      className={cn(COMPOSER_ACTION, "text-muted-foreground hover:text-foreground")}
+                      aria-label={msg("agent.composer.attach")}
+                    >
+                      <Plus className="size-5" />
+                    </Button>
+                  </TooltipButton>
+                )}
               </>
             )}
             {stash && stash.entries.length > 0 && !dictating && (

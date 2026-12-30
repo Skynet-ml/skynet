@@ -68,7 +68,9 @@ export {
 export { PROVIDERS_CHANGED_EVENT, providerName } from "./lib/add-provider";
 export { useHostCliProviders } from "./hooks/use-host-cli-providers";
 export { engineAccountId, engineReady, signOutEverywhere } from "./lib/engine-accounts";
-export { engineModelChoice } from "./lib/engine-models";
+export { engineModelChoice, readEngineLists } from "./lib/engine-models";
+export { engineModelMenu, providerOfEngineAccount, type EngineMenu, type EngineModelChoice } from "./lib/engine-model-menu";
 export { useEngineChatSettings } from "./hooks/use-engine-chat-settings";
+export { useEngineReady } from "./hooks/use-engine-ready";
 export { useEngineSuggestion } from "./hooks/use-engine-suggestion";
 export { useCliCommands } from "./hooks/use-cli-commands";

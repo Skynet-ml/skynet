@@ -1,4 +1,5 @@
 export { DiagnosticsPanel } from "./components/DiagnosticsPanel";
+export { DiagnosticsSection } from "./components/DiagnosticsSection";
 export type {
   DiagnosticsData,
   ErrorInfo,

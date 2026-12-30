@@ -48,10 +48,14 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection, prefetchSavedSecrets } from "@/features/connectors";
+import { IssueTrackersSection } from "@/features/issues";
 import { CliSettingsTab } from "@/features/local-runtime";
 import { LocalCliUsagePanel } from "@/features/local-usage";
+import { DiagnosticsSection } from "@/features/diagnostics";
+import { WrappedSection } from "@/features/wrapped";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
+import { AppUpdateSettings } from "@/features/app-update";
 import { Input } from "@/shared/ui/primitives/input";
 import { NumberInput } from "@/shared/ui/number-input";
 import {
@@ -196,6 +200,8 @@ function AccountTab() {
       />
 
       <ExperienceLevelControl onRerun={() => setOpen(false)} />
+
+      <AppUpdateSettings />
 
       <HelpRows onLeave={() => setOpen(false)} />
     </div>
@@ -1346,16 +1352,27 @@ export function SettingsModal() {
                   <WalletTab />
                 </TabsContent>
                 <TabsContent value="usage">
-                  <UsageTab localPanel={<LocalCliUsagePanel />} />
+                  <UsageTab
+                    localPanel={
+                      <div className="flex flex-col gap-4">
+                        <LocalCliUsagePanel />
+                        <WrappedSection />
+                      </div>
+                    }
+                  />
                 </TabsContent>
                 <TabsContent value="clis">
-                  <CliSettingsTab />
+                  <div className="space-y-8">
+                    <CliSettingsTab />
+                    <DiagnosticsSection />
+                  </div>
                 </TabsContent>
                 <TabsContent value="providers">
                   <ByokKeysSection />
                 </TabsContent>
                 <TabsContent value="connectors">
                   <ConnectorsTab />
+                  <IssueTrackersSection />
                 </TabsContent>
                 <TabsContent value="mods">
                   <ModsTab />

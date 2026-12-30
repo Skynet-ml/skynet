@@ -85,6 +85,8 @@ export interface SortableColumn<R> {
   key: keyof R & string;
   label: string;
   width?: number;
+  /** The cell shows a control, or text that must not leave the page: no sorting, and not in the export. */
+  displayOnly?: boolean;
   /** Offer an Excel-style value filter on this column. */
   filter?: boolean;
   /** Cell content; defaults to the raw value. */
@@ -149,13 +151,14 @@ export function SortableTable<R extends Record<string, Primitive>>({
         count={visible.length}
         filters={columnFilters}
         resize={resize}
-        exportData={() => ({
-          columns: columns.map((column) => column.key),
-          rows: visible.map((row) =>
-            Object.fromEntries(columns.map((column) => [column.key, row[column.key]])),
-          ),
-          filename: exportName,
-        })}
+        exportData={() => {
+          const keys = columns.filter((column) => !column.displayOnly).map((column) => column.key);
+          return {
+            columns: keys,
+            rows: visible.map((row) => Object.fromEntries(keys.map((key) => [key, row[key]]))),
+            filename: exportName,
+          };
+        }}
       />
       <TableFrame>
         <TableHeader>
@@ -167,7 +170,7 @@ export function SortableTable<R extends Record<string, Primitive>>({
                 sortKey={column.key}
                 currentSort={sortKey}
                 sortDir={sortDir}
-                onSort={toggleSort}
+                onSort={column.displayOnly ? undefined : toggleSort}
                 filterCol={column.filter ? column.key : undefined}
                 filterOptions={column.filter ? options[column.key] : undefined}
                 filters={column.filter ? filters : undefined}

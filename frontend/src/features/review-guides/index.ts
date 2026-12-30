@@ -1,3 +1,4 @@
-export { ReviewGuide, type ReviewGuideProps } from "./components/ReviewGuide";
-export { ReviewGuideSettings } from "./components/ReviewGuideSettings";
+export { PullGuide } from "./components/PullGuide";
+export { ReviewGuidesSetting } from "./components/ReviewGuidesSetting";
+export { useGuidesOn } from "./lib/settings";
 export type * from "./types";

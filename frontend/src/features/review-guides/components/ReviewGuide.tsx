@@ -52,7 +52,8 @@ export interface ReviewGuideProps {
   drafts: GuideDraft[];
   setDrafts: (next: GuideDraft[]) => void;
   onWrite: () => void;
-  onAsk: (question: GuideQuestion) => void;
+  /** False when no chat opened, so the words stay. */
+  onAsk: (question: GuideQuestion) => Promise<boolean>;
   onSettings: () => void;
   /** Opens the review box; absent when the user cannot review. */
   onReview?: () => void;
@@ -369,7 +370,7 @@ function StopPage({
   files: GuideFile[];
   drafts: GuideDraft[];
   setDrafts: (next: GuideDraft[]) => void;
-  onAsk: (question: GuideQuestion) => void;
+  onAsk: (question: GuideQuestion) => Promise<boolean>;
 }) {
   const fileOf = (path: string) => files.find((file) => file.path === path);
   const paths = new Set([...stop.excerpts, ...stop.files].map((part) => part.path));
@@ -431,8 +432,9 @@ function StopPage({
             size="sm"
             className="max-lg:min-h-11"
             onClick={() => {
-              onAsk({ stop, question: null, notes: own });
-              setDrafts(drafts.filter((draft) => !own.includes(draft)));
+              void onAsk({ stop, question: null, notes: own }).then((asked) => {
+                if (asked) setDrafts(drafts.filter((draft) => !own.includes(draft)));
+              });
             }}
           >
             {msg("review_guides.ask_lines")}
@@ -465,7 +467,7 @@ function StopPage({
                 <button
                   type="button"
                   dir="auto"
-                  onClick={() => ask(question)}
+                  onClick={() => void ask(question)}
                   className="w-full cursor-pointer px-2 py-1.5 text-start text-sm text-pretty text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring max-lg:min-h-11"
                 >
                   {question}

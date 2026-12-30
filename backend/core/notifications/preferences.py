@@ -27,7 +27,6 @@ from .catalog import (
     LOCAL_DEFAULT_CELLS,
     MAX_HOLD_MINUTES,
     MIN_HOLD_MINUTES,
-    SECURITY_EVENTS,
 )
 
 logger = logging.getLogger(__name__)
@@ -146,11 +145,8 @@ class NotificationSettings:
             channel: One of the catalog channels.
 
         Returns:
-            The grid cell, ``False`` for unknown events or channels. A
-            security notice has no cell and goes only to the inbox.
+            The grid cell, ``False`` for unknown events or channels.
         """
-        if event_type in SECURITY_EVENTS:
-            return channel == INBOX
         return bool(self.grid.get(event_type, {}).get(channel, False))
 
     def any_enabled(self, event_type: str) -> bool:
@@ -160,9 +156,9 @@ class NotificationSettings:
             event_type: One of the catalog event types.
 
         Returns:
-            ``True`` when at least one channel cell is on, and for a security notice.
+            ``True`` when at least one channel cell is on.
         """
-        return event_type in SECURITY_EVENTS or any(self.grid.get(event_type, {}).values())
+        return any(self.grid.get(event_type, {}).values())
 
 
 def settings_from_row(row: NotificationPreferenceModel | None) -> NotificationSettings:

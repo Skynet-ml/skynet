@@ -46,3 +46,10 @@ const key = (choice: SnoozeChoice) =>
   choice.kind === "after" ? `${choice.minutes}` : `${choice.day} ${choice.time}`;
 
 export const sameChoice = (a: SnoozeChoice, b: SnoozeChoice) => key(a) === key(b);
+
+/** The choices of the Snooze menu now: none that is over for today, and one for each time. */
+export function snoozeMenu(choices: readonly SnoozeChoice[], now: Date) {
+  return sortSnoozeChoices(choices, now).filter(
+    ({ at, passed }, index, all) => !passed && at.getTime() !== all[index - 1]?.at.getTime(),
+  );
+}

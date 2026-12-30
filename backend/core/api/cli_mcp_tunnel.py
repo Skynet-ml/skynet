@@ -17,7 +17,7 @@ import logging
 import random
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
 from pathlib import Path
@@ -472,7 +472,7 @@ def mount_tunnel(app: FastAPI, *, job_store: Any) -> None:
 @asynccontextmanager
 async def _lifespan(
     app: Any, *, job_store: Any, parent: Callable[[Any], AbstractAsyncContextManager[Any]]
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Run the connector with the app.
 
     Args:

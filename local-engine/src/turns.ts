@@ -4,11 +4,18 @@ import type { Context } from "./context.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection } from "./ids.ts";
 import { hasPlanMode } from "./plan-mode.ts";
 import { createQueue } from "./queue.ts";
-import { id, ORCHESTRATION, WS_METHODS } from "./t3.ts";
+import { id, ORCHESTRATION, WS_METHODS, type ServerProvider, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type TurnsApi } from "./types.ts";
 
 export function createTurns(context: Context): TurnsApi {
   const { connection, shell } = context;
+
+  /** A side chat has no control for the modes: it always has those of its chat. T3 only copies them at its start. */
+  async function sideChatsOf(chatId: string): Promise<readonly T3ThreadShell[]> {
+    await shell.ready();
+    return [...shell.threads()].filter(({ lineage, archivedAt }) => lineage.sideChat === true && lineage.parentThreadId === chatId && archivedAt === null);
+  }
+
   return {
     ...createQueue(context),
 
@@ -85,13 +92,17 @@ export function createTurns(context: Context): TurnsApi {
     async setPermissionMode(chatId, mode) {
       const runtimeMode = requirePermissionMode(mode);
       await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId: id(chatId), runtimeMode });
+      for (const { id: threadId } of await sideChatsOf(chatId)) {
+        await connection.command({ type: "thread.runtime-mode.set", commandId: newCommandId(), threadId, runtimeMode });
+      }
     },
 
     async setInteractionMode(chatId, mode) {
+      const sideChats = await sideChatsOf(chatId);
+      let providers: readonly ServerProvider[] = [];
       if (mode === "plan") {
-        await shell.ready();
         const account = shell.thread(chatId).modelSelection.instanceId;
-        const { providers } = await connection.call(WS_METHODS.serverGetConfig, {});
+        ({ providers } = await connection.call(WS_METHODS.serverGetConfig, {}));
         // T3 stores the mode for every CLI. A CLI without plan mode would then edit files or fail the turn.
         const provider = providers.find((entry) => entry.instanceId === account);
         if (provider && hasPlanMode(provider) === false) {
@@ -99,6 +110,11 @@ export function createTurns(context: Context): TurnsApi {
         }
       }
       await connection.command({ type: "thread.interaction-mode.set", commandId: newCommandId(), threadId: id(chatId), interactionMode: mode });
+      for (const { id: threadId, modelSelection } of sideChats) {
+        const provider = providers.find((entry) => entry.instanceId === modelSelection.instanceId);
+        if (provider && hasPlanMode(provider) === false) continue;
+        await connection.command({ type: "thread.interaction-mode.set", commandId: newCommandId(), threadId, interactionMode: mode });
+      }
     },
   };
 }

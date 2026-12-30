@@ -1,5 +1,5 @@
 /** Small translations that several feature files need. */
-import { DateTime, id, type T3ThreadShell } from "./t3.ts";
+import { DateTime, effectiveSnoozed, id, presentThreadShell, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type ChatStatus, type ChatSummary, type ModelChoice, type PermissionMode } from "./types.ts";
 
 const PERMISSION_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
@@ -55,6 +55,13 @@ export function toStatus(status: T3ThreadShell["status"]): ChatStatus {
   }
 }
 
+/** A question, an approval or a failure after the snooze brings a chat back before its time, as in T3. */
+function wakesAt(thread: T3ThreadShell): string | null {
+  if (!thread.snoozedUntil) return null;
+  const now = new Date().toISOString();
+  return effectiveSnoozed(presentThreadShell(id("local"), thread), { now }) ? DateTime.formatIso(thread.snoozedUntil) : null;
+}
+
 export function toSummary(thread: T3ThreadShell, folder: string): ChatSummary {
   return {
     id: thread.id,
@@ -68,9 +75,15 @@ export function toSummary(thread: T3ThreadShell, folder: string): ChatSummary {
     worktreePath: thread.worktreePath,
     archived: thread.archivedAt !== null,
     pinned: (thread.pinnedAt ?? null) !== null,
+    done: thread.settledOverride === "settled",
+    wakesAt: wakesAt(thread),
+    group: thread.group?.name ?? null,
+    tags: thread.tags ?? [],
     needsAnswer: thread.pendingRuntimeRequest !== null,
     lastError: thread.lastError ?? null,
     parentId: thread.lineage.parentThreadId,
+    sideChat: thread.lineage.sideChat === true,
+    started: thread.latestRunId !== null || thread.latestUserMessageAt !== null,
     createdAt: DateTime.formatIso(thread.createdAt),
     updatedAt: DateTime.formatIso(thread.updatedAt),
   };

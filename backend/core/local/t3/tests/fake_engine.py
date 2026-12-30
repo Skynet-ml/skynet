@@ -46,13 +46,13 @@ class Handler(BaseHTTPRequestHandler):
         note("requests", {"path": self.path, "headers": dict(self.headers), "body": body})
         if self.headers["authorization"] != f"Bearer {SETTINGS['token']}":
             self.reply(401, {"error": {"code": "unauthorized", "message": "No."}})
-        elif self.path == "/v1/watch/threads":
+        elif self.path.startswith("/v1/watch/"):
             self.lines({"type": "value", "value": []})
         elif self.path == "/v1/stream/broken":
             self.lines({"type": "connection"}, {"type": "error", "error": {"code": "refused", "message": "Bad."}})
         elif self.path == "/v1/stream/missing":
             self.reply(404, {"error": {"code": "not_found", "message": "No chat.", "reason": "gone"}})
-        elif self.path == "/v1/providers/signIn":
+        elif self.path in ("/v1/providers/signIn", "/v1/git/run", "/v1/devices/openScreen"):
             self.lines({"type": "session", "id": "s-1"})
         elif self.path == "/v1/turns/stop":
             self.reply(409, {"error": {"code": "refused", "message": "No turn.", "reason": "idle"}})

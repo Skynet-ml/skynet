@@ -32,7 +32,8 @@ export function RestartDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   version: string;
-  chats: OpenChat[];
+  /** Null when the app could not read the chats. */
+  chats: OpenChat[] | null;
   /** What is new, one line for each change. */
   notes: string[];
   onRestart: () => void;
@@ -42,14 +43,20 @@ export function RestartDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={msg("app_update.restart_title", { version })}
-      description={msg(chats.length > 0 ? "app_update.restart_stops" : "app_update.restart_safe")}
+      description={msg(
+        chats === null
+          ? "app_update.restart_unknown"
+          : chats.length > 0
+            ? "app_update.restart_stops"
+            : "app_update.restart_safe",
+      )}
       confirmLabel={msg("app_update.restart")}
       cancelLabel={msg("app_update.later")}
       onConfirm={onRestart}
     >
       <div className="max-h-[45dvh] space-y-4 overflow-y-auto text-sm">
-        <ChatList title={msg("app_update.chats_work")} chats={chats.filter((c) => c.state === "works")} />
-        <ChatList title={msg("app_update.chats_wait")} chats={chats.filter((c) => c.state === "waits")} />
+        <ChatList title={msg("app_update.chats_work")} chats={(chats ?? []).filter((c) => c.state === "works")} />
+        <ChatList title={msg("app_update.chats_wait")} chats={(chats ?? []).filter((c) => c.state === "waits")} />
         {notes.length > 0 && (
           <div>
             <p className="font-medium">{msg("app_update.whats_new")}</p>

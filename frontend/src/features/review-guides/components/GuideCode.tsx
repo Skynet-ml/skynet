@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Caret, Counts, DiffView, FileGlyph, PathLabel, type DiffLine } from "@/features/submit";
+import { Caret, Counts, DiffView, FileGlyph, PathLabel, type DiffLine } from "@/features/submit/diff";
 import { msg } from "@/shared/lib/messages";
 import { cnGrid } from "@/shared/ui/disclosure";
 import { excerptLines } from "../tour";

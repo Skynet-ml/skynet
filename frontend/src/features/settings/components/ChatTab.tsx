@@ -4,6 +4,14 @@ import * as React from "react";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
+import { AccessibilityRows } from "@/features/accessibility";
+import { DesktopBehaviourRows } from "@/features/desktop-behaviour";
+import { ManagedRow } from "@/features/managed-policy";
+import { ChatListSection } from "@/features/organise-chats";
+import { ReadAloudRows } from "@/features/read-aloud";
+import { CaptureRows } from "@/features/snap-shot";
+import { ReviewGuidesSetting } from "@/features/review-guides";
+import { TextGenerationSetting } from "@/features/text-generation";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { getAgentInstructions, getLocalDictation, updateAgentInstructions } from "@/shared/lib/api";
 import {
@@ -296,31 +304,49 @@ export function ChatTab() {
           ]}
           onChange={(followUp) => setDevicePrefs({ followUp })}
         />
-        <PrefSwitch
-          icon={Lightbulb}
-          label={msg("settings.chat.suggestions")}
-          description={msg("settings.chat.suggestions.description")}
-          checked={prefs.suggestions}
-          onChange={(suggestions) => setDevicePrefs({ suggestions })}
-        />
-        <PrefSwitch
-          icon={ArrowsInLineVertical}
-          label={msg("settings.chat.compact_idle")}
-          description={msg("settings.chat.compact_idle.description")}
-          checked={prefs.compactIdle}
-          onChange={(compactIdle) => setDevicePrefs({ compactIdle })}
-        />
-        {isLocalMode() && (
+        <ManagedRow paths={["promptSuggestionsEnabled"]}>
           <PrefSwitch
-            icon={Stack}
-            label={msg("settings.chat.compact_background")}
-            description={msg("settings.chat.compact_background.description")}
-            checked={prefs.compactInBackground}
-            onChange={(compactInBackground) => setDevicePrefs({ compactInBackground })}
+            icon={Lightbulb}
+            label={msg("settings.chat.suggestions")}
+            description={msg("settings.chat.suggestions.description")}
+            checked={prefs.suggestions}
+            onChange={(suggestions) => setDevicePrefs({ suggestions })}
           />
+        </ManagedRow>
+        <ManagedRow paths={["idleCompaction", "compactIdleThreads"]}>
+          <PrefSwitch
+            icon={ArrowsInLineVertical}
+            label={msg("settings.chat.compact_idle")}
+            description={msg("settings.chat.compact_idle.description")}
+            checked={prefs.compactIdle}
+            onChange={(compactIdle) => setDevicePrefs({ compactIdle })}
+          />
+        </ManagedRow>
+        {isLocalMode() && (
+          <ManagedRow paths={["backgroundCompactionEnabled"]}>
+            <PrefSwitch
+              icon={Stack}
+              label={msg("settings.chat.compact_background")}
+              description={msg("settings.chat.compact_background.description")}
+              checked={prefs.compactInBackground}
+              onChange={(compactInBackground) => setDevicePrefs({ compactInBackground })}
+            />
+          </ManagedRow>
         )}
         <MicrophoneRow value={prefs.microphone} />
         {isLocalMode() && <DictationLanguageRow value={prefs.dictationLanguage} />}
+        {isLocalMode() && (
+          <ManagedRow paths={["textGenerationModelSelection"]}>
+            <TextGenerationSetting />
+          </ManagedRow>
+        )}
+        {isLocalMode() && (
+          <ManagedRow
+            paths={["reviewGuidesEnabled", "reviewGuideModelSelection", "reviewGuideInstructions"]}
+          >
+            <ReviewGuidesSetting />
+          </ManagedRow>
+        )}
       </section>
 
       <section className="border-t border-border/40">
@@ -404,6 +430,19 @@ export function ChatTab() {
         />
       </section>
 
+      {isLocalMode() && (
+        <section className="border-t border-border/40 empty:hidden">
+          <ReadAloudRows />
+        </section>
+      )}
+
+      {isLocalMode() && (
+        <section className="border-t border-border/40">
+          <AccessibilityRows settings={prefs} onChange={setDevicePrefs} />
+        </section>
+      )}
+      {isLocalMode() && <ChatListSection />}
+
       <section className="border-t border-border/40">
         <CodeModeSetting />
         <CommandSandboxSetting />
@@ -439,6 +478,10 @@ export function ChatTab() {
             <HomePageRow value={prefs.browserHome} />
           </>
         )}
+        <CaptureRows />
+      </section>
+      <section className="border-t border-border/40 empty:hidden">
+        <DesktopBehaviourRows />
       </section>
     </div>
   );

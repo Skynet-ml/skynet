@@ -444,6 +444,64 @@ void test("off a Mac, the folder action says Show in folder and opens the chat's
   }
 });
 
+void test("a local chat's menu opens its folder in an editor and in Finder", async () => {
+  const calls: unknown[][] = [];
+  const list = {
+    editors: [
+      { id: "vscode", label: "VS Code" },
+      { id: "zed", label: "Zed" },
+    ],
+    chosen: "zed" as string | null,
+  };
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Macintosh" });
+  Object.assign(window, {
+    skynetDesktop: {
+      listEditors: async () => list,
+      openInEditor: async (...args: unknown[]) => calls.push(args) > 0,
+      revealFolder: async (path: string) => calls.push([path]) > 0,
+    },
+  });
+  const { container, root, show } = await mount();
+  try {
+    const workspace = { provider: "local", repository: "app", path: "/tmp/app" };
+    await show([{ ...ROWS[0]!, workspace }] as never);
+    // The first menu reads the editors.
+    await pickAction(container, 0, "Show in Finder");
+    await pickAction(container, 0, "Open in Zed");
+    assert.deepEqual(calls.splice(0), [["/tmp/app"], ["/tmp/app", null, null, "zed"]]);
+
+    await click(container.querySelector('button[aria-label="More actions"]')!);
+    const more = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "Open in another editor",
+    );
+    assert.ok(more, document.body.innerHTML);
+    await React.act(async () => {
+      more.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    const other = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent === "VS Code",
+    );
+    assert.ok(other, document.body.innerHTML);
+    await click(other);
+    assert.deepEqual(calls.splice(0), [["/tmp/app", null, null, "vscode"]]);
+    assert.ok(!document.body.textContent!.includes("Show in Finder"), "the menu closes");
+
+    Object.assign(list, { editors: [], chosen: null });
+    await click(container.querySelector('button[aria-label="More actions"]')!);
+    const none = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "No editor found on this computer",
+    );
+    assert.ok(none?.disabled, document.body.innerHTML);
+  } finally {
+    Reflect.deleteProperty(navigator, "userAgent");
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 void test("Delete in a row's menu asks first, and deletes nothing before the answer", async () => {
   const { container, root, deletes } = await mount();
   await pickAction(container, 0, "Delete");
@@ -457,6 +515,49 @@ void test("Delete in a row's menu asks first, and deletes nothing before the ans
   assert.deepEqual(deletes, ["a"]);
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("in the installed app, Delete follows the choice to ask, and asks when the choice cannot be read", async () => {
+  const env = window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: unknown };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { apiUrl: "https://api.example.test", localMode: true };
+  let ask = true;
+  let unreadable = false;
+  env.skynetDesktop = {
+    behaviour: { get: async () => (unreadable ? null : { askBeforeDelete: ask }) },
+  };
+  const { container, root, deletes } = await mount();
+  const settle = () => React.act(async () => new Promise<void>((done) => setTimeout(done, 20)));
+  const question = msg("desktop_behaviour.delete_title", { title: "Tune the ranking prompt" });
+  const press = (label: string) =>
+    click([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === label)!);
+  try {
+    await pickAction(container, 0, "Delete");
+    await settle();
+    assert.ok(dialogShows(question), document.body.innerHTML);
+    await press(msg("desktop_behaviour.cancel"));
+    await settle();
+    assert.deepEqual(deletes, []);
+
+    unreadable = true;
+    await pickAction(container, 0, "Delete");
+    await settle();
+    assert.deepEqual(deletes, []);
+    await press(msg("desktop_behaviour.delete_confirm"));
+    await settle();
+    assert.deepEqual(deletes, ["a"]);
+
+    unreadable = false;
+    ask = false;
+    await pickAction(container, 1, "Delete");
+    await settle();
+    assert.deepEqual(deletes, ["a", "b"], "with the question off, the chat goes at once");
+  } finally {
+    env.__APP_ENV__ = before;
+    delete env.skynetDesktop;
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 void test("a row in a repository group does not repeat the repository's name", async () => {

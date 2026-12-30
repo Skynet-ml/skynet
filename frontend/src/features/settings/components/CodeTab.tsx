@@ -2,6 +2,10 @@
 
 import * as React from "react";
 
+import { DevicesSection } from "@/features/devices";
+import { HomeWidgetsSection } from "@/features/home-widgets";
+import { EditorSettingRow } from "@/features/open-in-editor";
+import { PhoneAccessSection } from "@/features/phone-access";
 import {
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
@@ -440,9 +444,13 @@ export function CodeTab() {
         checked={wrap}
         onChange={setCodeWrap}
       />
+      {isLocalMode() && <EditorSettingRow />}
       {isLocalMode() && <TerminalSection />}
       {isLocalMode() && <WorktreeSettings />}
       {isLocalMode() && <UpkeepSettings />}
+      {isLocalMode() && <DevicesSection />}
+      {isLocalMode() && <PhoneAccessSection />}
+      {isLocalMode() && <HomeWidgetsSection />}
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { makesCommit } from "../lib/git-actions";
 import { engineMsg } from "../lib/text";
 
 export interface GitRunInput {
+  repository?: string;
   action: GitAction;
   message?: string;
   newBranch?: boolean;
@@ -29,16 +30,19 @@ export interface GitRunInput {
  *
  * Args:
  *   action: What starts after the user agrees.
- *   status: The state of the folder now.
+ *   status: The state of the repository now.
+ *   repository: The name to show when the folder has more than one repository.
  */
 export function EngineCommitDialog({
   action,
   status,
+  repository,
   onRun,
   onClose,
 }: {
   action: GitAction;
   status: GitStatus;
+  repository?: string;
   onRun: (input: GitRunInput) => void;
   onClose: () => void;
 }) {
@@ -71,7 +75,19 @@ export function EngineCommitDialog({
         <DialogTitleRow
           title={engineMsg(`local_engine.git.${action}`)}
           description={
-            branch
+            repository ? (
+              <>
+                {msg("nested_commit.repository")} <bdi>{repository}</bdi>
+                {" · "}
+                {branch ? (
+                  <>
+                    {msg("nested_commit.branch")} <bdi dir="ltr">{branch}</bdi>
+                  </>
+                ) : (
+                  msg("nested_commit.no_branch")
+                )}
+              </>
+            ) : branch
               ? engineMsg(
                   status.isDefaultBranch
                     ? "local_engine.git.on_default_branch"
@@ -134,13 +150,23 @@ export function EngineCommitDialog({
             </div>
             {branch && (
               <div className="flex items-center justify-between gap-3 text-sm">
-                <span id={`${ids}-branch`}>{engineMsg("local_engine.git.new_branch")}</span>
+                <span id={`${ids}-branch`}>
+                  {engineMsg("local_engine.git.new_branch")}
+                  {repository && status.isDefaultBranch && (
+                    <span className="block text-xs text-muted-foreground">
+                      {msg("nested_commit.on_default", { branch })}
+                    </span>
+                  )}
+                </span>
                 <Switch
                   checked={newBranch}
                   onCheckedChange={setNewBranch}
                   aria-labelledby={`${ids}-branch`}
                 />
               </div>
+            )}
+            {repository && !branch && (
+              <p className="text-xs text-muted-foreground">{msg("nested_commit.no_branch_help")}</p>
             )}
           </div>
         )}

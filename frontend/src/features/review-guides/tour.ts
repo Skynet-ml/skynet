@@ -1,4 +1,4 @@
-import type { DiffLine } from "@/features/submit";
+import type { DiffLine } from "@/features/submit/diff";
 import type { Guide, GuideExcerpt, GuideFile, GuideRun } from "./types";
 
 /**

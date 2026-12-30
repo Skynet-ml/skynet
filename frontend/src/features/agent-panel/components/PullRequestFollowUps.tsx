@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import {
   ApiError,
   getChatPullRequests,
@@ -9,6 +10,7 @@ import {
   type ChatPullRequest,
   type FollowUpOptions,
 } from "@/shared/lib/api";
+import { parseSourceKey } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -32,7 +34,8 @@ const STOPPED_LABELS = {
  * The pull requests that a web chat opened, or that a local chat watches, each with the switch of its follow-up.
  * The switch approves later pushes, so its text says what Skynet sends and where.
  *
- * The caller keys it with the chat, so another chat starts empty.
+ * The caller keys it with the chat, so another chat starts empty. A chat of the local engine shows nothing here:
+ * the engine has its own watch, with its switch in `EngineLinkedPulls`, and two watches would start each turn twice.
  *
  * Args:
  *   chatId: The chat's id on the server.
@@ -53,9 +56,10 @@ export function PullRequestFollowUps({
   const [saving, setSaving] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const textId = React.useId();
+  const inEngine = isKnownEngineChat(parseSourceKey(chatId).id);
 
   React.useEffect(() => {
-    if (busy || saving !== null) return;
+    if (inEngine || busy || saving !== null) return;
     const read = new AbortController();
     getChatPullRequests(chatId, read.signal)
       .then(({ items }) => {
@@ -65,7 +69,7 @@ export function PullRequestFollowUps({
       // The chat works without the list; the next turn's end reads it again.
       .catch(() => undefined);
     return () => read.abort();
-  }, [chatId, busy, saving]);
+  }, [chatId, busy, saving, inEngine]);
 
   const change = async (pull: ChatPullRequest, on: boolean) => {
     setSaving(pull.id);
@@ -84,7 +88,7 @@ export function PullRequestFollowUps({
     }
   };
 
-  if (pulls.length === 0) return null;
+  if (inEngine || pulls.length === 0) return null;
   const local = isLocalMode();
   return (
     <div className="px-4 py-1">

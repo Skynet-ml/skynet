@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import socket
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -74,7 +74,7 @@ def _add_link(engine: Any, name: str, *, kind: str = "desktop", scopes: str = "s
 
 
 @asynccontextmanager
-async def _server(app: FastAPI) -> AsyncIterator[str]:
+async def _server(app: FastAPI) -> AsyncGenerator[str]:
     """Run an app on a free loopback port.
 
     Args:

@@ -1,6 +1,6 @@
 // The web side of `contracts/chat-stream/` (see `contracts/README.md`). Each recorded stream goes as
 // bytes through the real SSE reader, the event dispatcher and the chat hook. The chat that the hook
-// then shows must be the transcript that the fixture expects. The server and the Swift tests read the same files.
+// then shows must be the transcript that the fixture expects. The server tests read the same files.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { registerHooks } from "node:module";

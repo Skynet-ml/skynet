@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...notifications.apns import apns_configured
 from ...notifications.catalog import CHANNELS, DELIVERY_CHANNELS, LOCAL_CHANNELS, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES
 from ...notifications.preferences import clean_held_channels, lock_preferences, merge_grid, settings_from_row
 from ...storage.models import NotificationPreferenceModel
@@ -30,8 +29,8 @@ EventTypeValue = Literal[
     "answer_ready",
     "product_news",
 ]
-ChannelValue = Literal["inbox", "email", "chrome", "slack", "ios"]
-HeldChannelValue = Literal["email", "chrome", "slack", "ios"]
+ChannelValue = Literal["inbox", "email", "chrome", "slack"]
+HeldChannelValue = Literal["email", "chrome", "slack"]
 
 
 class NotificationPreferencesResponse(BaseModel):
@@ -49,9 +48,6 @@ class NotificationPreferencesResponse(BaseModel):
     budget_alert_fraction: float = Field(
         default=0.8,
         description="Notify once when spend reaches this fraction of the run's spending limit.",
-    )
-    ios_configured: bool = Field(
-        description="Whether this server can send to an iPhone; the ios cells do nothing until then."
     )
 
 
@@ -83,7 +79,6 @@ def _response(row: NotificationPreferenceModel | None) -> NotificationPreference
         held_channels=[ch for ch in settings.held_channels if ch in DELIVERY_CHANNELS],
         stuck_fraction=settings.stuck_fraction,
         budget_alert_fraction=settings.budget_alert_fraction,
-        ios_configured=apns_configured(),
     )
 
 

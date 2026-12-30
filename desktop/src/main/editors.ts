@@ -175,6 +175,13 @@ export function listEditors(dataDir: string, places: EditorPlaces): EditorList {
   return { editors, chosen: editors.find(({ id }) => id === saved)?.id ?? editors[0]?.id ?? null };
 }
 
+/** Save the user's choice and open nothing. False for an editor that is not on this computer. */
+export function chooseEditor(dataDir: string, places: EditorPlaces, id: unknown): boolean {
+  if (!findEditors(places).some(({ editor }) => editor.id === id)) return false;
+  fs.writeFileSync(path.join(dataDir, CHOICE_FILE), JSON.stringify({ id }));
+  return true;
+}
+
 export interface OpenRequest {
   folder: unknown;
   /** A file in the folder, or null for the folder itself. */
@@ -239,6 +246,7 @@ export function handleEditorIpc({ ipcMain, fromAppPage, stateDir, dataDir, place
     if (!fromAppPage(event)) return { editors: [], chosen: null };
     return listEditors(dataDir, places());
   });
+  ipcMain.handle("editors:choose", (event, id: unknown) => fromAppPage(event) && chooseEditor(dataDir, places(), id));
   ipcMain.handle("editors:open", (event, folder: unknown, file: unknown, line: unknown, editor: unknown) => {
     if (!fromAppPage(event)) return false;
     return openInEditor({ folder, file, line, editor }, { stateDir, dataDir }, places(), env());

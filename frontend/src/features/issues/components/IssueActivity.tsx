@@ -14,7 +14,8 @@ import {
 } from "@/shared/ui/icons";
 import { Byline, Markdown } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
-import type { IssueEvent } from "../types";
+import type { IssueActions, IssueEvent } from "../types";
+import { Reactions } from "./Reactions";
 
 const ICONS: Record<IssueEvent["kind"], Icon> = {
   comment: ChatText,
@@ -29,7 +30,14 @@ const ICONS: Record<IssueEvent["kind"], Icon> = {
   moved: ArrowRight,
 };
 
-export function IssueActivity({ events }: { events: IssueEvent[] }) {
+export function IssueActivity({
+  events,
+  onReact,
+}: {
+  events: readonly IssueEvent[];
+  /** Missing when this account cannot react. */
+  onReact?: IssueActions["react"];
+}) {
   return (
     <ol className="flex flex-col gap-5">
       {events.map((event) => {
@@ -53,7 +61,15 @@ export function IssueActivity({ events }: { events: IssueEvent[] }) {
                     : msg(`issues.did_${event.kind}`, { what: event.what })
                 }
               />
-              {event.kind === "comment" && <Markdown body={event.body} />}
+              {event.kind === "comment" && (
+                <>
+                  <Markdown body={event.body} />
+                  <Reactions
+                    reactions={event.reactions}
+                    onReact={onReact && ((...reaction) => onReact(event.id, ...reaction))}
+                  />
+                </>
+              )}
             </div>
           </li>
         );

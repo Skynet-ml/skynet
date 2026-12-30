@@ -434,6 +434,24 @@ function TerminalLabel({ tab }: TabProps) {
   );
 }
 
+/** The shell that a close stops. Null for the agent's shell 0, which stays for its tools. */
+function closableShell(tab: OpenTab, ctx: TabContext) {
+  const n = shellOf(tab);
+  const chat = ctx.conversationId ?? drafts.get(ctx.paneChat);
+  return n === 0 || !isLocalMode() || !chat ? null : { n, chat };
+}
+
+/** The program in a shell that a close stops. The tab's own name stands for a program without one. */
+function runningProgram(tab: OpenTab, ctx: TabContext): Promise<string | null> | null {
+  const shell = closableShell(tab, ctx);
+  if (!shell) return null;
+  return call<{ running: boolean; command: string | null }>(
+    `${terminalPath(shell.chat)}/activity${tabQuery(shell.n)}`,
+    // The tab must also close when the backend does not answer.
+    { signal: AbortSignal.timeout(3000) },
+  ).then(({ running, command }) => (running ? (command ?? tabName(shell.n)) : null));
+}
+
 /**
  * Stop a closed Terminal tab's shell. The agent's shell 0 stays for its tools.
  *
@@ -442,10 +460,9 @@ function TerminalLabel({ tab }: TabProps) {
  *   ctx: The pane's context.
  */
 function closeTerminal(tab: OpenTab, ctx: TabContext) {
-  const n = shellOf(tab);
-  if (n === 0 || !isLocalMode()) return;
-  const chat = ctx.conversationId ?? drafts.get(ctx.paneChat);
-  if (!chat) return;
+  const shell = closableShell(tab, ctx);
+  if (!shell) return;
+  const { n, chat } = shell;
   void inOrder(() => call(`${terminalPath(chat)}${tabQuery(n)}`, { method: "DELETE" })).catch(
     () => {},
   );
@@ -456,4 +473,5 @@ export const terminalTab: TabView = {
   Label: TerminalLabel,
   Body: TerminalBody,
   onClose: closeTerminal,
+  running: runningProgram,
 };

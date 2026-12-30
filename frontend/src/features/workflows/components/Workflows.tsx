@@ -29,7 +29,7 @@ import {
 import { Input } from "@/shared/ui/primitives/input";
 import { SearchField } from "@/shared/ui/search-field";
 import { Segmented } from "@/shared/ui/segmented";
-import { fileName } from "../lib/steps";
+import { fileName, isFileName } from "../lib/steps";
 import type {
   FileActions,
   Load,
@@ -41,7 +41,7 @@ import type {
   WorkflowRunDetail,
 } from "../types";
 import { FileView, type FileDraft } from "./FileView";
-import { IconAction, RowBones, StateMark } from "./parts";
+import { IconAction, Problems, RowBones, StateMark } from "./parts";
 import { RunView } from "./RunView";
 
 type Tab = "waiting" | "runs" | "files";
@@ -52,6 +52,8 @@ export interface WorkflowsProps {
   /** Every question of the runs, answered ones too. */
   questions: WorkflowQuestion[];
   files: WorkflowFile[];
+  /** The file whose last save was refused, and why. */
+  refused?: Pick<WorkflowFile, "name" | "problems"> | null;
   /** The folder that holds the files. */
   directory: string;
   /** The text of a new file. */
@@ -80,6 +82,7 @@ export function Workflows({
   runs,
   questions,
   files,
+  refused,
   directory,
   template,
   load,
@@ -127,6 +130,7 @@ export function Workflows({
   const openFile =
     open?.kind === "file" ? files.find((file) => file.name === open.name) : undefined;
   const current = openRun ?? openFile;
+  const refusedFor = (name: string) => (refused?.name === name ? refused.problems : []);
   const filtered = Boolean(needle) || (tab !== "files" && workflow !== null);
 
   const pickTab = (next: Tab) => {
@@ -272,6 +276,7 @@ export function Workflows({
           {tab === "files" && naming && (
             <NewFile
               taken={files.map((file) => file.name)}
+              refusedFor={refusedFor}
               onCancel={() => setNaming(false)}
               onCreate={async (name) => {
                 if (!(await actions.saveFile(name, template))) return false;
@@ -309,6 +314,7 @@ export function Workflows({
               key={openFile.name}
               file={openFile}
               draft={drafts[openFile.name]}
+              refused={refusedFor(openFile.name)}
               setDraft={(draft) => setDrafts((all) => ({ ...all, [openFile.name]: draft }))}
               actions={{
                 ...actions,
@@ -497,10 +503,12 @@ function FileRow({
 
 function NewFile({
   taken,
+  refusedFor,
   onCreate,
   onCancel,
 }: {
   taken: string[];
+  refusedFor: (name: string) => WorkflowFile["problems"];
   onCreate: (name: string) => Promise<boolean>;
   onCancel: () => void;
 }) {
@@ -508,8 +516,10 @@ function NewFile({
   const [state, setState] = React.useState<"idle" | "creating" | "failed">("idle");
   const name = fileName(input);
   const exists = taken.includes(name);
+  const invalid = Boolean(name) && !isFileName(name);
+  const refused = refusedFor(name);
   const create = async () => {
-    if (!name || exists || state === "creating") return;
+    if (!name || exists || invalid || state === "creating") return;
     setState("creating");
     if (!(await onCreate(name).catch(() => false))) setState("failed");
   };
@@ -528,7 +538,7 @@ function NewFile({
           value={input}
           placeholder="release.ts"
           aria-label={msg("workflows.file_name")}
-          aria-invalid={exists || undefined}
+          aria-invalid={exists || invalid || undefined}
           className="min-w-0 flex-1"
           onChange={(event) => {
             setInput(event.target.value);
@@ -538,17 +548,26 @@ function NewFile({
             if (event.key === "Escape") onCancel();
           }}
         />
-        <Button type="submit" disabled={!name || exists || state === "creating"}>
+        <Button type="submit" disabled={!name || exists || invalid || state === "creating"}>
           {msg("workflows.create")}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel}>
           {msg("workflows.cancel")}
         </Button>
       </div>
-      {(exists || state === "failed") && (
-        <p role="alert" className="text-xs text-[var(--danger)]">
-          {msg(exists ? "workflows.file_exists" : "workflows.save_failed")}
-        </p>
+      {(exists || invalid || state === "failed") && (
+        <div role="alert" className="text-xs text-[var(--danger)]">
+          {msg(
+            exists
+              ? "workflows.file_exists"
+              : invalid
+                ? "workflows.file_invalid"
+                : refused.length
+                  ? "workflows.save_refused"
+                  : "workflows.save_failed",
+          )}
+          {state === "failed" && <Problems problems={refused} />}
+        </div>
       )}
     </form>
   );

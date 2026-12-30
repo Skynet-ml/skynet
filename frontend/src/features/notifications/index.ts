@@ -14,7 +14,6 @@ export {
   heldChannels,
   localOffReason,
   slackGridReady,
-  iosGridReady,
   type GridChannel,
   type GridEventType,
 } from "./lib/catalog";

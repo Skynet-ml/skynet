@@ -28,5 +28,11 @@ export function gitSteps(status: GitStatus): GitStep[] {
   return steps;
 }
 
+const NESTED: readonly GitStep[] = ["commit_push", "commit", "push"];
+
+/** The steps for a repository below the chat's folder. The rest belongs to the chat's own repository. */
+export const nestedSteps = (status: GitStatus): GitStep[] =>
+  gitSteps(status).filter((step) => NESTED.includes(step));
+
 /** Whether the action makes a commit, so it asks for a message and files first. */
 export const makesCommit = (step: GitStep) => step.startsWith("commit");

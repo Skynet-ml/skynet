@@ -555,6 +555,113 @@
   --spotlight-dim: rgba(0, 0, 0, 0.62);
 }
 
+/* The contrast choice (device-prefs.ts). Below 100% text and lines move toward what is behind
+   them; above it text moves to black or white and lines take some of the text color. The root
+   mixes the colors of the current theme, and the page and each `.app-own-colors` part then use
+   the mixed color under the theme's own name, so each color that reads a token follows. The
+   attribute is written three times to win over the rules of a custom theme. */
+html[data-contrast] {
+  --contrast-keep: calc(min(var(--contrast), 100) * 1%);
+  --contrast-more: calc(max(var(--contrast) - 100, 0) * 1%);
+  --contrast-line: calc(var(--contrast-more) / 4);
+  --contrast-end: black;
+  --contrast-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--foreground) var(--contrast-keep), var(--background)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-text-1: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--text-1) var(--contrast-keep), var(--background)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-text-2: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--text-2) var(--contrast-keep), var(--background)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-text-3: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--text-3) var(--contrast-keep), var(--background)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-muted-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--muted-foreground) var(--contrast-keep), var(--background)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-card-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--card-foreground) var(--contrast-keep), var(--card)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-popover-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--popover-foreground) var(--contrast-keep), var(--popover)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-secondary-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--secondary-foreground) var(--contrast-keep), var(--secondary)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-accent-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--accent-foreground) var(--contrast-keep), var(--accent)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-sidebar-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--sidebar-foreground) var(--contrast-keep), var(--sidebar)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-sidebar-accent-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--sidebar-accent-foreground) var(--contrast-keep), var(--sidebar-accent)),
+    var(--contrast-end) var(--contrast-more)
+  );
+  --contrast-border: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--border) var(--contrast-keep), transparent),
+    var(--foreground) var(--contrast-line)
+  );
+  --contrast-border-subtle: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--border-subtle) var(--contrast-keep), transparent),
+    var(--foreground) var(--contrast-line)
+  );
+  --contrast-input: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--input) var(--contrast-keep), transparent),
+    var(--foreground) var(--contrast-line)
+  );
+  --contrast-sidebar-border: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--sidebar-border) var(--contrast-keep), transparent),
+    var(--foreground) var(--contrast-line)
+  );
+}
+html[data-contrast].dark {
+  --contrast-end: white;
+}
+html[data-contrast][data-contrast][data-contrast] :is(body, .app-own-colors) {
+  --foreground: var(--contrast-foreground);
+  --text-1: var(--contrast-text-1);
+  --text-2: var(--contrast-text-2);
+  --text-3: var(--contrast-text-3);
+  --muted-foreground: var(--contrast-muted-foreground);
+  --card-foreground: var(--contrast-card-foreground);
+  --popover-foreground: var(--contrast-popover-foreground);
+  --secondary-foreground: var(--contrast-secondary-foreground);
+  --accent-foreground: var(--contrast-accent-foreground);
+  --sidebar-foreground: var(--contrast-sidebar-foreground);
+  --sidebar-accent-foreground: var(--contrast-sidebar-accent-foreground);
+  --border: var(--contrast-border);
+  --border-subtle: var(--contrast-border-subtle);
+  --input: var(--contrast-input);
+  --sidebar-border: var(--contrast-sidebar-border);
+}
+
 /* ════════════════════════════════════════════
    THEME INLINE — Tailwind v4 theme registration
    ════════════════════════════════════════════ */
@@ -1985,6 +2092,21 @@ aside {
   button[data-slot="button"]:active {
     transform: scale(0.97);
     transition-duration: 100ms;
+  }
+}
+
+/* iOS Safari zooms the page when a field with text under 16px gets the focus, and it stays
+   zoomed. The root size on a phone is 14.4px, so every rem-based field is under that. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select,
+  .composer-scroll,
+  [contenteditable="true"],
+  .cm-editor:has([contenteditable="true"]),
+  .cm-editor:has([contenteditable="true"]) .cm-scroller {
+    font-size: 16px !important;
+    text-overflow: ellipsis;
   }
 }
 

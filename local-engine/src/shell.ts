@@ -80,8 +80,19 @@ export class Shell {
     return this.#folders.get(projectId)?.workspaceRoot ?? "";
   }
 
+  folders(): ReadonlyArray<{ readonly id: string; readonly path: string }> {
+    return [...this.#folders.values()].map((project) => ({ id: project.id, path: project.workspaceRoot }));
+  }
+
   projectIdForFolder(folder: string): string | undefined {
     for (const project of this.#folders.values()) if (project.workspaceRoot === folder) return project.id;
+    return undefined;
+  }
+
+  /** The project whose main remote is this repository. */
+  projectIdForRepository(host: string, repository: string): string | undefined {
+    const key = `${host}/${repository}`.toLowerCase();
+    for (const project of this.#folders.values()) if (project.repositoryIdentity?.canonicalKey.toLowerCase() === key) return project.id;
     return undefined;
   }
 

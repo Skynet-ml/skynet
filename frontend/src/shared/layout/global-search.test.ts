@@ -35,6 +35,9 @@ stub("@/features/settings", {
   useOpenMcpSetup: () => () => {},
   useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo: () => {}, guided: false }),
 });
+// The real barrel loads react-dom before a test makes its window.
+let engineReady = false;
+stub("@/features/local-runtime", { useEngineReady: () => engineReady });
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
 stub("@/shared/hooks/use-linked-account", {
   useLinkedAccount: () => undefined,
@@ -74,7 +77,7 @@ const { setServerMessages } = await jiti.import<{
 }>("@/shared/lib/runtime-messages");
 const messages = buildActiveCatalog("en");
 setServerMessages(messages, "en");
-const { APP_PAGES } = await jiti.import<{ APP_PAGES: { id: string }[] }>("@/shared/lib/app-pages");
+const { APP_PAGES } = await jiti.import<{ APP_PAGES: { id: string; localOnly?: boolean }[] }>("@/shared/lib/app-pages");
 
 void test("Downloads and Storage stay searchable on the web but not in the desktop app", () => {
   const previousMode = process.env.APP_LOCAL_MODE;
@@ -87,10 +90,49 @@ void test("Downloads and Storage stay searchable on the web but not in the deskt
           html.includes(`id="global-search-page-${page.id}"`),
           // The server render has no Local/Web pick, so it shows the Mac's own data.
           // New optimization has no entry: a new optimization starts in a chat.
-          page.id !== "submit" && !(local && (page.id === "download" || page.id === "storage")),
+          // No engine answered, so its pages stay out of the search too.
+          page.id !== "submit" &&
+            !page.localOnly &&
+            !(local && (page.id === "download" || page.id === "storage")),
           `${local}: ${page.id}`,
         );
       }
+    }
+  } finally {
+    if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
+    else process.env.APP_LOCAL_MODE = previousMode;
+  }
+});
+
+void test("Issues is in the search only in the desktop app with its engine on", () => {
+  const previousMode = process.env.APP_LOCAL_MODE;
+  try {
+    for (const [local, ready] of [
+      [false, true],
+      [true, false],
+      [true, true],
+    ] as const) {
+      process.env.APP_LOCAL_MODE = local ? "1" : "0";
+      engineReady = ready;
+      const html = renderToStaticMarkup(React.createElement(GlobalSearch));
+      assert.equal(html.includes('id="global-search-page-issues"'), local && ready);
+    }
+  } finally {
+    engineReady = false;
+    if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
+    else process.env.APP_LOCAL_MODE = previousMode;
+  }
+});
+
+void test("the help actions are in the search only in the desktop app", () => {
+  const previousMode = process.env.APP_LOCAL_MODE;
+  try {
+    for (const local of [false, true]) {
+      process.env.APP_LOCAL_MODE = local ? "1" : "0";
+      const html = renderToStaticMarkup(React.createElement(GlobalSearch));
+      assert.equal(html.includes('id="global-search-action-help-feedback"'), local);
+      // The stubbed shell has no agent panel, so no chat can start.
+      assert.equal(html.includes('id="global-search-action-help-agent"'), false);
     }
   } finally {
     if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;

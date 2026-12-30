@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { editorArgs, type EditorPlaces, findEditors, listEditors, openInEditor } from "../src/main/editors";
+import { chooseEditor, editorArgs, type EditorPlaces, findEditors, handleEditorIpc, listEditors, openInEditor } from "../src/main/editors";
 import { recordPickedFolder } from "../src/main/folders";
 
 let tmp: string;
@@ -38,6 +38,35 @@ describe("listEditors", () => {
     expect(findEditors(places)).toEqual([]);
     app("Cursor.app", "Contents", "Resources", "app", "bin", "cursor");
     expect(ids()).toEqual(["cursor"]);
+  });
+});
+
+describe("chooseEditor", () => {
+  it("saves an editor of this computer and refuses every other id", () => {
+    executable(path.join(bin, "code"));
+    executable(path.join(bin, "codium"));
+    expect(chooseEditor(tmp, places, "vscodium")).toBe(true);
+    for (const id of ["goland", "/bin/sh", "", null, { id: "vscode" }]) expect(chooseEditor(tmp, places, id)).toBe(false);
+    expect(listEditors(tmp, places).chosen).toBe("vscodium");
+  });
+
+  it("answers only the app's own page", () => {
+    executable(path.join(bin, "code"));
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const listen = (own: boolean) =>
+      handleEditorIpc({
+        ipcMain: { handle: (channel, handler) => void handlers.set(channel, handler as (...args: unknown[]) => unknown) },
+        fromAppPage: () => own,
+        stateDir: tmp,
+        dataDir: tmp,
+        places: () => places,
+        env: () => ({}),
+      });
+    listen(false);
+    expect(handlers.get("editors:choose")!({}, "vscode")).toBe(false);
+    expect(fs.existsSync(path.join(tmp, "editor.json"))).toBe(false);
+    listen(true);
+    expect(handlers.get("editors:choose")!({}, "vscode")).toBe(true);
   });
 });
 

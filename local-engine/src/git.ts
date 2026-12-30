@@ -1,8 +1,10 @@
 /** Git actions in the chat's folder: status, branches, pull, and commit, push and pull request as one action. */
-import { chatFolder } from "./chat-folder.ts";
+import { join } from "node:path";
+import { chatFolder, repositoryFolder } from "./chat-folder.ts";
 import type { Context } from "./context.ts";
 import { WS_METHODS, id, type RpcInput, type RpcStreamValue } from "./t3.ts";
-import { LocalChatError, type GitApi, type GitRunEvent, type GitStatus } from "./types.ts";
+import { LocalChatError, type GitApi, type GitRunEvent, type GitStatus, type RepositoryGitStatus } from "./types.ts";
+import { repositoriesBelow } from "./worktree-files.ts";
 
 type StatusEvent = RpcStreamValue<typeof WS_METHODS.subscribeVcsStatus>;
 type Local = Extract<StatusEvent, { _tag: "snapshot" }>["local"];
@@ -50,25 +52,32 @@ function toEvent(event: ActionEvent): GitRunEvent | null {
 }
 
 export function createGit(context: Context): GitApi {
-  const { connection } = context;
+  const { connection, shell } = context;
+  const watchFolder = (cwd: string, onChange: (status: GitStatus) => void, onError: (error: LocalChatError) => void) => {
+    let local: Local | undefined;
+    let remote: Remote = null;
+    return connection.subscribe(
+      WS_METHODS.subscribeVcsStatus,
+      () => ({ cwd }),
+      (event) => {
+        if (event._tag !== "remoteUpdated") local = event.local;
+        if (event._tag !== "localUpdated") remote = event.remote;
+        if (local) onChange(toStatus(local, remote));
+      },
+      onError,
+    );
+  };
+  /** T3 looks at a folder by itself only at times, and after a turn only at the folder of the chat. */
+  const lookAgain = (cwd: string) =>
+    void connection.call(WS_METHODS.vcsRefreshStatus, { cwd, localOnly: true, omitResult: true }).catch(() => {
+      // The status that the page has stays. T3 reads it again later.
+    });
   return {
-    watchStatus(chatId, onChange, onError) {
-      let local: Local | undefined;
-      let remote: Remote = null;
+    watchStatus(chatId, onChange, onError, repository) {
       let left = false;
       let stop = () => {};
-      void chatFolder(context, chatId).then((cwd) => {
-        if (left) return;
-        stop = connection.subscribe(
-          WS_METHODS.subscribeVcsStatus,
-          () => ({ cwd }),
-          (event) => {
-            if (event._tag !== "remoteUpdated") local = event.local;
-            if (event._tag !== "localUpdated") remote = event.remote;
-            if (local) onChange(toStatus(local, remote));
-          },
-          onError,
-        );
+      void repositoryFolder(context, chatId, repository).then((cwd) => {
+        if (!left) stop = watchFolder(cwd, onChange, onError);
       }, onError);
       return () => {
         left = true;
@@ -76,8 +85,99 @@ export function createGit(context: Context): GitApi {
       };
     },
 
-    async run({ chatId, action, message, newBranch, expectedBranch, files }, onEvent) {
-      const cwd = await chatFolder(context, chatId);
+    watchRepositories(chatId, onChange, onError) {
+      let left = false;
+      let main: GitStatus | undefined;
+      let stop = () => {};
+      const below = new Map<string, { submodule: boolean; status?: GitStatus; stop: () => void }>();
+      const tell = () => {
+        // Not before every repository answered once: a list that grows would change what the page chooses.
+        if (left || !main || [...below.values()].some(({ status }) => !status)) return;
+        const nested = [...below].map(([path, { submodule, status }]): RepositoryGitStatus => ({ path, submodule, status: status! }));
+        onChange([{ path: "", submodule: false, status: main }, ...nested.sort((a, b) => (a.path < b.path ? -1 : 1))]);
+      };
+      const forget = (path: string) => {
+        below.get(path)?.stop();
+        below.delete(path);
+      };
+      const look = async (cwd: string) => {
+        const found = await repositoriesBelow(cwd);
+        if (left) return;
+        for (const path of [...below.keys()]) if (!found.some((repository) => repository.path === path)) forget(path);
+        for (const { path, submodule } of found) {
+          const known = below.get(path);
+          if (known) {
+            known.submodule = submodule;
+            lookAgain(join(cwd, path));
+            continue;
+          }
+          const entry: { submodule: boolean; status?: GitStatus; stop: () => void } = { submodule, stop: () => {} };
+          below.set(path, entry);
+          entry.stop = watchFolder(
+            join(cwd, path),
+            (status) => {
+              entry.status = status;
+              tell();
+            },
+            (error) => {
+              // A lost connection comes back by itself. After another error the next look tries this repository again.
+              if (error.code === "disconnected" || below.get(path) !== entry) return;
+              forget(path);
+              tell();
+            },
+          );
+        }
+        tell();
+      };
+      void chatFolder(context, chatId).then((cwd) => {
+        if (left) return;
+        let looking: Promise<void> | null = null;
+        let again = false;
+        const lookOnce = () => {
+          if (looking) return void (again = true);
+          looking = look(cwd).finally(() => {
+            looking = null;
+            const repeat = again && !left;
+            again = false;
+            if (repeat) lookOnce();
+          });
+        };
+        const stopStatus = watchFolder(
+          cwd,
+          (status) => {
+            main = status;
+            // A new or removed repository also changes the files of the folder around it.
+            lookOnce();
+          },
+          onError,
+        );
+        const chatStatus = () => [...shell.threads()].find((thread) => thread.id === chatId)?.status;
+        let last = chatStatus();
+        // The end of a turn: it can change a nested repository and nothing in the folder around it.
+        const stopChat = shell.onChange(
+          () => {
+            const now = chatStatus();
+            if (now === last) return;
+            last = now;
+            lookOnce();
+          },
+          () => {}, // The status stream tells about the same lost connection.
+        );
+        stop = () => {
+          stopStatus();
+          stopChat();
+        };
+      }, onError);
+      return () => {
+        left = true;
+        stop();
+        for (const path of [...below.keys()]) forget(path);
+      };
+    },
+
+    async run({ chatId, repository, action, message, newBranch, expectedBranch, files }, onEvent) {
+      const cwd = await repositoryFolder(context, chatId, repository);
+      const main = await chatFolder(context, chatId);
       if (connection.state !== "connected") throw new LocalChatError("disconnected", "The T3 server is not connected.");
       if (files?.length === 0) throw new LocalChatError("invalid", "Choose at least one file, or leave the list out for all files.");
       const input: RpcInput<typeof WS_METHODS.gitRunStackedAction> = {
@@ -109,6 +209,8 @@ export function createGit(context: Context): GitApi {
         },
         (event) => {
           const item = toEvent(event);
+          // A new commit of a submodule is a change in the repository around it.
+          if (repository && (item?.type === "done" || item?.type === "failed")) lookAgain(main);
           if (item === null || over) return;
           if (item.type === "done" || item.type === "failed") finish(item);
           else onEvent(item);

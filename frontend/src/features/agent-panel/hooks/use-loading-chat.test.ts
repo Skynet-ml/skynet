@@ -167,7 +167,7 @@ async function mount() {
     setWorkspaceOverride: () => {}, rememberEnvironment: () => {}, noteMissedReply: () => {}, noteForkSource: () => {},
     toast: { error: (text: string) => log.toasts.push(text) }, msg: (key: string) => key,
   });
-  const pick = panelCallback("pickConversation", { preloadMessageMarkdown: () => {}, asPick, handlePickConversation });
+  const pick = panelCallback("openHere", { preloadMessageMarkdown: () => {}, asPick, handlePickConversation });
   const answer = (n: number, value: Answer) => React.act(async () => answers[n - 1](value));
   return {
     log,
@@ -298,7 +298,7 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
     const code = ts.transpileModule(`(${value.getText(panel)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
     }).outputText;
-    const parts = ["WorkspaceChip", "ComposerModelMenu", "BarBone", "ConfirmDialog"];
+    const parts = ["WorkspaceChip", "McpScopeButton", "ComposerModelMenu", "BarBone", "ConfirmDialog"];
     const context: Record<string, unknown> = {
       React,
       openingChat,
@@ -311,9 +311,10 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
       deletingChat: null,
       msg: (key: string) => key,
       isLocalMode: () => true,
+      mcpScope: { shown: true },
     };
     for (const part of parts) context[part] = part;
-    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed"];
+    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed", "modelMenuLists"];
     for (const name of free) context[name] = undefined;
     const node = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
     const names: unknown[] = [];
@@ -325,7 +326,7 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
     walk(node);
     return names;
   };
-  assert.deepEqual(bar("barStart", false), ["WorkspaceChip"]);
+  assert.deepEqual(bar("barStart", false), ["WorkspaceChip", "McpScopeButton"]);
   assert.deepEqual(bar("barStart", true), ["BarBone"]);
   assert.deepEqual(bar("barEnd", false), ["ComposerModelMenu", "ConfirmDialog"]);
   assert.deepEqual(bar("barEnd", true), ["BarBone", "ConfirmDialog"]);
@@ -357,6 +358,9 @@ test("New chat while a picked chat loads frees the composer, and the late answer
   await p.pick("b");
   const steps: string[] = [];
   const newChat = panelCallback("handleNewConversation", {
+    // No pop-out window: it would keep its own chat.
+    keepsNew: () => false,
+    newChatHref: () => "",
     dropLoad: p.seen.hook.dropLoad,
     agent: { newSession: () => steps.push("new session") },
     store: { setActiveId: (id: string | null) => steps.push(`active ${id}`) },

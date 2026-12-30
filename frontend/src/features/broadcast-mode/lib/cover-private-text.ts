@@ -2,12 +2,15 @@ import { findPrivateText } from "./private-text";
 
 const NAME = "private-text";
 const FIELD = "data-private-text";
+const WHOLE = "data-private-block";
 const BLOCK = "p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre, .cm-line";
 
 // The gray works on the light and the dark theme. A field cannot hold a highlight, so it shows dots.
 const STYLE = `
 ::highlight(${NAME}) { color: transparent; background-color: #808080; text-shadow: none; }
-:is(input, textarea)[${FIELD}] { -webkit-text-security: disc; }`;
+:is(input, textarea)[${FIELD}] { -webkit-text-security: disc; }
+[${WHOLE}] { clip-path: inset(50%); pointer-events: none; }
+@media (forced-colors: active) { ::highlight(${NAME}) { forced-color-adjust: none; } }`;
 
 const isElement = (node: Node | null): node is Element => node?.nodeType === Node.ELEMENT_NODE;
 
@@ -33,13 +36,19 @@ function readText(root: Element) {
 /**
  * Covers each private detail in a window until the returned function runs. It only paints over
  * the text: the page, what the user copies and what they send stay the same.
+ *
+ * A browser without the CSS Custom Highlight API cannot paint over a part of a text. There, each
+ * block with a private detail is hidden as a whole, so the detail never shows.
  */
 export function coverPrivateText(doc: Document): () => void {
   const view = doc.defaultView as (Window & typeof globalThis) | null;
   if (!view) return () => {};
-  const cover = new view.Highlight();
-  cover.priority = 1000;
-  view.CSS.highlights.set(NAME, cover);
+  const registry = typeof view.Highlight === "function" ? view.CSS?.highlights : undefined;
+  const cover = registry ? new view.Highlight() : null;
+  if (cover) {
+    cover.priority = 1000;
+    registry?.set(NAME, cover);
+  }
   const sheet = new view.CSSStyleSheet();
   sheet.replaceSync(STYLE);
   doc.adoptedStyleSheets.push(sheet);
@@ -48,7 +57,7 @@ export function coverPrivateText(doc: Document): () => void {
   const waiting = new Set<Element>();
 
   const clear = (root: Element) => {
-    painted.get(root)?.forEach((range) => cover.delete(range));
+    painted.get(root)?.forEach((range) => cover?.delete(range));
     painted.delete(root);
   };
   const queue = (parent: Node | null) => {
@@ -62,7 +71,7 @@ export function coverPrivateText(doc: Document): () => void {
     }
   };
   const visit = (root: Node) => {
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = doc.createTreeWalker(root, view.NodeFilter.SHOW_TEXT | view.NodeFilter.SHOW_ELEMENT);
     for (let node: Node | null = root; node; node = walker.nextNode()) {
       if (node.nodeType === Node.TEXT_NODE) queue(node.parentNode);
       else if (isElement(node)) {
@@ -76,6 +85,10 @@ export function coverPrivateText(doc: Document): () => void {
       clear(root);
       if (!root.isConnected) continue;
       const { text, parts } = readText(root);
+      if (!cover) {
+        root.toggleAttribute(WHOLE, findPrivateText(text).length > 0);
+        continue;
+      }
       const ranges = findPrivateText(text).flatMap(([start, end]) =>
         parts.flatMap(({ node, start: offset }) => {
           const from = Math.max(0, start - offset);
@@ -117,15 +130,19 @@ export function coverPrivateText(doc: Document): () => void {
     subtree: true,
     childList: true,
     characterData: true,
-    attributeFilter: ["value"],
+    attributeFilter: ["value", "type"],
   });
   doc.addEventListener("input", onInput, true);
+  // Code that runs on blur can put a value back in a field without an input event.
+  doc.addEventListener("focusout", onInput);
 
   return () => {
     observer.disconnect();
     doc.removeEventListener("input", onInput, true);
+    doc.removeEventListener("focusout", onInput);
     doc.querySelectorAll(`[${FIELD}]`).forEach((field) => field.removeAttribute(FIELD));
+    doc.querySelectorAll(`[${WHOLE}]`).forEach((block) => block.removeAttribute(WHOLE));
     doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter((other) => other !== sheet);
-    view.CSS.highlights.delete(NAME);
+    registry?.delete(NAME);
   };
 }

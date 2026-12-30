@@ -130,6 +130,7 @@ export async function engineTurn(req: GeneralistAgentRequest): Promise<EngineTur
       ...(chatId ? { folder: "" } : place(req.workspace)),
       title: firstTitle(req.user_message),
       ...(attachments.length ? { attachments } : {}),
+      ...(req.mcp_servers && (!chatId || moves) ? { mcpServers: req.mcp_servers } : {}),
     },
   };
 }

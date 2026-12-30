@@ -6,7 +6,7 @@ import type { TerminalSession } from "./types.ts";
 
 export type PtyOutput =
   | { readonly type: "data"; readonly data: string }
-  | { readonly type: "activity"; readonly running: boolean }
+  | { readonly type: "activity"; readonly running: boolean; readonly command?: string }
   | { readonly type: "exit"; readonly code: number | null };
 
 export interface PtyInput {
@@ -100,14 +100,19 @@ export async function openPty(connection: T3Connection, input: PtyInput, onOutpu
   // No `cwd`: with it T3 would start a new shell by itself when this one is gone.
   const leaveOutput = connection.subscribe(WS_METHODS.terminalAttach, () => ({ ...key, ...cursor }), onEvent, () => end(null));
   let running = false;
+  let command: string | undefined;
   const leaveList = connection.subscribe(WS_METHODS.subscribeTerminalMetadata, () => ({}), (event) => {
     if (ended || event.type === "remove") return;
     const own = (event.type === "snapshot" ? event.terminals : [event.terminal]).find(
       (terminal) => terminal.threadId === key.threadId && terminal.terminalId === key.terminalId,
     );
-    if (own === undefined || own.hasRunningSubprocess === running) return;
+    if (own === undefined) return;
+    // Without a program the label is only the name of the terminal.
+    const next = own.hasRunningSubprocess ? own.label : undefined;
+    if (own.hasRunningSubprocess === running && next === command) return;
     running = own.hasRunningSubprocess;
-    onOutput({ type: "activity", running });
+    command = next;
+    onOutput({ type: "activity", running, ...(command ? { command } : {}) });
   }, () => {}); // Without the list the terminal still works.
   const unsubscribe = () => {
     leaveOutput();

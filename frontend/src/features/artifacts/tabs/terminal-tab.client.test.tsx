@@ -90,6 +90,8 @@ let failAdopts = 0;
 const taken = new Set<string>();
 /** The test's name for each draft key, in the order they reach the backend: draft, draft2, ... */
 const draftNames = new Map<string, string>();
+/** What runs in each shell; null when the backend cannot tell. */
+let activity: { running: boolean; command: string | null } | null = null;
 let started = 0;
 /** How many of the next shells end at once. */
 let endAtOnce = 0;
@@ -139,6 +141,7 @@ async function backend(url: URL, method: string): Promise<Response> {
     return json({ moved });
   }
   if (action === "run") return json({ outcome: "typed" });
+  if (action === "activity") return activity ? json(activity) : json({}, 502);
   if (method === "DELETE") {
     shells.delete(key);
     return json({ closed: true });
@@ -585,4 +588,59 @@ void it("stops after shells that end at once, and offers a restart", async () =>
   await view.show("terminal");
   assert.equal(calls.filter((c) => c === "POST chat-loop#0").length, 3);
   assert.ok(view.host.textContent?.includes(msg("agent.terminal.restart")));
+});
+
+void it("in the installed app, a close asks only while a program runs and the choice is on", async () => {
+  const env = window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: unknown };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { ...(before as object), localMode: true };
+  let ask = true;
+  env.skynetDesktop = { behaviour: { get: async () => ({ askBeforeTerminalClose: ask }) } };
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+  const answer = async (label: string) => {
+    const button = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+      (each) => each.textContent === label,
+    );
+    assert.ok(button, document.body.innerHTML);
+    await act(async () => button.click());
+    await settle();
+  };
+  const stops = () => calls.filter((call) => call.startsWith("DELETE")).length;
+  try {
+    const p = await pane("A");
+    await p.show("terminal");
+    await p.more();
+    await p.more();
+    await p.more();
+    assert.equal(p.names().length, 4);
+
+    activity = { running: true, command: "npm run dev" };
+    await p.close(3);
+    assert.ok(dialog().includes(msg("desktop_behaviour.terminal_title")), document.body.innerHTML);
+    assert.ok(dialog().includes("npm run dev"));
+    await answer(msg("desktop_behaviour.cancel"));
+    assert.equal(p.names().length, 4);
+    assert.equal(stops(), 0, "Cancel leaves the program alone");
+    await p.close(3);
+    await answer(msg("desktop_behaviour.terminal_confirm"));
+    assert.equal(p.names().length, 3);
+    assert.equal(stops(), 1);
+
+    activity = { running: false, command: null };
+    await p.close(2);
+    assert.equal(p.names().length, 2, "an idle shell closes at once");
+
+    activity = null;
+    await p.close(1);
+    assert.equal(p.names().length, 1, "a check that fails does not keep the tab open");
+
+    activity = { running: true, command: "vim" };
+    ask = false;
+    await p.close(0);
+    assert.equal(p.names().length, 0, "with the question off, a busy shell closes at once");
+  } finally {
+    env.__APP_ENV__ = before;
+    delete env.skynetDesktop;
+    activity = null;
+  }
 });

@@ -262,6 +262,24 @@ def test_a_running_command_keeps_the_next_one_out(
     assert "echo no" not in _screen(client)
 
 
+def test_the_close_question_gets_the_running_program_from_the_engine(client: TestClient, engine: FakeEngine) -> None:
+    """A shell that just opened is not busy, and the name goes away when the program ends."""
+    path = f"/local/terminal/{_CHAT}/activity"
+    assert client.get(path).json() == {"running": False, "command": None}
+    client.post(f"/local/terminal/{_CHAT}")
+    assert client.get(path).json() == {"running": False, "command": None}
+    assert client.portal is not None
+    for value, answer in (
+        ({"running": True, "command": "npm"}, {"running": True, "command": "npm"}),
+        ({"running": True}, {"running": True, "command": None}),
+        ({"running": False}, {"running": False, "command": None}),
+    ):
+        line = {"type": "value", "value": {"type": "activity", **value}}
+        client.portal.call(engine.show, (_CHAT, "term-1"), line)
+        time.sleep(0.3)
+        assert client.get(path).json() == answer
+
+
 def test_an_engine_that_is_off_gives_an_error_and_no_shell(client: TestClient, engine: FakeEngine) -> None:
     """Each way in names the engine, and Skynet starts no shell in its place."""
     engine.state = "stopped"

@@ -9,7 +9,8 @@ test("a made link reads back with its context", () => {
   const context = { repo: "acme/shop", cli: "Codex", model: "GPT-5.5" };
   const link = makePromptLink("https://example.test", " Fix & test\nit ", context);
   assert.ok(link);
-  assert.deepEqual(readPromptLink(new URL(link).search), {
+  assert.equal(new URL(link).search, "", "a server would see the text");
+  assert.deepEqual(readPromptLink(new URL(link).hash), {
     ok: true,
     prompt: { text: "Fix & test\nit", hidden: 0, ...context },
   });

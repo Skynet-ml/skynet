@@ -35,7 +35,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -108,7 +108,6 @@ from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
 from .account_export_job import stop_exports
-from .auth import refuse_phone_off_list
 from .cli_mcp import mount_cli_mcp
 from .cli_mcp_tunnel import mount_tunnel
 from .directory_client import build_directory_client
@@ -172,6 +171,7 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
+from .routers.feedback import create_feedback_router
 from .routers.generalist_agent import create_generalist_agent_router, finish_end_saves
 from .routers.hardening import create_hardening_router
 from .routers.local_accounts import create_local_accounts_router
@@ -207,7 +207,6 @@ from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
 from .routers.optimizations_meta import create_optimizations_meta_router
 from .routers.registry import create_registry_router
-from .routers.remote_control import create_remote_control_router
 from .routers.saved_secrets import create_saved_secrets_router
 from .routers.scorer_dependencies import create_scorer_dependencies_router
 from .routers.setup_billing import create_setup_billing_router
@@ -225,7 +224,6 @@ from .routers.user_preferences import create_user_preferences_router
 from .routers.wizard import create_wizard_router
 from .routers.wizard_preflight import create_wizard_preflight_router
 from .routers.workflows import create_workflows_router
-from .setup_draft_request import create_setup_draft_submit_router
 
 logger = logging.getLogger(__name__)
 
@@ -1244,7 +1242,6 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
-        dependencies=[Depends(refuse_phone_off_list)],
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "
@@ -1757,8 +1754,8 @@ def create_app(
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_desktop_link_router(job_store=job_store), tags=["Desktop link"])
-    app.include_router(create_remote_control_router(job_store=job_store), tags=["Phone control"])
     app.include_router(create_desktop_updates_router(), tags=["Desktop link"])
+    app.include_router(create_feedback_router(), tags=["Feedback"])
     app.include_router(create_mcp_oauth_router(job_store=job_store), tags=["MCP connection"])
     app.include_router(create_billing_router(job_store=job_store), tags=["Billing"])
     app.include_router(create_execution_budgets_router(job_store=job_store), tags=["Billing"])
@@ -1821,7 +1818,6 @@ def create_app(
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
     app.include_router(create_setup_draft_router(job_store=job_store), tags=["Wizard"])
-    app.include_router(create_setup_draft_submit_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_hardening_router(job_store=job_store), tags=["Hardening"])
     app.include_router(create_workflows_router(job_store=job_store), tags=["Workflows"])
     app.include_router(

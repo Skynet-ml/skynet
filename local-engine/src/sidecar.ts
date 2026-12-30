@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { DesktopBackendBootstrap } from "./t3.ts";
+import { HOME_WIDGETS_ON } from "./types.ts";
 
 /** T3 exit codes after which a restart cannot help. */
 export const FATAL_EXIT_CODES: Record<number, string> = {
@@ -24,6 +25,10 @@ export interface SidecarOptions {
   /** The full environment of the server. The CLIs that T3 starts inherit it. */
   readonly env: Readonly<Record<string, string>>;
   readonly port?: number;
+  /** The address that T3 listens on. Default: only this computer. */
+  readonly host?: string;
+  /** Set: T3 asks Tailscale Serve for an HTTPS address on this port, and gives it back when it stops. */
+  readonly tailscaleServePort?: number;
   readonly startTimeoutMs?: number;
   /** Written only when the base folder has no settings yet. */
   readonly initialSettings?: Readonly<Record<string, unknown>>;
@@ -52,6 +57,15 @@ export const QUIET_ENV = {
   DO_NOT_TRACK: "1",
 } as const;
 
+/**
+ * A workflow file reads its functions from a global of the T3 server. Skynet's files call it `Skynet`; files made for T3
+ * still say `T3`. T3 sets its global again at each load, so this reads it each time.
+ */
+const SKYNET_GLOBAL = `data:text/javascript,${encodeURIComponent('Object.defineProperty(globalThis,"Skynet",{configurable:true,get:()=>globalThis.T3})')}`;
+
+/** T3 gives agents its widget tools only with this flag. */
+export const WIDGET_TOOLS_ENV = { T3CODE_FEATURE_FLAGS: "home_widgets" } as const;
+
 /** The server ended before it was ready. */
 export class SidecarStartError extends Error {
   readonly code: number | null;
@@ -76,19 +90,19 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
     mode: "desktop",
     noBrowser: true,
     port,
-    host: "127.0.0.1",
+    host: options.host ?? "127.0.0.1",
     t3Home: options.baseDir,
     desktopBootstrapToken: bootstrapToken,
     shellEnvironmentPrepared: true,
-    tailscaleServeEnabled: false,
-    tailscaleServePort: 443,
+    tailscaleServeEnabled: options.tailscaleServePort !== undefined,
+    tailscaleServePort: options.tailscaleServePort ?? 443,
   };
   const logPath = join(options.baseDir, "sidecar.log");
   const log = openSync(logPath, "a", 0o600);
-  const [command, ...args] = [...(options.wrapper ?? []), options.nodePath, options.entry, "--bootstrap-fd", "3"];
+  const [command, ...args] = [...(options.wrapper ?? []), options.nodePath, "--import", SKYNET_GLOBAL, options.entry, "--bootstrap-fd", "3"];
   const child = spawn(command!, args, {
     cwd: options.baseDir,
-    env: { ...options.env, ...QUIET_ENV },
+    env: { ...options.env, ...QUIET_ENV, ...(HOME_WIDGETS_ON ? WIDGET_TOOLS_ENV : {}) },
     stdio: ["ignore", log, log, "pipe"],
   });
   closeSync(log);

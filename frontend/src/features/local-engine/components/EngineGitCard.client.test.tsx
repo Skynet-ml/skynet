@@ -73,6 +73,7 @@ const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { EngineGitCard } = await import("./EngineGitCard");
 const { engineMsg } = await import("../lib/text");
+const { msg } = await import("@/shared/lib/messages");
 
 after(() => dom.window.close());
 
@@ -91,9 +92,9 @@ let unmount = () => {};
 afterEach(() => unmount());
 
 /** Shows the card. A list is the values of a stream or session, or one result; an error refuses the call. */
-async function mount(answers: Record<string, Answer>) {
+async function mount(answers: Record<string, Answer>, reason?: string) {
   calls = [];
-  const streams = ["git/watchStatus", "pullRequests/watchLinks", "worktrees/watchSetup", "git/run"];
+  const streams = ["git/watchRepositories", "pullRequests/watchLinks", "worktrees/watchSetup", "git/run"];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const name = String(input).split("/local/engine/v1/")[1];
     if (!name) return Response.json({});
@@ -101,7 +102,10 @@ async function mount(answers: Record<string, Answer>) {
     calls.push([name, ...args]);
     const values = answers[name]?.(args) ?? [];
     if (values instanceof Error)
-      return Response.json({ code: "refused", message: values.message }, { status: 409 });
+      return Response.json(
+        { code: reason ? "disconnected" : "refused", message: values.message, reason },
+        { status: 409 },
+      );
     if (!streams.includes(name)) return Response.json({ result: values[0] ?? null });
     const lines = values.map((value) => ({ type: "value", value }));
     const text = [{ type: "session", id: "s" }, ...lines].map((line) => `${JSON.stringify(line)}\n`);
@@ -144,12 +148,13 @@ const STATUS = {
   ],
   remote: { hasUpstream: true, ahead: 0, behind: 0, aheadOfDefault: 0, pullRequest: null },
 };
-const text = (step: "commit_push_pr" | "push") => engineMsg(`local_engine.git.${step}`);
+const only = (status: object) => ({ path: "", submodule: false, status });
+const text = (step: "commit_push_pr" | "commit" | "push") => engineMsg(`local_engine.git.${step}`);
 const of = (name: string) => calls.filter(([each]) => each === name);
 
 void test("a commit asks first, and sends the chosen files and the branch that it named", async () => {
   const host = await mount({
-    "git/watchStatus": () => [STATUS],
+    "git/watchRepositories": () => [[only(STATUS)]],
     "git/run": () => [
       { type: "phase", phase: "commit" },
       { type: "done", branch: "topic", commit: "abc", pushed: true, pullRequest: { url: "https://example.test/pull/7", number: 7, created: true } },
@@ -169,7 +174,7 @@ void test("a commit asks first, and sends the chosen files and the branch that i
 
 void test("a failed push shows the reason, and the default branch asks first", async () => {
   const host = await mount({
-    "git/watchStatus": () => [{ ...STATUS, files: [], remote: { ...STATUS.remote, ahead: 1 } }],
+    "git/watchRepositories": () => [[only({ ...STATUS, files: [], remote: { ...STATUS.remote, ahead: 1 } })]],
     "git/run": () => [{ type: "failed", phase: "push", message: "The remote said no." }],
   });
   await click(button(text("push")));
@@ -183,7 +188,7 @@ void test("a failed push shows the reason, and the default branch asks first", a
 void test("linked pull requests can be followed and unlinked, and a refusal shows", async () => {
   const link = { repository: "o/r", number: 7, url: "https://example.test/pull/7", title: "T", state: "open", isDraft: false, branch: "b", watching: false };
   const host = await mount({
-    "git/watchStatus": () => [{ ...STATUS, files: [] }],
+    "git/watchRepositories": () => [[only({ ...STATUS, files: [] })]],
     "pullRequests/watchLinks": () => [[link]],
     "pullRequests/unlink": () => new Error("Not now."),
   });
@@ -198,5 +203,47 @@ void test("shows a worktree that is not ready, and nothing without an engine", a
   const host = await mount({ "worktrees/watchSetup": () => [{ phase: "failed", error: "No space." }] });
   assert.match(host.querySelector("[role=alert]")?.textContent ?? "", /No space\./);
   unmount();
-  assert.equal((await mount({ "git/watchStatus": () => new Error("gone") })).textContent, "");
+  const off = await mount({ "git/watchRepositories": () => new Error("off") }, "off");
+  assert.equal(off.textContent, "");
+});
+
+void test("a failed load says so, and the retry reads the repositories again", async () => {
+  let broken = true;
+  const host = await mount({
+    "git/watchRepositories": () => (broken ? new Error("gone") : [[only(STATUS)]]),
+  });
+  assert.match(host.textContent ?? "", new RegExp(msg("nested_commit.failed_load")));
+  broken = false;
+  await click(host.querySelector(`[aria-label="${msg("nested_commit.retry")}"]`));
+  assert.ok(button(text("commit_push_pr")));
+});
+
+void test("a commit goes to the chosen repository, and a submodule sends the user to the main one", async () => {
+  const kit = {
+    path: "libs/kit",
+    submodule: true,
+    status: { ...STATUS, isDefaultBranch: false, branch: null, files: [{ path: "k.ts", added: 1, removed: 0 }] },
+  };
+  const host = await mount({
+    "git/watchRepositories": () => [[only(STATUS), kit]],
+    "git/run": () => [{ type: "done", branch: null, commit: "abc", pushed: false, pullRequest: null }],
+  });
+  // Two repositories have changes, so no action is offered before the choice.
+  assert.equal(button(text("commit_push_pr")), undefined);
+  const picker = host.querySelector(`[aria-label="${msg("nested_commit.choose")}"]`)!;
+  React.act(() => void picker.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  await settle();
+  const rows = [...document.querySelectorAll("[role=menuitem]")];
+  assert.equal(rows.length, 2);
+  assert.match(rows[1]!.textContent ?? "", new RegExp(`libs/kit.*${msg("nested_commit.submodule")}`));
+  await click(rows[1]);
+  await click(button(text("commit")));
+  const dialog = document.querySelector("[role=dialog]")!;
+  assert.match(dialog.textContent ?? "", /libs\/kit/);
+  assert.ok(dialog.textContent?.includes(msg("nested_commit.no_branch_help")));
+  await click([...dialog.querySelectorAll("button")].find((el) => el.textContent === text("commit")));
+  assert.deepEqual(of("git/run"), [["git/run", { chatId: "c1", repository: "libs/kit", action: "commit" }]]);
+  await click(button(msg("nested_commit.go_main")));
+  assert.ok(button(text("commit_push_pr")));
+  assert.equal(button(msg("nested_commit.go_main")), undefined);
 });

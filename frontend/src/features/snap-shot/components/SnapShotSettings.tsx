@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import { msg } from "@/shared/lib/messages";
 import { Crosshair, Keyboard, Lock, SpeakerHigh, SpeakerSlash } from "@/shared/ui/icons";
@@ -19,16 +19,23 @@ export function SnapShotSettings({
   source,
   takenBy,
   onChange,
+  onRecording,
   onOpenPermission,
+  onRestart,
 }: {
   settings: SnapSettings;
   source: SnapSource["status"];
   /** The name of the command that already uses these keys, or null. */
   takenBy: (shortcut: string) => string | null;
   onChange: (change: Partial<SnapSettings>) => void;
+  /** The user starts or ends the choice of new keys. */
+  onRecording: (on: boolean) => void;
   onOpenPermission: () => void;
+  onRestart: () => void;
 }) {
   const blocked = settings.enabled && source === "no-permission";
+  const waits = settings.enabled && source === "needs-restart";
+  const saveShortcut = useCallback((shortcut: string) => onChange({ shortcut }), [onChange]);
   return (
     <>
       <PrefSwitch
@@ -49,12 +56,24 @@ export function SnapShotSettings({
           </Button>
         </SettingsRow>
       )}
+      {waits && (
+        <SettingsRow
+          icon={Lock}
+          label={msg("snap_shot.restart_title")}
+          description={msg("snap_shot.restart_body")}
+        >
+          <Button type="button" variant="outline" size="sm" onClick={onRestart}>
+            {msg("snap_shot.restart")}
+          </Button>
+        </SettingsRow>
+      )}
       {settings.enabled && (
         <>
           <ShortcutRow
             shortcut={settings.shortcut}
             takenBy={takenBy}
-            onChange={(shortcut) => onChange({ shortcut })}
+            onChange={saveShortcut}
+            onRecording={onRecording}
           />
           <PrefSelect
             icon={settings.sound === "off" ? SpeakerSlash : SpeakerHigh}
@@ -78,15 +97,23 @@ function ShortcutRow({
   shortcut,
   takenBy,
   onChange,
+  onRecording,
 }: {
   shortcut: string;
   takenBy: (shortcut: string) => string | null;
   onChange: (shortcut: string) => void;
+  onRecording: (on: boolean) => void;
 }) {
   const [recording, setRecording] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
   const held = useRef(new Set<string>());
   const field = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!recording) return;
+    onRecording(true);
+    return () => onRecording(false);
+  }, [recording, onRecording]);
 
   useEffect(() => {
     if (!recording) return;

@@ -49,7 +49,7 @@ await sidecar.stop();   // SIGTERM; exit code 0 [ran]
 ```
 
 - `entry` is `t3/pin/apps/server/dist/bin.mjs`. `env` is the full environment. The CLIs inherit it.
-- The server listens on 127.0.0.1 on a free port, or on `port`. The log is `<baseDir>/sidecar.log`.
+- The server listens on 127.0.0.1 on a free port, or on `port`. `main.ts` saves one port (48140 to 48199) in `<baseDir>/skynet-phone-access.json` and keeps it, so a paired phone finds the server again. With network access on, T3's server listens on all addresses; the headless API and the tool listener stay on 127.0.0.1. [ran] The log is `<baseDir>/sidecar.log`.
 - The secret goes to the server on file descriptor 3, not in arguments or `env`. `openLocalChat` exchanges it for a bearer token, and that for a one-time WebSocket ticket. [ran]
 - Exit codes 76 (database too new), 77 (managed policy) and 78 (folder in use): do not restart (`FATAL_EXIT_CODES`). `SidecarStartError.code` holds the exit code. The engine's reaction ran with a stand-in server [ran]; T3's own reasons are [read].
 - The connection reconnects by itself, 250 ms to 10 s. Open streams resume. A call in flight fails with `disconnected`; read the state before you try again. [ran]
@@ -109,7 +109,10 @@ A real vendor CLI did not run here.
 | `usage.ts` | `limits`, `context` | `ServerProvider.usageLimits`, projection | usage |
 | `suggestions.ts` | `watch` | projection | models, headless: only a CLI without suggestions |
 | `terminal.ts` | `open` | `terminal.*` | terminal |
+| `diagnostics.ts` | `read`, `stopProcess`, `openLogs` | `server.getProcessDiagnostics`, `server.getTraceDiagnostics`, `server.getConfig`, `shell.openInEditor` | diagnostics: the Finder only with a fake |
+| `wrapped.ts` | `read` | `server.getWrappedHistory` | wrapped |
 | `mcp.ts` | `register`, `unregister`, `detachInheritedTools`, `failures`, `signIn`, `signInFinished` | `server.updateSettings`, `thread.tool-overrides.set`, `server.getConfig`, `provider.mcpSignIn.*` | core, concurrent, children |
+| `phone-access.ts`, `exposure.ts` | `phoneAccess`: `watch`, `setNetworkAccess`, `setTailscale`, `createLink`, `cancelLink`, `revokeDevice`, `revokeAllDevices` | `/api/auth/*`, `subscribeAuthAccess` | phone-access |
 | `import.ts`, `pending-imports.ts` | `scan`, `import` | `agentSessions.*`, `server.listAcpRegistrySessions` | import, main |
 | `headless.ts` | `startHeadless` | none, only `LocalChat` | headless, and `python/` |
 

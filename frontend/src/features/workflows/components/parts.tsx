@@ -18,8 +18,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import type { RunStatus } from "../types";
-
+import type { RunStatus, WorkflowFile } from "../types";
 
 export type MarkState = RunStatus | "failed" | "asks";
 
@@ -85,6 +84,20 @@ export function Markdown({ children }: { children: string }) {
         <MessageMarkdown content={children} headingLevelOffset={3} />
       </React.Suspense>
     </div>
+  );
+}
+
+/** Why a file does not run, in the words of the loader. */
+export function Problems({ problems }: { problems: WorkflowFile["problems"] }) {
+  return (
+    <ul>
+      {problems.map((problem) => (
+        <li key={`${problem.line} ${problem.message}`}>
+          {problem.line !== undefined && `${msg("workflows.line", { n: problem.line })} `}
+          <bdi dir="ltr">{problem.message}</bdi>
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -3,7 +3,6 @@ import {
   ChatCenteredDots,
   ChatText,
   Check,
-  DeviceMobile,
   Envelope,
   type FillableIcon,
   GoogleChromeLogo,
@@ -33,7 +32,6 @@ export const EVENT_ICONS: Record<NotificationEventType, Icon> = {
   question: ChatCenteredDots,
   answer_ready: ChatText,
   product_news: Megaphone,
-  phone_paired: DeviceMobile,
 };
 
 export const CHANNEL_ICONS: Record<GridChannel, FillableIcon> = {
@@ -41,6 +39,5 @@ export const CHANNEL_ICONS: Record<GridChannel, FillableIcon> = {
   email: Envelope,
   chrome: GoogleChromeLogo,
   slack: SlackLogo,
-  ios: DeviceMobile,
   macos: AppleLogo,
 };

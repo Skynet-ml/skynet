@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Counts } from "@/features/submit";
+import { Counts } from "@/features/submit/diff";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { BackLink } from "@/shared/ui/back-link";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -34,6 +34,7 @@ import type {
   GuideSlot,
   Load,
   MergeMethod,
+  PullAction,
   PullActions,
   PullDetail,
   PullSummary,
@@ -108,6 +109,11 @@ function MergeButton({
   );
 }
 
+/** Actions that the user cannot simply take back. */
+const ASKS = ["close", "delete-branch", "revert", "enable-auto-merge"] as const;
+type Asked = (typeof ASKS)[number];
+const asks = (action: PullAction): action is Asked => (ASKS as readonly string[]).includes(action);
+
 /** One pull request. The page and the pane beside a chat all show this part. */
 export function PullView({
   pull,
@@ -121,6 +127,7 @@ export function PullView({
 }: PullViewProps) {
   const [tab, setTab] = React.useState("summary");
   const [reviewOpen, setReviewOpen] = React.useState(false);
+  const [asked, setAsked] = React.useState<Asked | null>(null);
   const { id } = pull;
   const open = pull.state === "open";
   const menu = (detail?.actions ?? []).filter((action) => action !== "update-branch");
@@ -158,7 +165,10 @@ export function PullView({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {menu.map((action) => (
-                    <DropdownMenuItem key={action} onSelect={() => actions.run(id, action)}>
+                    <DropdownMenuItem
+                      key={action}
+                      onSelect={() => (asks(action) ? setAsked(action) : actions.run(id, action))}
+                    >
                       {text(`action_${action}`)}
                     </DropdownMenuItem>
                   ))}
@@ -174,8 +184,12 @@ export function PullView({
                     open={reviewOpen}
                     onOpenChange={setReviewOpen}
                     onSubmit={(verdict, body) => {
-                      actions.submitReview(id, { verdict, body, comments: drafts });
-                      setDrafts([]);
+                      return actions
+                        .submitReview(id, { verdict, body, comments: drafts })
+                        .then((sent) => {
+                          if (sent) setDrafts([]);
+                          return sent;
+                        });
                     }}
                   />
                 )}
@@ -202,6 +216,18 @@ export function PullView({
           <span>{formatRelativeTime(pull.updatedAt)}</span>
         </div>
       </header>
+      <ConfirmDialog
+        open={asked !== null}
+        onOpenChange={(next) => !next && setAsked(null)}
+        title={asked ? text(`ask_${asked}`, { branch: pull.headBranch, base: pull.baseBranch }) : ""}
+        description={<bdi>{pull.title}</bdi>}
+        confirmLabel={asked ? text(`action_${asked}`) : ""}
+        cancelLabel={text("cancel")}
+        onConfirm={() => {
+          if (asked) actions.run(id, asked);
+          setAsked(null);
+        }}
+      />
       {load === "failed" ? (
         <EmptyState
           variant="compact"

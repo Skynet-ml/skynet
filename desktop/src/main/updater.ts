@@ -10,8 +10,10 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions, webContents, type WebContents } from "electron";
 import { hostedAppOrigin } from "./app-url";
+import { onWayBackChange, wayBackItems } from "./custom-frontend-menu";
 import { isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
+import { canDownload, canInstall, firstSnapshot, nextSnapshot, releaseNotes, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
 export const HOSTED_API_ORIGINS = {
@@ -99,90 +101,61 @@ export function checkStep(state: Pick<UpdaterState, "offReason" | "downloaded" |
   return "check";
 }
 
-/** What the in-window update button shows. "none" hides it. */
-export type UpdateStatus = "none" | "downloading" | "ready" | "installing";
-
-/** The update button status after an updater event. */
-export function nextUpdateStatus(
-  status: UpdateStatus,
-  event: "available" | "downloaded" | "install" | "error",
-): UpdateStatus {
-  switch (event) {
-    case "available":
-      return "downloading";
-    case "downloaded":
-      return "ready";
-    case "install":
-      return status === "ready" ? "installing" : status;
-    case "error":
-      // A failed download hides the button. A failed install keeps the ready update.
-      if (status === "downloading") return "none";
-      if (status === "installing") return "ready";
-      return status;
-  }
-}
-
-/** How much of the update zip has arrived. `total` is null when the server sends no size. */
-export type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
-
 /** Seconds until the download ends at its average speed so far, or null before the speed is known. */
 export function secondsLeft(received: number, total: number | null, elapsedMs: number): number | null {
   if (total === null || received <= 0 || elapsedMs < 1000) return null;
   return Math.max(0, Math.ceil(((total - received) * elapsedMs) / received / 1000));
 }
 
-let updateStatus: UpdateStatus = "none";
-let statusListener: (status: UpdateStatus) => void = () => {};
-let updateProgress: UpdateProgress | null = null;
-let progressListener: (progress: UpdateProgress | null) => void = () => {};
+let snapshot: UpdateSnapshot | null = null;
+let snapshotListener: (snapshot: UpdateSnapshot | null) => void = () => {};
 let progressSentAt = 0;
+let checkNow = (): void => {};
+let downloadNow = (): void => {};
 
-/** The status the update button shows now. */
-export function currentUpdateStatus(): UpdateStatus {
-  return updateStatus;
+/** What the page shows about the update now, or null while this build cannot update. */
+export function currentUpdate(): UpdateSnapshot | null {
+  return snapshot;
 }
 
-/** Call the listener each time the update button status changes. */
-export function onUpdateStatus(listener: (status: UpdateStatus) => void): void {
-  statusListener = listener;
+/** Call the listener when the update changes. Download progress comes at most four times a second. */
+export function onUpdateChange(listener: (snapshot: UpdateSnapshot | null) => void): void {
+  snapshotListener = listener;
 }
 
-/** The download progress the update button shows now, or null outside a download. */
-export function currentUpdateProgress(): UpdateProgress | null {
-  return updateProgress;
+function moveUpdate(event: UpdateEvent): void {
+  if (!snapshot) return;
+  const next = nextSnapshot(snapshot, event);
+  if (next === snapshot) return;
+  snapshot = next;
+  if (event.type === "progress") {
+    const now = Date.now();
+    const last = event.progress.received === event.progress.total;
+    if (!last && now - progressSentAt < PROGRESS_INTERVAL_MS) return;
+    progressSentAt = now;
+  }
+  snapshotListener(next);
 }
 
-/** Call the listener when the download progress changes, at most four times a second. */
-export function onUpdateProgress(listener: (progress: UpdateProgress | null) => void): void {
-  progressListener = listener;
+/** Look for a newer build, without a dialog: the page shows the result. */
+export function checkForUpdate(): void {
+  checkNow();
 }
 
-function moveUpdateProgress(progress: UpdateProgress | null): void {
-  updateProgress = progress;
-  const now = Date.now();
-  const last = progress !== null && progress.received === progress.total;
-  if (progress !== null && !last && now - progressSentAt < PROGRESS_INTERVAL_MS) return;
-  progressSentAt = now;
-  progressListener(progress);
-}
-
-function moveUpdateStatus(event: Parameters<typeof nextUpdateStatus>[1]): void {
-  const next = nextUpdateStatus(updateStatus, event);
-  if (next === updateStatus) return;
-  updateStatus = next;
-  if (next !== "downloading" && updateProgress !== null) moveUpdateProgress(null);
-  statusListener(next);
+/** Download the found build. Does nothing when there is none. */
+export function downloadUpdate(): void {
+  downloadNow();
 }
 
 /** Quit and open the downloaded build. Does nothing when no update is ready. */
 export function installUpdate(): void {
-  if (updateStatus !== "ready") return;
-  moveUpdateStatus("install");
+  if (!snapshot || !canInstall(snapshot.state)) return;
+  moveUpdate({ type: "install" });
   autoUpdater.quitAndInstall();
 }
 
-/** The Squirrel.Mac feed answer for a newer build. */
-export type FeedUpdate = { url: string; name?: string; notes?: string; pub_date?: string };
+/** The Squirrel.Mac feed answer for a newer build. `name` is its version. */
+export type FeedUpdate = { url: string; name: string; notes?: string; pub_date?: string };
 
 /** Ask the hosted feed for a newer build. Null means no update (HTTP 204). */
 async function fetchFeed(url: string): Promise<FeedUpdate | null> {
@@ -191,6 +164,7 @@ async function fetchFeed(url: string): Promise<FeedUpdate | null> {
   if (!res.ok) throw new Error(`the feed answered HTTP ${res.status}`);
   const body = (await res.json()) as Partial<FeedUpdate> | null;
   if (typeof body?.url !== "string") throw new Error("the feed answer has no url");
+  if (typeof body.name !== "string" || !body.name) throw new Error("the feed answer has no version");
   return body as FeedUpdate;
 }
 
@@ -310,6 +284,7 @@ export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout:
         { type: "separator" },
         ...updateItems,
         { type: "separator" },
+        ...wayBackItems(),
         { role: "services" },
         { type: "separator" },
         { role: "hide" },
@@ -340,6 +315,7 @@ export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void)
     {
       label: "Help",
       submenu: [
+        ...wayBackItems(),
         { label: "Download the Newest Version…", click: onDownload },
         { type: "separator" },
         { label: `About ${app.name}`, click: onAbout },
@@ -397,21 +373,33 @@ function showMessage(message: string): void {
   void dialog.showMessageBox({ type: "info", message, buttons: ["OK"] });
 }
 
+/** Tell the user who chose "Check for Updates…" about the found version, and let them download it there. */
+function offerDownload(version: string): void {
+  const buttons = ["Download", "Later"];
+  void dialog
+    .showMessageBox({ type: "info", message: `${app.name} ${version} is available.`, buttons, defaultId: 0, cancelId: 1 })
+    .then(({ response }) => {
+      if (response === 0) downloadUpdate();
+    });
+}
+
 /**
- * Register the in-window update button's IPC. The page asks for the status
- * and progress once; later changes come as pushes. Only a trusted sender
- * reads the state or starts the install.
+ * Register the IPC of the in-window update control. The page asks for the
+ * state once; later changes come as pushes. Only a trusted sender reads the
+ * state or starts a step.
  *
  * Args:
  *   ipc: where to register the handlers.
  *   trusted: true when the call comes from the app page.
  */
 export function handleUpdateIpc(ipc: Pick<IpcMain, "handle">, trusted: (event: IpcMainInvokeEvent) => boolean): void {
-  ipc.handle("updates:status", (event) => (trusted(event) ? currentUpdateStatus() : "none"));
-  ipc.handle("updates:install", (event) => {
-    if (trusted(event)) installUpdate();
-  });
-  ipc.handle("updates:progress", (event) => (trusted(event) ? currentUpdateProgress() : null));
+  ipc.handle("updates:state", (event) => (trusted(event) ? currentUpdate() : null));
+  const steps = { "updates:check": checkForUpdate, "updates:download": downloadUpdate, "updates:install": installUpdate };
+  for (const [channel, step] of Object.entries(steps)) {
+    ipc.handle(channel, (event) => {
+      if (trusted(event)) step();
+    });
+  }
 }
 
 let removeDownload = (): void => {};
@@ -426,11 +414,10 @@ export function removeUpdateDownload(): void {
 
 /**
  * Set the app menu and, when this build can update, check the hosted feed
- * at start and every hour. The app downloads a newer build in the
- * background with progress, then hands it to Squirrel; the app menu then
- * shows "Restart to Update", and the window shows the update button. A
- * downloaded build also installs on the next quit. On Windows it only sets the
- * menu and makes no request.
+ * at start and every hour. A newer build waits until the user downloads it.
+ * The app downloads it with progress, then hands it to Squirrel; the app menu
+ * then shows "Restart to Update". A downloaded build also installs on the next
+ * quit. On Windows it only sets the menu and makes no request.
  */
 export async function startUpdater(
   log: (line: string) => void,
@@ -438,13 +425,16 @@ export async function startUpdater(
   onAbout: () => void,
   platform?: Platform,
 ): Promise<void> {
+  snapshot = null;
   if (isWindows(platform)) {
     const download = (): void => {
       shell
         .openExternal(`${hostedAppOrigin(readStamp(resourcesDir))}/download`)
         .catch((err: Error) => log(`the download page did not open: ${err.message}`));
     };
-    Menu.setApplicationMenu(Menu.buildFromTemplate(windowsMenuTemplate(download, onAbout)));
+    const setMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(windowsMenuTemplate(download, onAbout)));
+    setMenu();
+    onWayBackChange(setMenu);
     log("updater off: the Windows app has no automatic updates");
     return;
   }
@@ -456,28 +446,34 @@ export async function startUpdater(
     manualCheck: false,
   };
   let feed = "";
+  let found: FeedUpdate | null = null;
   let cleanup = (): void => {};
   removeDownload = () => cleanup();
   const failed = (err: Error): void => {
-    log(`update check failed: ${err.message}`);
+    log(`update failed: ${err.message}`);
     cleanup();
-    moveUpdateStatus("error");
+    moveUpdate({ type: "error" });
     if (updater.manualCheck) showMessage(`${app.name} could not check for updates. Try again later.`);
     updater.checking = false;
     updater.downloading = false;
     updater.manualCheck = false;
   };
-  const checkAndDownload = async (): Promise<void> => {
+  const findUpdate = async (): Promise<void> => {
     const update = await fetchFeed(feed);
+    const manual = updater.manualCheck;
+    updater.checking = false;
+    updater.manualCheck = false;
+    found = update;
     if (!update) {
-      if (updater.manualCheck) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
-      updater.checking = false;
-      updater.manualCheck = false;
+      moveUpdate({ type: "none", at: Date.now() });
+      if (manual) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
       return;
     }
-    log("update available; downloading");
-    updater.downloading = true;
-    moveUpdateStatus("available");
+    log(`update ${update.name} is available`);
+    moveUpdate({ type: "found", at: Date.now(), version: update.name, notes: releaseNotes(update.notes) });
+    if (manual) offerDownload(update.name);
+  };
+  const downloadAndServe = async (update: FeedUpdate): Promise<void> => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-update-"));
     let close = (): void => {};
     cleanup = () => {
@@ -486,7 +482,7 @@ export async function startUpdater(
       cleanup = () => {};
     };
     const file = path.join(dir, "update.zip");
-    await downloadZip(update.url, file, moveUpdateProgress);
+    await downloadZip(update.url, file, (progress) => moveUpdate({ type: "progress", progress }));
     const served = await serveToSquirrel(file, update);
     close = served.close;
     autoUpdater.setFeedURL({ url: served.feed });
@@ -494,7 +490,17 @@ export async function startUpdater(
   };
   const startCheck = (): void => {
     updater.checking = true;
-    checkAndDownload().catch(failed);
+    moveUpdate({ type: "check" });
+    findUpdate().catch(failed);
+  };
+  checkNow = () => {
+    if (checkStep(updater) === "check") startCheck();
+  };
+  downloadNow = () => {
+    if (!found || !snapshot || !canDownload(snapshot.state)) return;
+    updater.downloading = true;
+    moveUpdate({ type: "download" });
+    downloadAndServe(found).catch(failed);
   };
   const check = (): void => {
     switch (checkStep(updater)) {
@@ -515,6 +521,7 @@ export async function startUpdater(
   };
   const setAppMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(updater.downloaded, check, onAbout)));
   setAppMenu();
+  onWayBackChange(setAppMenu);
 
   const teamId = app.isPackaged ? await readTeamId() : null;
   updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId });
@@ -535,12 +542,11 @@ export async function startUpdater(
     updater.checking = false;
     updater.downloading = false;
     updater.manualCheck = false;
-    moveUpdateStatus("downloaded");
+    moveUpdate({ type: "downloaded" });
     setAppMenu();
   });
   log(`updater on (team ${teamId}): ${feed}`);
+  snapshot = firstSnapshot(app.getVersion());
   startCheck();
-  setInterval(() => {
-    if (checkStep(updater) === "check") startCheck();
-  }, CHECK_INTERVAL_MS).unref();
+  setInterval(checkForUpdate, CHECK_INTERVAL_MS).unref();
 }

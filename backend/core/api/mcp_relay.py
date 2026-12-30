@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -526,12 +526,10 @@ class Relay:
             The Mac's link.
 
         Raises:
-            DomainError: The token is not valid, belongs to a phone, or connects too often.
+            DomainError: The token is not valid or connects too often.
         """
         request = Request({"type": "http", "app": self._app, "method": "GET", "path": CONNECT_PATH, "headers": []})
         principal = resolve_desktop_principal(request, token, "connectors")
-        if principal.phone:
-            raise DomainError("auth.phone_route_not_allowed", status=403)
         RateLimiter(shared_redis_client()).enforce(
             f"mcp-relay-connect:{principal.link_id}", limit=_CONNECTS_PER_MINUTE, window_seconds=60
         )
@@ -852,7 +850,7 @@ def mount_relay(app: FastAPI, *, job_store: Any, redis: aioredis.Redis | None = 
 @asynccontextmanager
 async def _lifespan(
     app: Any, *, relay: Relay, parent: Callable[[Any], AbstractAsyncContextManager[Any]]
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Run the relay with the app.
 
     Args:

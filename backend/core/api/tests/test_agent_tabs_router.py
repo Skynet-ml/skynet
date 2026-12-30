@@ -527,18 +527,6 @@ def test_missing_launch_fields_accepts_a_metric_command(contract: str, missing: 
     assert missing_launch_fields(state) == missing
 
 
-def test_missing_launch_fields_reads_the_repositorys_contract_behind_the_drafts() -> None:
-    """A metric command of the repository's own file counts until the draft replaces the file."""
-    state = cloned_wizard_state(_STORED_RUN, "Run")
-    state["workspace"]["metricCode"] = ""
-    command = _CONTRACT + '[metric]\nfiles = ["eval"]\nentry = ["python", "eval/score.py"]\n'
-    assert missing_launch_fields(state, command) == []
-    state["workspace"]["files"] = {"ascent.toml": " "}
-    assert missing_launch_fields(state, command) == []
-    state["workspace"]["files"] = {"ascent.toml": _CONTRACT}
-    assert missing_launch_fields(state, command) == ["metric_code"]
-
-
 def test_draft_wizard_state_reads_only_a_valid_session_value() -> None:
     """A missing or broken session value holds no setup."""
     assert draft_wizard_state(None) is None

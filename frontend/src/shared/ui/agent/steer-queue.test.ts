@@ -1032,6 +1032,17 @@ test("a queue comes back from its record held, and the record follows what is le
   assert.deepEqual(writes, [["one", "two"], ["two"]]);
 });
 
+test("a chat that another window takes keeps its queue in the record", () => {
+  const queue = new SteerQueue();
+  const writes: unknown[] = [];
+  queue.setBusy(true);
+  queue.keepIn({ key: "chat", read: () => [], write: (items) => writes.push(items.map((item) => item.text)) });
+  queue.enqueue("later");
+  queue.leave();
+  assert.deepEqual(queue.getSnapshot().queued, []);
+  assert.deepEqual(writes, [["later"]]);
+});
+
 test("a message with files goes back to the composer; one that changes the chat does not", () => {
   const item = { id: "1", text: "look" };
   assert.equal(editableInComposer({ ...item, extra: { media: [], modelTags: [] } }), true);

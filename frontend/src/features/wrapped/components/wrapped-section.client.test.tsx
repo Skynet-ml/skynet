@@ -1,0 +1,196 @@
+/*
+ * node --test cannot load .tsx, so run this file through jiti. From frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { WrappedReport } from "../types";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  Window: dom.window.Window,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Text: dom.window.Text,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
+});
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+// JSDOM has no animations. The story moves on when one ends, and these never end.
+dom.window.HTMLElement.prototype.animate = () =>
+  ({ cancel() {}, pause() {}, play() {} }) as unknown as Animation;
+type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
+const testWindow = dom.window as unknown as TestWindow;
+testWindow.__APP_MESSAGES__ = {
+  ...buildActiveCatalog("en"),
+};
+
+/** What the chat engine answers. A test replaces it. */
+let state = "ready";
+let answer: (method: string, args: unknown[]) => { status?: number; body: unknown };
+let calls: Array<{ method: string; args: unknown[] }> = [];
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const { pathname } = new URL(String(input), "https://api.example.test");
+  const reply = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  if (pathname === "/local/engine/status") return reply({ state, message: "" });
+  const method = pathname.replace("/local/engine/v1/", "");
+  const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
+  calls.push({ method, args });
+  const { body, status } = answer(method, args);
+  return reply(body, status);
+}) as typeof fetch;
+
+const { createRoot } = await import("react-dom/client");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { WrappedSection } = await import("./WrappedSection");
+
+after(() => dom.window.close());
+let unmount: (() => void) | null = null;
+afterEach(() => {
+  unmount?.();
+  unmount = null;
+  document.body.innerHTML = "";
+  dom.window.localStorage.clear();
+  calls = [];
+  state = "ready";
+  delete testWindow.__APP_ENV__;
+});
+
+const settle = () => new Promise((done) => setTimeout(done, 20));
+async function mount({ local = true } = {}) {
+  if (local) testWindow.__APP_ENV__ = { localMode: true };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => {
+    root.render(
+      <TooltipProvider>
+        <WrappedSection />
+      </TooltipProvider>,
+    );
+  });
+  await React.act(settle);
+  unmount = () => React.act(() => root.unmount());
+  return container;
+}
+const button = (name: string) => {
+  const found = [...document.querySelectorAll<HTMLElement>("button")].find(
+    (item) => item.getAttribute("aria-label") === name || item.textContent?.trim() === name,
+  );
+  assert.ok(found, `no button ${name}`);
+  return found;
+};
+const click = (name: string) =>
+  React.act(async () => {
+    button(name).click();
+    await settle();
+  });
+
+const report = (over: Partial<WrappedReport> = {}): WrappedReport => ({
+  year: 2026,
+  prompts: 321,
+  chatsDone: 12,
+  daily: [{ day: "2026-03-02", prompts: 321 }],
+  peakAgents: 2,
+  title: "regular",
+  ...over,
+});
+
+void test("nothing shows and nothing is asked in the web app or with the engine off", async () => {
+  answer = () => ({ body: { result: report() } });
+  assert.equal((await mount({ local: false })).textContent, "");
+  unmount?.();
+  state = "off";
+  assert.equal((await mount()).textContent, "");
+  assert.deepEqual(calls, []);
+});
+
+void test("the year opens with the numbers of the engine", async () => {
+  answer = () => ({ body: { result: report() } });
+  const page = await mount();
+  assert.deepEqual(calls, [
+    { method: "wrapped/read", args: [Intl.DateTimeFormat().resolvedOptions().timeZone] },
+  ]);
+  assert.match(page.textContent ?? "", /Your 2026 in Skynet/);
+  await click("Open");
+  assert.match(document.body.textContent ?? "", /In 2026 you sent 321 prompts/);
+});
+
+void test("a short year says how many prompts are missing, and has no story", async () => {
+  answer = () => ({ body: { result: report({ prompts: 3 }) } });
+  const page = await mount();
+  assert.match(page.textContent ?? "", /So far: 3\./);
+  assert.equal(page.querySelector("button"), null);
+});
+
+void test("a failure can be tried again", async () => {
+  answer = () => ({ status: 503, body: { code: "disconnected", message: "raw" } });
+  const page = await mount();
+  assert.match(page.textContent ?? "", /Your year did not load/);
+  assert.doesNotMatch(page.textContent ?? "", /raw/);
+  answer = () => ({ body: { result: report() } });
+  await click("Try again");
+  assert.match(page.textContent ?? "", /Your year of chats/);
+});

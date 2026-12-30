@@ -91,7 +91,8 @@ export function connectTarget(host: WebContents, guest: WebContents | undefined,
  * Call it once, after the app is ready.
  */
 export function setupUsercontent(options: {
-  appWindow: () => WebContents | null;
+  /** True for a window that shows the web app. */
+  isAppWindow: (contents: WebContents) => boolean;
   isAppSender: (event: IpcMainEvent) => boolean;
   preload: string;
   dev: boolean;
@@ -100,7 +101,7 @@ export function setupUsercontent(options: {
   hardenSession(ses, options.dev);
   app.on("web-contents-created", (_event, contents) => {
     contents.on("will-attach-webview", (event, prefs, params) => {
-      if (contents !== options.appWindow() || !hardenWebview(prefs, params, options.preload, options.dev)) event.preventDefault();
+      if (!options.isAppWindow(contents) || !hardenWebview(prefs, params, options.preload, options.dev)) event.preventDefault();
     });
     contents.on("did-attach-webview", (_event, guest) => {
       guest.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -117,10 +118,10 @@ export function setupUsercontent(options: {
   ipcMain.on("usercontent:connect", (event, payload: { guestId?: unknown } | null) => {
     const port = event.ports[0];
     if (!port) return;
-    const host = options.appWindow();
+    const host = event.sender;
     const guestId = payload?.guestId;
     const guest =
-      host && options.isAppSender(event) && typeof guestId === "number" ? connectTarget(host, webContents.fromId(guestId), ses, options.dev) : null;
+      options.isAppSender(event) && typeof guestId === "number" ? connectTarget(host, webContents.fromId(guestId), ses, options.dev) : null;
     if (guest) guest.postMessage("usercontent:port", null, [port]);
     else port.close();
   });

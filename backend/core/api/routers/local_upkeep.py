@@ -4,6 +4,7 @@
 * ``POST    /local/upkeep/storage-cleanup/run`` — one cleanup now, because the user asked for it.
 * ``GET     /local/upkeep/storage`` — how much space each part of the app's data uses. It only reads.
 * ``GET|PUT /local/upkeep/chat-restart`` — whether a turn that a restart cut continues by itself.
+* ``GET|PUT /local/upkeep/keep-awake`` — whether a working chat stops the computer from going to sleep.
 """
 
 from __future__ import annotations
@@ -11,11 +12,12 @@ from __future__ import annotations
 from typing import Any
 
 from anyio import from_thread
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...local import storage_cleanup, storage_sizes
-from ...local.t3.client import T3EngineError
+from ...local.t3 import keep_awake
+from ...local.t3.client import T3DisconnectedError, T3EngineError
 from ...local.t3.engine import get_engine
 from ...worker import chat_restart
 from ..auth import get_authenticated_user
@@ -57,6 +59,11 @@ async def _engine_database() -> dict[str, int] | None:
         return await get_engine().client().call("storage", "database")
     except T3EngineError:
         return None
+
+
+async def _give_engine_keep_awake() -> None:
+    """Give the running chat engine the stored sleep switch."""
+    await keep_awake.sync(get_engine().client())
 
 
 def create_local_upkeep_router(*, job_store: Any) -> APIRouter:
@@ -139,6 +146,40 @@ def create_local_upkeep_router(*, job_store: Any) -> APIRouter:
             The stored switch.
         """
         chat_restart.set_enabled(req.enabled)
+        return req
+
+    @router.get("/keep-awake")
+    def get_keep_awake() -> UpkeepSwitch:
+        """Read the switch that keeps the computer awake.
+
+        Returns:
+            The switch.
+        """
+        return UpkeepSwitch(enabled=keep_awake.is_enabled())
+
+    @router.put("/keep-awake")
+    def put_keep_awake(req: UpkeepSwitch) -> UpkeepSwitch:
+        """Store the switch that keeps the computer awake, and give it to the chat engine.
+
+        Args:
+            req: The switch.
+
+        Returns:
+            The stored switch.
+
+        Raises:
+            HTTPException: The engine runs and did not take the switch; the old one stays.
+        """
+        before = keep_awake.is_enabled()
+        # Stored first: an engine that starts at this moment reads the new value.
+        keep_awake.set_enabled(req.enabled)
+        try:
+            from_thread.run(_give_engine_keep_awake)
+        except T3DisconnectedError:
+            pass  # No engine runs, and the next one gets the switch at its start.
+        except T3EngineError as error:
+            keep_awake.set_enabled(before)
+            raise HTTPException(status_code=502) from error
         return req
 
     return router

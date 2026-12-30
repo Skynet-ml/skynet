@@ -423,11 +423,11 @@ void test("the menu of a file link opens the editor at the link's line", async (
         file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
       );
       const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-        (item) => item.textContent === msg("shared.file.open_editor"),
+        (item) => item.textContent === "Open in Code",
       );
       assert.ok(row, document.body.innerHTML);
       await React.act(async () => row.click());
-      assert.deepEqual(edited.splice(0), [["/p", "src/a.ts", line, null]], text);
+      assert.deepEqual(edited.splice(0), [["/p", "src/a.ts", line, "code"]], text);
       await unmount();
     }
   } finally {

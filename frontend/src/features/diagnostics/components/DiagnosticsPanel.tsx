@@ -50,7 +50,7 @@ function Part({
   );
 }
 
-function Logs({ logs, onOpenFolder }: { logs: LogLine[]; onOpenFolder: () => void }) {
+function Logs({ logs, onOpenFolder }: { logs: LogLine[] | null; onOpenFolder: () => void }) {
   const [open, setOpen] = useState(false);
   const time = new Intl.DateTimeFormat(getActiveIntlLocale(), { timeStyle: "medium" });
   return (
@@ -68,35 +68,39 @@ function Logs({ logs, onOpenFolder }: { logs: LogLine[]; onOpenFolder: () => voi
           </Button>
         </TooltipButton>
       </div>
-      <Disclosure
-        id="diagnostics-logs"
-        label={msg("diagnostics.logs", { count: logs.length })}
-        open={open}
-        onOpenChange={setOpen}
-      >
-        {logs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{msg("diagnostics.no_logs")}</p>
-        ) : (
-          <ol
-            dir="ltr"
-            // A box that scrolls must take the keyboard focus, or the keys cannot scroll it.
-            tabIndex={0}
-            aria-label={msg("diagnostics.logs", { count: logs.length })}
-            className="max-h-72 space-y-1 overflow-y-auto border border-border p-3 font-mono text-xs"
-          >
-            {logs.map((line) => (
-              <li key={line.id} className="flex gap-3">
-                <time dateTime={line.at} className="shrink-0 text-muted-foreground tabular-nums">
-                  {time.format(new Date(line.at))}
-                </time>
-                <span className={cn("min-w-0 break-words", LEVEL_CLASS[line.level])}>
-                  {line.message}
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </Disclosure>
+      {logs === null ? (
+        <p className="pe-10 text-sm text-muted-foreground">{msg("diagnostics.logs_unread")}</p>
+      ) : (
+        <Disclosure
+          id="diagnostics-logs"
+          label={msg("diagnostics.logs", { count: logs.length })}
+          open={open}
+          onOpenChange={setOpen}
+        >
+          {logs.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{msg("diagnostics.no_logs")}</p>
+          ) : (
+            <ol
+              dir="ltr"
+              // A box that scrolls must take the keyboard focus, or the keys cannot scroll it.
+              tabIndex={0}
+              aria-label={msg("diagnostics.logs", { count: logs.length })}
+              className="max-h-72 space-y-1 overflow-y-auto border border-border p-3 font-mono text-xs"
+            >
+              {logs.map((line) => (
+                <li key={line.id} className="flex gap-3">
+                  <time dateTime={line.at} className="shrink-0 text-muted-foreground tabular-nums">
+                    {time.format(new Date(line.at))}
+                  </time>
+                  <span className={cn("min-w-0 break-words", LEVEL_CLASS[line.level])}>
+                    {line.message}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </Disclosure>
+      )}
     </section>
   );
 }
@@ -223,7 +227,9 @@ export function DiagnosticsPanel({
             <UsageHistory samples={data.samples} />
           </Part>
           <Part title={msg("diagnostics.errors")}>
-            {data.errors.length === 0 ? (
+            {data.errors === null ? (
+              <p className="text-sm text-muted-foreground">{msg("diagnostics.errors_unread")}</p>
+            ) : data.errors.length === 0 ? (
               <EmptyState
                 variant="compact"
                 icon={CheckCircle}

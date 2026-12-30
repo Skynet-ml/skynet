@@ -1,0 +1,212 @@
+/*
+ * Mounts the help dialog's host in jsdom with a fake preload bridge, router, panel and server.
+ * ask-for-help.render.test.ts runs this file through jiti inside `npm run test:unit`.
+ */
+import assert from "node:assert/strict";
+import { Module } from "node:module";
+import { after, afterEach, beforeEach, test } from "node:test";
+import * as React from "react";
+import { createJiti } from "jiti";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { msg } from "@/shared/lib/messages";
+import type { HelpKind } from "./types";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "http://127.0.0.1/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  localStorage: dom.window.localStorage,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  MouseEvent: dom.window.MouseEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+const root = `${process.cwd()}/src/`;
+const jiti = createJiti(import.meta.url, {
+  jsx: { runtime: "classic" },
+  alias: { "@/": root },
+  moduleCache: true,
+});
+function stub(id: string, exports: Record<string, unknown>) {
+  const resolved = jiti.resolve(id);
+  const module = new Module(resolved);
+  module.exports = exports;
+  module.loaded = true;
+  jiti.cache[resolved] = module as (typeof jiti.cache)[string];
+}
+
+let place = { path: "/chat", query: "" };
+const pushed: string[] = [];
+const queued: unknown[] = [];
+stub("react", React as unknown as Record<string, unknown>);
+stub("next/navigation", {
+  useRouter: () => ({ push: (href: string) => pushed.push(href) }),
+  usePathname: () => place.path,
+  useSearchParams: () => new URLSearchParams(place.query),
+});
+stub("@/features/agent-panel", {
+  getConversation: async (id: string) => ({
+    messages: [
+      { role: "user", content: `secret-token in ${id}` },
+      { role: "assistant", content: "hidden", hidden: true },
+    ],
+  }),
+  newChatHref: () => "/chat?new=1",
+  queueAgentPrompt: (prompt: unknown) => queued.push(prompt),
+  useGeneralistPanelStateOptional: () => ({ activeChatId: "chat-1" }),
+});
+
+let answer: () => Response | Promise<Response> = () => Response.json({}, { status: 404 });
+interface Post {
+  url: string;
+  body: { message: string; attachments: Array<{ label: string; content: string }> };
+}
+const posts: Post[] = [];
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  posts.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+  return answer();
+}) as typeof fetch;
+
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const { HelpHost } = await jiti.import<{ HelpHost: React.ComponentType }>("./components/HelpHost.tsx");
+const { openHelp } = await jiti.import<{ openHelp: (kind: HelpKind) => void }>("./lib/open-help.ts");
+
+const host = document.body.appendChild(document.createElement("div"));
+let view = createRoot(host);
+const render = () => act(async () => view.render(<HelpHost />));
+const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+const open = async (kind: "agent" | "feedback") => {
+  await render();
+  await act(async () => openHelp(kind));
+  await settle();
+};
+const field = () => document.querySelector("textarea");
+const type = (text: string) =>
+  act(async () => {
+    const area = field()!;
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+const press = async (text: string) => {
+  const button = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+  assert.ok(button, `no button "${text}"`);
+  await act(async () => button.click());
+  await settle();
+};
+const box = (label: string) =>
+  document.querySelector<HTMLElement>(`[role="checkbox"][aria-label="${label}"], input[aria-label="${label}"]`);
+const checked = (element: HTMLElement | null) =>
+  element?.getAttribute("aria-checked") === "true" || (element as HTMLInputElement | null)?.checked === true;
+
+beforeEach(() => {
+  place = { path: "/chat", query: "" };
+  (window as unknown as { skynetDesktop: unknown }).skynetDesktop = {
+    helpDetails: async () => ({ version: "1.2.3", system: "macOS 27", log: "line one" }),
+    cleanForHelp: async (text: string) => text.replaceAll("secret-token", "[removed]"),
+  };
+});
+afterEach(async () => {
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  posts.length = pushed.length = queued.length = 0;
+});
+after(() => dom.window.close());
+
+test("the open chat is offered clean and is not attached by default", async () => {
+  await open("feedback");
+  assert.equal(checked(box(msg("ask_for_help.item_system"))), true);
+  assert.equal(checked(box(msg("ask_for_help.item_log"))), true);
+  assert.ok(box(msg("ask_for_help.item_chat")));
+  assert.equal(checked(box(msg("ask_for_help.item_chat"))), false);
+  assert.match(document.body.textContent!, /\[removed\] in chat-1/);
+  assert.doesNotMatch(document.body.textContent!, /secret-token|hidden/);
+});
+
+test("a server without the route gives an honest error and keeps the text", async () => {
+  answer = () => Response.json({ detail: "Not Found" }, { status: 404 });
+  await open("feedback");
+  await type("The list is slow");
+  await press(msg("ask_for_help.feedback_submit"));
+  assert.match(posts[0]!.url, /\/local\/hosted\/feedback$/);
+  assert.equal(posts[0]!.body.message, "The list is slow");
+  assert.deepEqual(
+    posts[0]!.body.attachments.map((item) => item.content),
+    ["Skynet 1.2.3\nmacOS 27", "line one"],
+  );
+  assert.ok(document.body.textContent!.includes(msg("ask_for_help.failed_unavailable")));
+  assert.ok(!document.body.textContent!.includes("Not Found"));
+  assert.equal(field()!.value, "The list is slow");
+
+  answer = () => Response.json({ reference: "FB-123" }, { status: 201 });
+  await press(msg("ask_for_help.retry"));
+  assert.equal(posts.length, 2);
+  assert.ok(document.body.textContent!.includes("FB-123"));
+});
+
+for (const [status, code, key] of [
+  [409, "hosted_link.not_linked", "ask_for_help.failed_sign_in"],
+  [403, "desktop_link.forbidden", "ask_for_help.failed_unavailable"],
+  [503, "accounts.email_delivery_unavailable", "ask_for_help.failed_unavailable"],
+  [503, "hosted_link.unreachable", "ask_for_help.failed_unreachable"],
+  [429, "rate_limit.exceeded", "ask_for_help.failed_too_many"],
+  [422, "", "ask_for_help.failed_too_long"],
+  [500, "", "ask_for_help.failed_server"],
+] as const)
+  test(`a ${status} ${code || "answer"} shows its own next step`, async () => {
+    answer = () => Response.json({ code, detail: "raw text" }, { status });
+    await open("feedback");
+    await type("Hello");
+    await press(msg("ask_for_help.feedback_submit"));
+    assert.ok(document.body.textContent!.includes(msg(key)));
+    assert.equal(field()!.value, "Hello");
+  });
+
+test("without the app's cleaner only the user's text is sent", async () => {
+  (window as unknown as { skynetDesktop: unknown }).skynetDesktop = undefined;
+  await open("feedback");
+  assert.ok(document.body.textContent!.includes(msg("ask_for_help.attached_none")));
+});
+
+test("an agent gets the prompt only after the new chat is open", async () => {
+  await open("agent");
+  await type("The app froze");
+  await press(msg("ask_for_help.agent_submit"));
+  assert.deepEqual(pushed, ["/chat?new=1"]);
+  assert.equal(posts.length, 0);
+  // The old chat is still on the screen: nothing may go to it.
+  await render();
+  assert.deepEqual(queued, []);
+  place = { path: "/chat", query: "new=1" };
+  await render();
+  assert.deepEqual(queued, []);
+  place = { path: "/chat", query: "" };
+  await render();
+  assert.equal(queued.length, 1);
+  assert.match(String(queued[0]), /The app froze[\s\S]*Skynet 1\.2\.3[\s\S]*line one/);
+  assert.doesNotMatch(String(queued[0]), /in chat-1/);
+});

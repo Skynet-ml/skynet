@@ -63,7 +63,8 @@ const stubs: Record<string, string> = {
       world.engine.push([group + "." + method, ...args]);
       const answer = world.answers.get(group + "." + method);
       return answer ? answer(...args) : group === "media" ? [] : undefined;
-    };`,
+    };
+    export const forkEngineChat = async () => undefined;`,
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -91,7 +92,7 @@ const { EngineError } = (await import(`data:text/javascript,${encodeURIComponent
 const day = (n: number) => `2026-12-${String(n).padStart(2, "0")}T00:00:00.000Z`;
 const chat = (id: string, more: Json = {}) => ({
   id, folder: "/repo", title: `T ${id}`, status: "idle", interactionMode: "default", branch: null, worktreePath: null,
-  archived: false, pinned: false, needsAnswer: false, createdAt: day(1), updatedAt: day(5), ...more,
+  archived: false, pinned: false, needsAnswer: false, done: false, wakesAt: null, group: null, tags: [], createdAt: day(1), updatedAt: day(5), ...more,
 });
 const row = (id: string, more: Json = {}) => ({
   id, title: `Row ${id}`, pinned: false, archived_at: null, created_at: day(1), updated_at: day(4), ...more,
@@ -156,6 +157,15 @@ test("a search shows the engine chats that match, with the text around the match
   world.answers.set("threads.search", () => [{ chatId: "hit", snippet: "...find..." }]);
   const list = await api.listConversations({ q: "find" });
   assert.deepEqual(list?.map((each) => [each.id, each.preview]).sort(), [["hit", "...find..."], ["title", null]]);
+});
+
+test("a side chat is in no list and no search, also when the server has a row for it", async () => {
+  listAnswers([row("side"), row("main")]);
+  world.push([chat("main"), chat("side", { title: "find me", sideChat: true })]);
+  assert.deepEqual(await names(), ["main"]);
+  world.answers.set("threads.search", () => [{ chatId: "side", snippet: "...find..." }]);
+  listAnswers([]);
+  assert.deepEqual(await names({ q: "find" }), []);
 });
 
 test("a search never shows or matches the words that Skynet put before an old chat's first message", async () => {
@@ -389,4 +399,27 @@ test("a turn that the engine's restart cut shows one line, also without an answe
     ["assistant", "", ["Cancelled because the server shut down before the provider work completed."]],
     ["assistant", "late", ["T3 Code restarted and resumed this turn"]],
   ]);
+});
+
+test("the engine writes a new title, and the list and the server's row follow it", async () => {
+  world.push([chat("retitle")]);
+  world.answers.set("threads.regenerateTitle", () => "A better title");
+  assert.equal(await api.regenerateConversationTitle("retitle"), "A better title");
+  assert.deepEqual(engineCalls("threads.regenerateTitle"), [["retitle"]]);
+  // The engine saved the title itself, so a rename would only repeat it.
+  assert.deepEqual(engineCalls("threads.rename"), []);
+  assert.deepEqual(world.calls, [
+    { method: "PATCH", path: "/agent/conversations/retitle", body: { title: "A better title" } },
+  ]);
+  listAnswers([]);
+  assert.equal((await api.listConversations())?.[0]?.title, "A better title");
+});
+
+test("a title that the engine cannot write changes nothing", async () => {
+  world.push([chat("no-title")]);
+  world.answers.set("threads.regenerateTitle", () => {
+    throw new EngineError("refused", "no title");
+  });
+  assert.equal(await api.regenerateConversationTitle("no-title"), null);
+  assert.deepEqual(world.calls, []);
 });

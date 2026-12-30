@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { openLocalChat, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type Sidecar } from "../src/index.ts";
+import { openLocalChat, type GitAction, type GitRunEvent, type GitStatus, type LinkedPullRequest, type LocalChat, type RepositoryGitStatus, type Sidecar } from "../src/index.ts";
 import { startSidecar } from "../src/sidecar.ts";
 import { adapterDir, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
@@ -250,6 +250,57 @@ test("a nested repository and a submodule: their changes, commits and files of a
   assert.equal(commit?.subject, "in own");
   assert.equal((await chat.changes.preview("nested", { source: "commit", commitSha: commit.sha, repository: "own" })).patch, "");
   await assert.rejects(chat.changes.preview("nested", { source: "working-tree", repository: "../module.git" }), { code: "not_found" });
+});
+
+test("one stream follows every repository of the folder, and a commit runs in the chosen one", async () => {
+  const { folder } = await project("many");
+  const module = join(base, "many-module.git");
+  git(base, "clone", "-q", "--bare", folder, module);
+  git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", module, "libs/module");
+  git(folder, "commit", "-qm", "module");
+  let seen: readonly RepositoryGitStatus[] = [];
+  const errors: Error[] = [];
+  const stop = chat.git.watchRepositories("many", (value) => (seen = value), (error) => errors.push(error));
+  const reaches = async (what: string, fits: () => boolean) => {
+    for (let round = 0; !fits() && round < 200; round++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(fits(), `${what}: ${JSON.stringify(seen)}`);
+  };
+  const paths = () => seen.map(({ path, submodule }) => `${path}:${submodule}`).join(" ");
+  await reaches("the main folder and its submodule", () => paths() === ":false libs/module:true");
+
+  // A repository that comes later joins the list.
+  const own = join(folder, "own חדש");
+  git(folder, "init", "-q", "-b", "main", own);
+  const turn = async (text: string) => {
+    const view = watch(chat, "many");
+    await chat.turns.send("many", { messageId: crypto.randomUUID(), text });
+    await view.frame("turn_end", turns++);
+    view.stop();
+  };
+  let turns = 0;
+  await turn("[[write:a.txt=main]]");
+  await reaches("the new repository", () => paths() === ":false libs/module:true own חדש:false");
+  await turn("[[write:libs/module/b.txt=b]]");
+  await reaches("the files of a turn in the submodule", () => seen[1]?.status.files.some((file) => file.path === "b.txt") === true);
+
+  const inModule = join(folder, "libs/module");
+  git(inModule, "config", "user.name", "t");
+  git(inModule, "config", "user.email", "t@example.invalid");
+  const before = git(folder, "rev-parse", "HEAD");
+  writeFileSync(join(inModule, "a.txt"), "changed\n");
+  await until<GitStatus>((change, error) => chat.git.watchStatus("many", change, error, "libs/module"), (value) => value.files.some((file) => file.path === "a.txt"));
+  const events = await run("many", "commit", { repository: "libs/module", message: "in the module", files: ["a.txt"] });
+  assert.equal(events.at(-1)!.type, "done", JSON.stringify(events));
+  assert.equal(git(inModule, "log", "-1", "--format=%s").trim(), "in the module");
+  assert.equal(git(folder, "rev-parse", "HEAD"), before, "the main repository did not commit");
+  await reaches("the main repository sees the new commit of the submodule", () => seen[0]?.status.files.some((file) => file.path === "libs/module") === true && seen[1]?.status.files.length === 1);
+  stop();
+  assert.deepEqual(errors, []);
+
+  for (const repository of ["../many-module.git", "/", "libs", "own חדש/.."]) {
+    await assert.rejects(run("many", "commit", { repository, message: "x" }), { code: "not_found" });
+    await assert.rejects(until<GitStatus>((change, error) => chat.git.watchStatus("many", change, error, repository), () => true), { code: "not_found" });
+  }
 });
 
 test("a chat moves to another worktree and back, but not while it works or to a foreign folder", async () => {

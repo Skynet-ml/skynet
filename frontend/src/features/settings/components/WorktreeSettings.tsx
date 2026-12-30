@@ -9,6 +9,7 @@ import {
   WORKTREE_SETTINGS_EVENT,
 } from "@/features/agent-panel";
 import { engineCall } from "@/features/local-engine";
+import { ManagedRow } from "@/features/managed-policy";
 import {
   getProjectWorktreeSettings,
   getWorktreeSettings,
@@ -161,13 +162,15 @@ function FastCheckoutRow() {
   }, [setOn]);
   if (on === null) return null;
   return (
-    <PrefSwitch
-      icon={Lightning}
-      label={msg("local_engine.worktree.fast_checkout")}
-      description={msg("local_engine.worktree.fast_checkout.description")}
-      checked={on}
-      onChange={(next) => change(next, () => engineCall<boolean>("worktrees", "fastCheckout", next))}
-    />
+    <ManagedRow paths={["fastWorktreeCheckout"]}>
+      <PrefSwitch
+        icon={Lightning}
+        label={msg("local_engine.worktree.fast_checkout")}
+        description={msg("local_engine.worktree.fast_checkout.description")}
+        checked={on}
+        onChange={(next) => change(next, () => engineCall<boolean>("worktrees", "fastCheckout", next))}
+      />
+    </ManagedRow>
   );
 }
 

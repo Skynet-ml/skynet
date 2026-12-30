@@ -4,8 +4,8 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|providers|connection`, `GET /v1/watch/worktrees|suggestions/<chatId>`: `{"type":"value","value"}` lines.
- * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`: a `{"type":"session","id"}` line, then `value` lines.
+ * - `GET /v1/watch/threads|providers|devices|phoneAccess|homeWidgets|connection`, `GET /v1/watch/worktrees|suggestions|handoff/<chatId>`: `{"type":"value","value"}` lines.
+ * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
  * Every line stream also has `{"type":"heartbeat"}` lines. An `error` line is the last line.
@@ -13,7 +13,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LocalChatError, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
+import { LocalChatError, type DeviceScreenEvent, type DeviceScreenSession, type GitRunEvent, type GitRunSession, type LocalChat, type LocalChatErrorCode, type OpenChat, type SignInSession, type SignInStep, type TerminalSession, type Unsubscribe } from "./types.ts";
 
 export interface HeadlessOptions {
   readonly chat: LocalChat;
@@ -57,8 +57,8 @@ const STREAMED = "streamed";
  */
 export const METHODS = {
   threads: {
-    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", setArchived: "sb", setPinned: "sb",
-    delete: "s", fork: "o", search: "s",
+    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb",
+    delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s",
   },
   stream: { open: STREAMED },
   turns: {
@@ -69,6 +69,9 @@ export const METHODS = {
   checkpoints: { list: "s", diff: "snn", rewindOptions: "ss", rewind: "so" },
   worktrees: { listRefs: "s", create: "o", remove: "o", info: "s", move: "ss", fastCheckout: "b?", watchSetup: STREAMED },
   chatSettings: { get: "", change: "o" },
+  textGeneration: { get: "", set: "o" },
+  keepAwake: { set: "b" },
+  organise: { setDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
   slashCommands: { list: "ss?" },
   models: { list: "s", listClis: "", preferences: "", setFavorite: "ssb", setDefault: "o?" },
   providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setOrder: "a" },
@@ -76,13 +79,33 @@ export const METHODS = {
   terminal: { open: STREAMED },
   suggestions: { watch: STREAMED, enabled: "b?" },
   mcp: { register: "so", unregister: "s", serverName: "s", failures: "", signIn: "o", signInFinished: "o" },
+  mcpScope: { get: "o", setChat: "so", setFolder: "so" },
   import: { scan: "o?", import: "a", used: "s" },
+  handoff: { linked: "", options: "s", start: "sss?", retry: "s", cancel: "s", watch: STREAMED },
+  homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", dismiss: "s", remove: "s" },
   storage: { database: "" },
+  managedPolicy: { get: "" },
   changes: { turns: "so", repositories: "s", preview: "so", commits: "ss?s?" },
-  git: { watchStatus: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "s", init: "s" },
+  git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "s", init: "s" },
   pullRequests: { watchLinks: STREAMED, link: "ss", unlink: "ss", setWatching: "ssb", resolve: "ss", prepare: "o" },
+  pullReviews: {
+    list: "", locate: "ss?", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
+  },
+  reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },
+  issues: {
+    list: "o", get: "sb?", olderComments: "ss", choices: "s", create: "o", edit: "so", comment: "ss", setState: "ss", setLabels: "sa", setAssignees: "sa",
+    states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
+  },
+  issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
   files: { list: "ss?", find: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
+  devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED },
+  phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
+  diagnostics: { read: "b?", stopProcess: "ns", openLogs: "" },
+  wrapped: { read: "s" },
+  workflows: {
+    enabled: "b?", watch: STREAMED, watchCount: STREAMED, run: "s", runOfChat: "s", answer: "ssss?", resume: "s", cancel: "s", files: "", saveFile: "ss", deleteFile: "s",
+  },
 } as const satisfies { readonly [G in Group]: { readonly [M in keyof Required<LocalChat[G]>]: string } };
 
 const SESSION_METHODS: Readonly<Record<string, string>> = { reply: "o", cancel: "", write: "s", resize: "nn", close: "" };
@@ -107,7 +130,7 @@ class HttpError extends Error {
 }
 
 interface Session {
-  readonly target: SignInSession | TerminalSession | GitRunSession;
+  readonly target: SignInSession | TerminalSession | GitRunSession | DeviceScreenSession;
   /** Ends the line stream. The session itself is already over. */
   finish(): void;
 }
@@ -129,10 +152,11 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
     }
     const [version, first = "", second = "", third, ...rest] = pathOf(request);
     const unknown = () => new HttpError(404, "not_found", "Unknown method or path.");
+    const repository = first === "watch" && second === "git" ? rest.shift() : undefined;
     if (version !== "v1" || rest.length > 0) throw unknown();
 
     if (request.method === "GET") {
-      const subscribe = subscription(chat, streams, first, second, third);
+      const subscribe = subscription(chat, streams, first, second, third, repository);
       if (!subscribe) throw unknown();
       return follow(response, subscribe);
     }
@@ -164,6 +188,10 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
       const [account] = checkArguments(await readArguments(request, BODY_LIMIT), "s") as [string];
       return openSession(response, (emit) => chat.providers.signIn(account, emit), (session) => session.cancel(), (step: SignInStep) => step.type === "done" || step.type === "failed");
     }
+    if (route === "devices/openScreen") {
+      const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["devices"]["openScreen"]>[0]];
+      return openSession(response, (emit) => chat.devices.openScreen(input, emit), (session) => session.detach(), (event: DeviceScreenEvent) => event.type === "ended");
+    }
     if (route === "terminal/open") {
       const [input] = checkArguments(await readArguments(request, BODY_LIMIT), "o") as [Parameters<LocalChat["terminal"]["open"]>[0]];
       return openSession(response, (emit) => chat.terminal.open(input, emit), (session) => session.detach(), (output: { readonly type: string }) => output.type === "exit");
@@ -179,7 +207,7 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
   };
 
   /** A session cannot start again by itself, so a reader that is too slow loses it. */
-  const openSession = async <S extends SignInSession | TerminalSession | GitRunSession, V>(
+  const openSession = async <S extends SignInSession | TerminalSession | GitRunSession | DeviceScreenSession, V>(
     response: ServerResponse,
     open: (emit: (value: V) => void) => Promise<S>,
     leave: (session: S) => unknown,
@@ -247,7 +275,7 @@ export async function startHeadless({ chat, token, port = 0 }: HeadlessOptions):
 
 type Subscribe = (emit: (line: unknown) => void) => Unsubscribe;
 
-function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: string, name: string, chatId: string | undefined): Subscribe | undefined {
+function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: string, name: string, chatId: string | undefined, repository?: string): Subscribe | undefined {
   const value = (emit: (line: unknown) => void) => (item: unknown) => emit({ type: "value", value: item });
   const failure = (emit: (line: unknown) => void) => (error: LocalChatError) => emit({ type: "error", error });
   if (kind === "stream" && name && chatId === undefined) {
@@ -263,14 +291,23 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   }
   if (kind !== "watch") return undefined;
   if (name === "worktrees" && chatId) return (emit) => chat.worktrees.watchSetup(chatId, value(emit), failure(emit));
-  if (name === "git" && chatId) return (emit) => chat.git.watchStatus(chatId, value(emit), failure(emit));
+  if (name === "git" && chatId) return (emit) => chat.git.watchStatus(chatId, value(emit), failure(emit), repository);
+  if (name === "repositories" && chatId) return (emit) => chat.git.watchRepositories(chatId, value(emit), failure(emit));
   if (name === "pullRequests" && chatId) return (emit) => chat.pullRequests.watchLinks(chatId, value(emit), failure(emit));
+  if (name === "handoff" && chatId) return (emit) => chat.handoff.watch(chatId, value(emit), failure(emit));
+  if (name === "issues" && chatId) return (emit) => chat.issues.watchLinks(chatId, value(emit), failure(emit));
   if (name === "suggestions" && chatId) {
     return (emit) => chat.suggestions.watch(chatId, value(emit), failure(emit));
   }
   if (chatId !== undefined) return undefined;
   if (name === "threads") return (emit) => chat.threads.watch(value(emit), failure(emit));
+  if (name === "pullReviews") return (emit) => chat.pullReviews.watch(value(emit), failure(emit));
+  if (name === "workflows") return (emit) => chat.workflows.watch(value(emit), failure(emit));
+  if (name === "workflowCount") return (emit) => chat.workflows.watchCount(value(emit), failure(emit));
   if (name === "providers") return (emit) => chat.providers.watch(value(emit), failure(emit));
+  if (name === "homeWidgets") return (emit) => chat.homeWidgets.watch(value(emit), failure(emit));
+  if (name === "devices") return (emit) => chat.devices.watch(value(emit), failure(emit));
+  if (name === "phoneAccess") return (emit) => chat.phoneAccess.watch(value(emit), failure(emit));
   if (name === "connection") {
     return (emit) => {
       value(emit)(chat.connectionState);

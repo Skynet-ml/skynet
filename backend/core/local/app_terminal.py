@@ -67,6 +67,24 @@ _TERMINAL_REPLY = re.compile(
 )
 
 
+def _ps(column: str, pid: int) -> str:
+    """Read one column of ``ps`` for a process.
+
+    Args:
+        column: The ``ps`` keyword.
+        pid: The process.
+
+    Returns:
+        The value; empty when the process is gone or ``ps`` fails.
+    """
+    try:
+        return subprocess.run(
+            ["ps", "-o", f"{column}=", "-p", str(pid)], capture_output=True, text=True, timeout=2, check=False
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 class AppTerminal(TerminalSession):
     """A chat's shell; ``id`` changes when the shell starts again, so a view resets its offset."""
 
@@ -147,12 +165,7 @@ class AppTerminal(TerminalSession):
             return False
         if IS_WINDOWS:
             return self.marks is None
-        try:
-            out = subprocess.run(
-                ["ps", "-o", "tpgid=", "-p", str(proc.pid)], capture_output=True, text=True, timeout=2, check=False
-            ).stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            return False
+        out = _ps("tpgid", proc.pid)
         return out.isdigit() and int(out) not in (proc.pid, 0)
 
     def phase(self) -> Phase:
@@ -170,6 +183,21 @@ class AppTerminal(TerminalSession):
             if self.running_command:
                 return "running"
         return "running" if self.foreground_busy() else "idle"
+
+    def running_program(self) -> tuple[bool, str | None]:
+        """Tell whether a program runs in the shell, for the question before the user closes it.
+
+        Returns:
+            Whether one runs, and its name; the name is ``None`` when the system does not tell it.
+        """
+        if self.phase() != "running":
+            return False, None
+        if self.proc is None or IS_WINDOWS:
+            return True, None
+        group = _ps("tpgid", self.proc.pid)
+        # A shell builtin runs in the shell itself, whose own name would tell nothing.
+        name = _ps("comm", int(group)) if group.isdigit() and int(group) not in (self.proc.pid, 0) else ""
+        return True, Path(name).name or None
 
 
 @dataclass

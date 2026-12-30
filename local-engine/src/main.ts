@@ -7,6 +7,7 @@
  * Exit codes: 0 after a stop, 76, 77 or 78 when T3 cannot run (see FATAL_EXIT_CODES), 1 for other failures.
  */
 import { join } from "node:path";
+import { Exposure } from "./exposure.ts";
 import { startHeadless, type Headless } from "./headless.ts";
 import { FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
 
@@ -68,6 +69,7 @@ function readSettings(): Promise<EngineSettings> {
 
 async function run(settings: EngineSettings): Promise<number> {
   const started = Date.now();
+  const exposure = new Exposure(settings.t3.baseDir);
   let port = settings.t3.port;
   let wait = FIRST_WAIT_MS;
   let sidecar: Sidecar | undefined;
@@ -78,7 +80,9 @@ async function run(settings: EngineSettings): Promise<number> {
       const attempt = Date.now();
       let code: number | null | undefined;
       let reason: string;
-      const starting = startSidecar({ ...settings.t3, ...(port === undefined ? {} : { port }) });
+      port ??= await exposure.choosePort();
+      exposure.starting();
+      const starting = startSidecar({ ...settings.t3, ...exposure.sidecarOptions, ...(port === undefined ? {} : { port }) });
       try {
         await Promise.race([starting, stop.promise]);
         if (stopping) {
@@ -89,12 +93,19 @@ async function run(settings: EngineSettings): Promise<number> {
         // The same port and folder let the open LocalChat connect again after a restart.
         port = sidecar.port;
         if (!headless) {
-          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json") });
+          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure });
           headless = await startHeadless({ chat, token: settings.token, ...(settings.port === undefined ? {} : { port: settings.port }) });
           process.stdout.write(`${JSON.stringify({ event: "ready", port: Number(new URL(headless.url).port) })}\n`);
         }
-        const exit = await Promise.race([sidecar.exited, stop.promise]);
+        exposure.started();
+        const exit = await Promise.race([sidecar.exited, stop.promise, exposure.restartAsked.then(() => "restart" as const)]);
         if (!exit) break;
+        if (exit === "restart") {
+          log("T3 starts again with another network access.");
+          await sidecar.stop();
+          sidecar = undefined;
+          continue;
+        }
         code = exit.code;
         reason = `T3 server ended (code ${exit.code}, signal ${exit.signal})`;
       } catch (error) {
@@ -103,6 +114,12 @@ async function run(settings: EngineSettings): Promise<number> {
         await sidecar?.stop();
       }
       sidecar = undefined;
+      if (exposure.failed(code === 77)) {
+        log(`${reason} T3 starts again with less network access.`);
+        continue;
+      }
+      // Another program can take the port between the check and the start. A connected chat needs the same port.
+      if (!chat && settings.t3.port === undefined) port = undefined;
       const fatal = FATAL_EXIT_CODES[code ?? -1];
       if (fatal && !(code === 78 && Date.now() - started < FOLDER_GRACE_MS)) {
         log(`${fatal} The engine stops (code ${code}).`);
@@ -115,6 +132,7 @@ async function run(settings: EngineSettings): Promise<number> {
     }
     return 0;
   } finally {
+    exposure.close();
     await headless?.close();
     await chat?.close();
     await sidecar?.stop();

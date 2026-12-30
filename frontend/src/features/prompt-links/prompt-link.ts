@@ -12,7 +12,10 @@ const HIDDEN = /(?![\t\n])[\p{Cc}\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\u{E0100}-\
 const EMOJI_JOINER =
   /(?<=\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)\u200D(?=\p{Extended_Pictographic})/gu;
 
-/** The link that opens this text as a draft; null when there is no text or it is too long. */
+/**
+ * The link that opens this text as a draft; null when there is no text or it is too long.
+ * The text goes after the `#`: a browser never sends that part, so no server log can hold it.
+ */
 export function makePromptLink(
   origin: string,
   prompt: string,
@@ -23,14 +26,14 @@ export function makePromptLink(
   const params = new URLSearchParams({ prompt: text });
   for (const key of ["repo", "cli", "model"] as const)
     if (context[key]) params.set(key, context[key]);
-  return `${origin}/new?${params}`;
+  return `${origin}/new#${params}`;
 }
 
-/** Read a link that somebody opened. The text is never trusted: hidden characters go away. */
+/** Read the `location.hash` of a link that somebody opened. The text is never trusted: hidden characters go away. */
 export function readPromptLink(
-  search: string,
+  hash: string,
 ): { ok: true; prompt: LinkedPrompt } | { ok: false; error: PromptLinkError } {
-  const params = new URLSearchParams(search);
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
   const raw = params.get("prompt") ?? "";
   if (raw.length > PROMPT_LINK_MAX) return { ok: false, error: "too_long" };
   const lines = raw.replace(/\r\n?|[\u2028\u2029]/g, "\n");

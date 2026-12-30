@@ -2976,6 +2976,33 @@ test("a chat that closes, is discarded or unmounts ends its computer access once
   assert.deepEqual(closed(), ["chat c1", "chat c2", "chat c3"]);
 });
 
+test("a chat that another window takes leaves this one, and its turn goes on", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const told = fakeComputer();
+  try {
+    await act(() => agent().send("work"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "t" }));
+    told.length = 0;
+    await act(() => agent().leaveConversation("c1"));
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+    assert.equal(calls[0]!.handlers.signal.reason?.name, "AbortError");
+    // No stop, no end of the computer turn, no close of the chat.
+    assert.deepEqual(told, []);
+    assert.equal(agent().conversationId, null);
+    assert.deepEqual(agent().messages, []);
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().activateConversation("c1"), false);
+
+    await act(() => agent().openConversation("c2", []));
+    await act(() => agent().send("not sent yet"));
+    await act(() => agent().leaveConversation("c2"));
+    assert.equal(calls[1]!.handlers.signal.aborted, false);
+    assert.equal(agent().conversationId, "c2");
+  } finally {
+    await unmount();
+  }
+});
+
 test("the end of background work of an earlier turn reaches its call", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {

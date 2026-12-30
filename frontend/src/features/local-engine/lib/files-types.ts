@@ -24,6 +24,13 @@ export interface EngineRef {
   readonly worktreePath: string | null;
 }
 
+/** One repository of the chat's folder. The folder itself has an empty path. */
+export interface RepositoryGitStatus {
+  readonly path: string;
+  readonly submodule: boolean;
+  readonly status: GitStatus;
+}
+
 export type GitAction = "commit" | "push" | "create_pr" | "commit_push" | "commit_push_pr";
 export type GitPhase = "branch" | "commit" | "push" | "pr";
 

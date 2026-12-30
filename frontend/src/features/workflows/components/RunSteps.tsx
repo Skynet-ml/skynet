@@ -141,9 +141,9 @@ function StepRow({
               formatElapsed(secondsBetween(step.startedAt, step.endedAt))}
           </span>
         </span>
-        {(note || step.agent) && (
+        {(note || step.agent?.cli) && (
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {step.agent && (
+            {step.agent?.cli && (
               <>
                 <CliLogo cli={step.agent.cli} size={14} />
                 <bdi>{cliLabel(step.agent.cli)}</bdi>

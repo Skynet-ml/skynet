@@ -63,13 +63,16 @@ Object.assign(globalThis, {
 
 const requests: Array<{ call: string; body: unknown }> = [];
 /** The switches as the backend holds them. */
-const enabled: Record<string, boolean> = { "storage-cleanup": false, "chat-restart": true };
+const enabled: Record<string, boolean> = { "storage-cleanup": false, "chat-restart": true, "keep-awake": true };
+/** A switch that the backend cannot save now. */
+let refused = "";
 let sizes: Record<string, number | null> | null = null;
 function respond(call: string, body: unknown): [number, unknown] {
   if (call === "GET /local/upkeep/storage") return sizes ? [200, sizes] : [500, {}];
   const name = call.split("/")[3]!;
   if (call.endsWith("/run"))
     return [200, { worktrees: ["/w/one"], kept: [{ path: "/w/two", reason: "dirty" }] }];
+  if (call.startsWith("PUT") && name === refused) return [502, {}];
   if (call.startsWith("PUT")) enabled[name] = (body as { enabled: boolean }).enabled;
   return [200, { enabled: enabled[name] }];
 }
@@ -135,16 +138,40 @@ const changes = () => requests.filter(({ call }) => !call.startsWith("GET"));
 
 void test("the cleanup is off until the user turns it on", () =>
   mounted(<UpkeepSettings />, async () => {
-    assert.deepEqual(switches(), ["true", "false"]);
+    assert.deepEqual(switches(), ["true", "true", "false"]);
     assert.deepEqual(changes(), []);
     await React.act(async () =>
-      document.querySelectorAll<HTMLElement>('[role="switch"]')[1]!.click(),
+      document.querySelectorAll<HTMLElement>('[role="switch"]')[2]!.click(),
     );
     await settle();
     assert.deepEqual(changes(), [
       { call: "PUT /local/upkeep/storage-cleanup", body: { enabled: true } },
     ]);
-    assert.deepEqual(switches(), ["true", "true"]);
+    assert.deepEqual(switches(), ["true", "true", "true"]);
+  }));
+
+void test("the computer stays awake until the user turns it off, and a failed save keeps the old choice", () =>
+  mounted(<UpkeepSettings />, async () => {
+    const awake = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="switch"]')].find(
+        (node) =>
+          document.getElementById(node.getAttribute("aria-labelledby")!)?.textContent ===
+          msg("keep_awake.label"),
+      )!;
+    const toggle = async () => {
+      await React.act(async () => awake().click());
+      await settle();
+    };
+    assert.equal(awake().getAttribute("aria-checked"), "true");
+    await toggle();
+    assert.deepEqual(changes(), [
+      { call: "PUT /local/upkeep/keep-awake", body: { enabled: false } },
+    ]);
+    assert.equal(awake().getAttribute("aria-checked"), "false");
+    refused = "keep-awake";
+    await toggle();
+    refused = "";
+    assert.equal(awake().getAttribute("aria-checked"), "false");
   }));
 
 void test("a cleanup by hand runs only after the confirmation, and names what stays", () =>
@@ -200,6 +227,6 @@ void test("each part shows its size, an unknown part has no row, and a cleanup r
 
 void test("the switches stay when the sizes cannot be read", () =>
   mounted(<UpkeepSettings />, async () => {
-    assert.equal(switches().length, 2);
+    assert.equal(switches().length, 3);
     assert.equal(sizeOf("worktrees"), null);
   }));

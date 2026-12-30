@@ -56,6 +56,8 @@ interface MessageActionsProps {
   onRegenerate?: () => void;
   /** Start a new chat from this message; no button without it. */
   onFork?: () => void;
+  /** More actions right after Copy. */
+  afterCopy?: React.ReactNode;
   className?: string;
 }
 
@@ -188,6 +190,7 @@ export function MessageActions({
   createdAt,
   onRegenerate,
   onFork,
+  afterCopy,
   className,
 }: MessageActionsProps) {
   const { copied, copy } = useCopyToClipboard();
@@ -225,6 +228,7 @@ export function MessageActions({
             </TooltipContent>
           </Tooltip>
         )}
+        {afterCopy}
         {onRegenerate && (
           <Tooltip>
             {/* The tooltip repeats the label, so screen readers must not read it twice. */}

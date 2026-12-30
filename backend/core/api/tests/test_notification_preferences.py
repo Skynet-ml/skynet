@@ -14,7 +14,6 @@ from sqlalchemy.pool import StaticPool
 from ...notifications.catalog import DEFAULT_GRID
 from ...storage.models import Base, NotificationPreferenceModel
 from ..auth import AuthenticatedUser, get_authenticated_user
-from ..routers import notification_preferences
 from ..routers.notification_preferences import create_notification_preferences_router
 
 _USER = "oauth-user@example.com"
@@ -24,7 +23,6 @@ _DEFAULTS = {
     "held_channels": ["email"],
     "stuck_fraction": 0.25,
     "budget_alert_fraction": 0.8,
-    "ios_configured": False,
 }
 
 
@@ -69,25 +67,18 @@ def test_patch_merges_grid_cells_and_hold_settings() -> None:
     response = client.patch(
         "/account/notification-preferences",
         json={
-            "grid": {"finished": {"email": False}, "stuck": {"slack": True, "ios": True}},
+            "grid": {"finished": {"email": False}, "stuck": {"slack": True}},
             "hold_minutes": 3,
-            "held_channels": ["ios", "slack", "email"],
+            "held_channels": ["slack", "email"],
         },
     )
 
     assert response.status_code == 200
     body = response.json()
-    assert body["grid"]["finished"] == {
-        "inbox": True,
-        "email": False,
-        "chrome": True,
-        "slack": False,
-        "ios": True,
-    }
+    assert body["grid"]["finished"] == {"inbox": True, "email": False, "chrome": True, "slack": False}
     assert body["grid"]["stuck"]["slack"] is True
-    assert body["grid"]["stuck"]["ios"] is True
     assert body["grid"]["failed"] == DEFAULT_GRID["failed"]
-    assert (body["hold_minutes"], body["held_channels"]) == (3, ["email", "slack", "ios"])
+    assert (body["hold_minutes"], body["held_channels"]) == (3, ["email", "slack"])
     assert client.get("/account/notification-preferences").json() == body
 
     second = client.patch("/account/notification-preferences", json={"grid": {"failed": {"email": False}}})
@@ -101,9 +92,7 @@ def test_patch_cannot_route_product_news_outside_the_inbox() -> None:
     """Product news stays inbox-only whatever the patch says."""
     client, _ = _harness()
 
-    response = client.patch(
-        "/account/notification-preferences", json={"grid": {"product_news": {"email": True, "ios": True}}}
-    )
+    response = client.patch("/account/notification-preferences", json={"grid": {"product_news": {"email": True}}})
 
     assert response.json()["grid"]["product_news"] == DEFAULT_GRID["product_news"]
 
@@ -129,13 +118,3 @@ def test_patch_rejects_unknown_or_out_of_range_values(body: dict) -> None:
     assert response.status_code == 422
     with Session(engine) as session:
         assert session.get(NotificationPreferenceModel, _USER) is None
-
-
-def test_the_answer_says_whether_this_server_can_send_to_a_phone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The settings page locks the iPhone column while no APNs key is set."""
-    client, _ = _harness()
-    for configured in (False, True):
-        monkeypatch.setattr(notification_preferences, "apns_configured", lambda configured=configured: configured)
-        assert client.get("/account/notification-preferences").json()["ios_configured"] is configured
-        saved = client.patch("/account/notification-preferences", json={"hold_minutes": 3})
-        assert saved.json()["ios_configured"] is configured

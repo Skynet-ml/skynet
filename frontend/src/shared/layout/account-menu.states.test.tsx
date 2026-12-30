@@ -173,3 +173,22 @@ void describe("AccountMenu log out in local mode", () => {
     assert.deepEqual(requests, ["POST http://api.test/local/hosted-link/unlink"]);
   });
 });
+
+void it("the help items open the help dialog, only in the desktop app", () => {
+  const opened: unknown[] = [];
+  const target = new EventTarget();
+  target.addEventListener("skynet:open-help", (event) => opened.push((event as CustomEvent).detail));
+  try {
+    process.env.APP_LOCAL_MODE = "0";
+    assert.doesNotMatch(render(undefined), /Send feedback|Look into a problem/);
+    process.env.APP_LOCAL_MODE = "1";
+    assert.match(render(undefined), /Send feedback/);
+    const item = menuItem("Send feedback");
+    (globalThis as { window?: unknown }).window = target;
+    item.onClick();
+    assert.deepEqual(opened, ["feedback"]);
+  } finally {
+    delete process.env.APP_LOCAL_MODE;
+    delete (globalThis as { window?: unknown }).window;
+  }
+});

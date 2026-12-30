@@ -69,6 +69,11 @@ test("one invalid field gets its default and the others stay", () => {
     fileLinkTarget: "window",
     selectInlineCode: "yes",
     diffLayout: "three",
+    announcements: "all",
+    statusInWindowTitle: 1,
+    contrast: 900,
+    coverPrivate: "yes",
+    localUsageData: "all",
     compactInBackground: 1,
     chatWidth: "toString",
     timeFormat: "36-hour",
@@ -372,4 +377,25 @@ test("the chat width reaches the page, and the default keeps today's column", ()
   assert.equal(width(), "72rem", "the first paint has the width");
   setDevicePrefs({ chatWidth: "comfortable" });
   assert.equal(width(), "");
+});
+
+void test("the contrast shows on the page at once and before the first paint", () => {
+  const root = page.document.documentElement;
+  prefs.setDevicePrefs({ contrast: 150 });
+  assert.ok(root.hasAttribute("data-contrast"));
+  assert.equal(root.style.getPropertyValue("--contrast"), "150");
+
+  root.removeAttribute("data-contrast");
+  root.style.removeProperty("--contrast");
+  vm.runInNewContext(DEVICE_PREFS_INIT_SCRIPT, {
+    document: page.document,
+    localStorage: page.localStorage,
+    window: page,
+  });
+  assert.ok(root.hasAttribute("data-contrast"));
+  assert.equal(root.style.getPropertyValue("--contrast"), "150");
+
+  prefs.setDevicePrefs({ contrast: 100 });
+  assert.ok(!root.hasAttribute("data-contrast"));
+  assert.equal(prefs.parseDevicePrefs(JSON.stringify({ contrast: 900 })).contrast, 100);
 });
