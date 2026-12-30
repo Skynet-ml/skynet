@@ -788,7 +788,7 @@ _CLI = "claude-code/claude-haiku-5-5"
 
 @pytest.mark.parametrize("action", ["retry", "edit"])
 @pytest.mark.parametrize("turns", [1, 2])
-@pytest.mark.parametrize(("model", "kept"), [(_CLI, 24), ("claude-code/claude-sonnet-5-5", 6)], ids=["same", "other"])
+@pytest.mark.parametrize(("model", "kept"), [(_CLI, 24), ("claude-code/claude-sonnet-5-5", 7)], ids=["same", "other"])
 def test_a_new_run_of_a_message_sent_during_a_turn_keeps_the_context_window(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, action: str, turns: int, model: str, kept: int
 ) -> None:
@@ -800,7 +800,7 @@ def test_a_new_run_of_a_message_sent_during_a_turn_keeps_the_context_window(
         action: What the user does with the message.
         turns: How many turns the chat has. The user sent a message during the last one.
         model: The model of the new run.
-        kept: How many of the 24 earlier messages the agent gets.
+        kept: How many rows the agent gets, with the note about messages that do not fit.
     """
     seen: dict[str, Any] = {}
     window = {"event": "context_usage", "data": {"context_window": 1_000_000, "used": 5}}

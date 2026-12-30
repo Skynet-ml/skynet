@@ -41,11 +41,8 @@ const { createRoot } = await import("react-dom/client");
 interface Harness {
   forks: Array<{ id: string; turns: number; resolve: (v: unknown) => void }>;
   calls: string[];
-  /** The chats whose drafts the fork filled; null is the new chat. */
-  filled: Array<string | null>;
   toasts: string[];
   fork: () => ReturnType<typeof useFork>;
-  draft: () => string;
   live: { current: { id: string | null; messages: unknown[]; busy: boolean } };
   unmount: () => Promise<void>;
 }
@@ -54,10 +51,11 @@ const chat = [
   { role: "user" as const, content: "one" },
   { role: "assistant" as const, content: "re one" },
   { role: "user" as const, content: "two" },
+  { role: "assistant" as const, content: "re two" },
 ];
 
-// Mounts useFork on `messages`, with `typed` already in the draft of the chat that the fork opens.
-async function mountFork(typed: string, messages: unknown[] = chat): Promise<Harness> {
+// Mounts useFork on `messages` of the chat `id`; null is a chat that the server does not have.
+async function mountFork(messages: unknown[] = chat, id: string | null = "src"): Promise<Harness> {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   const forks: Harness["forks"] = [];
   const toasts: string[] = [];
@@ -69,11 +67,9 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
     forkTestToasts: toasts,
   });
   const calls: string[] = [];
-  const filled: Array<string | null> = [];
   const agent = {
-    conversationId: "src",
+    conversationId: id,
     messages,
-    newSession: () => void calls.push("newSession"),
     openConversation: (id: string, messages: unknown[]) =>
       void calls.push(`open:${id}:${messages.length}`),
   };
@@ -83,29 +79,11 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
     markSeen: (id: string) => void calls.push(`seen:${id}`),
   };
   const liveChatRef = {
-    current: { id: "src" as string | null, messages, busy: false },
+    current: { id, messages, busy: false },
   };
-  const state: { fork: ReturnType<typeof useFork> | null; draft: string } = {
-    fork: null,
-    draft: typed,
-  };
+  const state: { fork: ReturnType<typeof useFork> | null } = { fork: null };
   function Probe() {
-    state.fork = useFork({
-      agent,
-      store,
-      liveChatRef,
-      fillChat: (chat, { text, modelTags }) => {
-        filled.push(chat);
-        if (state.draft.trim()) return null;
-        state.draft = text;
-        if (modelTags.length) calls.push(`tags:${text}:${JSON.stringify(modelTags)}`);
-        return `draft of ${chat}`;
-      },
-      restoreMedia: (media, draftId) => {
-        assert.equal(draftId, `draft of ${filled.at(-1)}`);
-        calls.push(`media:${media.map((m) => m.id).join(",")}`);
-      },
-    });
+    state.fork = useFork({ agent, store, liveChatRef, onLoaded: () => {} });
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
@@ -113,10 +91,8 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
   return {
     forks,
     calls,
-    filled,
     toasts,
     fork: () => state.fork!,
-    draft: () => state.draft,
     live: liveChatRef,
     unmount: () => React.act(async () => root.unmount()),
   };
@@ -131,24 +107,12 @@ async function forkAt(h: Harness, index: number, result: unknown) {
   });
 }
 
-test("a forked message's tags keep the host and the place they were sent with", async () => {
-  const modelTags = [{ value: "claude-code/opus", label: "Opus 5.5 · Claude Code", at: [[4, 13]] }];
-  const h = await mountFork("", [{ role: "user", content: "ask @Opus 5.5", modelTags }]);
-  try {
-    await React.act(() => h.fork().handleFork(0));
-    assert.equal(h.draft(), "ask @Opus 5.5");
-    assert.ok(h.calls.includes(`tags:ask @Opus 5.5:${JSON.stringify(modelTags)}`));
-  } finally {
-    await h.unmount();
-  }
-});
-
 test("a fork that ends after a chat switch keeps the panel on the other chat and lists the fork", async () => {
-  const h = await mountFork("");
+  const h = await mountFork();
   try {
     let done: Promise<void> | undefined;
     await React.act(async () => {
-      done = h.fork().handleFork(2);
+      done = h.fork().handleFork(3);
     });
     assert.equal(h.forks.length, 1);
     assert.equal(h.fork().forking, true);
@@ -166,36 +130,12 @@ test("a fork that ends after a chat switch keeps the panel on the other chat and
   }
 });
 
-test("a fork at the first message opens a new chat with that message in the composer", async () => {
-  const h = await mountFork("");
-  try {
-    await forkAt(h, 0, null);
-    assert.equal(h.forks.length, 0);
-    assert.deepEqual(h.calls, ["newSession", "active:null", "media:"]);
-    assert.deepEqual(h.filled, [null]);
-    assert.equal(h.draft(), "one");
-  } finally {
-    await h.unmount();
-  }
-});
-
-test("a fork at the first message keeps text the user typed in the composer", async () => {
-  const h = await mountFork("my own words");
-  try {
-    await forkAt(h, 0, null);
-    assert.deepEqual(h.calls, ["newSession", "active:null"]);
-    assert.equal(h.draft(), "my own words");
-  } finally {
-    await h.unmount();
-  }
-});
-
 test("a second fork during a pending one makes no second fork call", async () => {
-  const h = await mountFork("");
+  const h = await mountFork();
   try {
     await React.act(async () => {
-      const first = h.fork().handleFork(2);
-      await h.fork().handleFork(2);
+      const first = h.fork().handleFork(3);
+      await h.fork().handleFork(3);
       assert.equal(h.forks.length, 1);
       h.forks[0]!.resolve({ id: "forked", title: "Fork" });
       await first;
@@ -207,101 +147,43 @@ test("a second fork during a pending one makes no second fork call", async () =>
   }
 });
 
-test("a fork opens the saved copy and restores the forked message into an empty composer", async () => {
-  const h = await mountFork("  ");
-  try {
-    await forkAt(h, 2, { id: "forked", title: "Fork" });
-    assert.deepEqual(
-      h.forks.map((f) => [f.id, f.turns]),
-      [["src", 1]],
-    );
-    assert.deepEqual(h.calls, [
-      "list:forked",
-      "open:forked:2",
-      "active:forked",
-      "seen:forked",
-      "media:",
-    ]);
-    assert.equal(h.draft(), "two");
-    assert.deepEqual(h.filled, ["forked"], "the text goes to the fork, not to the source chat");
-    assert.equal(h.fork().forking, false);
-  } finally {
-    await h.unmount();
-  }
-});
-
-test("a fork keeps text the user typed in the composer, and leaves the media out", async () => {
-  const withMedia = [
-    ...chat.slice(0, 2),
-    { ...chat[2], media: [{ id: "m2", kind: "image", name: "b.png", url: "" }] },
-  ];
-  const h = await mountFork("my own words", withMedia);
-  try {
-    await forkAt(h, 2, { id: "forked", title: "Fork" });
-    assert.equal(h.draft(), "my own words");
-    assert.equal(h.calls.at(-1), "seen:forked");
-  } finally {
-    await h.unmount();
-  }
-});
-
-test("a fork at a message with media puts its media back into the composer", async () => {
-  const withMedia = [
-    ...chat.slice(0, 2),
-    { ...chat[2], media: [{ id: "m2", kind: "image", name: "b.png", url: "" }] },
-  ];
-  const h = await mountFork("", withMedia);
-  try {
-    await forkAt(h, 2, { id: "forked", title: "Fork" });
-    assert.equal(h.calls.at(-1), "media:m2");
-    assert.equal(h.draft(), "two");
-  } finally {
-    await h.unmount();
-  }
-});
-
-test("a fork at a tagged message puts its tags back into the text, unless the user typed", async () => {
-  const text = "ask @GPT\u00a0High";
-  const modelTags = [
-    { value: "codex-cli/gpt", label: "GPT · Codex", effort: "high", at: [[4, 13]] },
-  ];
-  const tagged = [
-    ...chat.slice(0, 2),
-    {
-      ...chat[2],
-      content: text,
-      modelTags,
-    },
-  ];
-  for (const [typed, draft] of [
-    ["", text],
-    ["my own words", "my own words"],
+test("a fork keeps the turns to its reply and opens the saved chat", async () => {
+  for (const [index, turns] of [
+    [1, 1],
+    [3, 2],
   ] as const) {
-    const h = await mountFork(typed, tagged);
+    const h = await mountFork();
     try {
-      await forkAt(h, 2, { id: "forked", title: "Fork" });
-      assert.equal(h.draft(), draft);
+      await forkAt(h, index, { id: "forked", title: "one fork" });
       assert.deepEqual(
-        h.calls.filter((call) => call.startsWith("tags:")),
-        typed ? [] : [`tags:${text}:${JSON.stringify(modelTags)}`],
+        h.forks.map((f) => [f.id, f.turns]),
+        [["src", turns]],
       );
+      assert.deepEqual(h.calls, [
+        "list:forked",
+        `open:forked:${index + 1}`,
+        "active:forked",
+        "seen:forked",
+      ]);
+      assert.equal(h.fork().forking, false);
     } finally {
       await h.unmount();
     }
   }
 });
 
-test("a fork at the first message with media opens a new chat with its media in the composer", async () => {
-  const withMedia = [{ ...chat[0], media: [{ id: "m1", kind: "image", name: "a.png", url: "" }] }];
-  const h = await mountFork("", withMedia);
-  try {
-    await React.act(async () => {
-      await h.fork().handleFork(0);
-    });
-    assert.deepEqual(h.calls, ["newSession", "active:null", "media:m1"]);
-    assert.equal(h.forks.length, 0);
-  } finally {
-    await h.unmount();
+test("a user message and a chat that is not saved cannot fork", async () => {
+  for (const [index, id] of [
+    [2, "src"],
+    [1, null],
+  ] as const) {
+    const h = await mountFork(chat, id);
+    try {
+      await React.act(() => h.fork().handleFork(index));
+      assert.deepEqual([h.forks.length, h.calls, h.toasts], [0, [], []]);
+    } finally {
+      await h.unmount();
+    }
   }
 });
 
@@ -310,9 +192,9 @@ test("a fork of media with no saved copy says the fork is in the history and ope
     { ...chat[0], media: [{ id: "m1", kind: "image", name: "a.png" }] },
     ...chat.slice(1),
   ];
-  const h = await mountFork("", withMedia);
+  const h = await mountFork(withMedia);
   try {
-    await forkAt(h, 2, { id: "forked", title: "Fork" });
+    await forkAt(h, 3, { id: "forked", title: "Fork" });
     assert.deepEqual(h.toasts, ["agent.fork.in_history"]);
     assert.deepEqual(h.calls, ["list:forked"]);
     assert.equal(h.fork().forking, false);
@@ -322,13 +204,12 @@ test("a fork of media with no saved copy says the fork is in the history and ope
 });
 
 test("a failed fork shows a toast and ends the fork", async () => {
-  const h = await mountFork("");
+  const h = await mountFork();
   try {
-    await forkAt(h, 2, null);
-    assert.deepEqual(h.toasts, ["agent.fork.failed"]);
+    await forkAt(h, 3, null);
+    assert.deepEqual(h.toasts, ["agent.fork.response_failed"]);
     assert.deepEqual(h.calls, []);
     assert.equal(h.fork().forking, false);
-    assert.equal(h.draft(), "");
   } finally {
     await h.unmount();
   }
@@ -348,16 +229,15 @@ for (const [name, extra, busy] of [
   ["a reply regenerated", [], true],
 ] as const) {
   test(`${name} during the fork calls keeps the panel on the source chat`, async () => {
-    const h = await mountFork("");
+    const h = await mountFork();
     try {
       await React.act(async () => {
-        const done = h.fork().handleFork(2);
+        const done = h.fork().handleFork(3);
         h.live.current = { id: "src", messages: [...chat, ...extra], busy };
         h.forks[0]!.resolve({ id: "forked", title: "Fork" });
         await done;
       });
       assert.deepEqual(h.calls, ["list:forked"]);
-      assert.equal(h.draft(), "");
     } finally {
       await h.unmount();
     }
@@ -366,7 +246,7 @@ for (const [name, extra, busy] of [
 
 test("a fork with a scheduled run whose copy did not load stays in the history", async () => {
   // Without the fork's own ids, the server refuses each send after a run.
-  const h = await mountFork("", [
+  const h = await mountFork([
     { role: "user", content: "Check the build.", scheduled: { title: "Build" } },
     { role: "assistant", content: "Run report." },
   ]);

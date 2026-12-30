@@ -190,7 +190,15 @@ void test("a list that does not load is an error with a retry, not a guessed acc
   assert.equal(m.seen().failed, true);
   assert.equal(m.seen().account, null);
   // A chat that moves now does not know its accounts.
-  assert.deepEqual(m.seen().carried, { "claude-code": "", "codex-cli": "", pi: "", opencode: "", fx: "" });
+  assert.deepEqual(m.seen().carried, {
+    "claude-code": "",
+    "codex-cli": "",
+    antigravity: "",
+    "acp:factory-droid": "",
+    pi: "",
+    opencode: "",
+    fx: "",
+  });
   answer = () => json({ accounts: two, chat: { "claude-code": "work" } } satisfies CliAccounts);
   await act(async () => m.seen().reload());
   await flush();
@@ -312,6 +320,13 @@ void test("another Pi, OpenCode or fx account asks for its own models", async ()
       await flush();
       assert.deepEqual(asked, [`${cli}_account=work&provider=${cli}`]);
     }
+    // Another folder changes only OpenCode's models.
+    await m.account("");
+    await flush();
+    asked = [];
+    await m.account("folder=%2Fwork%2Fme%40home");
+    await flush();
+    assert.deepEqual(asked, ["folder=%2Fwork%2Fme%40home&provider=opencode"]);
   } finally {
     globalThis.fetch = seen;
     await m.unmount();
@@ -613,7 +628,6 @@ async function openMenu(account: string, pick = "kiro/auto") {
           models={list.models}
           allModels={list.allModels}
           side={list.side}
-          onAddProvider={list.side === "local" ? () => {} : undefined}
           cliModels={
             list.cliList || list.cancelAntigravity
               ? {
@@ -1408,7 +1422,7 @@ void test("the mark names the CLI, also when the backend gave no name, and a tur
   await failTurn(SIGNED_OUT, { provider: "kiro", account: "first" });
   await failTurn(SIGNED_OUT, { provider: "codex-cli", account: "turn-names" });
   await failTurn(SIGNED_OUT, { provider: "acp:own", account: "first" });
-  assert.deepEqual(m.signedOutNames()?.sort(), ["Codex", "Kiro CLI", "acp:own"]);
+  assert.deepEqual(m.signedOutNames()?.sort(), ["Codex", "Kiro CLI", "Own"]);
   await m.unmount();
 });
 

@@ -16,7 +16,6 @@ import {
   barSegments,
   groupContextItems,
   humanizeRowId,
-  levelColor,
   toneColor,
   type ContextBreakdown,
   type ContextItem,
@@ -83,7 +82,6 @@ function formats() {
     compact: new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }),
     // The auto-compact line: two significant digits.
     sig2: new Intl.NumberFormat(locale, { notation: "compact", maximumSignificantDigits: 2 }),
-    percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
     usd: new Intl.NumberFormat(locale, {
       style: "currency",
       currency: "USD",
@@ -124,7 +122,7 @@ function ContextBar({ rows }: { rows: readonly ContextPanelRow[] }) {
   if (rows.length === 0) return null;
   return (
     // The rows below hold the same numbers for a screen reader.
-    <div aria-hidden className="flex h-2 w-full gap-px overflow-hidden rounded-full">
+    <div aria-hidden className="flex h-2 w-full gap-px overflow-hidden">
       {barSegments(rows).map((s) => (
         <span
           key={s.id}
@@ -250,7 +248,7 @@ function ContextRow({ row, f }: { row: ContextPanelRow; f: Formats }) {
     <>
       <span
         aria-hidden
-        className="size-2 shrink-0 rounded-[2px]"
+        className="size-2 shrink-0"
         style={{ background: toneColor(row.tone) }}
       />
       <span className="flex min-w-0 flex-1 items-center gap-1">
@@ -316,7 +314,7 @@ function ContextRow({ row, f }: { row: ContextPanelRow; f: Formats }) {
 type CountLine = { id: string; label: string; value: string };
 
 /**
- * The context popover's body: the total and percent, the bar, the rows with
+ * The context popover's body: the total, the bar, the rows with
  * what they hold, the other counts, the auto-compaction distance and the
  * compact button. It shows `panel` as is, so the ring and the popover agree.
  * A route without a split shows its counts only. `panel` is null when the
@@ -363,26 +361,15 @@ export function ChatContextPopover({
       data-testid="context-popover"
     >
       <div className="flex flex-col gap-0.5">
-        <div className="flex items-center justify-between gap-3">
-          <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-            <Gauge aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate">{msg("shared.agent.context_label")}</span>
-            {panel?.estimated && (
-              <Badge variant="meta" size="sm" data-testid="context-estimated">
-                {msg("agent.context.estimated")}
-              </Badge>
-            )}
-          </span>
-          {panel != null && percent != null && (
-            <span
-              data-testid="context-percent"
-              className="text-base font-semibold tabular-nums"
-              style={panel.level === "normal" ? undefined : { color: levelColor(panel.level) }}
-            >
-              <bdi>{f.percent.format(percent / 100)}</bdi>
-            </span>
+        <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+          <Gauge aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <span className="truncate">{msg("shared.agent.context_label")}</span>
+          {panel?.estimated && (
+            <Badge variant="meta" size="sm" data-testid="context-estimated">
+              {msg("agent.context.estimated")}
+            </Badge>
           )}
-        </div>
+        </span>
         {panel != null && (
           <span data-testid="context-total" className="text-xs text-muted-foreground tabular-nums">
             {panel.window == null

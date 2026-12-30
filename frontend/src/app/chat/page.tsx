@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react";
 
 import {
   AgentChatPage,
+  ChatPaneSkeleton,
   isGeneralistAgentEnabled,
   readPaneTabs,
   useGeneralistPanelStateOptional,
@@ -16,6 +17,7 @@ import { AgenticIde } from "@/features/submit/agentic-ide/AgenticIde";
 import {
   ChatSetupProvider,
   draftReadOnly,
+  repoIssue,
   useTaskRepoFiles,
   useWizardV2Shell,
 } from "@/features/submit";
@@ -38,6 +40,12 @@ function ChatSetupIde({ chat, account }: { chat: React.ReactNode; account: strin
   // Before the setup names a repository, the Files tab lists the chat's own workspace.
   const chatWorkspace = useGeneralistPanelStateOptional()?.chatWorkspace ?? null;
   const repo = useTaskRepoFiles(state.task.repo, chatWorkspace);
+  // A chat with no setup shows its folder itself; a setup's draft keeps the review.
+  const ownFolder =
+    chatWorkspace?.provider === "local" &&
+    repoIssue(state.task.repo) !== null &&
+    Object.keys(state.workspace.files).length === 0 &&
+    !state.workspace.deleted?.length;
   const deleted = state.workspace.deleted;
   const restore = React.useCallback(
     (path: string) => {
@@ -51,6 +59,7 @@ function ChatSetupIde({ chat, account }: { chat: React.ReactNode; account: strin
       chat={chat}
       texts={state.workspace.files}
       repo={repo}
+      browseLocal={ownFolder}
       busy={busy}
       loading={draft.syncing}
       readOnly={draftReadOnly(draft)}
@@ -141,7 +150,14 @@ export default function ChatPage() {
   // With the flag off no panel portals into the dock, so /chat would be empty.
   if (!isGeneralistAgentEnabled()) redirect("/");
   return (
-    <React.Suspense fallback={null}>
+    <React.Suspense
+      fallback={
+        // The box of AgentChatPage, so the chat does not move when it arrives.
+        <div className="h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px))]">
+          <ChatPaneSkeleton />
+        </div>
+      }
+    >
       <AgentChatPage layout={(chat) => <ChatSetupHost chat={chat} />} />
     </React.Suspense>
   );

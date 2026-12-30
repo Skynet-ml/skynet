@@ -7,16 +7,15 @@ anywhere:
 
 * Claude Code: ``<CLAUDE_CONFIG_DIR or ~/.claude>/projects/**/*.jsonl``.
 * Codex: ``<CODEX_HOME or ~/.codex>/{sessions,archived_sessions}/**/*.jsonl``.
+  Both CLIs can also compress an old transcript to ``*.jsonl.zst``.
 * Pi: the Pi agent session folder (``PI_CODING_AGENT_SESSION_DIR`` and friends).
 * Muse: ``<MUSE_SESSIONS_DIR or ~/.local/share/muse/sessions>/**/session.jsonl``.
-* Grok: ``<GROK_HOME or ~/.grok>/sessions/**/updates.jsonl``.
+* Grok Build: ``<GROK_HOME or ~/.grok>/sessions/**/updates.jsonl``.
 * OpenCode: its SQLite database, opened read-only, plus legacy JSON messages.
 * Antigravity: ``~/.gemini/{antigravity,antigravity-cli}/conversations/*.db``,
   opened read-only. The token counts are in an undocumented protobuf blob.
 
 Cursor keeps its token counts on its servers, so they are not read here.
-Zstandard compressed Claude transcripts (``*.jsonl.zst``) need a codec that the
-standard library lacks, so they are skipped.
 
 Records merge into buckets by (day or hour, provider, model). A call that
 appears in more than one file counts once. Parsed files stay in memory, keyed
@@ -32,6 +31,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import logging
 import math
@@ -48,7 +48,11 @@ from pathlib import Path
 from typing import Any, TypedDict, TypeGuard
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import cli_settings
+# dspy leaves a lazy numpy stand-in, and pyarrow fails on it unless a real numpy module loads first.
+import numpy.version  # noqa: F401
+import pyarrow as pa
+
+from . import cli_settings, codex_turn_tiers
 from . import cli_token_pricing as pricing
 from .cli_accounts import FIRST, VENDORS, AccountError, added_folders
 from .cli_accounts import accounts as cli_accounts
@@ -110,6 +114,8 @@ class UsageRecord:
     dedupe_key: str | None = None
     # The vendor's id of the account that was signed in, when the transcript names it (Claude Code and Codex).
     owner: str = ""
+    # The Codex turn whose speed the transcript does not tell. ``speed`` is then only the default.
+    untold_turn: str = ""
 
     @property
     def total(self) -> int:
@@ -317,6 +323,7 @@ def _parse_claude(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageRec
                 session_id=session,
                 **_claude_usage(iteration),
                 speed=speed,
+                cache_creation_1h=_tokens(_obj(iteration.get("cache_creation")).get("ephemeral_1h_input_tokens")),
                 dedupe_key=None if key is None else f"{key}:advisor:{index}",
                 owner=owner,
             )
@@ -411,6 +418,9 @@ def _codex_initial_state() -> dict[str, Any]:
         "speed": "standard",
         "session_id": "",
         "owner": "",
+        "model_provider": "",
+        "turn_id": "",
+        "saw_settings": False,
         "last_signature": None,
         "last_cumulative": None,
         "sequence_start": None,
@@ -480,7 +490,7 @@ def _codex_record(state: dict[str, Any], usage: dict[str, int], attribution: dic
     Args:
         state: The scan state, for the session id.
         usage: The request's counters.
-        attribution: ``timestamp``, ``model`` and ``speed`` fixed when the request was read.
+        attribution: What :func:`_codex_attribution` fixed when the request was read.
 
     Returns:
         The record. Codex counts cached input inside ``input_tokens``.
@@ -497,6 +507,7 @@ def _codex_record(state: dict[str, Any], usage: dict[str, int], attribution: dic
         reasoning=usage["reasoning_output_tokens"],
         speed=attribution["speed"],
         owner=state["owner"],
+        untold_turn=attribution["untold_turn"],
     )
 
 
@@ -510,7 +521,14 @@ def _codex_attribution(state: dict[str, Any], timestamp: int) -> dict[str, Any]:
     Returns:
         The attribution dict.
     """
-    return {"timestamp": timestamp, "model": state["model"], "speed": state["speed"]}
+    # As in T3 Code: only OpenAI's own models have tiers, and one settings line tells the speed of all later turns.
+    untold = not state["saw_settings"] and state["model_provider"] == "openai" and state["session_id"]
+    return {
+        "timestamp": timestamp,
+        "model": state["model"],
+        "speed": state["speed"],
+        "untold_turn": state["turn_id"] if untold else "",
+    }
 
 
 def _codex_unreported(
@@ -582,10 +600,11 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         if state["saw_meta"]:
             return []
         state["saw_meta"] = True
-        session = payload.get("id", payload.get("session_id"))
+        session = payload.get("session_id") if payload.get("id") is None else payload["id"]
         if isinstance(session, str):
             state["session_id"] = session
         state["owner"] = _text(payload.get("creator_account_id"))
+        state["model_provider"] = _text(payload.get("model_provider"))
         meta_at = _parse_ts(entry.get("timestamp"))
         spawn = _obj(_obj(_obj(payload.get("source")).get("subagent")).get("thread_spawn"))
         forked = isinstance(payload.get("forked_from_id"), str) or isinstance(spawn.get("parent_thread_id"), str)
@@ -597,6 +616,8 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         state["ledger"] = False
         if isinstance(payload.get("model"), str):
             state["model"] = payload["model"]
+        # The model can carry over from an earlier turn, but a tier needs this turn's own one.
+        state["turn_id"] = _text(payload.get("turn_id")) if _text(payload.get("model")) else ""
         return []
     if kind == "token_usage_record":
         timestamp = _parse_ts(entry.get("timestamp"))
@@ -629,6 +650,7 @@ def _parse_codex(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageReco
         settings = payload.get("thread_settings")
         if isinstance(settings, dict):
             state["speed"] = _codex_speed(settings.get("service_tier"))
+            state["saw_settings"] = True
         return []
     if payload.get("type") != "token_count":
         return []
@@ -664,8 +686,11 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
     timestamp = _parse_ts(entry.get("timestamp"))
     if not isinstance(info, dict) or timestamp is None or not state["model"]:
         return []
-    last = _codex_usage(info.get("last_token_usage"))
     has_cumulative = info.get("total_token_usage") is not None
+    # An event without counters reports no usage, so nothing was skipped.
+    if info.get("last_token_usage") is None and not has_cumulative:
+        return []
+    last = _codex_usage(info.get("last_token_usage"))
     cumulative = _codex_usage(info.get("total_token_usage")) if has_cumulative else None
 
     if _codex_fork_copy(state, timestamp):
@@ -688,15 +713,19 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
     previous = state["last_cumulative"]
     latest_at = state["latest_at"]
     pending = state["pending"]
+    unchanged = cumulative is not None and cumulative == previous
     if cumulative is not None:
         _codex_rebase(state, cumulative, timestamp)
+    # Codex repeats a snapshot on rate-limit refreshes; it still does not report the pending requests.
+    if unchanged:
+        state["pending"] = pending
     if last is None or (has_cumulative and cumulative is None):
         return _codex_malformed(state)
     # Zero counters report context size, not a request.
     if last["input_tokens"] + last["output_tokens"] == 0:
         state["last_signature"] = None
         return []
-    if cumulative is not None and previous is not None and cumulative == previous:
+    if unchanged:
         return []
     if last["total_tokens"] != last["input_tokens"] + last["output_tokens"]:
         return _codex_malformed(state)
@@ -709,6 +738,8 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
         sequence_start = (timestamp, signature)
         if restarted and sequence_start == state["sequence_start"]:
             state["last_cumulative"] = previous
+            if pending is not None:
+                state["pending"] = pending
             if latest_at is None:
                 state["latest_at"] = None
             return []
@@ -1491,6 +1522,35 @@ def _parse_lines(
     return records
 
 
+def _read_compressed(
+    path: Path,
+    markers: tuple[bytes, ...],
+    parse: Callable[[dict[str, Any], dict[str, Any]], list[UsageRecord]],
+    state: dict[str, Any],
+    keyed: bool,
+) -> _FileScan:
+    """Parse one Zstandard compressed transcript whole.
+
+    Args:
+        path: The transcript.
+        markers: A line must hold one of these to be parsed.
+        parse: The provider's line parser.
+        state: The provider's initial per-file state; parsing updates it.
+        keyed: Whether to give each record a cross-file dedupe key (Codex).
+
+    Returns:
+        The scan; a damaged archive has no records and counts as one malformed record.
+    """
+    try:
+        with path.open("rb") as raw, pa.input_stream(raw, compression="zstd") as stream:
+            records = _parse_lines(io.BufferedReader(stream), markers, parse, state)
+    except OSError as error:
+        # Only the system sets ``errno``. A codec error, such as for a zero-filled file, stays until the file
+        # changes, so it is kept and not read again on each refresh.
+        return _FileScan([], 1, failed=error.errno is not None)
+    return _FileScan(_codex_cross_file_keys(records, {}) if keyed else records, int(state.get("malformed", 0)))
+
+
 def _read_jsonl(
     path: Path,
     stat: os.stat_result,
@@ -1704,16 +1764,16 @@ def _transcript_roots(provider: str, env: Mapping[str, str], home: Path) -> list
 # The CLIs that can have several accounts, by the name of their transcripts here.
 _ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli", "pi": "pi", "opencode": "opencode"}
 # The CLIs whose saved variables can move their transcripts, with the provider id of their settings.
-_SETTINGS_IDS = {"pi": "pi", "opencode": "opencode", "muse": "muse", "grok": "acp:grok-build"}
+_SETTINGS_IDS = {"pi": "pi", "opencode": "opencode", "muse": "muse", "grok": "acp:cursor"}
 
 _JSONL_FORMATS: dict[str, tuple[Callable[[str], bool], tuple[bytes, ...], Callable[..., list[UsageRecord]]]] = {
     "claude": (
-        lambda name: name.endswith(".jsonl"),
+        lambda name: name.endswith((".jsonl", ".jsonl.zst")),
         (b'"usage"', b'"session-owner"', b'"ownerAccountUuid"'),
         _parse_claude,
     ),
     "codex": (
-        lambda name: name.endswith(".jsonl"),
+        lambda name: name.endswith((".jsonl", ".jsonl.zst")),
         (b'"token_count"', b'"token_usage_record"', b'"turn_context"', b'"thread_settings_applied"', b'"session_meta"'),
         _parse_codex,
     ),
@@ -1790,7 +1850,10 @@ def _jsonl_scan(
         return held[1]
     codex = provider == "codex"
     fresh = _codex_initial_state if codex else dict
-    scan, cursor = _read_jsonl(path, stat, markers, parse, fresh, codex, held[2] if held else None)
+    if path.suffix == ".zst":
+        scan, cursor = _read_compressed(path, markers, parse, fresh(), codex), None
+    else:
+        scan, cursor = _read_jsonl(path, stat, markers, parse, fresh, codex, held[2] if held else None)
     if _reading is not None:
         _reading.count(stat.st_size, unread)
     if scan.failed:
@@ -2248,6 +2311,7 @@ def _merge(provider: str, first: UsageRecord, other: UsageRecord) -> UsageRecord
         optional(first.model_calls, other.model_calls),
         first.dedupe_key,
         first.owner,
+        first.untold_turn,
     )
 
 
@@ -2639,6 +2703,32 @@ def _aggregate_once(
     return dict(held)
 
 
+def _tell_codex_speeds(scan: _SourceScan, state_dir: str) -> None:
+    """Give the Codex turns with no speed in their transcript the speed that Skynet asked for.
+
+    The scanned files keep their records as they are in the caches, so a tier that is saved later still counts.
+
+    Args:
+        scan: The Codex scan. Its list gets new records, and its stamps the one of the tiers.
+        state_dir: The local state folder that holds the tiers.
+    """
+    if not state_dir or not any(record.untold_turn for record in scan.records):
+        return
+    try:
+        # Before the read: a turn saved between the two makes the next report miss, not this one stale.
+        stat = codex_turn_tiers.tiers_file(state_dir).stat()
+    except OSError:
+        return
+    scan.stamps.append(("codex-turn-tiers", (stat.st_size, stat.st_mtime_ns)))
+    tiers = codex_turn_tiers.read_tiers(state_dir)
+    for index, record in enumerate(scan.records):
+        if not record.untold_turn:
+            continue
+        speed = _codex_speed(tiers.get((record.session_id, record.untold_turn, record.model)))
+        if speed != record.speed:
+            scan.records[index] = replace(record, speed=speed)
+
+
 def read_token_usage(
     days: int,
     time_zone: str,
@@ -2738,6 +2828,9 @@ def read_token_usage(
         if progress is not None:
             # A file that went away after the plan leaves a gap.
             progress.read = progress.unread
+        for scan in scans:
+            if scan.provider == "codex":
+                _tell_codex_speeds(scan, state_dir)
         table = pricing.rate_table(state_dir)
         report = _aggregate_once(scans, table, days=days, time_zone=time_zone, now_ms=now, span=span, progress=progress)
     finally:

@@ -13,10 +13,11 @@ const electron = vi.hoisted(() => ({
   Menu: { buildFromTemplate: vi.fn((template: unknown) => template), setApplicationMenu: vi.fn(), getApplicationMenu: vi.fn() },
   net: { fetch: vi.fn((input: string, init?: RequestInit) => fetch(input, init)) },
   shell: { openExternal: vi.fn(async (_url: string) => {}) },
+  webContents: { getFocusedWebContents: vi.fn(() => null) },
 }));
 vi.mock("electron", () => electron);
 
-const { openMenuOnAlt, startUpdater, windowsMenuTemplate, appMenuTemplate, checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+const { goInHistory, openMenuOnAlt, startUpdater, windowsMenuTemplate, appMenuTemplate, checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
 
 describe("appMenuTemplate", () => {
   type Item = { role?: string; label?: string; click?: () => void; accelerator?: string; submenu?: Item[] };
@@ -26,7 +27,7 @@ describe("appMenuTemplate", () => {
 
   it("keeps the standard menus and app items", () => {
     // The Edit, View and Window roles bring undo, copy, paste, reload, zoom and full screen.
-    expect(menu().slice(1)).toEqual([{ role: "fileMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" }]);
+    expect(menu().slice(1).map((item) => item.role ?? item.label)).toEqual(["fileMenu", "editMenu", "viewMenu", "Go", "windowMenu"]);
     expect(menu()[0].submenu?.flatMap((item) => item.role ?? [])).toEqual(["services", "hide", "hideOthers", "unhide", "quit"]);
   });
 
@@ -54,8 +55,8 @@ describe("windowsMenuTemplate", () => {
 
   it("has File, Edit, View and Help, and no Mac-only role", () => {
     const menu = windowsMenuTemplate(vi.fn(), vi.fn()) as Item[];
-    expect(menu.map((item) => item.role ?? item.label)).toEqual(["fileMenu", "editMenu", "viewMenu", "Help"]);
-    expect(menu[3].submenu?.map((item) => item.label)).toEqual(["Download the Newest Version…", undefined, "About Skynet"]);
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(["fileMenu", "editMenu", "viewMenu", "Go", "Help"]);
+    expect(menu[4].submenu?.map((item) => item.label)).toEqual(["Download the Newest Version…", undefined, "About Skynet"]);
     expect(menu.flatMap((item) => item.submenu ?? []).flatMap((item) => item.role ?? [])).toEqual(["minimize", "quit"]);
   });
 });
@@ -80,7 +81,7 @@ describe("startUpdater on Windows", () => {
     expect(interval).not.toHaveBeenCalled();
     interval.mockRestore();
     const menu = electron.Menu.setApplicationMenu.mock.lastCall?.[0] as { submenu: { click: () => void }[] }[];
-    return { log, onAbout, help: menu[3].submenu };
+    return { log, onAbout, help: menu[4].submenu };
   };
 
   it("makes no request and never starts the system updater", async () => {
@@ -355,5 +356,34 @@ describe("own download", () => {
     } finally {
       served.close();
     }
+  });
+});
+
+describe("goInHistory", () => {
+  const at = (urls: string[], active: number) => {
+    const goToOffset = vi.fn();
+    const navigationHistory = {
+      canGoToOffset: (step: number) => urls[active + step] !== undefined,
+      getActiveIndex: () => active,
+      getEntryAtIndex: (index: number) => ({ url: urls[index]!, title: "" }),
+      goToOffset,
+    };
+    return { contents: { navigationHistory } as unknown as Parameters<typeof goInHistory>[0], goToOffset };
+  };
+
+  it("goes one page back and forward", () => {
+    const { contents, goToOffset } = at(["http://127.0.0.1:3000/a", "http://127.0.0.1:3000/b", "http://127.0.0.1:3000/c"], 1);
+    goInHistory(contents, -1);
+    goInHistory(contents, 1);
+    expect(goToOffset.mock.calls).toEqual([[-1], [1]]);
+  });
+
+  it("stays at an end, and never goes back to the sign-in page", () => {
+    for (const urls of [["http://127.0.0.1:3000/a"], ["file:///onboarding.html", "http://127.0.0.1:3000/a"]]) {
+      const { contents, goToOffset } = at(urls, urls.length - 1);
+      goInHistory(contents, -1);
+      expect(goToOffset).not.toHaveBeenCalled();
+    }
+    goInHistory(null, -1);
   });
 });

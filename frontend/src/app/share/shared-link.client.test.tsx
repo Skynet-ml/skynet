@@ -28,10 +28,11 @@ dom.window.matchMedia = globalThis.matchMedia;
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
-const { PathParamsContext } = await import(
+const { PathParamsContext, SearchParamsContext } = await import(
   "next/dist/shared/lib/hooks-client-context.shared-runtime"
 );
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const pages = {
   run: (await import("./[token]/page")).default,
   artifact: (await import("../artifacts/share/[token]/page")).default,
@@ -47,6 +48,7 @@ const session = {
 for (const [kind, Page] of Object.entries(pages)) {
   void test(`a slow shared ${kind} link shows its progress, and only a link that opens teaches its time`, async (t) => {
     dom.window.localStorage.clear();
+    resetLayoutHintsForTests();
     let now = 0;
     t.mock.timers.enable({ apis: ["setInterval"] });
     t.mock.method(performance, "now", () => now);
@@ -68,7 +70,9 @@ for (const [kind, Page] of Object.entries(pages)) {
           <SessionProvider session={session} refetchOnWindowFocus={false}>
             <AppRouterContext.Provider value={router}>
               <PathParamsContext.Provider value={{ token: "tok" }}>
-                <Page />
+                <SearchParamsContext.Provider value={new URLSearchParams()}>
+                  <Page />
+                </SearchParamsContext.Provider>
               </PathParamsContext.Provider>
             </AppRouterContext.Provider>
           </SessionProvider>,
@@ -89,8 +93,8 @@ for (const [kind, Page] of Object.entries(pages)) {
     await open(9000, 404);
     assert.deepEqual(opened, []);
     assert.equal(expectedWait("share-claim"), before, "a dead link");
-    await open(3000, 200);
+    await open(6000, 200);
     assert.equal(opened.length, 1);
-    assert.equal(expectedWait("share-claim"), 3000);
+    assert.equal(expectedWait("share-claim"), 6000);
   });
 }

@@ -15,7 +15,7 @@ interface SelectionBarProps {
   children?: React.ReactNode;
 }
 
-/** One round icon button in the selection bar. */
+/** One icon button in the selection bar. */
 export function SelectionAction({
   label,
   onClick,
@@ -33,7 +33,7 @@ export function SelectionAction({
         type="button"
         onClick={onClick}
         disabled={disabled}
-        className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground press hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+        className="flex size-8 cursor-pointer items-center justify-center rounded-soft text-muted-foreground press hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
         aria-label={label}
       >
         {children}
@@ -78,7 +78,7 @@ export function SelectionBarFrame({ children }: { children: React.ReactNode }) {
       transition={{ type: "spring", stiffness: 380, damping: 30, mass: 0.8 }}
       className="fixed inset-x-0 bottom-[calc(var(--tabbar-height,0px)+12px)] z-50 mx-auto w-fit max-w-[calc(100%-1rem)] md:bottom-6 md:start-[var(--app-sidebar-width,min(291px,40vw,92vw))] md:max-w-[calc(100%-var(--app-sidebar-width,min(291px,40vw,92vw))-2rem)]"
     >
-      <div className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-border/60 bg-background/95 px-3 py-1.5 shadow-[var(--shadow-float)] backdrop-blur-xl">
+      <div className="flex flex-wrap items-center justify-center gap-1 border border-border/60 bg-background/95 px-3 py-1.5 shadow-[var(--shadow-float)] backdrop-blur-xl">
         {children}
       </div>
     </motion.div>
@@ -104,7 +104,7 @@ export function SelectionBar({ count, onClear, onDelete, children }: SelectionBa
             <button
               type="button"
               onClick={onClear}
-              className="close-button [--close-btn-size:32px] [--close-btn-radius:9999px] [--close-btn-icon:16px]"
+              className="close-button [--close-btn-size:32px] [--close-btn-icon:16px]"
               aria-label={msg("shared.selection.clear")}
             >
               <X />
@@ -133,7 +133,7 @@ export function SelectionBar({ count, onClear, onDelete, children }: SelectionBa
             <button
               type="button"
               onClick={onDelete}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-8 flex items-center justify-center rounded-full text-muted-foreground press duration-150 ease-out motion-reduce:transition-none hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-8 flex items-center justify-center rounded-soft text-muted-foreground press duration-150 ease-out motion-reduce:transition-none hover:bg-destructive/10 hover:text-destructive cursor-pointer"
               aria-label={msg("shared.selection.delete")}
             >
               <Trash className="size-4 group-hover/btn:-rotate-12" />

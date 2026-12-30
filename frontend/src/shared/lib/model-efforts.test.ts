@@ -17,7 +17,7 @@ registerHooks({
   },
 });
 
-const { unpickedEffort, supportsEffortSlider } = await import("./model-efforts.ts");
+const { effortLabel, unpickedEffort, supportsEffortSlider } = await import("./model-efforts.ts");
 
 test("an opt-in thinker runs low when no effort is picked, so Auto keeps it thinking", () => {
   assert.equal(
@@ -43,6 +43,12 @@ test("a default-on thinker runs its catalog default, and a non-thinker runs none
   assert.equal(unpickedEffort(undefined), null);
 });
 
+
+test("ultra has its own name, and a retired level reads as Max", () => {
+  assert.equal(effortLabel("ultra"), "agent.model_menu.effort_ultra");
+  assert.equal(effortLabel("persistent"), "agent.model_menu.effort_persistent");
+  assert.equal(effortLabel("ultracode"), "agent.model_menu.effort_max");
+});
 
 test("only models with a usable effort slider remain supported", () => {
   const model = { value: "openrouter/example/model", supports_thinking: true };

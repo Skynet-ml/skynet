@@ -254,7 +254,7 @@ export function RunLifecycleNotice({
             />
           </div>
           <Button type="submit" variant="secondary" size="sm" disabled={raising || settling}>
-            {raising && <Spinner />}
+            {raising && <Spinner name="run-budget-raise" idle={null} />}
             {msg("optimization.budget_raise.action")}
           </Button>
           <p className="basis-full text-xs text-muted-foreground" dir="auto">

@@ -121,7 +121,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
     <>
       <span
         className={cn(
-          "inline-flex size-7 shrink-0 items-center justify-center rounded-full",
+          "inline-flex size-7 shrink-0 items-center justify-center",
           styles.iconBg,
           styles.iconText,
         )}

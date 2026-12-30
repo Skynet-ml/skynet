@@ -541,7 +541,7 @@ void test("a name gets a token only where the whole text has one", async () => {
   ] as const) {
     const [text, parts] = read(marked);
     const editor = await mount(text, [], parts, paint);
-    const shown = [...editor.editor.querySelectorAll(".text-primary, .rounded-e-\\[4px\\]")];
+    const shown = [...editor.editor.querySelectorAll(".text-primary, .bg-primary\\/15.pe-0\\.5")];
     const names = shown.map((token) => token.textContent);
     await editor.unmount();
     assert.deepEqual(names, tokens, marked);

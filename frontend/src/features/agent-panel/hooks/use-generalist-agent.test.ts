@@ -14,6 +14,8 @@ import {
 } from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
+  "./use-worktree-setup":
+    "export const settledWorkspace = async (workspace) => (globalThis.settleWorkspace ? globalThis.settleWorkspace(workspace) : workspace);",
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
@@ -123,7 +125,11 @@ type Agent = ReturnType<typeof useGeneralistAgent>;
 type SavedMessages = import("./use-generalist-agent.ts").SavedMessages;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount(wizardState: Record<string, unknown> = {}, environmentId: string | null = null) {
+async function mount(
+  wizardState: Record<string, unknown> = {},
+  environmentId: string | null = null,
+  workspace: import("../lib/chat-workspace.ts").ChatWorkspace | null = null,
+) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -143,6 +149,7 @@ async function mount(wizardState: Record<string, unknown> = {}, environmentId: s
       wizardState: wizardState as never,
       trustMode: "supervised",
       environmentId,
+      workspace,
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
@@ -173,7 +180,7 @@ test("a turn whose model is not known starts nothing, and keeps its message with
     await act(() => agent().send("go"));
     // The turn asks for the models of its own chat and account.
     const [model, hosted, web, { listed: _, ...of }] = globals.modelAsks.at(-1) as [string, boolean, boolean, object & { listed: unknown }];
-    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
+    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" }, folder: null }]);
     await act(() => refuse(new Error("this account does not have it")));
     assert.equal(calls.length, 0);
     assert.equal(agent().error, "this account does not have it");
@@ -191,6 +198,35 @@ test("a turn whose model is not known starts nothing, and keeps its message with
     assert.equal(calls[0]!.req.cli_account, "work");
   } finally {
     delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
+test("the first message of a chat waits for its worktree choice, and an unknown choice sends nothing", async () => {
+  const folder = { provider: "local" as const, repository: null, path: "/p/app" };
+  const { agent, calls, act, unmount } = await mount({}, null, folder);
+  const globals = globalThis as { settleWorkspace?: (workspace: object) => Promise<object>; modelAsks?: unknown[][] };
+  try {
+    globals.settleWorkspace = async () => {
+      throw new Error("no settings");
+    };
+    globals.modelAsks = [];
+    await act(() => agent().send("go"));
+    // A CLI can have models of its own for the chat's folder.
+    assert.equal((globals.modelAsks.at(-1)![3] as { folder: string }).folder, "/p/app");
+    assert.equal(calls.length, 0);
+    assert.equal(agent().error, "no settings");
+    assert.equal(agent().messages[0]!.content, "go");
+
+    let settle: () => void = () => {};
+    globals.settleWorkspace = (workspace) =>
+      new Promise((resolve) => (settle = () => resolve({ ...workspace, envMode: "worktree" })));
+    await act(() => agent().retry());
+    assert.equal(calls.length, 0);
+    await act(() => settle());
+    assert.equal((calls[0]!.req.workspace as { env_mode: string }).env_mode, "worktree");
+  } finally {
+    delete globals.settleWorkspace;
     await unmount();
   }
 });
@@ -607,6 +643,31 @@ for (const end of ["done", "stop", "error"] as const) {
     }
   }
 }
+
+test("a cut drops the turns, also when the chat opened again, and the next send is a new turn", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const say = async (text: string) => {
+    await act(() => agent().send(text));
+    await act(() => calls.at(-1)!.handlers.onConversationMeta!({ conversation_id: "c1", title: "a" }));
+    await act(() => calls.at(-1)!.handlers.onDone!({ ...done, assistant_message: `re ${text}` }));
+  };
+  try {
+    await say("one");
+    await say("two");
+    // A chat that opened again during the rewind has another session.
+    await act(() => agent().cutMessages({ sessionKey: "gone", conversationId: "c2" }, 0));
+    assert.equal(agent().messages.length, 4, "another chat's cut changes nothing");
+    await act(() => agent().cutMessages({ sessionKey: "gone", conversationId: "c1" }, 2));
+    assert.deepEqual(agent().messages.map((m) => m.content), ["one", "re one"]);
+    assert.equal(agent().status, "idle");
+    const sent = calls.length;
+    await say("three");
+    assert.equal(calls.length, sent + 1);
+    assert.deepEqual(agent().messages.map((m) => m.content), ["one", "re one", "three", "re three"]);
+  } finally {
+    await unmount();
+  }
+});
 
 for (const end of ["done", "error"] as const) {
   test(`a part of a reply that holds only commentary stays beside a message sent during the turn (${end})`, async () => {
@@ -1750,6 +1811,36 @@ test("an answer after the time limit becomes the next message, once", async () =
   } finally {
     delete g.inputOutcome;
     await unmount();
+  }
+});
+
+test("an answer carries its files, and a late one says that they were not sent", async () => {
+  for (const words of [["Hide it"], []]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { inputOutcome?: string; inputCalls?: unknown[][]; toastErrors?: string[] };
+    g.inputOutcome = "gone";
+    g.inputCalls = [];
+    g.toastErrors = [];
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(() => h.onUserInputResolved!("q1", true));
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      await act(() => void agent().answerInput("q1", { x: words }, { x: ["m1"] }));
+      assert.deepEqual(g.inputCalls, [["q1", { x: words }, "local", { x: ["m1"] }]]);
+      assert.deepEqual(g.toastErrors, ["agent.input.files_not_sent"]);
+      // Files alone leave nothing to say in a message.
+      assert.equal(calls.length, words.length ? 2 : 1);
+    } finally {
+      delete g.inputOutcome;
+      delete g.inputCalls;
+      delete g.toastErrors;
+      await unmount();
+    }
   }
 });
 
@@ -4862,10 +4953,10 @@ test("only the web app detaches its turns, and each message has an id of its own
   try {
     await local.act(() => local.agent().send("one"));
     assert.ok(!("detach" in local.calls[0]!.req) && !("client_turn_id" in local.calls[0]!.req));
-    // The Mac app opens a chat as before, also when its server names a turn.
+    // The Mac app joins a turn that its server names: one that the CLI began can wait for the user's answer.
     noteRunningTurn("c1", "7");
     await local.act(() => local.agent().openConversation("c1", RUNNING));
-    assert.equal(local.calls.length, 1);
+    assert.deepEqual(local.calls.slice(1).map(({ req }) => req), [{ turnId: "7" }]);
   } finally {
     noteRunningTurn("c1", null);
     await local.unmount();
@@ -5365,6 +5456,49 @@ test("the Mac app keeps one pick for all chats", async () => {
   try {
     await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
     assert.equal(agent().model, null);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat that starts in the background keeps its folder and its worktree choice, and leaves an empty chat", async () => {
+  const folder = { provider: "local" as const, repository: null, path: "/p/app" };
+  for (const workspace of [null, folder, { ...folder, envMode: "worktree" as const }]) {
+    const { agent, calls, act, unmount } = await mount({}, null, workspace);
+    try {
+      await act(() => {
+        agent().send("go");
+        agent().newSession();
+      });
+      assert.equal(calls.length, 1);
+      const sent = calls[0]!.req.workspace as { repo_path?: string; env_mode?: string } | null | undefined;
+      assert.equal(sent?.repo_path, workspace?.path);
+      assert.equal(sent?.env_mode === "worktree", Boolean(workspace && "envMode" in workspace));
+      assert.equal(calls[0]!.handlers.signal!.aborted, false);
+      assert.deepEqual(agent().messages, []);
+      assert.equal(agent().conversationId, null);
+      assert.deepEqual(agent().lostStarts, []);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+test("a background start that fails before it has an id can come back on screen", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    const started = agent().sessionKey;
+    await act(() => {
+      agent().send("go");
+      agent().newSession();
+    });
+    await act(() => calls[0]!.handlers.onError!("no server"));
+    assert.deepEqual(agent().lostStarts, [started]);
+    await act(() => assert.equal(agent().showSession(started), true));
+    assert.equal(agent().messages[0]!.content, "go");
+    assert.equal(agent().status, "error");
+    assert.deepEqual(agent().lostStarts, []);
+    assert.equal(agent().showSession("gone"), false);
   } finally {
     await unmount();
   }

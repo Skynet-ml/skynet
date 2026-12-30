@@ -18,7 +18,7 @@ import { saveLandingGoal } from "../lib/landing-goal";
 import { RUN_TARGET } from "./landing-bits";
 
 const GHOST_ICON =
-  "shrink-0 rounded-full text-muted-foreground hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-11";
+  "shrink-0 rounded-soft text-muted-foreground hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-11";
 
 /** Render the hero's goal composer; `titleId` names the heading that labels it. */
 export function HeroComposer({
@@ -54,9 +54,9 @@ export function HeroComposer({
     <form
       aria-labelledby={titleId}
       onSubmit={submit}
-      className="rounded-2xl bg-background shadow-[0_24px_60px_-20px_rgba(0,0,0,.55)]"
+      className="rounded-soft bg-background shadow-[0_24px_60px_-20px_rgba(0,0,0,.55)]"
     >
-      <div className="relative rounded-2xl border border-border bg-muted/20 text-foreground transition-colors focus-within:border-primary-fill">
+      <div className="relative rounded-soft border border-border bg-muted/20 text-foreground transition-colors focus-within:border-primary-fill">
         <textarea
           ref={textareaRef}
           rows={1}
@@ -86,7 +86,7 @@ export function HeroComposer({
               aria-label={msg("landing.model_label")}
               onClick={toRun}
               className={cn(
-                "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-full px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+                "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-soft px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
                 "cursor-pointer transition-colors hover:bg-accent/60",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               )}
@@ -101,7 +101,7 @@ export function HeroComposer({
               type="submit"
               size="icon"
               aria-label={msg("landing.send")}
-              className="shrink-0 rounded-full"
+              className="shrink-0 rounded-soft"
               disabled={!canSend}
             >
               <svg viewBox="0 0 24 24" fill="none" className="size-4" aria-hidden="true">

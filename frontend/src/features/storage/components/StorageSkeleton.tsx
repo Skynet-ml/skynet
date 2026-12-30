@@ -30,7 +30,7 @@ export function StorageSkeleton() {
               <Skeleton width={64} />
             </span>
           </div>
-          <div className="mt-3 h-2.5 w-full rounded-full bg-border-subtle" />
+          <div className="mt-3 h-2.5 w-full bg-border-subtle" />
           <p className="mt-2 text-xs">
             <Skeleton width={90} />
           </p>

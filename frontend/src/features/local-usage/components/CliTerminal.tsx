@@ -13,6 +13,7 @@ import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
 import { CaretRight, Warning } from "@/shared/ui/icons";
+import { Ghost, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { StatusPill, type StatusTone } from "@/shared/ui/status-badge";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
@@ -84,7 +85,7 @@ export function setupSignedIn(setup: CliSetup): boolean {
   return setup.step === "done" || (setup.step === "idle" && setup.folder === "signed_in");
 }
 
-// The pages the user opened, kept across remounts while the sign-in runs.
+// The pages that opened, kept across remounts while the sign-in runs.
 const openedPages = new Set<string>();
 
 /** Forget the opened sign-in pages, so a test starts as a new app. */
@@ -166,7 +167,7 @@ function Line({
         <span aria-hidden="true" className="flex h-5 w-3.5 shrink-0 items-center justify-center">
           <IconSwap id={tone}>
             {tone === "run" ? (
-              <Spinner size="xs" className="text-primary" />
+              <Spinner now size="xs" className="text-primary" />
             ) : tone === "ok" ? (
               <DrawnCheck className="size-3.5" />
             ) : (
@@ -262,14 +263,15 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   // The code belongs to one sign-in page, so a new page starts from idle.
   const [code, setCode] = useState<{ url: string | null; sent: CodeState }>({ url: null, sent: "idle" });
   const sent = code.url === setup.url ? code.sent : "idle";
-  const [, setOpenCount] = useState(0);
-  const opened = !!attempt && openedPages.has(attempt);
-  // The page opens only on the user's Enter or click, never on its own.
-  const openPage = (event: { currentTarget: HTMLElement }) => {
-    if (!page || !attempt) return;
+  // The page opens once by itself; Enter or a click opens it again.
+  useEffect(() => {
+    if (!page || !attempt || openedPages.has(attempt)) return;
     openedPages.add(attempt);
     window.open(page, "_blank", "noopener,noreferrer");
-    setOpenCount((n) => n + 1);
+  }, [page, attempt]);
+  const openPage = (event: { currentTarget: HTMLElement }) => {
+    if (!page || !attempt) return;
+    window.open(page, "_blank", "noopener,noreferrer");
     event.currentTarget
       .closest("[data-cli]")
       ?.querySelector<HTMLElement>("input")
@@ -306,11 +308,10 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
           <Line tone="dim">
             <TerminalPrompt
               data-terminal-action
-              data-terminal-first={opened ? undefined : ""}
               aria-label={msg("localUsage.terminal.openPage")}
               onClick={openPage}
             >
-              {msg(opened ? "localUsage.terminal.pageOpened" : "localUsage.terminal.pressEnter")}
+              {msg("localUsage.terminal.pageOpened")}
             </TerminalPrompt>
           </Line>
           {setup.userCode && (
@@ -422,6 +423,15 @@ function CliMenu({
           const setup = setups[cli];
           const current = index === active;
           const signedIn = setupSignedIn(setup);
+          const status = (
+            <StatusPill tone={setupTone(setup)}>
+              {msg(
+                setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
+                  ? "localUsage.terminal.foundOnMac"
+                  : setupStatusKey(setup),
+              )}
+            </StatusPill>
+          );
           return (
             <li
               key={cli}
@@ -450,13 +460,8 @@ function CliMenu({
                 data-status
                 className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
               >
-                <StatusPill tone={setupTone(setup)}>
-                  {msg(
-                    setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
-                      ? "localUsage.terminal.foundOnMac"
-                      : setupStatusKey(setup),
-                  )}
-                </StatusPill>
+                {/* The first folder read is a load, not a step of a setup, so its status is a bone. */}
+                {setup.step === "idle" && setup.folder === null ? <Ghost>{status}</Ghost> : status}
                 {signedIn && (
                   <AccountInfo tab={cli} account={report.report?.clis.find((entry) => entry.cli === cli)?.quota.account ?? null} />
                 )}
@@ -548,7 +553,6 @@ export function CliTerminal({
     if (!terminal || typingElsewhere() || terminal.contains(document.activeElement)) return;
     const stops = [...terminal.querySelectorAll<HTMLElement>(STOPS)];
     (
-      stops.find((stop) => stop.hasAttribute("data-terminal-first")) ??
       stops.find((stop) => stop.tagName === "INPUT") ??
       stops[0]
     )?.focus({
@@ -621,7 +625,13 @@ function ConnectLine({
   if (setup.folder === null)
     return (
       <div className="flex flex-col gap-0.5">
-        <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>
+        {/* The bone of the connect line, which has no glyph. */}
+        <Line tone="dim">
+          <span role="status" className="sr-only">
+            {msg("localUsage.terminal.checking", { cli: name })}
+          </span>
+          <TextBone>{msg("localUsage.signedOut", { cli: name })}</TextBone>
+        </Line>
         <WaitProgress
           wait={wait}
           label={msg("localUsage.setup.status.checking")}

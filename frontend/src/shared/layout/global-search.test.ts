@@ -32,6 +32,7 @@ stub("@/features/agent-panel", {
 stub("@/features/settings", {
   SETTINGS_TABS: {},
   settingsSearchEntries: () => [],
+  useOpenMcpSetup: () => () => {},
   useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo: () => {}, guided: false }),
 });
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
@@ -312,7 +313,7 @@ void test("typing during a slow chat list keeps the wait of the list", async (t)
   try {
     await React.act(async () => root.render(React.createElement(GlobalSearch)));
     await React.act(async () => container.querySelector("button")!.click());
-    await pass(1500);
+    await pass(6000);
     assert.equal(progress(), 1);
     await React.act(async () => {
       const input = container.querySelector("input")!;

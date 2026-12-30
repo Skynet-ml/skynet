@@ -55,8 +55,10 @@ import ZAI from "@lobehub/icons/es/ZAI";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { AVATAR_RING, Fx, GmiCloud, Pi, Reflection, ThinkingMachines } from "@/shared/ui/brand-marks";
 import { HardDrives, Plug } from "@/shared/ui/icons";
+import { bundledFit, fitTransform, measureFit, type LogoFit } from "@/shared/ui/logo-fit";
+import { cn } from "@/shared/lib/utils";
 
-type LoadedLogo = { url: string; mono: boolean } | null;
+type LoadedLogo = { url: string; mono: boolean; fit: LogoFit } | null;
 
 // One fetch per slug for the whole page: every row that shows a lab shares it.
 const logoRequests = new Map<string, Promise<LoadedLogo>>();
@@ -74,8 +76,8 @@ function loadLogo(slug: string): Promise<LoadedLogo> {
       .then(async (response) => {
         if (!response.ok) return null;
         const svg = await response.text();
-        const blob = new Blob([svg], { type: "image/svg+xml" });
-        return { url: URL.createObjectURL(blob), mono: /<svg data-tone="mono"/.test(svg) };
+        const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+        return { url, mono: /<svg data-tone="mono"/.test(svg), fit: await measureFit(url) };
       })
       .catch(() => null);
     logoRequests.set(slug, request);
@@ -86,12 +88,13 @@ function loadLogo(slug: string): Promise<LoadedLogo> {
 /**
  * Brand mark for a model lab or BYOK provider slug.
  *
- * Every known brand has one round tile in its official colors, the same in
- * light and dark mode and in every screen. A slug with no bundled tile (an ACP
+ * Every known brand has one square tile in its official colors, the same in
+ * light and dark mode and in every screen. The artwork has one size in every
+ * tile (`logo-fit.ts`). A slug with no bundled tile (an ACP
  * registry agent, a new lab) takes the icon the backend serves
- * (`/models/logos/{slug}`): a full-color icon shows as is, and a one-color
+ * (`/models/logos/{slug}`): a full-color icon is on a white tile, and a one-color
  * icon is white on a black tile.
- * A custom endpoint has its own server tile, in the round shape of the brands.
+ * A custom endpoint has its own server tile, in the shape of the brands.
  * An unknown slug falls back to a neutral plug tile, so
  * the row still reads as a connection. `dir="ltr"` keeps the mark upright
  * under RTL.
@@ -123,7 +126,7 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
     return (
       // The name stands beside the tile, so a screen reader must not read it twice.
       <span dir="ltr" aria-hidden="true" className="inline-flex shrink-0">
-        {asTile(bundled, size)}
+        {asTile(bundled, size, bundledFit(agentId(slug) ?? slug))}
       </span>
     );
   }
@@ -135,33 +138,36 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
   if (logo) {
     return (
       <span dir="ltr" className="inline-flex shrink-0" style={{ width: size, height: size }}>
-        {logo.mono ? (
-          <span
-            className="flex size-full items-center justify-center rounded-full bg-black"
-            style={{ boxShadow: AVATAR_RING }}
-          >
+        <span
+          className={cn(
+            "flex size-full overflow-hidden",
+            logo.mono ? "bg-black" : "bg-white",
+          )}
+          style={{ boxShadow: AVATAR_RING }}
+        >
+          {logo.mono ? (
             <span
-              className="bg-white"
+              className="size-full bg-white"
               style={{
-                width: size * 0.62,
-                height: size * 0.62,
+                transform: fitTransform(logo.fit),
                 maskImage: `url(${logo.url})`,
                 maskSize: "contain",
                 maskRepeat: "no-repeat",
                 maskPosition: "center",
               }}
             />
-          </span>
-        ) : (
-          <img
-            src={logo.url}
-            alt=""
-            width={size}
-            height={size}
-            decoding="async"
-            className="size-full object-contain"
-          />
-        )}
+          ) : (
+            <img
+              src={logo.url}
+              alt=""
+              width={size}
+              height={size}
+              decoding="async"
+              className="size-full object-contain"
+              style={{ transform: fitTransform(logo.fit) }}
+            />
+          )}
+        </span>
       </span>
     );
   }
@@ -172,8 +178,8 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
       <span
         dir="ltr"
         aria-hidden="true"
-        className="inline-flex shrink-0 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground uppercase"
-        style={{ width: size, height: size, fontSize: size * 0.5 }}
+        className="inline-flex shrink-0 items-center justify-center bg-muted font-semibold text-muted-foreground uppercase"
+        style={{ width: size, height: size, fontSize: size * 0.6, boxShadow: AVATAR_RING }}
       >
         {agent[0]}
       </span>
@@ -182,10 +188,10 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
   return (
     <span
       dir="ltr"
-      className="inline-flex shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
-      style={{ width: size, height: size }}
+      className="inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground"
+      style={{ width: size, height: size, boxShadow: AVATAR_RING }}
     >
-      <Plug style={{ width: size * 0.5, height: size * 0.5 }} aria-hidden="true" />
+      <Plug style={{ width: size * 0.8, height: size * 0.8 }} aria-hidden="true" />
     </span>
   );
 }
@@ -218,13 +224,13 @@ interface TileProps {
  * class opt the mark out of the select and segment rules that resize every
  * bare <svg>, and the ring keeps a black or white tile visible in both themes.
  */
-function asTile(avatar: React.ReactNode, size: number): React.ReactNode {
+function asTile(avatar: React.ReactNode, size: number, fit: LogoFit): React.ReactNode {
   return React.isValidElement<TileProps>(avatar)
     ? React.cloneElement(avatar, {
         as: "span",
-        style: { boxShadow: AVATAR_RING },
+        style: { borderRadius: 0, boxShadow: AVATAR_RING },
         iconClassName: "text-inherit",
-        iconStyle: { width: size, height: size },
+        iconStyle: { width: size, height: size, transform: fitTransform(fit) },
       })
     : avatar;
 }
@@ -336,10 +342,10 @@ function renderAgent(slug: string, size: number): React.ReactNode {
 function CustomEndpointTile({ size }: { size: number }) {
   return (
     <span
-      className="flex items-center justify-center rounded-full bg-muted text-foreground"
+      className="flex items-center justify-center bg-muted text-foreground"
       style={{ width: size, height: size, boxShadow: AVATAR_RING }}
     >
-      <HardDrives style={{ width: size * 0.6, height: size * 0.6 }} />
+      <HardDrives style={{ width: size * 0.89, height: size * 0.89 }} />
     </span>
   );
 }

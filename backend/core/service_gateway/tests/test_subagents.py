@@ -129,6 +129,15 @@ def test_model_efforts_follow_the_catalogue_ladder() -> None:
     assert model_efforts(_ENTRIES[3]) == ("minimal", "high")
 
 
+def test_only_a_host_cli_model_offers_the_cli_efforts() -> None:
+    """A subagent can run a CLI model at the ``ultra`` or ``persistent`` that it reports; a hosted row lists neither."""
+    entries = [_entry("codex-cli/gpt-6", ["ultra", "low", "persistent", "unheard"]), _ENTRIES[3]]
+    catalog = build_catalog(entries, "codex-cli/gpt-6", None, cli_models=["codex-cli/gpt-6"])
+    assert catalog.efforts == {"codex-cli/gpt-6": ("low", "ultra", "persistent"), "openrouter/d/odd": ("minimal", "high")}
+    assert resolve_pick(catalog, "codex-cli/gpt-6", "ultra") == ("codex-cli/gpt-6", "ultra")
+    assert tool_parameters(catalog)["effort"]["anyOf"][0]["enum"] == ["minimal", "low", "high", "ultra", "persistent"]
+
+
 def test_build_catalog_keeps_a_parent_the_catalogue_does_not_list() -> None:
     """The parent's own model is always allowed, at the parent's effort only."""
     catalog = build_catalog(_ENTRIES, "custom/own-model", "high")
@@ -3092,6 +3101,17 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
         runs=turn.runs,
     )
     return tool, started, cancelled
+
+
+async def test_only_a_new_cli_subagent_gets_its_own_worktree() -> None:
+    """The argument shows beside a coding CLI, and a pick or a follow-up that cannot use it is refused."""
+    tool, started, _ = _waiting_cli_tool(_Turn())
+    assert "own_worktree" in (tool.args or {})
+    with pytest.raises(SubagentPickError, match="keeps its folder"):
+        await asyncio.to_thread(tool, task="go", helper="x", own_worktree=True)
+    with pytest.raises(SubagentPickError, match="coding CLI"):
+        await asyncio.to_thread(tool, task="go", model="openrouter/a/parent", own_worktree=True)
+    assert not started.is_set()
 
 
 async def test_a_row_stop_cancels_a_cli_subagent_and_reports_stopped() -> None:

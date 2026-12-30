@@ -1,0 +1,192 @@
+/*
+ * Mounts the files view of a local chat in jsdom. local-files.render.test.ts runs this file through jiti
+ * inside `npm run test:unit`.
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+// The skeleton imports a stylesheet, which Node cannot load.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  customElements: dom.window.customElements,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  // next-auth's channel keeps the process alive after the last test.
+  BroadcastChannel: undefined,
+  // The tooltip measures its trigger; jsdom has no ResizeObserver.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+// The provider icons read a media query on import; jsdom has none.
+const matchMedia = () => ({
+  matches: false,
+  addEventListener() {},
+  removeEventListener() {},
+  addListener() {},
+  removeListener() {},
+});
+Object.assign(globalThis, { matchMedia });
+Object.assign(dom.window, { matchMedia });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+const { createRoot } = await import("react-dom/client");
+const { SessionProvider } = await import("next-auth/react");
+const { ADD_TO_CHAT_EVENT } = await import("@/shared/lib/file-tabs");
+const { LocalFiles } = await import("./local-files");
+
+// jsdom has no layout, which the code editor measures.
+dom.window.Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+
+after(() => dom.window.close());
+
+const settle = (ms = 30) =>
+  React.act(() => new Promise<void>((done) => setTimeout(done, ms)));
+const click = async (el: Element | null | undefined) => {
+  assert.ok(el);
+  React.act(() => (el as HTMLElement).click());
+  await settle();
+};
+const type = async (text: string, ms?: number) => {
+  const input = document.querySelector("input");
+  assert.ok(input);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      text,
+    );
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await settle(ms);
+};
+const button = (text: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
+    el.textContent?.includes(text),
+  );
+const json = (value: unknown, status = 200) =>
+  new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+let unmount = () => {};
+afterEach(() => unmount());
+
+/** Show the files of a folder that holds `README.md`, `src/app.py` and a picture. */
+async function mount(tree = () => json({ entries: PATHS.map((path) => ({ path })), truncated: false })) {
+  const calls: URL[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "https://example.test");
+    if (!url.pathname.includes("/connectors/local/")) return json({});
+    calls.push(url);
+    if (url.pathname.endsWith("/tree")) return tree();
+    if (url.pathname.endsWith("/search"))
+      return json({
+        matches: [{ path: "src/app.py", line: 2, text: "  total = 1" }],
+        truncated: false,
+      });
+    const path = url.searchParams.get("file");
+    const binary = path === "logo.png";
+    return json({ path, text: binary ? null : "import os\ntotal = 1\n", binary, too_large: false, missing: false });
+  }) as typeof fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  React.act(() =>
+    root.render(
+      <SessionProvider session={null}>
+        <LocalFiles folder="/work/shop" />
+      </SessionProvider>,
+    ),
+  );
+  unmount = () => {
+    React.act(() => root.unmount());
+    host.remove();
+  };
+  await settle();
+  return { host, calls };
+}
+const PATHS = ["README.md", "logo.png", "src/app.py"];
+
+void test("the tree opens a file to read, and adds its path to the chat", async () => {
+  const { host, calls } = await mount();
+  assert.equal(calls[0]?.searchParams.get("path"), "/work/shop");
+  await click(button("README.md"));
+  await settle(100);
+  assert.equal(calls.at(-1)?.searchParams.get("file"), "README.md");
+  assert.match(host.querySelector(".cm-content")?.textContent ?? "", /import os/);
+  assert.equal(host.querySelector(".cm-content")?.getAttribute("contenteditable"), "false");
+  const added: unknown[] = [];
+  const hear = (event: Event) => added.push((event as CustomEvent).detail);
+  window.addEventListener(ADD_TO_CHAT_EVENT, hear);
+  await click([...host.querySelectorAll("button[aria-label]")].at(-1));
+  window.removeEventListener(ADD_TO_CHAT_EVENT, hear);
+  assert.deepEqual(added, ["@README.md"]);
+});
+
+void test("a file with no text says why", async () => {
+  const { host } = await mount();
+  await click(button("logo.png"));
+  assert.equal(host.querySelector(".cm-content"), null);
+  assert.ok(host.querySelector("p")?.textContent);
+});
+
+void test("the search finds names at once and texts after a pause", async () => {
+  const { host, calls } = await mount();
+  await type("read");
+  assert.ok(button("README.md"));
+  assert.equal(button("logo.png"), undefined);
+  await type("total", 400);
+  assert.equal(calls.filter((url) => url.pathname.endsWith("/search")).length, 1);
+  await click(button("total = 1"));
+  assert.equal(calls.at(-1)?.searchParams.get("file"), "src/app.py");
+  assert.ok(host.querySelector("[aria-current=true]"));
+});
+
+void test("a tree that does not load can load again", async () => {
+  let fail = true;
+  const { host } = await mount(() =>
+    fail ? json({ detail: "no" }, 404) : json({ entries: [{ path: "a.txt" }], truncated: false }),
+  );
+  assert.ok(host.querySelector("[role=alert]"));
+  fail = false;
+  await click([...host.querySelectorAll("[role=alert] ~ button")][0]);
+  assert.ok(button("a.txt"));
+});

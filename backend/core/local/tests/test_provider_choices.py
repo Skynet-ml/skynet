@@ -362,17 +362,17 @@ async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
 async def test_the_listing_offers_only_efforts_that_a_request_accepts(
     state: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A CLI's own extra levels are not offered: the request schema refuses them or reads them as ``max``.
+    """``ultra`` and ``persistent`` are offered as the CLI reports them. A level that the request schema refuses is not.
 
     Args:
         state: The choices file.
         monkeypatch: Gives the fake CLI its levels.
     """
-    levels = ("low", "medium", "max", "ultra", "persistent")
+    levels = ("low", "medium", "max", "ultra", "persistent", "unheard")
     listed = AsyncMock(return_value=[ProviderModel("m", "Model", efforts=levels)])
     monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", listed)
     rows = {row["value"]: row["reasoning_efforts"] for row in await registry.host_cli_models()}
-    assert rows["claude-code/m"] == ["low", "medium", "max"]
+    assert rows["claude-code/m"] == ["low", "medium", "max", "ultra", "persistent"]
 
 
 async def test_the_listing_offers_only_what_each_model_takes(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -551,6 +551,51 @@ def test_provider_routes_are_local_only(state: Path, monkeypatch: pytest.MonkeyP
     assert client.delete("/local/host-cli/providers/cursor").status_code == 404
     removed = client.delete("/local/host-cli/providers/acp:goose")
     assert "acp:goose" not in {p["id"] for p in removed.json()["providers"]}
+
+
+def test_the_user_adds_and_removes_an_agent_by_its_command(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route saves the command and its literal arguments, and a removal forgets them.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+    """
+    catalog = acp_registry.Catalog(state.parent / "catalog")
+    monkeypatch.setattr(acp_registry, "default_catalog", lambda: catalog)
+
+    async def refresh() -> None:
+        """Add the catalog's agents, without the registry fetch."""
+        for provider in acp_registry.providers(catalog):
+            registry.PROVIDERS.setdefault(provider.provider_id, provider)
+
+    monkeypatch.setattr(registry, "_refresh", refresh)
+    program = state.parent / "my-agent"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    client = TestClient(app)
+    path = "/local/host-cli/providers/local-agents"
+    body = {"name": "My Agent", "command": str(program), "args": ["--acp", "$HOME; ls"]}
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.post(path, json=body).status_code == 404
+    assert catalog.local_agents() == []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    added = client.post(path, json=body).json()
+    assert added["id"] == "acp:local-my-agent"
+    assert {p["id"]: p["name"] for p in added["providers"]}["acp:local-my-agent"] == "My Agent"
+    assert catalog.local_agents()[0]["distribution"]["local"]["args"] == body["args"]
+    refused = client.post(path, json={**body, "command": str(program) + "-gone"})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "local_command")
+    refused = client.post(path, json={**body, "name": " "})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "local_agent")
+
+    left = client.delete("/local/host-cli/providers/acp:local-my-agent").json()["providers"]
+    assert "acp:local-my-agent" not in {p["id"] for p in left}
+    assert catalog.local_agents() == []
 
 
 def test_every_built_in_cli_has_an_install_link() -> None:

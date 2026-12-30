@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "Vous ne pouvez ajouter chaque dépôt qu’une seule fois. {repository} est déjà dans cette discussion.",
     "agent.follow_up.busy": "Un autre tour de cette discussion est en cours.",
     "agent.follow_up.message": "Il s’est passé quelque chose sur la pull request #{number} de {repository}. Regardez et corrigez le code si nécessaire.",
-    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé."
+    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé.",
+    "mcp.cli_disabled": "Le serveur de contrôle de la CLI est désactivé. Activez-le d'abord dans les paramètres de Skynet.",
+    "mcp.client_not_found": "Cette connexion n'existe plus.",
+    "agent.branch.busy": "La discussion « {chat} » travaille dans ce dossier. Changez de branche quand elle aura fini.",
+    "agent.branch.failed": "Git n'a pas changé de branche : {reason}"
   }
 }

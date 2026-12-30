@@ -11,7 +11,7 @@ import { renameDataset, type DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isRefusedValue, userErrorMessage } from "@/shared/lib/user-error";
 import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 
 /**
  * Rename one library dataset. Shared by the card's rename button and the
@@ -90,15 +90,9 @@ export function DatasetRenameDialog({
             disabled={renaming || value.trim().length === 0}
             aria-busy={renaming || undefined}
           >
-            {renaming ? (
-              <>
-                <Spinner />
-                {/* The spinner replaces the label, so keep the button's name for screen readers. */}
-                <span className="sr-only">{msg("datasets.rename.save")}</span>
-              </>
-            ) : (
-              msg("datasets.rename.save")
-            )}
+            <BusyLabel busy={renaming} name="dataset-rename">
+              {msg("datasets.rename.save")}
+            </BusyLabel>
           </Button>
         </DialogFooter>
       </DialogContent>

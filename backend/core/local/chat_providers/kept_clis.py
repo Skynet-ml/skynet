@@ -13,7 +13,9 @@ import atexit
 import contextlib
 import logging
 import os
+import shutil
 import signal
+import subprocess
 import tempfile
 import time
 import weakref
@@ -62,6 +64,8 @@ _ACCOUNT_VARIABLES = {
     "pi": "PI_CODING_AGENT_DIR",
     "opencode": "XDG_DATA_HOME",
     "fx": "FX_HOME",
+    "antigravity": "GEMINI_HOME",
+    "acp:factory-droid": "FACTORY_HOME_OVERRIDE",
 }
 
 
@@ -102,6 +106,10 @@ def account_folder(provider_id: str, env: Mapping[str, str]) -> str:
 # too many CLIs           stop last         stop last                     stop last                   stop first
 # time limit              2 h, calls lost   15 min                        2 h                         15 min
 #
+# A prompt that the CLI scheduled for itself (``schedules``) is an open task with a later limit: the time after
+# which it cannot come any more. It does not hold up an update, as such a CLI can run on beside the new one.
+# A server that a command of the CLI started, and that still listens, starts each limit again: it ends with the CLI.
+#
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 # Cancel on an approval does the same, also in a turn that the CLI began by itself.
 # No row stops a CLI without the ends of its open calls: the turn gives them in its stream, and ``tell_lost``
@@ -116,6 +124,23 @@ def account_folder(provider_id: str, env: Mapping[str, str]) -> str:
 #   subagent started after the reply, is lost then.
 # - A turn that it begins by itself stops it, calls lost, so it has no begun state.
 # - A message with the same settings stops it, calls lost: a new process resumes the thread.
+# - OpenCode and Pi follow the table. OpenCode stays only for subagents and commands that it runs in the
+#   background; Pi stays for tool calls with no end yet and for background subagent runs.
+
+
+@dataclass(frozen=True)
+class ScheduledPrompt:
+    """A prompt that a CLI scheduled for itself. It lives in the CLI's process and ends with it."""
+
+    id: str
+    prompt: str
+    # The one time it fires, in seconds since the epoch, or ``None`` when it repeats or the time is not known.
+    fires_at: float | None
+    recurring: bool
+    # The rule as the CLI words it, or "" for a prompt with one time.
+    schedule: str
+    # After this time it cannot come any more, in seconds since the epoch.
+    until: float
 
 
 @dataclass(kw_only=True, eq=False)
@@ -157,6 +182,8 @@ class KeptCli:
     unread: deque[bytes] = field(default_factory=deque)
     # Whether the CLI began a turn by itself that no turn streams yet.
     woke: bool = False
+    # The prompts that the CLI scheduled for itself, by id. Each id is also in ``open_tasks``.
+    schedules: dict[str, ScheduledPrompt] = field(default_factory=dict)
     # Until when the CLI's turn about an ended task is expected, on the monotonic clock.
     reply_until: float = 0.0
 
@@ -520,12 +547,75 @@ def set_limit(session_id: str, entry: KeptCli) -> None:
         entry: The kept CLI.
     """
     limit = TASK_SECONDS if entry.open_tasks or entry.woke else IDLE_SECONDS
+    if entry.schedules:
+        limit = max(limit, max(prompt.until for prompt in entry.schedules.values()) - time.time())
     if entry.timer is not None:
         if entry.limit == limit:
             return
         entry.timer.cancel()
     entry.limit = limit
-    entry.timer = entry.loop.call_later(limit, lose, session_id, entry, LOST_TIME_LIMIT)
+    entry.timer = entry.loop.call_later(limit, _expire, session_id, entry)
+
+
+def _serves(pid: int) -> bool:
+    """Tell whether a command that a CLI started listens on a TCP port, as a dev server does.
+
+    A command has a process group of its own. The CLI and its MCP servers share one, so they do not count.
+
+    Args:
+        pid: The CLI.
+
+    Returns:
+        Whether one does. ``False`` when the system does not tell, as on Windows.
+    """
+    groups = started_groups(pid) - {pid}
+    if not groups:
+        return False
+    try:
+        listed = subprocess.run(
+            [
+                shutil.which("lsof") or "/usr/sbin/lsof",
+                "-a",
+                "-nP",
+                "-iTCP",
+                "-sTCP:LISTEN",
+                "-t",
+                "-g",
+                ",".join(map(str, groups)),
+            ],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(listed.stdout.strip())
+
+
+def _expire(session_id: str, entry: KeptCli) -> None:
+    """End a kept CLI at its time limit, or start the limit again while a server of its commands listens.
+
+    Args:
+        session_id: The CLI's session id.
+        entry: The kept CLI.
+    """
+    timer = entry.timer
+
+    async def check() -> None:
+        """Look for the server off the event loop; a change of state in that time has its own limit."""
+        serves = await asyncio.to_thread(_serves, entry.proc.pid)
+        if kept.get(session_id) is not entry or entry.timer is not timer:
+            return
+        if serves:
+            entry.timer = None
+            set_limit(session_id, entry)
+        else:
+            lose(session_id, entry, LOST_TIME_LIMIT)
+
+    task = entry.loop.create_task(check())
+    closing.add(task)
+    task.add_done_callback(closing.discard)
+    task.add_done_callback(log_failure)
 
 
 def park(session_id: str, entry: KeptCli) -> None:
@@ -666,6 +756,7 @@ def open_background_calls() -> set[str]:
 def works(provider_id: str) -> bool:
     """Tell whether a kept CLI has something unanswered that a chat still waits for (:attr:`KeptCli.works`).
 
+    It leaves out a CLI that only waits for a prompt that it scheduled for itself, which can take days.
     It leaves out a CLI whose wake turn ended and did not take it. Nobody reads that CLI, so its state
     cannot change before the chat's next message, and it would count as work until its time limit.
 
@@ -676,7 +767,7 @@ def works(provider_id: str) -> bool:
         Whether one does.
     """
     return any(
-        entry.works and not (entry.wake is not None and entry.wake.done())
+        (entry.owes or entry.open_tasks - entry.schedules.keys()) and not (entry.wake is not None and entry.wake.done())
         for entry in list(kept.values())
         if entry.provider_id == provider_id
     )
@@ -693,6 +784,19 @@ def running_background_calls(session_id: str) -> set[str]:
     """
     entry = kept.get(session_id)
     return {call for task, call in list(entry.task_calls.items()) if task in entry.open_tasks} if entry else set()
+
+
+def scheduled_prompts(session_id: str) -> list[ScheduledPrompt]:
+    """Return the prompts that a kept CLI scheduled for itself and that can still come.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        The prompts, in the order in which the CLI set them.
+    """
+    entry = kept.get(session_id)
+    return [prompt for prompt in list(entry.schedules.values()) if prompt.until > time.time()] if entry else []
 
 
 async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome | None:

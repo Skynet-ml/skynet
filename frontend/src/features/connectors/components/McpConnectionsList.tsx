@@ -16,6 +16,7 @@ import {
   reconnectMcpConnection,
   removeConnector,
   removeHuggingFaceConnector,
+  signOutMcpConnection,
   updateMcpConnection,
   type McpConnection,
   type McpConnectionStart,
@@ -48,7 +49,19 @@ import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
+import {
+  Check,
+  Desktop,
+  FunnelSimple,
+  Globe,
+  Key,
+  Plug,
+  Plus,
+  SignOut,
+  Trash,
+  Wrench,
+  type Icon,
+} from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -61,6 +74,12 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { Button } from "@/shared/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/shared/ui/primitives/dropdown-menu";
 import { refuseInvalidFields } from "@/shared/ui/field-error";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -446,7 +465,7 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
     <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[0.6875rem] text-muted-foreground">
       <span
         aria-hidden="true"
-        className="size-2 rounded-full"
+        className="size-2"
         style={{ backgroundColor: STATUS_DOT[kind] }}
       />
       {msg(kind === "unknown" ? "localUsage.valueUnknown" : `connectors.mcp.status.${kind}`)}
@@ -536,6 +555,17 @@ function McpConnectionRow({
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
       return false;
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const signOut = async () => {
+    setToggling(true);
+    try {
+      onChange(await signOutMcpConnection(connection.id, source));
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     } finally {
       setToggling(false);
     }
@@ -645,6 +675,15 @@ function McpConnectionRow({
               className={cn(TOOLS_ACTION_CLASS, toolsOpen && "text-foreground")}
             >
               <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
+            </RowAction>
+          )}
+          {connected && connection.signed_in && (
+            <RowAction
+              label={formatMsg("connectors.local_mcp.sign_out", { name: connection.title })}
+              onClick={() => void signOut()}
+              disabled={toggling || busy}
+            >
+              <SignOut className="size-4 group-hover/btn:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover/btn:-translate-x-0.5" />
             </RowAction>
           )}
           {!legacy && (
@@ -1040,7 +1079,7 @@ export function ConnectionsSkeleton() {
             className="flex items-start justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <Skeleton width={20} height={20} borderRadius={4} />
+              <Skeleton width={20} height={20} borderRadius={0} />
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
                 <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
@@ -1108,7 +1147,7 @@ export function DirectorySkeleton() {
                 className="flex items-center gap-1 rounded-lg border border-border/50 pe-1.5"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2">
-                  <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
+                  <Skeleton width={28} height={28} borderRadius={0} containerClassName="flex" />
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
                     <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
@@ -1121,6 +1160,59 @@ export function DirectorySkeleton() {
         </div>
       ))}
     </div>
+  );
+}
+
+const PLACES = ["all", "local", "remote"] as const;
+type Place = (typeof PLACES)[number];
+
+const PLACE_ICONS: Record<Place, Icon> = { all: FunnelSimple, local: Desktop, remote: Globe };
+
+const PLACE_LABELS: Record<Place, () => string> = {
+  all: () => msg("connectors.mcp.place.all"),
+  local: () => msg("connectors.mcp.place.local"),
+  remote: () => msg("connectors.mcp.place.remote"),
+};
+
+/** The filter by where a server runs. Its icon shows the choice, so a filtered list is never a surprise. */
+function PlaceMenu({ place, onPlace }: { place: Place; onPlace: (place: Place) => void }) {
+  const Current = PLACE_ICONS[place];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          data-place-menu
+          className="text-muted-foreground hover:text-foreground"
+          aria-label={`${msg("connectors.mcp.place")}: ${PLACE_LABELS[place]()}`}
+        >
+          <Current aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {PLACES.map((p) => {
+          const PlaceIcon = PLACE_ICONS[p];
+          return (
+            <DropdownMenuItem
+              key={p}
+              data-place={p}
+              role="menuitemradio"
+              aria-checked={p === place}
+              onSelect={() => onPlace(p)}
+            >
+              <PlaceIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="flex-1">{PLACE_LABELS[p]()}</span>
+              <Check
+                className={cn("size-4 shrink-0 text-primary", p !== place && "invisible")}
+                aria-hidden
+              />
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1183,6 +1275,7 @@ export function McpConnectionsList({
   // Web: a dataset sign-in runs in its own tab; the next focus reloads the lists.
   const [datasetPending, setDatasetPending] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const [place, setPlace] = React.useState<Place>("all");
   const [spotlight, setSpotlight] = React.useState<ConnectorProvider | null>(null);
   const endSpotlight = React.useCallback(() => setSpotlight(null), []);
   const listRef = React.useRef<HTMLElement>(null);
@@ -1640,6 +1733,8 @@ export function McpConnectionsList({
   const [settled, setSettled] = React.useState(false);
   if (!settled && !loading && !mac.loading) setSettled(true);
   const waiting = settled ? loading && rowCount === 0 : connections.length === 0 || mac.loading;
+  const searchShown = !waiting && rowCount > 0;
+  const addShown = !adding && !waiting && (local || listShown);
   const loadFailed = error && connections.length === 0;
   const macNames = mac.servers.map((server) => server.name);
   const hasEntry = (id: ConnectorProvider) =>
@@ -1726,14 +1821,23 @@ export function McpConnectionsList({
   const needle = query.trim().toLowerCase();
   const matches = (...texts: Array<string | null | undefined>) =>
     texts.some((text) => text?.toLowerCase().includes(needle));
+  const isLocalServer = (s: LocalMcpServer) => !s.url;
+  const localCount = macRows.filter(isLocalServer).length;
+  // The filter only helps when the list has both kinds; without it, it hides nothing.
+  const placeShown = localCount > 0 && localCount < rowCount;
+  const inPlace = (isLocal: boolean) =>
+    !placeShown || place === "all" || (place === "local") === isLocal;
   const foundConnections = shown.filter((c) => {
+    if (!inPlace(false)) return false;
     const provider = datasetProvider(c);
     return matches(c.name, c.title, c.server_url, provider && providerMeta(provider).name);
   });
-  const foundLinks = linkedOnly.filter((meta) => matches(meta.name));
-  const foundMac = macRows.filter((s) => matches(s.name, s.url, s.source));
+  const foundLinks = linkedOnly.filter((meta) => inPlace(false) && matches(meta.name));
+  const foundMac = macRows.filter(
+    (s) => inPlace(isLocalServer(s)) && matches(s.name, s.url, s.source),
+  );
   const foundCount = foundConnections.length + foundLinks.length + foundMac.length;
-  // A row that only the search hides goes at once.
+  // A row that only the search or the filter hides goes at once.
   const rowIds = new Set<string | undefined>([
     ...shown.map((c) => c.id),
     ...linkedOnly.map((meta) => meta.id),
@@ -1908,7 +2012,7 @@ export function McpConnectionsList({
       aria-labelledby="mcp-connections-heading"
       className="relative flex flex-col gap-2.5"
     >
-      <WaitProgress floating wait={finishWait} label={msg("auth.login.loading")} />
+      {!waiting && <WaitProgress wait={finishWait} label={msg("auth.login.loading")} />}
       {spotlight && (
         <Spotlight
           target={() => connectButton(spotlight)?.closest("li") ?? null}
@@ -1938,16 +2042,34 @@ export function McpConnectionsList({
       {(bandLoading || band.length >= MIN_BAND) && (
         <LogoMarquee items={band} onOpen={({ id }, from) => openPage(id, from)} />
       )}
-      {!waiting && rowCount > 0 && (
-        <SearchInput
-          size="sm"
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onClear={() => setQuery("")}
-          placeholder={msg("connectors.mcp.search_own")}
-          aria-label={msg("connectors.mcp.search_own")}
-        />
+      {(searchShown || addShown) && (
+        <div className="flex items-center justify-end gap-2">
+          {searchShown && (
+            <SearchInput
+              size="sm"
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onClear={() => setQuery("")}
+              placeholder={msg("connectors.mcp.search_own")}
+              aria-label={msg("connectors.mcp.search_own")}
+              className="min-w-0 flex-1"
+            />
+          )}
+          {searchShown && placeShown && <PlaceMenu place={place} onPlace={setPlace} />}
+          {addShown && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => openPanel(true)}
+              aria-label={msg("connectors.mcp.add")}
+            >
+              <Plus aria-hidden="true" />
+            </Button>
+          )}
+        </div>
       )}
 
       {linksFailed && (
@@ -1973,9 +2095,11 @@ export function McpConnectionsList({
       )}
       {waiting ? (
         <div className="relative">
-          {finishing === null && (
-            <WaitProgress floating wait={listWait} label={msg("share.loading")} />
-          )}
+          <WaitProgress
+            floating
+            wait={finishing === null ? listWait : finishWait}
+            label={msg(finishing === null ? "share.loading" : "auth.login.loading")}
+          />
           <ConnectionsSkeleton />
         </div>
       ) : rowCount === 0 ? (
@@ -2069,7 +2193,7 @@ export function McpConnectionsList({
         </RowList>
       )}
 
-      {adding ? (
+      {adding && (
         <AddServerPanel
           busy={starting !== null || mac.submitting}
           taken={new Set([...names, ...macNames])}
@@ -2080,20 +2204,6 @@ export function McpConnectionsList({
           onSwitch={() => setFormError(null)}
           onClose={() => openPanel(false)}
         />
-      ) : (
-        !waiting &&
-        (local || listShown) && (
-          // Matches the Secrets section's add button.
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => openPanel(true)}
-            className="w-full"
-          >
-            <Plus aria-hidden="true" />
-            {msg("connectors.mcp.add")}
-          </Button>
-        )
       )}
 
       {local && !remoteOpen && (

@@ -72,7 +72,7 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
           <span
             aria-hidden="true"
             className={cn(
-              "pointer-events-none absolute -start-px top-0 w-0.5 rounded-full bg-primary",
+              "pointer-events-none absolute -start-px top-0 w-0.5 bg-primary",
               moved && "docs-indicator",
             )}
             style={{

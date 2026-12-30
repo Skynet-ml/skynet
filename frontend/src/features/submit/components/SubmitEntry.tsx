@@ -3,9 +3,9 @@
 import { useSession } from "next-auth/react";
 
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { LoadingState } from "@/shared/ui/loading-state";
 
 import { UnifiedWizard } from "./v2/UnifiedWizard";
+import { SubmitLoading } from "./WizardSkeleton";
 
 /**
  * `/submit` root: the one submission wizard, once the session is known. Its
@@ -14,7 +14,7 @@ import { UnifiedWizard } from "./v2/UnifiedWizard";
  */
 export function SubmitEntry() {
   const { data: session, status } = useSession();
-  if (status === "loading") return <LoadingState fullPage />;
+  if (status === "loading") return <SubmitLoading />;
   const accountId = sessionIdentity(session) || null;
   if (accountId === null) return null;
   // Keyed by account so a sign-in switch never carries one user's setup to another.

@@ -33,11 +33,11 @@ export function StatusDot({
     <span aria-hidden className={cn("relative inline-flex shrink-0", sizeClass, className)}>
       {live && (
         <span
-          className="absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:animate-none"
+          className="absolute inset-0 animate-ping opacity-60 motion-reduce:animate-none"
           style={{ backgroundColor: color }}
         />
       )}
-      <span className={cn("relative rounded-full", sizeClass)} style={{ backgroundColor: color }} />
+      <span className={cn("relative rounded-none", sizeClass)} style={{ backgroundColor: color }} />
     </span>
   );
 }

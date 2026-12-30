@@ -700,7 +700,7 @@ function NodeBody({
 
 function EmptyHint({ text }: { text: string }) {
   return (
-    <div className="rounded-md border border-dashed border-border/50 bg-background/40 px-3 py-2.5 text-[11px] text-muted-foreground">
+    <div className="rounded-soft border border-dashed border-border/50 bg-background/40 px-3 py-2.5 text-[11px] text-muted-foreground">
       {text}
     </div>
   );
@@ -758,7 +758,7 @@ function StatTile({
         {emphasis ? (
           <div
             aria-hidden="true"
-            className="mt-1 h-px w-6 rounded-full"
+            className="mt-1 h-px w-6"
             style={{ background: palette.bg }}
           />
         ) : null}
@@ -783,7 +783,7 @@ function MinibatchPanel({
 
   if (recent.length === 0) {
     return (
-      <div className="rounded-md border border-dashed border-border/50 bg-background/40 px-3 py-3 text-[11px] text-muted-foreground">
+      <div className="rounded-soft border border-dashed border-border/50 bg-background/40 px-3 py-3 text-[11px] text-muted-foreground">
         {msg("trajectory.blackbox.feedback.no_data")}
       </div>
     );
@@ -1235,7 +1235,7 @@ function DiffRowView({ row }: { row: DiffRow }) {
             ? "​"
             : shown.map((s, idx) =>
                 (isAdded ? s.kind === "added" : s.kind === "removed") ? (
-                  <span key={idx} className={cn("rounded-[2px]", emphasis)}>
+                  <span key={idx} className={emphasis}>
                     {s.text}
                   </span>
                 ) : (
@@ -1287,7 +1287,7 @@ function PromptDiff({
     return (
       <div className="space-y-1">
         {label !== undefined ? <SectionLabel label={label} info={labelInfo} /> : null}
-        <div className="rounded border border-dashed border-border/50 bg-background/40 px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="rounded-soft border border-dashed border-border/50 bg-background/40 px-3 py-2 text-[11px] text-muted-foreground">
           {msg("trajectory.detail.diff_unchanged")}
         </div>
       </div>

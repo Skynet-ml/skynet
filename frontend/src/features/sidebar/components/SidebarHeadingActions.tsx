@@ -274,7 +274,7 @@ export function NewChatNavItem({
       onClick={agent ? undefined : openNew}
       data-setup="new-chat"
       className={cn(
-        "group flex cursor-pointer items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group flex cursor-pointer items-center rounded-soft transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         // The same idle and hover look as NavItem, so the row reads as one of the pages.
         collapsed
           ? "sidebar-collapse-in justify-center p-2.5 text-sidebar-foreground/60 duration-200 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/40 aria-expanded:text-sidebar-foreground"

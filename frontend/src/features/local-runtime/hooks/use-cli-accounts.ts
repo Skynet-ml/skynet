@@ -19,6 +19,7 @@ import {
   tellAccountsChanged,
 } from "../lib/cli-accounts";
 import { hostCliProvider } from "../lib/local-models";
+import { getLoginStatus } from "./use-host-cli-providers";
 
 const BASE = "/local/host-cli/accounts";
 
@@ -168,9 +169,31 @@ export async function cliAccountStatus(
   }
 }
 
-/** Whether an account is signed in; null when its CLI does not say. */
-export const cliAccountSignedIn = async (provider: string, id: string): Promise<boolean | null> =>
-  (await cliAccountStatus(provider, id)).signed_in;
+/**
+ * The sign-in of a CLI that keeps one account. `signOut` says whether Skynet can sign it out.
+ * A failed read leaves all of it unknown.
+ */
+export async function providerSignIn(
+  provider: string,
+): Promise<{ signedIn: boolean | null; ready: boolean; signOut: boolean }> {
+  const status: { signed_in: boolean | null; ready?: boolean | null; sign_out?: boolean } =
+    await getLoginStatus(provider).catch(() => ({ signed_in: null }));
+  return {
+    signedIn: status.signed_in ?? null,
+    ready: status.ready === true,
+    signOut: status.sign_out === true,
+  };
+}
+
+/** Sign out a CLI that keeps one account. */
+export async function signOutProvider(provider: string): Promise<void> {
+  await change(
+    provider,
+    `/local/host-cli/providers/${encodeURIComponent(provider)}/logout`,
+    { method: "POST" },
+    provider,
+  );
+}
 
 /** Load the lists, and keep the names that they show. */
 async function callLists(path: string): Promise<CliAccounts> {
@@ -263,11 +286,14 @@ export function useChatCliAccounts({
   picks,
   turn,
   onPick,
+  folder,
 }: {
   chat: string | null;
   picks: Readonly<Record<string, string>>;
   turn: unknown;
   onPick: (provider: string, account: string) => void;
+  /** The chat's folder on this Mac, whose own models the list then has too. */
+  folder?: string | null;
 }): ChatCliAccounts {
   const local = isLocalMode();
   const { data, error, reload } = useCliAccounts(chat, turn);
@@ -283,7 +309,7 @@ export function useChatCliAccounts({
     }
   }, [data, picks, onPick]);
   // Another chat's accounts would show another account's models.
-  return { data, error, reload, listAccounts: data && listAccountsOf(data, picks), carried };
+  return { data, error, reload, listAccounts: data && listAccountsOf(data, picks, folder), carried };
 }
 
 /** The CLI that runs `model`, and the account a chat's next message uses; no account when there is no choice. */

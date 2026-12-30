@@ -56,7 +56,7 @@ export function TaskProgress({
         aria-valuemax={known ? max : undefined}
         aria-valuenow={known ? value : undefined}
         className={cn(
-          "h-1 min-w-24 flex-1 overflow-hidden rounded-full",
+          "h-1 min-w-24 flex-1 overflow-hidden rounded-none",
           known
             ? "bg-primary/15"
             : "bg-[repeating-linear-gradient(90deg,var(--primary)_0_6px,transparent_6px_10px)] opacity-60",
@@ -65,7 +65,7 @@ export function TaskProgress({
         {known && (
           <div
             className={cn(
-              "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none",
+              "h-full rounded-none transition-[width] duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none",
               done ? "bg-primary/55" : "bg-primary",
             )}
             style={{ width: `${pct}%` }}

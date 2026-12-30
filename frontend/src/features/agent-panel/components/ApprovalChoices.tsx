@@ -9,7 +9,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Warning } from "@/shared/ui/icons";
 
 import type { ApprovalChoice } from "../lib/types";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 
 /** The backend keeps at most this many characters of a note. */
 export const DECLINE_NOTE_MAX_CHARS = 500;
@@ -34,7 +34,7 @@ interface ApprovalChoicesProps {
   offered?: readonly Option[];
 }
 
-export type Option = "once" | "conversation" | "decline" | "cancel" | "comment";
+export type Option = "once" | "conversation" | "always" | "decline" | "cancel" | "comment";
 
 /**
  * The numbered answers of an approval prompt (SKY-706), after Codex: allow
@@ -57,6 +57,8 @@ export function ApprovalChoices({
     [
       "once",
       ...(chatRule ? (["conversation"] as const) : []),
+      // A permission that outlives the chat shows only when the CLI itself offers it.
+      ...(offered?.includes("always") ? (["always"] as const) : []),
       "decline",
       ...(onCancel ? (["cancel"] as const) : []),
       ...(comment ? (["comment"] as const) : []),
@@ -96,6 +98,11 @@ export function ApprovalChoices({
     void resolve(true, { scope: option });
   };
   const onKey = (e: React.KeyboardEvent) => {
+    // T3: a held key answers one card only, never the next one that takes its place.
+    if (e.repeat && !/^Arrow/.test(e.key)) {
+      if (e.key === "Enter" || (e.target as HTMLElement).tagName !== "INPUT") e.preventDefault();
+      return;
+    }
     if (/^[0-9]$/.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey) {
       // A digit typed in the note is text, not an answer.
       if ((e.target as HTMLElement).tagName === "INPUT") return;
@@ -120,6 +127,7 @@ export function ApprovalChoices({
   const label: Record<Option, string> = {
     once: allowLabel,
     conversation: chatLabel ?? msg("agent.approval.allow_chat"),
+    always: msg("agent.approval.allow_always"),
     decline: declineNote ? msg("agent.approval.decline_with_note") : msg("agent.approval.decline"),
     cancel: msg("agent.approval.cancel_turn"),
     comment: msg("agent.approval.allow_with_note"),
@@ -187,11 +195,7 @@ export function ApprovalChoices({
             className="h-8 min-w-0 flex-1 rounded-md text-[0.8125rem]"
           />
           <Button type="submit" size="sm" disabled={busy}>
-            {busy ? (
-              <Spinner />
-            ) : (
-              msg("agent.approval.send_note")
-            )}
+            <BusyLabel busy={busy} name="approval-note">{msg("agent.approval.send_note")}</BusyLabel>
           </Button>
         </form>
       )}

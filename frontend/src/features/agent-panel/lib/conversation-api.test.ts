@@ -31,7 +31,8 @@ registerHooks({
   },
 });
 
-const { deleteConversation, getSharedChat, isChatDeleting, listConversations, toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, isArchivedChat, isChatDeleting, listConversations, previewRewind, rewindConversation, toSummary } =
+  await import("./conversation-api.ts");
 
 const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
 
@@ -87,6 +88,16 @@ test("toSummary reads the mark of a sandbox start, and an older server's row has
   assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
   assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
   assert.equal(toSummary(ROW).startMark, null);
+});
+
+test("toSummary reads the source of a fork, and an older server's row has none", () => {
+  assert.equal("forkedFrom" in toSummary(ROW), false);
+  assert.equal(toSummary({ ...ROW, forked_from: null }).forkedFrom, null);
+  const forked_from = { id: "c0", title: "Tune", user_turns: 2 };
+  assert.deepEqual(toSummary({ ...ROW, forked_from }).forkedFrom, { id: "c0", title: "Tune", userTurns: 2 });
+  assert.equal(toSummary({ ...ROW, forked_from }, "hosted").forkedFrom?.id, "hosted:c0");
+  assert.equal(toSummary({ ...ROW, forked_from: { ...forked_from, id: null } }).forkedFrom?.id, null);
+  assert.equal(toSummary({ ...ROW, forked_from: { id: "c0" } }).forkedFrom, null);
 });
 
 test("a chat list without previews asks the server to skip them, and a search still gets them", async () => {
@@ -503,4 +514,44 @@ test("a read of a chat notes the turn that runs, and forgets it when it ended", 
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test("a rewind asks for the turns it keeps, and a refusal names its reason", async (t) => {
+  const calls: unknown[] = [];
+  let next = () => Response.json({ conversation: true, files: true });
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    calls.push([init?.method, String(url).split("/conversations/")[1], init?.body ?? null]);
+    return next();
+  });
+  assert.deepEqual(await previewRewind("c1", 2), { conversation: true, files: true });
+  assert.equal(await rewindConversation("c1", 2, true), null);
+  assert.deepEqual(calls, [
+    ["GET", "c1/rewind?user_turns=2", null],
+    ["POST", "c1/rewind", JSON.stringify({ user_turns: 2, restore_files: true })],
+  ]);
+  const refuse = (status: number, code: string) => {
+    next = () => Response.json({ code }, { status });
+  };
+  for (const [status, code, shown] of [
+    [409, "agent.rewind.running", "agent.rewind.running"],
+    [409, "agent.rewind.unsupported", "agent.rewind.unsupported"],
+    [409, "agent.rewind.files_unavailable", "agent.rewind.files_unavailable"],
+    [502, "agent.rewind.files_failed", "agent.rewind.files_failed"],
+    [404, "agent.conversation.not_found", "agent.rewind.failed"],
+  ] as const) {
+    refuse(status, code);
+    assert.equal(await rewindConversation("c1", 0, false), shown);
+    assert.deepEqual(await previewRewind("c1", 0), { error: shown });
+  }
+  next = () => {
+    throw new TypeError("offline");
+  };
+  assert.equal(await rewindConversation("c1", 0, false), "agent.rewind.failed");
+});
+
+test("a chat leaves the archive when a later message changes it", () => {
+  const archivedAt = "2026-01-02T00:00:00Z";
+  assert.equal(isArchivedChat({ archivedAt: null, updatedAt: archivedAt }), false);
+  assert.equal(isArchivedChat({ archivedAt, updatedAt: "2026-01-01T00:00:00Z" }), true);
+  assert.equal(isArchivedChat({ archivedAt, updatedAt: "2026-01-03T00:00:00Z" }), false);
 });

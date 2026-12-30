@@ -27,7 +27,7 @@ import {
 } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
-import { endComputerChat } from "./computer-state";
+import { computerBridge, endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { noteGuestChat } from "./guest-chats";
 import { hideKickoffs } from "./screen-agent";
@@ -66,6 +66,16 @@ export interface ConversationSummary {
   schedule?: "active" | "needs_user";
   /** Changes with each step of the running turn's sandbox start; null when no sandbox starts in it. */
   startMark?: string | null;
+  /** The chat this one was forked from; null when it is no fork, absent when not read yet. */
+  forkedFrom?: ForkSource | null;
+}
+
+export interface ForkSource {
+  /** Null when the source is gone or is not the reader's. */
+  id: string | null;
+  title: string;
+  /** How many user turns, from the start, came from the source. */
+  userTurns: number;
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -92,6 +102,7 @@ interface RawSummary {
   background_running?: number;
   schedule?: unknown;
   start_mark?: string | null;
+  forked_from?: unknown;
 }
 
 interface RawMessage {
@@ -136,6 +147,17 @@ function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage
   return toMessages(raw.messages);
 }
 
+function parseForkSource(raw: unknown, source: ApiSource): ForkSource | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { id, title, user_turns: userTurns } = raw as Record<string, unknown>;
+  if (typeof title !== "string" || !Number.isInteger(userTurns)) return null;
+  return {
+    id: typeof id === "string" && id ? sourceKey(source, id) : null,
+    title,
+    userTurns: userTurns as number,
+  };
+}
+
 /** Map a server conversation row to the app's shape; exported for its unit test. */
 export function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSummary {
   return {
@@ -157,6 +179,9 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
       ? { schedule: raw.schedule }
       : {}),
     startMark: raw.start_mark ?? null,
+    ...(raw.forked_from !== undefined
+      ? { forkedFrom: parseForkSource(raw.forked_from, source) }
+      : {}),
   };
 }
 
@@ -497,6 +522,7 @@ export async function deleteConversation(conversationId: string): Promise<boolea
     if (res.ok) {
       deletedChats.add(conversationId);
       endComputerChat(conversationId);
+      void computerBridge()?.chatDeleted?.(conversationId).catch(() => {});
       forgetChatDraft(conversationId);
     }
     return res.ok;
@@ -533,6 +559,135 @@ export async function forkConversation(
     return toSummary(raw, parseSourceKey(conversationId).source);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Archive a chat, or take it out of the archive. The chat keeps its messages and files.
+ *
+ * Args:
+ *   conversationId: The source conversation key.
+ *   archived: True to archive, false to take it back.
+ *
+ * Returns:
+ *   The chat's new archive time (null when it is not archived), or undefined on any failure.
+ */
+export async function setConversationArchived(
+  conversationId: string,
+  archived: boolean,
+): Promise<string | null | undefined> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return undefined;
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/archive"), {
+      method: archived ? "PUT" : "DELETE",
+    });
+    if (!res.ok) return undefined;
+    return ((await res.json()) as { archived_at: string | null }).archived_at;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a chat is in the archive. A message after the archive time brings the chat back.
+ */
+export function isArchivedChat(
+  chat: Pick<ConversationSummary, "archivedAt" | "updatedAt">,
+): boolean {
+  if (!chat.archivedAt) return false;
+  return new Date(chat.archivedAt).getTime() >= new Date(chat.updatedAt).getTime();
+}
+
+/**
+ * Write a chat's title again from its latest messages.
+ *
+ * Returns:
+ *   The new title that the server saved, or null on any failure.
+ */
+export async function regenerateConversationTitle(conversationId: string): Promise<string | null> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return null;
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/title"), {
+      method: "POST",
+    });
+    if (!res.ok) return null;
+    return ((await res.json()) as { title: string }).title;
+  } catch {
+    return null;
+  }
+}
+
+const REWIND_ERRORS = [
+  "agent.rewind.running",
+  "agent.rewind.unsupported",
+  "agent.rewind.files_unavailable",
+  "agent.rewind.files_failed",
+  "agent.rewind.failed",
+] as const;
+
+/** Why a rewind did not happen; each one is also the key of its text. */
+export type RewindError = (typeof REWIND_ERRORS)[number];
+
+async function rewindError(res: Response): Promise<RewindError> {
+  const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+  return REWIND_ERRORS.find((code) => code === body?.code) ?? "agent.rewind.failed";
+}
+
+/**
+ * Ask what a rewind to before a user message can take back.
+ *
+ * Args:
+ *   conversationId: The conversation key.
+ *   userTurns: How many user turns, from the start, the rewind keeps.
+ *
+ * Returns:
+ *   Whether the chat's CLI can roll back, and whether it has files to restore; or the error.
+ */
+export async function previewRewind(
+  conversationId: string,
+  userTurns: number,
+): Promise<{ conversation: boolean; files: boolean } | { error: RewindError }> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable())
+    return { error: "agent.rewind.failed" };
+  try {
+    const res = await fetchWithAuthRetry(
+      conversationUrl(conversationId, `/rewind?user_turns=${userTurns}`),
+      { method: "GET" },
+    );
+    if (!res.ok) return { error: await rewindError(res) };
+    const raw = (await res.json()) as { conversation?: unknown; files?: unknown };
+    return { conversation: raw.conversation === true, files: raw.files === true };
+  } catch {
+    return { error: "agent.rewind.failed" };
+  }
+}
+
+/**
+ * Remove a user message and all after it from a conversation.
+ *
+ * Args:
+ *   conversationId: The conversation key.
+ *   userTurns: How many user turns, from the start, the conversation keeps.
+ *   restoreFiles: Also take back the CLI's edits to files since that message.
+ *
+ * Returns:
+ *   Null when the turns are gone, or the error when nothing changed.
+ */
+export async function rewindConversation(
+  conversationId: string,
+  userTurns: number,
+  restoreFiles: boolean,
+): Promise<RewindError | null> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return "agent.rewind.failed";
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/rewind"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_turns: userTurns, restore_files: restoreFiles }),
+    });
+    return res.ok ? null : await rewindError(res);
+  } catch {
+    return "agent.rewind.failed";
   }
 }
 

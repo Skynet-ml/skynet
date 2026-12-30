@@ -35,7 +35,6 @@ import {
   Rows,
   TextAlignLeft,
 } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
 import {
   DropdownMenu,
   DropdownMenuItem,
@@ -229,11 +228,11 @@ function StatusBadge({ status }: { status: FileStatus }) {
     <span
       title={statusName(status)}
       className={cn(
-        "relative flex size-4 shrink-0 items-center justify-center rounded-[4px] border-[1.5px] border-current",
+        "relative flex size-4 shrink-0 items-center justify-center border-[1.5px] border-current",
         STATUS_TEXT[status].split(" ")[0],
       )}
     >
-      {status === "modified" && <span className="size-1.5 rounded-full bg-current" />}
+      {status === "modified" && <span className="size-1.5 bg-current" />}
       {status === "added" && (
         <>
           <span className="h-[1.5px] w-2 bg-current" />
@@ -268,7 +267,7 @@ function Section({
         {marker && (
           <span
             role="img"
-            className="ms-auto me-1 size-1.5 rounded-full bg-primary"
+            className="ms-auto me-1 size-1.5 bg-primary"
             aria-label={msg("submit.agentic_ide.review.unreviewed")}
           />
         )}
@@ -533,7 +532,7 @@ export function ReviewPane({
       <span className="relative">
         <Folders className={cn("size-4", !showList && "opacity-60")} />
         {/* Codex dots the toggle while a file filter is on. */}
-        {filter && <span className="absolute -end-0.5 -top-0.5 size-1.5 rounded-full bg-primary" />}
+        {filter && <span className="absolute -end-0.5 -top-0.5 size-1.5 bg-primary" />}
       </span>
     </ToolButton>
   );

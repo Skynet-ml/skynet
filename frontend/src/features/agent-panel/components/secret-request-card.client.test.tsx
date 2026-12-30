@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { PendingApprovalPayload } from "../lib/types";
 
 // ApprovalCard reaches the billing feature index, which reaches a skeleton stylesheet that Node cannot load.
 registerHooks({
@@ -60,6 +61,7 @@ const VALUE = "test-SENTINEL-card-93be";
 const sent: Array<{ method: string; path: string; body: string }> = [];
 let saved: Record<string, string[]> = {};
 let savedHeader: string | null = null;
+let answerStatus = 204;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const method = init?.method ?? "GET";
   const path = new URL(String(input), "https://api.example.test").pathname;
@@ -83,6 +85,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     saved = { ...saved, [parsed.name]: parsed.allowed_hosts };
     return json({ id: "id-MAPS_KEY", name: "MAPS_KEY", allowed_hosts: parsed.allowed_hosts, created_at: "", updated_at: "" });
   }
+  if (path === "/local/chat-secrets/answer") return new Response(null, { status: answerStatus });
   if (path === "/optimizations/generalist-agent/confirm") return json({ resolved: true });
   throw new Error(`unexpected request ${method} ${path}`);
 }) as typeof fetch;
@@ -100,7 +103,7 @@ const payload = {
 };
 
 /** Render the card the way the chat panel does: its answer goes to the confirm route. */
-async function renderCard(answers: boolean[], card = payload) {
+async function renderCard(answers: boolean[], card: PendingApprovalPayload = payload) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -275,6 +278,81 @@ void test("a request with no host can keep any saved value and adds no host (SKY
     await submit(container);
     const put = sent.find((r) => r.method === "PUT");
     assert.deepEqual(JSON.parse(put!.body).allowed_hosts, ["api.example.com"]);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+const chatSecret = {
+  id: "call-2",
+  tool: "request_secret",
+  arguments: { label: "Linear key", reason: "To read your issues", url: "https://linear.app/settings/api" },
+};
+
+void test("a CLI chat's card gives the value to this Mac only and confirms with a plain yes", async () => {
+  sent.length = 0;
+  answerStatus = 500;
+  const answers: boolean[] = [];
+  const { container, root } = await renderCard(answers, chatSecret);
+  try {
+    assert.equal(container.querySelector("a")!.getAttribute("href"), "https://linear.app/settings/api");
+    assert.equal(container.querySelector('[role="note"]'), null);
+    const input = container.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await React.act(async () => type(input, VALUE));
+    await submit(container);
+    assert.ok(container.querySelector('[role="alert"]'));
+    assert.deepEqual(answers, []);
+
+    answerStatus = 204;
+    await submit(container);
+    assert.deepEqual(answers, [true]);
+    const carriers = sent.filter((r) => r.body.includes(VALUE));
+    assert.deepEqual(new Set(carriers.map((r) => `${r.method} ${r.path}`)), new Set(["POST /local/chat-secrets/answer"]));
+    assert.deepEqual(JSON.parse(carriers[0]!.body), { call_id: "call-2", values: { value: VALUE } });
+    assert.doesNotMatch(container.innerHTML, new RegExp(VALUE));
+
+    // The backend keeps the value, so a second Save after a lost approval sends only the approval.
+    await submit(container);
+    assert.deepEqual(answers, [true, true]);
+    assert.equal(sent.filter((r) => r.body.includes(VALUE)).length, carriers.length);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a file card warns, shows a plain field, and needs only the required fields", async () => {
+  sent.length = 0;
+  const answers: boolean[] = [];
+  const { container, root } = await renderCard(answers, {
+    ...chatSecret,
+    arguments: {
+      label: "Database",
+      reason: "To run the import",
+      url: "javascript:alert(1)",
+      delivery: "file",
+      fields: [
+        { name: "user", label: "User", secret: false },
+        { name: "password", label: "Password" },
+        { name: "pin", label: "PIN", optional: true },
+      ],
+    },
+  });
+  try {
+    assert.ok(container.querySelector('[role="note"]'));
+    assert.equal(container.querySelector("a"), null);
+    const inputs = [...container.querySelectorAll("input")];
+    assert.deepEqual(inputs.map((input) => input.type), ["text", "password", "password"]);
+    const saveButton = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    await React.act(async () => type(inputs[0]!, "ann"));
+    assert.equal(saveButton.disabled, true);
+    await React.act(async () => type(inputs[1]!, VALUE));
+    assert.equal(saveButton.disabled, false);
+    await submit(container);
+    const answer = sent.find((r) => r.path === "/local/chat-secrets/answer")!;
+    assert.deepEqual(JSON.parse(answer.body).values, { user: "ann", password: VALUE, pin: "" });
+    assert.deepEqual(answers, [true]);
   } finally {
     await React.act(async () => root.unmount());
     container.remove();

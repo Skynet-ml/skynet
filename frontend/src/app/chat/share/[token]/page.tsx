@@ -7,6 +7,7 @@ import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
 import {
+  ChatThreadSkeleton,
   forkSharedChat,
   getSharedChat,
   sharedChatMediaResolver,
@@ -20,7 +21,7 @@ import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { preloadMessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { GitFork } from "@/shared/ui/icons";
-import { PageLoading } from "@/shared/ui/page-loading";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -38,7 +39,7 @@ export default function ChatSharePage() {
   const [chat, setChat] = useState<SharedChat | null>(null);
   const [failed, setFailed] = useState(false);
   const [answered, setAnswered] = useState(false);
-  const wait = useWait({ key: "shared-chat", active: !answered, failed });
+  const wait = useWait({ key: "shared-chat", active: !answered, failed, skeletonFirst: true });
   const [forking, setForking] = useState(false);
   const toolNames = useToolNames(chat?.conversation.messages, chat?.conversation.id);
   const resolveMedia = useMemo(() => sharedChatMediaResolver(token), [token]);
@@ -87,7 +88,25 @@ export default function ChatSharePage() {
   }
 
   if (!chat) {
-    return <PageLoading wait={wait} />;
+    return (
+      <div className="flex h-dvh flex-col">
+        <div
+          aria-hidden="true"
+          className="flex h-12 shrink-0 items-center gap-3 border-b border-border/40 px-4"
+        >
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <Bone className="h-3 w-48 max-w-full" />
+            <Bone className="h-2.5 w-28" />
+          </div>
+          <Bone className="h-8 w-20" />
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <div className="mx-auto h-full w-full max-w-3xl px-4 py-6">
+            <ChatThreadSkeleton wait={wait} />
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const title =
@@ -110,7 +129,11 @@ export default function ChatSharePage() {
         </div>
         <Button type="button" size="sm" onClick={fork} disabled={forking}>
           {forking ? (
-            <Spinner className="size-3.5" />
+            <Spinner
+              name="chat-fork-shared"
+              className="size-3.5"
+              idle={<GitFork className="size-3.5" aria-hidden="true" />}
+            />
           ) : (
             <GitFork className="size-3.5" aria-hidden="true" />
           )}

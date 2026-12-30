@@ -11,6 +11,7 @@ import { JSDOM } from "jsdom";
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { setCodeAppearance } from "@/shared/lib/code-appearance";
 import { formatDuration } from "@/shared/lib/formatters";
+import { resetLayoutHintsForTests } from "@/shared/lib/layout-hint";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { SETUP_POLL_MS, resetSetupsForTests } from "../hooks/use-local-cli-usage";
 import type { CliUpdate } from "../lib/cli-update";
@@ -601,21 +602,20 @@ void describe("CliTerminal menu", () => {
         const claude = container.querySelector('[data-cli="claude"]');
         assert.match(claude?.textContent ?? "", /localUsage\.terminal\.installed/);
         assert.match(claude?.textContent ?? "", /localUsage\.terminal\.browserWait/);
-        assert.deepEqual(backend.opened, [], "the sign-in page never opens on its own");
-        const open = claude?.querySelector<HTMLElement>(
-          '[aria-label="localUsage.terminal.openPage"]',
-        );
-        assert.ok(open, "an action opens the sign-in page");
-        assert.ok(
-          container.ownerDocument.activeElement === open,
-          "Enter opens the page: the action has focus",
-        );
-        assert.match(claude?.textContent ?? "", /localUsage\.terminal\.pressEnter/);
-        await React.act(async () => open.click());
         assert.deepEqual(
           backend.opened,
           ["https://example.test/claude"],
-          "the action opens the sign-in page",
+          "the sign-in page opens by itself, once",
+        );
+        const open = claude?.querySelector<HTMLElement>(
+          '[aria-label="localUsage.terminal.openPage"]',
+        );
+        assert.ok(open, "an action opens the sign-in page again");
+        await React.act(async () => open.click());
+        assert.deepEqual(
+          backend.opened,
+          ["https://example.test/claude", "https://example.test/claude"],
+          "the action opens the sign-in page again",
         );
         assert.match(claude?.textContent ?? "", /localUsage\.terminal\.pageOpened/);
         assert.ok(
@@ -795,6 +795,8 @@ void describe("CliTerminal waits", () => {
   });
 
   void it("shows the full time of an install after the terminal opens again", async () => {
+    // The short installs of the tests before would make this one late.
+    resetLayoutHintsForTests();
     const Reopen = () => {
       const [open, setOpen] = React.useState(true);
       return (
@@ -813,10 +815,11 @@ void describe("CliTerminal waits", () => {
           await pass(60_000);
           await click("reopen");
           await click("reopen");
-          await pass(2000);
+          // With no history, the user sees the wait for five seconds before its time shows.
+          await pass(5000);
           const label = "localUsage.setup.step.installing";
           const line = bar(container, label)?.closest(".max-w-sm");
-          assert.ok(line?.textContent?.includes(formatDuration(62)), line?.textContent ?? "no bar");
+          assert.ok(line?.textContent?.includes(formatDuration(65)), line?.textContent ?? "no bar");
         },
         (backend) => (backend.installHangs = true),
       ),
@@ -900,27 +903,23 @@ void describe("CliTerminal edge cases", () => {
       assert.deepEqual(backend.opened, []);
       assert.match(container.innerHTML, /localUsage\.terminal\.starting/);
       await poll();
-      assert.deepEqual(backend.opened, []);
-      assert.ok(
-        container.querySelector('[aria-label="localUsage.terminal.openPage"]'),
-        "the late URL can open",
-      );
+      assert.deepEqual(backend.opened, ["https://example.test/claude"], "the late URL opens");
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);
       await poll();
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);
     });
   });
 
-  void it("waits for a Codex code that comes after its URL, then focuses the open button", async () => {
+  void it("waits for a Codex code that comes after its URL, then opens the page", async () => {
     await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
       backend.lateCodes = 1;
       await pick("codex");
       assert.match(container.innerHTML, /localUsage\.terminal\.starting/);
-      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.pressEnter/);
+      assert.deepEqual(backend.opened, []);
       await poll();
-      assert.match(container.innerHTML, /localUsage\.terminal\.pressEnter/);
+      assert.equal(backend.opened.length, 1, "the page opens when the code is there");
       const open = container.querySelector('[aria-label="localUsage.terminal.openPage"]');
-      assert.ok(open !== null && document.activeElement === open, "Enter opens the page");
+      assert.ok(open !== null && document.activeElement === open, "Enter opens the page again");
     });
   });
 

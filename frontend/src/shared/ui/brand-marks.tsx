@@ -6,7 +6,7 @@ import * as React from "react";
  * Brand marks the bundled @lobehub/icons set lacks, drawn from the brands' own vector
  * logos: Simple Icons (CC0) paths with their official hex, or the vendor's site when
  * Simple Icons has none. Each brand exposes the same pair as a lobehub icon: a flat
- * ``Mark`` for menu rows and a round ``Avatar`` for cards, both taking ``size``.
+ * ``Mark`` for menu rows and a square ``Avatar`` for cards, both taking ``size``.
  */
 
 /** Size contract shared with the lobehub marks. */
@@ -14,10 +14,15 @@ interface BrandMarkProps {
   size: number;
 }
 
-/** A brand's flat mark and round avatar. */
+interface BrandAvatarProps extends BrandMarkProps {
+  /** Draws the glyph at the full tile size with this style, as the lobehub avatars do. */
+  iconStyle?: React.CSSProperties;
+}
+
+/** A brand's flat mark and square avatar. */
 export interface Brand {
   Mark: React.ComponentType<BrandMarkProps>;
-  Avatar: React.ComponentType<BrandMarkProps>;
+  Avatar: React.ComponentType<BrandAvatarProps>;
 }
 
 // Pale brand colours need a dark glyph on their disc; the rest take white.
@@ -56,7 +61,15 @@ function brand({
   // A black brand colour would vanish on the dark theme, so the flat mark follows the text colour.
   const markColor = hex === "#000000" ? "currentColor" : hex;
   const glyphColor = luminance(hex) < LUMINANCE_THRESHOLD ? "#fff" : "#000";
-  const Glyph = ({ size, color }: { size: number; color: string }) => (
+  const Glyph = ({
+    size,
+    color,
+    style,
+  }: {
+    size: number;
+    color: string;
+    style?: React.CSSProperties;
+  }) => (
     <svg
       width={size}
       height={size}
@@ -65,7 +78,7 @@ function brand({
       role="img"
       aria-label={title}
       className="text-inherit"
-      style={{ width: size, height: size, flex: "none", lineHeight: 1 }}
+      style={{ width: size, height: size, flex: "none", lineHeight: 1, ...style }}
     >
       <path d={path} />
     </svg>
@@ -82,13 +95,17 @@ function brand({
     ) : (
       <Glyph size={size} color={markColor} />
     );
-  const Avatar = ({ size }: BrandMarkProps) => (
+  const Avatar = ({ size, iconStyle }: BrandAvatarProps) => (
     <span
       dir="ltr"
-      className="inline-flex shrink-0 items-center justify-center rounded-full"
+      className="inline-flex shrink-0 items-center justify-center"
       style={{ width: size, height: size, background: hex, boxShadow: AVATAR_RING }}
     >
-      <Glyph size={Math.round(size * AVATAR_ICON_MULTIPLE)} color={glyphColor} />
+      <Glyph
+        size={iconStyle ? size : Math.round(size * AVATAR_ICON_MULTIPLE)}
+        color={glyphColor}
+        style={iconStyle}
+      />
     </span>
   );
   Mark.displayName = `${title}.Mark`;
@@ -112,7 +129,7 @@ function colorBrand({
   /** The avatar disc's colour, for a logo whose own background is part of the mark. */
   disc?: string;
 }): Brand {
-  const Mark = ({ size }: BrandMarkProps) => (
+  const Mark = ({ size, iconStyle }: BrandAvatarProps) => (
     <svg
       width={size}
       height={size}
@@ -120,20 +137,20 @@ function colorBrand({
       role="img"
       aria-label={title}
       className="text-inherit"
-      style={{ width: size, height: size, flex: "none", lineHeight: 1 }}
+      style={{ width: size, height: size, flex: "none", lineHeight: 1, ...iconStyle }}
     >
       {paths.map(([d, fill]) => (
         <path key={d} d={d} fill={fill} />
       ))}
     </svg>
   );
-  const Avatar = ({ size }: BrandMarkProps) => (
+  const Avatar = ({ size, iconStyle }: BrandAvatarProps) => (
     <span
       dir="ltr"
-      className="inline-flex shrink-0 items-center justify-center rounded-full"
+      className="inline-flex shrink-0 items-center justify-center"
       style={{ width: size, height: size, background: disc, boxShadow: AVATAR_RING }}
     >
-      <Mark size={Math.round(size * AVATAR_ICON_MULTIPLE)} />
+      <Mark size={iconStyle ? size : Math.round(size * AVATAR_ICON_MULTIPLE)} iconStyle={iconStyle} />
     </span>
   );
   Mark.displayName = `${title}.Mark`;

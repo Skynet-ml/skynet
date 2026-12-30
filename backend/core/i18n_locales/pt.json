@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "Só pode adicionar cada repositório uma vez. {repository} já está nesta conversa.",
     "agent.follow_up.busy": "Outro turno deste chat está em andamento.",
     "agent.follow_up.message": "Algo aconteceu no pull request #{number} de {repository}. Verifique e corrija o código, se necessário.",
-    "agent.follow_up.shared": "Outra pessoa pode escrever neste chat, ou podia antes, por isso o acompanhamento continua desativado."
+    "agent.follow_up.shared": "Outra pessoa pode escrever neste chat, ou podia antes, por isso o acompanhamento continua desativado.",
+    "mcp.cli_disabled": "O servidor de controle da CLI está desativado. Ative-o primeiro nas configurações do Skynet.",
+    "mcp.client_not_found": "Esta conexão não existe mais.",
+    "agent.branch.busy": "O chat \"{chat}\" está trabalhando nesta pasta. Troque de branch quando ele terminar.",
+    "agent.branch.failed": "O Git não trocou de branch: {reason}"
   }
 }

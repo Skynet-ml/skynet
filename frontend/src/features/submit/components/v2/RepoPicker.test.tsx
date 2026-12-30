@@ -396,6 +396,7 @@ void describe("RepoPicker in a DOM", () => {
     const { expectedWait } = await import("@/shared/lib/wait-estimate");
     Object.assign(globalThis, { localStorage: dom.window.localStorage });
     dom.window.localStorage.clear();
+    resetLayoutHintsForTests();
     let now = 0;
     const clock = mock.method(performance, "now", () => now);
     const settle = (ms: number) =>
@@ -405,7 +406,7 @@ void describe("RepoPicker in a DOM", () => {
     try {
       for (const [status, learned] of [
         [500, null],
-        [200, 3000],
+        [200, 6000],
       ] as const) {
         let reply = () => {};
         answer = (_path, search) =>
@@ -425,7 +426,7 @@ void describe("RepoPicker in a DOM", () => {
             setValue.call(input, "team/missing");
             input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
           });
-          now += 3000;
+          now += 6000;
           await settle(700);
           const line = container.querySelector('[role="progressbar"]');
           assert.ok(line, "the lookup shows no wait line");

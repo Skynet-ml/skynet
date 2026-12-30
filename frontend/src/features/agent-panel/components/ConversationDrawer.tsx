@@ -5,14 +5,19 @@ import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
 import { toast } from "react-toastify";
 import {
+  Archive,
+  ArrowsClockwise,
   CalendarDots,
+  Code,
   DotsThree,
   Envelope,
   EnvelopeOpen,
   FolderOpen,
+  GitBranch,
   GitFork,
   GithubLogo,
   GitlabLogo,
+  LinkSimple,
   PencilSimple,
   PushPin,
   PushPinSlash,
@@ -45,7 +50,9 @@ import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
+import { notifyCopied } from "@/shared/lib/notify";
 import { cn } from "@/shared/lib/utils";
+import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -56,7 +63,7 @@ import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 import { useChatDeleting } from "../hooks/use-chat-deleting";
 import type { ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
-import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
+import { workspaceFolder, workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
 import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { MovableRow, RemovableRow, RowList, RowPresence } from "@/shared/ui/list-motion";
@@ -96,7 +103,12 @@ export interface ConversationListProps {
   onToggleRead: (id: string, read: boolean) => void;
   /** Save a copy of the whole chat as a new chat. */
   onFork: (id: string) => void;
+  /** Start a new chat in this chat's worktree; without it the rows do not offer it. */
+  onNewOnBranch?: (workspace: ChatWorkspace) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
+  /** Write the title again from the latest messages. */
+  onRegenerateTitle: (id: string) => void;
+  onArchive: (id: string) => void;
   onDelete: (id: string) => void;
 }
 
@@ -172,7 +184,10 @@ export function ConversationList({
   onRename,
   onToggleRead,
   onFork,
+  onNewOnBranch,
   onTogglePin,
+  onRegenerateTitle,
+  onArchive,
   onDelete,
 }: ConversationListProps) {
   // What a screen reader hears after a keyboard move.
@@ -211,6 +226,9 @@ export function ConversationList({
     },
     toggleRead: (id, read) => onToggleRead(id, read),
     fork: (id) => onFork(id),
+    newOnBranch: (workspace) => onNewOnBranch?.(workspace),
+    regenerateTitle: (id) => onRegenerateTitle(id),
+    archive: (id) => onArchive(id),
     remove: (row) => setDeleting(row),
   });
 
@@ -341,7 +359,24 @@ interface RowActions extends Record<string, (...args: never[]) => void> {
   renameEnd: (row: ConversationSummary, title: string | null) => void;
   toggleRead: (id: string, read: boolean) => void;
   fork: (id: string) => void;
+  newOnBranch: (workspace: ChatWorkspace) => void;
+  regenerateTitle: (id: string) => void;
+  archive: (id: string) => void;
   remove: (row: ConversationSummary) => void;
+}
+
+/** The folder that a code editor can open for a chat, or null when there is none here. */
+function editorFolder(workspace: ChatWorkspace | null | undefined): string | null {
+  if (workspace?.provider !== "local") return null;
+  if (typeof window === "undefined" || !window.skynetDesktop?.openInEditor) return null;
+  return workspaceFolder(workspace) || null;
+}
+
+/** Copy the address that opens a chat. */
+function copyChatLink(id: string) {
+  navigator.clipboard
+    .writeText(`${window.location.origin}/chat?chat=${encodeURIComponent(id)}`)
+    .then(notifyCopied, () => toast.error(msg("clipboard.copy_failed")));
 }
 
 /** Where "Open in" shows a chat's workspace, or null when it has none to show. */
@@ -351,7 +386,7 @@ function openTarget(
   if (!workspace) return null;
   if (workspace.provider === "local") {
     const reveal = typeof window === "undefined" ? undefined : window.skynetDesktop?.revealFolder;
-    const folder = workspace.path;
+    const folder = workspaceFolder(workspace);
     if (!reveal || !folder) return null;
     return {
       label: msg(isMac() ? "sidebar.chats.open_in_finder" : "sidebar.chats.show_in_folder"),
@@ -438,6 +473,7 @@ const ConversationRow = React.memo(function ConversationRow({
   const onRenameEnd = (title: string | null) => actions.renameEnd(row, title);
   const onToggleRead = (read: boolean) => actions.toggleRead(row.id, read);
   const onFork = () => actions.fork(row.id);
+  const worktree = row.workspace;
   const onDelete = () => actions.remove(row);
   const [menuOpen, setMenuOpen] = React.useState(false);
   // A right-click opens the same menu at the pointer; the dots button opens it under itself.
@@ -455,9 +491,7 @@ const ConversationRow = React.memo(function ConversationRow({
   const status = chatRowStatus({ question: waiting, busy, unread, active });
   const deleting = useChatDeleting(row.id);
   // A quiet dot, and only when nothing else about the chat needs the row's end.
-  const mark = deleting ? (
-    <Spinner className="size-3.5" />
-  ) : status ? (
+  const statusMark = status ? (
     <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
   ) : row.schedule === "needs_user" ? (
     <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
@@ -474,7 +508,14 @@ const ConversationRow = React.memo(function ConversationRow({
       color="var(--muted-foreground)"
     />
   ) : null;
+  // The dimmed row already shows a short delete.
+  const mark = deleting ? (
+    <Spinner name="chat-delete" idle={statusMark} className="size-3.5" />
+  ) : (
+    statusMark
+  );
   const target = openTarget(row.workspace);
+  const editable = editorFolder(row.workspace);
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
 
@@ -608,6 +649,18 @@ const ConversationRow = React.memo(function ConversationRow({
                 </button>
               </PopoverPrimitive.Close>
             )}
+            {editable && (
+              <PopoverPrimitive.Close asChild>
+                <button
+                  type="button"
+                  onClick={() => openInEditor(editable)}
+                  className={COMPACT_POPOVER_ITEM_CLASS}
+                >
+                  <Code className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                  <span className="flex-1 text-start">{msg("sidebar.chats.open_in_editor")}</span>
+                </button>
+              </PopoverPrimitive.Close>
+            )}
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
@@ -656,12 +709,63 @@ const ConversationRow = React.memo(function ConversationRow({
               </button>
             </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                onClick={() => actions.regenerateTitle(row.id)}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
+              </button>
+            </PopoverPrimitive.Close>
+            <PopoverPrimitive.Close asChild>
               <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
                 <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                 <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
               </button>
             </PopoverPrimitive.Close>
+            {worktree?.worktreePath && worktree.worktreeBranch && (
+              <PopoverPrimitive.Close asChild>
+                <button
+                  type="button"
+                  onClick={() => actions.newOnBranch(worktree)}
+                  className={COMPACT_POPOVER_ITEM_CLASS}
+                >
+                  <GitBranch className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-start">
+                    {formatMsg("agent.worktree.new_chat_on", {
+                      branch: `\u2066${worktree.worktreeBranch}\u2069`,
+                    })}
+                  </span>
+                </button>
+              </PopoverPrimitive.Close>
+            )}
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                onClick={() => copyChatLink(row.id)}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <LinkSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.copy_link")}</span>
+              </button>
+            </PopoverPrimitive.Close>
             <div role="separator" className={menuSeparatorClass} />
+            <PopoverPrimitive.Close asChild>
+              {/* The reply of a chat that works would bring it back at once. */}
+              <button
+                type="button"
+                disabled={busy || waiting}
+                onClick={() => actions.archive(row.id)}
+                className={cn(
+                  COMPACT_POPOVER_ITEM_CLASS,
+                  "disabled:pointer-events-none disabled:opacity-50",
+                )}
+              >
+                <Archive className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                <span className="flex-1 text-start">{msg("sidebar.chats.archive")}</span>
+              </button>
+            </PopoverPrimitive.Close>
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"

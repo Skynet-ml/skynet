@@ -44,7 +44,7 @@ const SEARCH_GROUP_PAD_PX = 8;
 // "$1,234.56" BalanceChip, the icon-only ResourceModeSwitch, the size-8
 // NotificationBell, and the gap-1.5 between them and the nav controls in RTL.
 const BALANCE_CHIP_PX = 100;
-const RESOURCE_SWITCH_PX = 76;
+const RESOURCE_SWITCH_PX = 100;
 const BELL_PX = 32;
 const END_GROUP_PX = BALANCE_CHIP_PX + RESOURCE_SWITCH_PX + BELL_PX + 3 * 6;
 

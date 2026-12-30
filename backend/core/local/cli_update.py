@@ -43,10 +43,10 @@ import httpx
 
 from ..async_tasks import log_failure
 from ..platform_compat import IS_WINDOWS, pty
-from . import cli_accounts, cli_busy, cli_settings
+from . import cli_accounts, cli_busy, cli_compat, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
-from .cli_probe import cli_env, cli_folder_env
+from .cli_probe import cli_env, cli_folder_env, probe_env
 
 _CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases"
 _CODEX_RELEASES = "https://github.com/openai/codex/releases/download"
@@ -184,6 +184,8 @@ class _Plan:
 
 _latest: dict[str, tuple[float, str | None]] = {}
 _jobs: dict[str, dict[str, Any]] = {}
+# The version that each CLI last gave, so that the start of a chat turn waits for no CLI.
+_seen: dict[str, str | None] = {}
 _tasks: set[asyncio.Task[None]] = set()
 _groups: set[int] = set()
 _watchers: set[subprocess.Popen[bytes]] = set()
@@ -500,9 +502,12 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
         return None
     plan = _plan(provider_id, path)
     current = _installed_version(provider_id, path)
+    _seen[provider_id] = current
     latest = _cached_latest(plan.source, plan.source_key)
     if current is None or latest is None:
         status = "unknown"
+    elif cli_compat.blocks_update(provider_id, latest):
+        status = "current"
     else:
         status = "available" if _order(latest) > _order(current) else "current"
     automatic = plan.argv is not None and not IS_WINDOWS
@@ -513,7 +518,44 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
         "status": status,
         "automatic": automatic,
         "manual": None if automatic else plan.manual,
+        "compatibility": cli_compat.problem(provider_id, current),
     }
+
+
+def read_versions() -> None:
+    """Read the version of each installed CLI once, for :func:`broken_problem`."""
+    for provider_id in _CLIS:
+        factory = registry.PROVIDERS.get(provider_id)
+        path = find_cli(factory.binary) if factory is not None else None
+        if path is not None:
+            _seen[provider_id] = _installed_version(provider_id, path)
+
+
+def broken_problem(provider_id: str) -> str | None:
+    """Say why the installed version of a CLI cannot work.
+
+    It starts the CLI only when the last known version is broken, because the user can have updated it since then.
+
+    Args:
+        provider_id: The chat provider.
+
+    Returns:
+        The message for the user, or ``None`` when the version works or is not known.
+    """
+    factory = registry.PROVIDERS.get(provider_id)
+    known = cli_compat.problem(provider_id, _seen.get(provider_id))
+    if factory is None or known is None or known["status"] != cli_compat.BROKEN:
+        return None
+    path = find_cli(factory.binary)
+    version = _installed_version(provider_id, path) if path else None
+    _seen[provider_id] = version
+    known = cli_compat.problem(provider_id, version)
+    if known is None or known["status"] != cli_compat.BROKEN:
+        return None
+    return (
+        f"{factory.label} {version} does not work with this version of Skynet. "
+        f"Update {factory.label} to {known['recommended']} or later, then try again."
+    )
 
 
 def _acp_agents() -> dict[str, acp_registry.RegistryProviderFactory]:
@@ -562,6 +604,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         "status": status,
         "automatic": not IS_WINDOWS,
         "manual": None,
+        "compatibility": None,
     }
 
 
@@ -569,9 +612,10 @@ async def read_updates() -> list[dict[str, Any]]:
     """Compare every installed host CLI with its newest version.
 
     Returns:
-        ``{id, current, latest, status, automatic, manual}`` for each installed CLI.
+        ``{id, current, latest, status, automatic, manual, compatibility}`` for each installed CLI.
         ``status`` is ``available``, ``current``, or ``unknown`` when a version could not be
-        read. ``automatic`` tells whether :func:`start_update` can update it; ``manual`` is
+        read. A newest version that is known to be broken or unsupported is never ``available``.
+        ``compatibility`` is the answer of :func:`.cli_compat.problem` for the installed version. ``automatic`` tells whether :func:`start_update` can update it; ``manual`` is
         the command to show when it cannot, or ``None`` when the install's owner is not known.
         On Windows, an ACP agent with a newer version has no entry: Skynet installed it, so
         the user has no way to update it.
@@ -724,7 +768,7 @@ def _count_bytes(job: dict[str, Any], root: int, done: threading.Event) -> None:
             stdin=subprocess.DEVNULL,
             stdout=writer,
             stderr=subprocess.DEVNULL,
-            env=cli_env(),
+            env=probe_env(),
         )
     except OSError:
         os.close(reader)
@@ -896,6 +940,7 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     if after != before:
         # A kept or spare process still runs the old binary, on every account.
         await kept_clis.retire_provider(provider_id)
+    _seen[provider_id] = after
     if code is None:
         return {"status": "timeout", "version": after}
     if code != 0 or after is None:

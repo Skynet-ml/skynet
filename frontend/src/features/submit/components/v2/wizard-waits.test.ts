@@ -133,12 +133,12 @@ void it("the setup line shows the time of a draft load outside its status, and l
   // The draft that never came gives no lock.
   for (const [lock, learned] of [
     [null, null],
-    ["mine", 3000],
+    ["mine", 6000],
   ] as const) {
     shell = { submitPhase: "idle", draft: draft({ syncing: true }) };
     await show(bar());
     const quiet = text();
-    await pass(3000);
+    await pass(6000);
     assert.notEqual(text(), quiet, "a long load shows its time");
     assert.equal(status(), quiet, "the status keeps its text");
     shell = { submitPhase: "idle", draft: draft({ lock }) };
@@ -170,12 +170,12 @@ void it("the optimizer check shows its wait, and only a check with a catalog tea
   const catalog = { data_mode: "none", sandbox_available: true, options: [] };
   for (const [answer, learned] of [
     [null, null],
-    [catalog, 3000],
+    [catalog, 6000],
   ] as const) {
     shell = wizard(true, null);
     await show(picker());
     assert.ok(!container.querySelector('[role="progressbar"]'), "a short check shows no line");
-    await pass(3000);
+    await pass(6000);
     const line = container.querySelector('[role="progressbar"]');
     assert.ok(line, "a long check shows its line");
     assert.equal(line.closest('[role="status"]'), null);

@@ -10,6 +10,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import { editorsNow, loadEditors, type EditorList } from "@/shared/lib/desktop-editors";
 import { baseName } from "@/shared/lib/file-links";
 import {
   FILE_BYTES_MAX,
@@ -19,11 +20,14 @@ import {
   type FileSource,
 } from "@/shared/lib/file-source";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { ArrowSquareOut, Copy, DownloadSimple } from "@/shared/ui/icons";
+import { ArrowSquareOut, Check, Code, Copy, DownloadSimple } from "@/shared/ui/icons";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/shared/ui/primitives/context-menu";
 
@@ -39,10 +43,13 @@ export interface FileTarget {
   source: FileSource | null;
   /** Text that is newer than the source, such as a draft's change. */
   text?: string;
+  /** The line, from 1, that an editor opens at. */
+  line?: number;
 }
 
 type FileActionId =
   | "open_default"
+  | "open_editor"
   | "download"
   | "copy_file"
   | "copy_image"
@@ -292,6 +299,30 @@ export function openInDefaultApp(folder: string, path: string, reveal = false) {
 }
 
 /**
+ * Open a picked folder, or a file inside it, in a code editor; a toast says when that fails.
+ *
+ * Args:
+ *   folder: The picked folder.
+ *   path: The file from the folder, or null for the folder itself.
+ *   line: The file's line, from 1.
+ *   editor: The editor to use and to remember; null uses the remembered one.
+ */
+export function openInEditor(
+  folder: string,
+  path: string | null = null,
+  line: number | null = null,
+  editor: string | null = null,
+) {
+  void window.skynetDesktop
+    ?.openInEditor?.(folder, path, line, editor)
+    .catch(() => false)
+    .then((ok) => {
+      if (!ok) toast.error(formatMsg("shared.file.open_editor_failed", { path: path ?? folder }));
+      else if (editor) void loadEditors();
+    });
+}
+
+/**
  * List what the reader can do with a file here.
  *
  * Copy file shows only in the Mac app: a web page cannot put a file on the
@@ -321,6 +352,11 @@ export function fileActions(target: FileTarget): FileAction[] {
   if (local && desktop?.openFile)
     add("open_default", <ArrowSquareOut aria-hidden />, !inside, () =>
       openInDefaultApp(local, path),
+    );
+  // Until the list arrives, the action shows. It hides only when this computer has no editor.
+  if (local && desktop?.openInEditor && editorsNow()?.chosen !== null)
+    add("open_editor", <Code aria-hidden />, !inside, () =>
+      openInEditor(local, path, target.line ?? null),
     );
   add("download", <DownloadSimple aria-hidden />, !readable, () => {
     void withBytes(target, "shared.file.download_failed", async (bytes) => {
@@ -357,15 +393,49 @@ export function fileActions(target: FileTarget): FileAction[] {
   return list;
 }
 
+const ROW_ICON =
+  "flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4";
+
 /** The menu's rows. They mount when the menu opens, and follow a tree that arrives while it is open. */
 function FileMenuRows({ target }: { target: () => FileTarget }) {
-  return fileActions(target()).map((action) => (
-    <ContextMenuItem key={action.id} disabled={action.disabled} onSelect={action.run}>
-      <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
-        {action.icon}
-      </span>
-      {action.label}
-    </ContextMenuItem>
+  const [editors, setEditors] = React.useState<EditorList | null>(editorsNow);
+  React.useEffect(() => {
+    let open = true;
+    void loadEditors().then((list) => {
+      if (open) setEditors(list);
+    });
+    return () => {
+      open = false;
+    };
+  }, []);
+  const file = target();
+  const folder = file.source?.kind === "local" ? file.source.folder : null;
+  return fileActions(file).map((action) => (
+    <React.Fragment key={action.id}>
+      <ContextMenuItem disabled={action.disabled} onSelect={action.run}>
+        <span className={ROW_ICON}>{action.icon}</span>
+        {action.label}
+      </ContextMenuItem>
+      {action.id === "open_editor" && folder && editors && editors.editors.length > 1 && (
+        <ContextMenuSub>
+          <ContextMenuSubTrigger disabled={action.disabled}>
+            <span className={ROW_ICON}>{action.icon}</span>
+            {msg("shared.file.open_with")}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent>
+            {editors.editors.map(({ id, label }) => (
+              <ContextMenuItem
+                key={id}
+                onSelect={() => openInEditor(folder, file.path, file.line ?? null, id)}
+              >
+                <span className={ROW_ICON}>{id === editors.chosen && <Check aria-hidden />}</span>
+                <span dir="ltr">{label}</span>
+              </ContextMenuItem>
+            ))}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+      )}
+    </React.Fragment>
   ));
 }
 

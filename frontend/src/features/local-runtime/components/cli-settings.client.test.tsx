@@ -81,11 +81,12 @@ const field = (
   }) as CliSettingsField;
 
 const FIELDS = () => [
+  field("autoSwitchAccount", "toggle", true, { default: true }),
   field("chrome", "toggle", false),
   field("autoCompactTokens", "number", 50_000, { min: 1, max: 900_000, default: 400_000 }),
   field("extraFolders", "paths", ["/a"]),
   field("serverPassword", "secret", null, { stored: true }),
-  field("configFolder", "path", "/config"),
+  field("configFolder", "path", "/config", { default: "/home/.cli" }),
 ];
 
 function Rows() {
@@ -375,8 +376,17 @@ void test("a cleared path goes back to the default, and the field takes the focu
   const m = await mount();
   await m.click("Clear");
   assert.deepEqual(m.sent, [{ values: { configFolder: null } }]);
-  assert.equal(document.activeElement, m.named("Config folder: Choose folder…"));
+  assert.equal(document.activeElement, m.named("Config folder: /home/.cli"));
   assert.throws(() => m.named("Clear"));
+});
+
+void test("the switch to another account is on, and a click turns it off", async () => {
+  const m = await mount();
+  const toggle = () => m.named("Switch accounts automatically").getAttribute("aria-checked");
+  assert.equal(toggle(), "true");
+  await m.click("Switch accounts automatically");
+  assert.deepEqual(m.sent, [{ values: { autoSwitchAccount: false } }]);
+  assert.equal(toggle(), "false");
 });
 
 void test("an empty number field shows the CLI's default", async () => {

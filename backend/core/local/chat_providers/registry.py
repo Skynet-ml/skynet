@@ -13,15 +13,16 @@ import asyncio
 import importlib
 import logging
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.api.model_catalog import REASONING_EFFORTS
+from core.api.model_catalog import CLI_EFFORTS
 from core.config import settings
-from core.local import cli_settings
-from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
+from core.local import cli_model_rows, cli_session, cli_settings
+from core.local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
-from core.local.cli_accounts import FIRST, AccountError, choose, listing_env
+from core.local.cli_accounts import DROID, FIRST, AccountError, choose, listing_env
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +43,11 @@ _LIST_TIMEOUT_SECONDS = 20.0
 _CODEX = "codex-cli"
 _ANTIGRAVITY = "antigravity"
 # Their model lists hold only what the account's own sign-ins give.
-_BY_SIGN_IN = frozenset({"pi", "opencode", "fx"})
+_BY_SIGN_IN = frozenset({"pi", "opencode", "fx", DROID})
 # The CLIs whose models depend on the account. Claude Code has the same models for each account.
-BY_ACCOUNT = _BY_SIGN_IN | {_CODEX}
+BY_ACCOUNT = _BY_SIGN_IN | {_CODEX, _ANTIGRAVITY}
+# The CLIs whose own config in the chat's folder can add models.
+_BY_PROJECT = frozenset({"opencode"})
 # A listing starts ``agy acp``, which opens a browser sign-in when it is signed out. So only a user action
 # starts it, and until then the menu has this one row, which runs the CLI's own default model.
 _ANTIGRAVITY_DEFAULT = ProviderModel("default", "Default")
@@ -160,27 +163,61 @@ def account_capabilities(provider: ProviderFactory, folder: Mapping[str, str]) -
     return by_account(folder) if by_account else provider.capabilities
 
 
-async def _list_antigravity(provider: ProviderFactory, user_asked: bool) -> list[ProviderModel]:
+def _antigravity_folder(account: str | None) -> str:
+    """Return the folder of the Antigravity account that a menu lists for.
+
+    Args:
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        The added account's folder, or ``""`` for the first account and when no account can be used.
+    """
+    try:
+        return kept_clis.account_folder(_ANTIGRAVITY, listing_env(_ANTIGRAVITY, account))
+    except AccountError:
+        return ""
+
+
+async def _list_antigravity(provider: ProviderFactory, user_asked: bool, account: str | None) -> list[ProviderModel]:
     """Return the Antigravity models that this process knows, and list them again only for the user.
 
     Args:
         provider: The Antigravity provider.
         user_asked: Whether a user action needs Antigravity, so its CLI may start.
+        account: The chat's account, or ``None`` for the default.
 
     Returns:
         The default row, then the models of the last listing that answered; signed out when it said so.
     """
-    sign_in = antigravity_sign_in.SIGN_IN
+    folder = await asyncio.to_thread(_antigravity_folder, account)
+    sign_in = antigravity_sign_in.sign_in(folder)
+    by_account = getattr(provider, "list_account_models", None)
     if user_asked:
         # No list limit: the user can be in the middle of the sign-in, and can stop it.
-        await sign_in.list_models(provider.list_models)
+        await sign_in.list_models(partial(by_account, account) if folder and by_account else provider.list_models)
     known = sign_in.models
     rows = [_ANTIGRAVITY_DEFAULT, *(model for model in known if model.id != _ANTIGRAVITY_DEFAULT.id)]
     return SignedOutModels(rows) if isinstance(known, SignedOutModels) else rows
 
 
+async def antigravity_failed(account: str | None) -> bool:
+    """Tell whether the last Antigravity listing that the user asked for gave no answer.
+
+    Args:
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        Whether it failed.
+    """
+    return antigravity_sign_in.sign_in(await asyncio.to_thread(_antigravity_folder, account)).failed
+
+
 async def _rows(
-    provider: ProviderFactory, label: str | None = None, account: str | None = None, user_asked: bool = False
+    provider: ProviderFactory,
+    label: str | None = None,
+    account: str | None = None,
+    user_asked: bool = False,
+    project: Path | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """List one provider's models as menu rows, or none when its CLI is missing or fails.
 
@@ -189,6 +226,7 @@ async def _rows(
         label: The user's name for the provider, or ``None`` for its own name.
         account: The provider's account to list for, or ``None`` for the default.
         user_asked: Whether a user action needs this provider.
+        project: The chat's folder, for a provider in ``_BY_PROJECT``.
 
     Returns:
         ``{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}`` rows;
@@ -198,6 +236,9 @@ async def _rows(
     try:
         if not await asyncio.to_thread(provider.available):
             return [], False
+        # T3 Code's rule: a signed-out Kiro can open a browser sign-in when it lists its models.
+        if provider.provider_id == "kiro" and await asyncio.to_thread(cli_session.chat_sign_in, "kiro") is False:
+            return [], True
         # The Codex list depends on the account's plan, and the lists in ``_BY_SIGN_IN`` on its sign-ins. The Claude
         # list is the same for each account, but not whether someone is signed in to it.
         by_account = getattr(provider, "list_account_models", None)
@@ -207,9 +248,12 @@ async def _rows(
             account = await asyncio.to_thread(_account_key, provider.provider_id, account)
         asked = folder if is_claude else account
         if provider.provider_id == _ANTIGRAVITY:
-            models = await _list_antigravity(provider, user_asked)
+            models = await _list_antigravity(provider, user_asked, account)
         else:
-            listing = by_account(asked) if asked and by_account else provider.list_models()
+            if project and by_account:
+                listing = by_account(asked, project)
+            else:
+                listing = by_account(asked) if asked and by_account else provider.list_models()
             limit = getattr(provider, "list_models_seconds", _LIST_TIMEOUT_SECONDS)
             models = await asyncio.wait_for(listing, limit)
     except Exception:
@@ -222,13 +266,15 @@ async def _rows(
             "label": model.label,
             "provider": provider.provider_id,
             "provider_label": label or provider.label,
-            # A CLI can name a level that no request accepts, as Codex's `persistent`.
-            "reasoning_efforts": [level for level in model.efforts if level in REASONING_EFFORTS],
+            # A CLI can name a level that no request accepts.
+            "reasoning_efforts": [level for level in model.efforts if level in CLI_EFFORTS],
             "capabilities": [name for name in capabilities if model.fast or name != "fast_mode"],
             "modes": [mode.value for mode in model.modes],
+            "options": [option.row() for option in model.options],
         }
         for model in models
     ]
+    rows = await asyncio.to_thread(cli_model_rows.with_added_models, provider.provider_id, rows)
     return rows, isinstance(models, SignedOutModels)
 
 
@@ -263,6 +309,7 @@ async def host_cli_listing(
     *,
     user_asked: bool = False,
     accounts: Mapping[str, str | None] | None = None,
+    project: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """List the models of every provider the composer shows, grouped by provider in registry order.
 
@@ -272,6 +319,7 @@ async def host_cli_listing(
         provider_id: The only provider to list, or ``None`` for all.
         user_asked: Whether a user action needs the providers. Only then may Antigravity start.
         accounts: The account of each other CLI by provider id. A CLI without one gets its default.
+        project: The chat's folder, whose own config can add models. The caller checked that the user picked it.
 
     Returns:
         The rows of each provider in turn: installed built-in CLIs the user did not turn off, and
@@ -297,10 +345,22 @@ async def host_cli_listing(
         if provider.provider_id in BY_ACCOUNT
     }
     groups = await asyncio.gather(
-        *(_rows(provider, label, asked.get(provider.provider_id), user_asked) for provider, label in shown)
+        *(
+            _rows(
+                provider,
+                label,
+                asked.get(provider.provider_id),
+                user_asked,
+                project if provider.provider_id in _BY_PROJECT else None,
+            )
+            for provider, label in shown
+        )
     )
     for (provider, _), (rows, out) in zip(shown, groups, strict=True):
         account = keys.get(provider.provider_id)
+        # The kept rows serve every chat, and another chat cannot run the models of this project.
+        if project and provider.provider_id in _BY_PROJECT:
+            continue
         # An empty answer can be a failure, which must not lose the models.
         if account and (rows or out or (provider.provider_id, account) not in _account_rows):
             _account_rows[provider.provider_id, account] = rows
@@ -312,16 +372,18 @@ async def host_cli_listing(
     return [row for rows, _ in groups for row in rows], signed_out
 
 
-def runnable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def runnable(rows: list[dict[str, Any]], accounts: Mapping[str, str]) -> list[dict[str, Any]]:
     """Leave out Antigravity without proof of its sign-in, so no agent opens that sign-in.
 
     Args:
         rows: Rows of :func:`host_cli_listing`.
+        accounts: The chat's account of each CLI in ``BY_ACCOUNT``. A CLI without one gets its default.
 
     Returns:
         The rows that an agent may use.
     """
-    if antigravity_sign_in.SIGN_IN.proven:
+    folder = await asyncio.to_thread(_antigravity_folder, accounts.get(_ANTIGRAVITY))
+    if await asyncio.to_thread(antigravity_sign_in.signed_in, folder):
         return rows
     return [row for row in rows if row["provider"] != _ANTIGRAVITY]
 
@@ -358,7 +420,7 @@ async def known_rows(rows: list[dict[str, Any]], accounts: Mapping[str, str]) ->
             kept.extend(_account_rows.get((provider_id, account), []))
         else:
             kept.extend(row for row in rows if row["provider"] == provider_id)
-    return runnable(kept)
+    return await runnable(kept, accounts)
 
 
 async def tagged_rows(provider_id: str, accounts: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -375,9 +437,9 @@ async def tagged_rows(provider_id: str, accounts: Mapping[str, str]) -> list[dic
         account = await asyncio.to_thread(_account_key, provider_id, accounts.get(provider_id))
         rows = _account_rows.get((provider_id, account))
         if rows is not None:
-            return rows
+            return await runnable(rows, accounts)
     rows, _ = await host_cli_listing(accounts.get(_CODEX), provider_id=provider_id, accounts=accounts)
-    return runnable(rows)
+    return await runnable(rows, accounts)
 
 
 async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
@@ -391,7 +453,7 @@ async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dic
     """
     accounts = accounts or {}
     rows, _ = await host_cli_listing(accounts.get(_CODEX), accounts=accounts)
-    return runnable(rows)
+    return await runnable(rows, accounts)
 
 
 def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> dict[str, Any]:
@@ -555,11 +617,35 @@ async def save_provider(provider_id: str, *, enabled: bool, label: str | None) -
     await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)
 
 
+async def add_local_agent(name: str, command: str, args: list[str]) -> str:
+    """Add an ACP agent that the user runs with a command of their own, and show it.
+
+    Args:
+        name: The name to show.
+        command: A path, or a name on the search path.
+        args: The arguments, which no shell reads.
+
+    Returns:
+        The provider id.
+
+    Raises:
+        KeyError: Outside the Mac app.
+        RegistryError: When the program cannot run, or a value is not valid.
+    """
+    catalog = acp_registry.default_catalog()
+    if catalog is None:
+        raise KeyError(name)
+    provider_id = await asyncio.to_thread(catalog.add_local_agent, name, command, args)
+    await save_provider(provider_id, enabled=True, label=None)
+    return provider_id
+
+
 async def remove_provider(provider_id: str) -> None:
     """Remove one provider: a built-in CLI goes back to its default, a registry agent goes away.
 
-    A registry agent keeps a removed mark, because an installed one shows without a choice. A
-    registry id that the index no longer lists only loses its saved choice.
+    A registry agent keeps a removed mark, because an installed one shows without a choice. An agent
+    that the user added by its command is forgotten, because no search lists it. A registry id that
+    the index no longer lists only loses its saved choice.
 
     Args:
         provider_id: The provider.
@@ -573,6 +659,10 @@ async def remove_provider(provider_id: str) -> None:
     known = await _known(provider_id)
     if not known and not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
         raise KeyError(provider_id)
+    catalog = acp_registry.default_catalog()
+    agent_id = provider_id.removeprefix(acp_registry.PROVIDER_ID_PREFIX)
+    if catalog and agent_id != provider_id and await asyncio.to_thread(catalog.remove_local_agent, agent_id):
+        PROVIDERS.pop(provider_id, None)
     if isinstance(PROVIDERS.get(provider_id), acp_registry.RegistryProviderFactory):
         choice = provider_choices.ProviderChoice(enabled=False, removed=True)
         await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)

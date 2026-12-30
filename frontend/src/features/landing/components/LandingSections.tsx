@@ -96,7 +96,7 @@ export function Reel() {
 
   return (
     <section ref={sectionRef} className="px-[var(--pad)] pt-10">
-      <div data-landing-ink className={cn("dark relative h-[min(70vh,700px)] min-h-[380px] overflow-hidden rounded-[22px] text-foreground", INK_BG)}>
+      <div data-landing-ink className={cn("dark relative h-[min(70vh,700px)] min-h-[380px] overflow-hidden text-foreground", INK_BG)}>
         <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true" className="absolute inset-0 size-full">
           <path d="M80 120H1120M80 240H1120M80 360H1120M80 480H1120" className="stroke-[#3a3535]" strokeWidth={1} />
           <g className="fill-[#6b6565]">
@@ -136,7 +136,7 @@ export function Reel() {
   );
 }
 
-const CARD_ART = "aspect-[16/10] overflow-hidden rounded-[18px] border border-border bg-secondary transition-[border-radius] duration-[600ms] group-hover:rounded-[40px]";
+const CARD_ART = "aspect-[16/10] overflow-hidden border border-border bg-secondary";
 const CARD_SVG = "block size-full transition-transform duration-1000 group-hover:scale-[1.05]";
 const CARD_TITLE = cn("mt-4 block text-[clamp(24px,2.4vw,32px)] font-medium leading-[1.15] tracking-[-.02em]", DISPLAY);
 const CARD_TAG = "mt-1.5 block text-[11px] font-semibold uppercase tracking-[.1em] text-muted-foreground";
@@ -150,12 +150,12 @@ const GOAL_CARDS: Array<{ title: MessageKey; tag: MessageKey; goal: MessageKey; 
       <>
         <rect width="320" height="200" className="fill-secondary" />
         <g className="fill-border">
-          <rect x="40" y="44" width="240" height="10" rx="5" />
-          <rect x="40" y="66" width="200" height="10" rx="5" />
-          <rect x="40" y="88" width="170" height="10" rx="5" />
-          <rect x="40" y="110" width="120" height="10" rx="5" />
+          <rect x="40" y="44" width="240" height="10" />
+          <rect x="40" y="66" width="200" height="10" />
+          <rect x="40" y="88" width="170" height="10" />
+          <rect x="40" y="110" width="120" height="10" />
         </g>
-        <rect x="40" y="132" width="78" height="10" rx="5" className="fill-primary-fill" />
+        <rect x="40" y="132" width="78" height="10" className="fill-primary-fill" />
         <path d="M40 164h240" fill="none" className="stroke-foreground" strokeWidth={1} strokeDasharray="2 4" />
       </>
     ),
@@ -285,13 +285,13 @@ export function SecondStatement() {
           d="M520 -10 C 300 60, 120 120, 200 260 S 480 420, 340 560 S 120 620, 60 660"
           className="start-0 -top-5 h-[640px] w-[52%] max-[860px]:hidden"
         />
-        <div className="relative z-[1] aspect-[4/3] rounded-[30px] bg-[#1d1b1b] p-3.5 shadow-[0_2px_6px_rgba(29,27,27,.12),0_40px_70px_-30px_rgba(29,27,27,.45)] dark:bg-[#121010] dark:shadow-[0_0_0_1px_var(--border),0_40px_70px_-30px_rgba(0,0,0,.7)]">
-          <div className="size-full overflow-hidden rounded-[16px] bg-background">
+        <div className="relative z-[1] aspect-[4/3] bg-[#1d1b1b] p-3.5 shadow-[0_2px_6px_rgba(29,27,27,.12),0_40px_70px_-30px_rgba(29,27,27,.45)] dark:bg-[#121010] dark:shadow-[0_0_0_1px_var(--border),0_40px_70px_-30px_rgba(0,0,0,.7)]">
+          <div className="size-full overflow-hidden bg-background">
             <svg viewBox="0 0 480 360" aria-hidden="true" className="block size-full">
               <rect width="480" height="44" className="fill-secondary" />
-              <circle cx="26" cy="22" r="6" className="fill-primary-fill" />
-              <rect x="42" y="17" width="120" height="10" rx="5" className="fill-border" />
-              <rect x="372" y="14" width="84" height="16" rx="8" className="fill-border" />
+              <rect x="20" y="16" width="12" height="12" className="fill-primary-fill" />
+              <rect x="42" y="17" width="120" height="10" className="fill-border" />
+              <rect x="372" y="14" width="84" height="16" className="fill-border" />
               <g fill="none">
                 {nodes.map((n, i) => {
                   if (n.parent < 0) return null;
@@ -312,10 +312,10 @@ export function SecondStatement() {
                   <circle key={i} cx={n.x} cy={n.y} r={i === best ? 7 : 4} className={chain.has(i) ? "fill-primary-fill" : "fill-border"} />
                 ))}
               </g>
-              <rect x="24" y="296" width="432" height="44" rx="10" className="fill-secondary" />
-              <rect x="40" y="314" width="8" height="8" rx="4" className="fill-primary-fill" />
-              <rect x="58" y="313" width="160" height="10" rx="5" className="fill-border" />
-              <rect x="388" y="308" width="52" height="20" rx="10" className="fill-primary-fill" />
+              <rect x="24" y="296" width="432" height="44" className="fill-secondary" />
+              <rect x="40" y="314" width="8" height="8" className="fill-primary-fill" />
+              <rect x="58" y="313" width="160" height="10" className="fill-border" />
+              <rect x="388" y="308" width="52" height="20" className="fill-primary-fill" />
             </svg>
           </div>
         </div>

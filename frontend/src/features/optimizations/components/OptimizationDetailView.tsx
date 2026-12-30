@@ -1242,7 +1242,7 @@ export function OptimizationDetailView({
                     >
                       {/* Mirror the triangle to point in the reading direction — left in RTL, right in LTR. */}
                       {resuming ? (
-                        <Spinner className="size-4" />
+                        <Spinner name="run-resume" className="size-4" idle={<Play className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`} />} />
                       ) : (
                         <Play
                           className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`}
@@ -1272,7 +1272,7 @@ export function OptimizationDetailView({
                       disabled={pausing}
                       aria-label={msg("optimization.pause")}
                     >
-                      {pausing ? <Spinner size="sm" /> : <Pause className="size-4" />}
+                      {pausing ? <Spinner name="run-pause" size="sm" idle={<Pause className="size-4" />} /> : <Pause className="size-4" />}
                     </Button>
                   </TooltipButton>
                 )}
@@ -1326,7 +1326,7 @@ export function OptimizationDetailView({
           <FadeIn direction="none" delay={0.15}>
             <div className="rounded-xl border border-destructive/20 bg-destructive/[0.04] p-5">
               <div className="flex items-center gap-3">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                <span className="flex size-9 shrink-0 items-center justify-center bg-destructive/10 text-destructive">
                   <XCircle className="size-5" />
                 </span>
                 <p className="min-w-0 flex-1 text-sm font-semibold text-foreground">

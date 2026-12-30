@@ -20,6 +20,7 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { Bone } from "@/shared/ui/skeleton";
 import { svgDataUrl } from "./markdown-source";
 
 const ZOOM_MIN = 0.5;
@@ -226,7 +227,14 @@ export default function MarkdownMermaid({ code, onError }: { code: string; onErr
       live = false;
     };
   }, [code, dark, onError]);
-  if (svg === null) return <LoadingState className="h-24 py-0" />;
+  if (svg === null)
+    return (
+      <LoadingState
+        name="mermaid-diagram"
+        className="h-24 py-0"
+        skeleton={<Bone className="h-24 w-full" />}
+      />
+    );
   // An <img> never runs the diagram's scripts or loads its links, as with SVG fences.
   return (
     <div className="group/diagram relative w-fit max-w-full">

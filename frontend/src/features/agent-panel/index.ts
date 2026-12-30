@@ -1,6 +1,7 @@
 export { GeneralistPanel } from "./components/GeneralistPanel.lazy";
 export { AgentPanelDock } from "./components/AgentPanelDock";
 export { AgentChatPage } from "./components/AgentChatPage";
+export { ChatPaneSkeleton } from "./components/ChatThreadSkeleton";
 export { MinimizedPill } from "./components/MinimizedPill";
 export { SchedulesDialog } from "./components/SchedulesDialog";
 export { ToolCallRow } from "./components/ToolCallRow";
@@ -24,6 +25,7 @@ export {
   forkSharedChat,
   getConversation,
   getSharedChat,
+  isArchivedChat,
   isHostedConversation,
   listConversations,
   listSharedChats,
@@ -34,9 +36,13 @@ export {
 export { sharedChatMediaResolver } from "./lib/chat-media";
 export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
 export { ConversationList, groupConversationsByRecency } from "./components/ConversationDrawer";
+export { ChatThreadSkeleton } from "./components/ChatThreadSkeleton";
 export type { ChatListShape } from "./components/ConversationDrawerSkeleton";
+export { folderName, inWorktree, WORKTREE_SETTINGS_EVENT } from "./lib/worktrees";
+export { useWorktreeQuestion } from "./hooks/use-worktree-question";
 export {
   parseWorkspace,
+  projectOf,
   workspaceFullName,
   workspaceKey,
   workspaceShortName,

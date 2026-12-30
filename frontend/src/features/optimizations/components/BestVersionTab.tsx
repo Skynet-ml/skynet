@@ -294,7 +294,7 @@ function ViewToggle({
     <div
       role="tablist"
       onKeyDown={onKeyDown}
-      className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5"
+      className="inline-flex items-center gap-0.5 rounded-[calc(var(--radius-soft)+0.125rem)] bg-muted p-0.5"
     >
       {options.map((o) => {
         const Icon = VIEW_ICON[o.value];
@@ -311,14 +311,14 @@ function ViewToggle({
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(o.value)}
             className={cn(
-              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-soft px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
               active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
             )}
           >
             {active && (
               <motion.span
                 layoutId="blackbox-view-pill"
-                className="absolute inset-0 rounded-md bg-background"
+                className="absolute inset-0 rounded-soft bg-background"
                 transition={HIGHLIGHT_TRANSITION}
                 aria-hidden="true"
               />
@@ -574,7 +574,7 @@ export function BestVersionTab({
               )}
             >
               {archiving !== null ? (
-                <Spinner />
+                <Spinner name="run-version-download" idle={<DownloadSimple aria-hidden="true" />} />
               ) : (
                 <DownloadSimple aria-hidden="true" />
               )}
@@ -682,7 +682,15 @@ function LocalApplyRow({
         disabled={busy}
         onClick={change}
       >
-        {busy ? <Spinner className="size-4" /> : <Icon className="size-4" aria-hidden="true" />}
+        {busy ? (
+          <Spinner
+            name={undo ? "run-version-undo" : "run-version-apply"}
+            className="size-4"
+            idle={<Icon className="size-4" aria-hidden="true" />}
+          />
+        ) : (
+          <Icon className="size-4" aria-hidden="true" />
+        )}
         {msg(undo ? "optimization.blackbox.repo.undo" : "optimization.blackbox.repo.apply")}
       </Button>
     </div>

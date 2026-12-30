@@ -83,6 +83,21 @@ test("a CLI model runs Max and a retired level at its top level, as the backend 
   assert.equal(cliEffort(null, opus45), null);
 });
 
+test("a CLI model that lists ultra shows and runs it, apart from Max", () => {
+  const codex = ["low", "high", "max", "ultra"];
+  assert.equal(liveEffort("ultra", codex), "ultra");
+  assert.equal(cliEffort("ultra", codex), "ultra");
+  assert.equal(cliEffort("max", codex), "max");
+  assert.equal(cliEffort("ultracode", codex), "max");
+  assert.equal(stepEffort(codex, "max", "ArrowRight", false), "ultra");
+});
+
+test("only a model that lists persistent runs it", () => {
+  assert.equal(liveEffort("persistent", ["max", "ultra", "persistent"]), "persistent");
+  assert.equal(liveEffort("persistent", ["max", "ultra"]), "max");
+  assert.equal(cliEffort("persistent", ["low", "high"]), "high");
+});
+
 test("the picker never offers the CLI's retired level as a stop", () => {
   for (const level of ["ultra", "ultracode"]) {
     assert.ok(!sliderStops(claude).includes(level));

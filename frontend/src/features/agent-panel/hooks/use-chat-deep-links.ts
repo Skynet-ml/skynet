@@ -74,7 +74,9 @@ export function useChatDeepLinks({
 export function newChatHref(workspace: ChatWorkspace | null): string {
   const raw = rawWorkspace(workspace);
   if (!raw) return `${CHAT_PATH}?new=1`;
-  return `${CHAT_PATH}?new=1&project=${encodeURIComponent(JSON.stringify(raw))}`;
+  // The server reads the branch from Git; the new chat's menu shows it before that.
+  const project = { ...raw, worktree_branch: workspace?.worktreeBranch };
+  return `${CHAT_PATH}?new=1&project=${encodeURIComponent(JSON.stringify(project))}`;
 }
 
 /** Read a ``project`` param; anything malformed opens the chat with no project. */

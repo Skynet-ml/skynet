@@ -203,7 +203,7 @@ void test("a slow first read of the phones shows its progress (SKY-1760)", async
   try {
     await mounted(section, async (box) => {
       assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
-      now += 3000;
+      now += 6000;
       await React.act(async () => void (await new Promise((done) => setTimeout(done, 1100))));
       assert.equal(box.querySelectorAll('[role="progressbar"]').length, 1);
       await React.act(async () => answer());
@@ -334,8 +334,8 @@ void test("a slow sign-in approval shows its progress, and a refusal teaches no 
     await mounted(<DesktopLinkConsent query={query("identity sync")} />, async (box) => {
       assert.equal(box.querySelectorAll('[role="progressbar"]').length, 0);
       await React.act(async () => {
-        now += 3000;
-        t.mock.timers.tick(3000);
+        now += 6000;
+        t.mock.timers.tick(6000);
       });
       assert.equal(box.querySelectorAll('[role="progressbar"]').length, 1);
       await React.act(async () => answer());

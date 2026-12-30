@@ -35,10 +35,12 @@ test("a pick goes only with a model of the same CLI", () => {
 });
 
 test("the CLIs of the backend can have several accounts, and a CLI without a proven second sign-in cannot", () => {
-  assert.deepEqual([...ACCOUNT_CLIS], ["claude-code", "codex-cli", "pi", "opencode", "fx"]);
+  assert.deepEqual([...ACCOUNT_CLIS], ["claude-code", "codex-cli", "pi", "opencode", "fx", "antigravity", "acp:factory-droid"]);
   assert.equal(pickedCliAccount({ pi: "work" }, "pi/openai/gpt"), "work");
   assert.equal(pickedCliAccount({ opencode: "work" }, "opencode/openai/gpt"), "work");
   assert.equal(pickedCliAccount({ fx: "work" }, "fx/codex:gpt"), "work");
+  assert.equal(pickedCliAccount({ antigravity: "work" }, "antigravity/default"), "work");
+  assert.equal(pickedCliAccount({ "acp:factory-droid": "work" }, "acp:factory-droid/glm"), "work");
 });
 
 test("one account, or no accounts, gives nothing to choose", () => {
@@ -106,13 +108,21 @@ test("the model list follows the pick, then the chat, then the default", () => {
   both.accounts["codex-cli"] = both.accounts["claude-code"];
   assert.equal(listAccountsOf(both, {}), "");
   // The other CLIs with accounts list what the picked sign-in gives too.
-  for (const cli of ["pi", "opencode", "fx"]) {
+  for (const [cli, param] of [
+    ["pi", "pi_account"],
+    ["opencode", "opencode_account"],
+    ["fx", "fx_account"],
+    ["acp:factory-droid", "droid_account"],
+  ] as const) {
     const other = data({ [cli]: "work" });
     assert.equal(listAccountsOf(other, {}), "");
     other.accounts[cli] = other.accounts["claude-code"]!;
-    assert.equal(listAccountsOf(other, {}), `${cli}_account=work`);
-    assert.equal(listAccountsOf(other, { [cli]: "first" }), `${cli}_account=first`);
+    assert.equal(listAccountsOf(other, {}), `${param}=work`);
+    assert.equal(listAccountsOf(other, { [cli]: "first" }), `${param}=first`);
   }
+  // A project can have its own OpenCode models, so the list names the chat's folder.
+  assert.equal(listAccountsOf(data(), {}, "/work/my app"), "folder=%2Fwork%2Fmy+app");
+  assert.equal(listAccountsOf(data(), {}, null), "");
 });
 
 test("the skills menu asks for the account of the next message", () => {

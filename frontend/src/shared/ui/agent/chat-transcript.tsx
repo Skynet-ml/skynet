@@ -8,8 +8,12 @@ import { sameData } from "@/shared/lib/same-data";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 
 import { AgentBubble } from "./agent-bubble";
+import { ChatFindContext } from "./chat-find";
+import { ChatFind } from "./chat-find-bar";
 import { compactionSlots, placeSlots, type CompactionSlot, type SlotPlace } from "./compaction-slots";
 import { CliAccountTextContext, MessageActions, storedAccountText } from "./message-actions";
+import { SelectionCite } from "./selection-cite";
+import { copyAsMarkdown } from "./selection-markdown";
 import { minuteClockNow, separatorTimes, subscribeMinuteClock } from "./message-time";
 import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
@@ -60,9 +64,13 @@ interface ChatTranscriptProps {
   renderBeforeAnswer?: (msg: AgentMessage, last: boolean) => React.ReactNode;
   animatePairs?: boolean;
   trailing?: React.ReactNode;
-  /** Put the message at `index` back in the composer; no rewind button without it. */
+  /** Take the chat back to before the user message at `index`; no "Edit from here" button without it. */
   onRewind?: (index: number) => void;
-  /** Start a new chat from the message at `index`; no fork button without it. */
+  /** Keeps the "Edit from here" buttons on view but off, while the chat works. */
+  rewindDisabled?: boolean;
+  /** User messages before this index have no "Edit from here" button: a fork took them from its source. */
+  rewindFrom?: number;
+  /** Start a new chat after the reply at `index`; no fork button without it. */
   onFork?: (index: number) => void;
   /** False hides Regenerate, as T3 does for a CLI with no rollback. */
   editable?: boolean;
@@ -80,6 +88,10 @@ interface ChatTranscriptProps {
   toolNames?: ToolNameLookup;
   /** What the message details show for a turn's CLI account; see `CliAccountTextContext`. */
   cliAccountText?: (account: TurnAccount) => string | null;
+  /** Cmd+F (Ctrl+F) finds text in this chat, also in its folded work. */
+  find?: boolean;
+  /** Put selected agent text, as Markdown, into the next message; no button without it. */
+  onCite?: (markdown: string) => void;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -96,9 +108,19 @@ export function ChatTranscript({
   editAndResend,
   onRewind,
   onFork,
+  find = false,
+  onCite,
   ...turns
 }: ChatTranscriptProps) {
   const { messages, streaming } = turns;
+  const [query, setQuery] = React.useState("");
+  // The host lays its children out itself, so the chat finds its box from here.
+  const marker = React.useRef<HTMLSpanElement>(null);
+  React.useEffect(() => {
+    const chat = marker.current?.parentElement;
+    chat?.addEventListener("copy", copyAsMarkdown);
+    return () => chat?.removeEventListener("copy", copyAsMarkdown);
+  }, []);
   const handlers = useStableHandlers({
     rewind: (index: number) => onRewind?.(index),
     fork: (index: number) => onFork?.(index),
@@ -114,20 +136,25 @@ export function ChatTranscript({
   });
   return (
     <ToolNamesContext.Provider value={toolNames ?? null}>
+      <span ref={marker} hidden />
       <CliAccountTextContext.Provider value={cliAccountText}>
-        <Turns
-          {...turns}
-          onRegenerate={handlers.regenerate}
-          onRewind={onRewind && !streaming ? handlers.rewind : undefined}
-          onFork={onFork && handlers.fork}
-        />
+        <ChatFindContext.Provider value={query}>
+          <Turns
+            {...turns}
+            onRegenerate={handlers.regenerate}
+            onRewind={onRewind && handlers.rewind}
+            onFork={onFork && handlers.fork}
+          />
+        </ChatFindContext.Provider>
       </CliAccountTextContext.Provider>
+      {find && <ChatFind marker={marker} onQuery={setQuery} />}
+      {onCite && <SelectionCite marker={marker} onCite={onCite} />}
       {trailing}
     </ToolNamesContext.Provider>
   );
 }
 
-type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend"> & {
+type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend" | "find" | "onCite"> & {
   onRegenerate: (index: number) => void;
 };
 
@@ -248,6 +275,8 @@ const Turn = React.memo(function Turn({
   animatePairs,
   onRegenerate,
   onRewind,
+  rewindDisabled,
+  rewindFrom = 0,
   onFork,
   editable = true,
   compactions,
@@ -294,7 +323,8 @@ const Turn = React.memo(function Turn({
       ));
 
   const answered = pair.user ? answeredQuestion?.(pair.user.index) : null;
-  const rewind = onRewind && (() => pair.user && onRewind(pair.user.index));
+  const userIndex = pair.user?.index ?? -1;
+  const rewind = onRewind && userIndex >= rewindFrom ? () => onRewind(userIndex) : undefined;
   const body = (
     <>
       {separatorAt !== null && <TimestampSeparator at={separatorAt} now={now} />}
@@ -309,7 +339,7 @@ const Turn = React.memo(function Turn({
             declined={answered.declined}
             text={pair.user.msg.content}
             onRewind={rewind}
-            onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+            rewindDisabled={rewindDisabled}
             createdAt={pair.user.msg.createdAt}
           />
         ) : (
@@ -320,7 +350,7 @@ const Turn = React.memo(function Turn({
             modelTags={pair.user.msg.modelTags}
             scheduled={pair.user.msg.scheduled}
             onRewind={rewind}
-            onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+            rewindDisabled={rewindDisabled}
           />
         ))}
       {rows("afterUser")}
@@ -333,6 +363,7 @@ const Turn = React.memo(function Turn({
             <AgentBubble
               msg={agentMsg}
               earlier={pair.earlier}
+              kept={pair.kept}
               thinking={thinking}
               streaming={streaming}
               renderToolCall={renderToolCall}

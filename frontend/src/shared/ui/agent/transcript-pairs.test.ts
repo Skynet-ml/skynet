@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { pairMessages } from "./transcript-pairs.ts";
+import { pairMessages, WAKE_TEXT } from "./transcript-pairs.ts";
 
 const user = (content: string, hidden = false) => ({ role: "user" as const, content, hidden });
 const agent = (content: string) => ({ role: "assistant" as const, content });
@@ -56,4 +57,33 @@ test("a user message with no reply yet is its own block", () => {
   assert.equal(pairs.length, 2);
   assert.equal(pairs[1]?.agent, null);
   assert.equal(pairs[1]?.user?.index, 2);
+});
+
+test("a real reply before a background wake is kept, a short update between wakes is not", () => {
+  const long = "word ".repeat(100);
+  const pairs = pairMessages([
+    user("fix it"),
+    agent("I started two agents."),
+    user(WAKE_TEXT, true),
+    agent("One is done."),
+    user(WAKE_TEXT, true),
+    agent(long),
+    user(WAKE_TEXT, true),
+    agent("All done."),
+  ]);
+  assert.equal(pairs.length, 1);
+  assert.deepEqual(pairs[0]?.kept, [0, 2]);
+});
+
+test("a reply before a wizard's hidden turn is not kept", () => {
+  const pairs = pairMessages([user("one"), agent("a"), user("next screen", true), agent("b")]);
+  assert.equal(pairs[0]?.kept, undefined);
+});
+
+test("the wake text is the one the chat sends", () => {
+  const source = readFileSync(
+    new URL("../../../features/agent-panel/lib/screen-agent.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(source.includes(`BACKGROUND_WAKE = "${WAKE_TEXT}"`));
 });

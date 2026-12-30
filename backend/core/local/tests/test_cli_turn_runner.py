@@ -14,14 +14,23 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from core.config import settings
 from core.local import cli_reaper, cli_turn_runner
-from core.local.chat_providers import claude
-from core.local.chat_providers.base import TurnCompleted
+from core.local.chat_providers import claude, registry
+from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalRequested,
+    ChatMode,
+    McpEndpoint,
+    SessionConfig,
+    TextDelta,
+    ToolStarted,
+    TurnCompleted,
+)
 from core.local.cli_turn_runner import CliTurnReply, run_turn
 from core.models.blackbox import CliSetup
 from core.worker import agent_step
@@ -484,3 +493,139 @@ async def test_a_stop_that_comes_with_the_default_model_ends_the_turn(
     ended = turn.cancelled()
     turn.cancel()
     assert ended
+
+
+@pytest.mark.parametrize(
+    ("cli", "strict", "mode", "interaction_mode"),
+    [
+        ("kiro", True, ChatMode.SUPERVISED, "plan"),
+        ("copilot", True, ChatMode.SUPERVISED, "plan"),
+        ("fx", True, ChatMode.SUPERVISED, "plan"),
+        ("antigravity", True, ChatMode.SUPERVISED, "plan"),
+        ("muse", True, ChatMode.SUPERVISED, "default"),
+        ("muse", False, ChatMode.FULL_ACCESS, "default"),
+    ],
+)
+def test_a_strict_turn_uses_the_strictest_mode(
+    work: Path, monkeypatch: pytest.MonkeyPatch, cli: str, strict: bool, mode: ChatMode, interaction_mode: str
+) -> None:
+    """The CLI asks before it acts, only plans when it can, and Muse does not nest its own sandbox.
+
+    Args:
+        work: The turn's working folder.
+        monkeypatch: Stops the turn before the CLI starts.
+        cli: The CLI.
+        strict: Whether the turn is strict.
+        mode: The expected chat mode.
+        interaction_mode: The expected interaction mode.
+    """
+    configs: list[SessionConfig] = []
+    extras: list[tuple[str, ...]] = []
+
+    async def find(_cli: str) -> Any:
+        """Return the CLI's factory without a look for its program.
+
+        Args:
+            _cli: The CLI.
+
+        Returns:
+            The factory.
+        """
+        return registry.PROVIDERS[cli]
+
+    async def consume(_provider: Any, config: SessionConfig, _prompt: str, **_: Any) -> None:
+        """Record the config in the place of a turn.
+
+        Args:
+            _provider: The provider.
+            config: The config.
+            _prompt: The prompt.
+            **_: The other arguments.
+        """
+        configs.append(config)
+
+    def launcher(folder: Path, *_: Any, extra: tuple[str, ...], **__: Any) -> Path:
+        """Record the CLI's own arguments and write nothing.
+
+        Args:
+            folder: The launcher's folder.
+            *_: The program and the profile.
+            extra: The arguments.
+            **__: The other arguments.
+
+        Returns:
+            A path with no program.
+        """
+        extras.append(extra)
+        return folder / "launcher"
+
+    monkeypatch.setattr(cli_turn_runner, "_find_factory", find)
+    monkeypatch.setattr(cli_turn_runner, "_consume", consume)
+    monkeypatch.setattr(cli_turn_runner, "chat_sign_in", lambda *_: True)
+    monkeypatch.setattr(cli_turn_runner.run_clis, "cloud_login_problem", lambda *_: None)
+    monkeypatch.setattr(cli_turn_runner.cli_sandbox, "write_launcher", launcher)
+    reply = cli_turn_runner.run_turn(cli, "m", "hi", workdir=work, tools=False, timeout=30, strict=strict)
+    assert configs, reply.error
+    [config] = configs
+    assert (config.mode, config.interaction_mode, config.tools) == (mode, interaction_mode, False)
+    assert ("--disable-sandbox" in extras[0]) is (strict and cli == "muse")
+
+
+async def test_a_strict_turn_refuses_permissions_and_ends_at_the_first_tool(tmp_path: Path) -> None:
+    """A permission request gets a no, and nothing after a tool call is read.
+
+    Args:
+        tmp_path: The turn's folder.
+    """
+    answers: list[ApprovalDecision] = []
+    read: list[str] = []
+
+    class Provider:
+        """A CLI that asks, then calls a tool, then answers."""
+
+        async def run_turn(self, _config: Any, _prompt: str) -> Any:
+            """Stream the turn.
+
+            Args:
+                _config: The config.
+                _prompt: The prompt.
+
+            Yields:
+                The events.
+            """
+            yield ApprovalRequested(
+                request_id="1",
+                kind="command",
+                title="ls",
+                detail="",
+                input={},
+                options=(ApprovalDecision.ACCEPT, ApprovalDecision.DECLINE),
+            )
+            yield ToolStarted(call_id="c", name="shell", title="ls", input={})
+            read.append("after")
+            yield TextDelta(text="Run the tests")
+
+        async def respond(self, _request_id: str, decision: ApprovalDecision) -> None:
+            """Record an answer.
+
+            Args:
+                _request_id: The request.
+                decision: The answer.
+            """
+            answers.append(decision)
+
+    config = SessionConfig(
+        model="m", cwd=tmp_path, mode=ChatMode.SUPERVISED, mcp=McpEndpoint(name="s", url="http://127.0.0.1", token="")
+    )
+    with pytest.raises(cli_turn_runner._TurnError):
+        await cli_turn_runner._consume(
+            cast(Any, Provider()),
+            config,
+            "hi",
+            tools=False,
+            strict=True,
+            outcome=cli_turn_runner._Outcome(),
+            processes=cast(Any, SimpleNamespace(pids=lambda: [1])),
+        )
+    assert answers == [ApprovalDecision.DECLINE]
+    assert read == []

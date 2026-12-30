@@ -613,7 +613,11 @@
     "agent.conversation.extra_twice": "אפשר להוסיף כל מאגר פעם אחת בלבד. {repository} כבר נמצא בשיחה.",
     "agent.follow_up.busy": "סבב אחר של השיחה הזאת פועל עכשיו.",
     "agent.follow_up.message": "קרה משהו ב-pull request ‎#{number} של {repository}. יש לבדוק ולתקן את הקוד אם צריך.",
-    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי."
+    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי.",
+    "mcp.cli_disabled": "שרת השליטה בכלי ה-CLI כבוי. צריך להפעיל אותו קודם בהגדרות של Skynet.",
+    "mcp.client_not_found": "החיבור הזה כבר לא קיים.",
+    "agent.branch.busy": "הצ'אט \"{chat}\" עובד עכשיו בתיקייה הזו. אפשר להחליף ענף כשהוא יסיים.",
+    "agent.branch.failed": "Git לא החליף את הענף: {reason}"
   },
   "backend": {
     "sampleDatasets": {

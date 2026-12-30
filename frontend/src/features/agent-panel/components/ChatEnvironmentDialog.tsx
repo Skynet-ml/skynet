@@ -24,7 +24,8 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Segmented } from "@/shared/ui/segmented";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
-import { Spinner } from "@/shared/ui/spinner";
+import { Bone } from "@/shared/ui/skeleton";
+import { BusyLabel, Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const SETUP_POLL_MS = 3_000;
@@ -359,8 +360,9 @@ export function ChatEnvironmentDialog({
                   disabled={blocked || running || !draft.script.trim()}
                   onClick={() => void runSetup()}
                 >
-                  {busy === "setup" && <Spinner />}
-                  {msg("agent.workspace.environment.run_setup")}
+                  <BusyLabel busy={busy === "setup"} name="environment-setup-start">
+                    {msg("agent.workspace.environment.run_setup")}
+                  </BusyLabel>
                 </Button>
                 <span className="min-w-0 flex-1 text-xs text-muted-foreground">
                   {msg("agent.workspace.environment.run_setup_hint")}
@@ -375,13 +377,15 @@ export function ChatEnvironmentDialog({
                       setup.state === "failed" && "text-destructive",
                     )}
                   >
-                    {running && <Spinner className="size-3.5" />}
+                    {running && <Spinner now className="size-3.5" />}
                     {msg(SETUP_TEXT[setup.state])}
                   </p>
                   <WaitProgress
                     wait={setupWait}
                     label={msg("agent.workspace.environment.run_setup")}
                   />
+                  {/* The place of the log, until it or the progress shows. */}
+                  {running && !setupWait && !setupLog && <Bone className="h-14 w-full" />}
                   {setupLog && (
                     <pre
                       dir="ltr"
@@ -448,8 +452,9 @@ export function ChatEnvironmentDialog({
               {msg("shared.agent.cancel")}
             </Button>
             <Button type="button" disabled={blocked} onClick={() => void save()}>
-              {busy === "save" && <Spinner />}
-              {msg("datasets.rename.save")}
+              <BusyLabel busy={busy === "save"} name="environment-save">
+                {msg("datasets.rename.save")}
+              </BusyLabel>
             </Button>
           </DialogFooter>
         </DialogContent>

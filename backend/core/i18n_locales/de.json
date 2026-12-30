@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "Du kannst jedes Repository nur einmal hinzufügen. {repository} ist bereits in diesem Chat.",
     "agent.follow_up.busy": "In diesem Chat läuft gerade ein anderer Durchgang.",
     "agent.follow_up.message": "Beim Pull Request #{number} von {repository} ist etwas passiert. Sieh es dir an und korrigiere den Code, falls nötig.",
-    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus."
+    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus.",
+    "mcp.cli_disabled": "Der CLI-Steuerungsserver ist aus. Schalte ihn zuerst in den Einstellungen von Skynet ein.",
+    "mcp.client_not_found": "Diese Verbindung gibt es nicht mehr.",
+    "agent.branch.busy": "Der Chat „{chat}“ arbeitet gerade in diesem Ordner. Wechsle den Branch, wenn er fertig ist.",
+    "agent.branch.failed": "Git hat den Branch nicht gewechselt: {reason}"
   }
 }

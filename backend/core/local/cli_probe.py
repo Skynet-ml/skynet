@@ -15,7 +15,7 @@ import shutil
 import subprocess
 
 from core.config import Settings
-from core.local import cli_settings
+from core.local import cli_settings, login_env
 from core.local.cli_catalog import CliProvider
 from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
@@ -91,7 +91,7 @@ DOCKER_WINDOWS_CONTAINERS = (
 _PROBE_TIMEOUT_SECONDS = 15.0
 
 
-def cli_env() -> dict[str, str]:
+def probe_env() -> dict[str, str]:
     """Return the allow-listed part of this process's environment.
 
     Returns:
@@ -106,6 +106,16 @@ def cli_env() -> dict[str, str]:
             if key.upper() in keys or key.upper().startswith(CLI_ENV_PREFIXES)
         }
     return {key: value for key, value in os.environ.items() if key in CLI_ENV_KEYS or key.startswith(CLI_ENV_PREFIXES)}
+
+
+def cli_env() -> dict[str, str]:
+    """Return the environment that each of the user's CLIs starts from, below Skynet's own variables.
+
+    Returns:
+        :func:`probe_env`, and in the Mac app also the few variables of the login shell that T3 Code passes on.
+        A CLI's own key is not one of them: it comes from the CLI's settings.
+    """
+    return {**probe_env(), **login_env.variables()}
 
 
 def cli_folder_env(*names: str) -> dict[str, str]:
@@ -177,7 +187,7 @@ def _windows_docker_status(docker_bin: str) -> tuple[bool, str | None]:
     if path is None:
         return False, DOCKER_NOT_INSTALLED
     docker_env = {key: value for key, value in os.environ.items() if key.upper() in _WINDOWS_DOCKER_ENV_KEYS}
-    result = _run([path, "info", "--format", "{{.OSType}}"], cli_env() | docker_env)
+    result = _run([path, "info", "--format", "{{.OSType}}"], probe_env() | docker_env)
     system = result.stdout.strip() if result is not None and result.returncode == 0 else ""
     # An old CLI exits with 0 and prints nothing when no engine answers.
     if not system:
@@ -203,7 +213,7 @@ def docker_status(settings: Settings) -> tuple[bool, str | None]:
     path = shutil.which(settings.docker_bin)
     if path is None:
         return False, f"Docker CLI not found: {settings.docker_bin}"
-    result = _run([path, "info", "--format", "{{.ServerVersion}}"], cli_env())
+    result = _run([path, "info", "--format", "{{.ServerVersion}}"], probe_env())
     if result is None:
         return False, "Docker did not answer in time"
     if result.returncode != 0:

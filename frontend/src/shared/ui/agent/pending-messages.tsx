@@ -26,8 +26,11 @@ interface PendingMessagesProps {
   streaming: boolean;
   queued: readonly PendingMessage[];
   steering: readonly PendingMessage[];
-  /** Queued follow-ups can be steered now: sent at once, interrupting a running turn. */
+  /** Queued follow-ups can go now: into the running turn, or as the next turn after it stops. */
   canPromote: boolean;
+  /** The composer can hold the whole message, files too. */
+  canEdit: (item: PendingMessage) => boolean;
+  onResume: () => void;
   onPromote: (id: string) => void;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
@@ -36,7 +39,7 @@ interface PendingMessagesProps {
 }
 
 const iconButtonClass = cn(
-  "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-soft text-muted-foreground [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
   "press hover:bg-accent/60 hover:text-foreground",
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   "disabled:pointer-events-none disabled:opacity-50",
@@ -59,6 +62,7 @@ function PendingRow({
   steering,
   noPlanMode,
   canPromote,
+  canEdit,
   onPromote,
   onEdit,
   onRemove,
@@ -68,6 +72,7 @@ function PendingRow({
   steering: boolean;
   noPlanMode: boolean;
   canPromote: boolean;
+  canEdit: (item: PendingMessage) => boolean;
   onPromote: (id: string) => void;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
@@ -82,7 +87,7 @@ function PendingRow({
       dragListener={false}
       dragControls={controls}
       onDragEnd={onDragEnd}
-      className="group relative flex min-h-9 items-center gap-1.5 rounded-lg ps-1 pe-1 hover:bg-accent/30 [@media(pointer:coarse)]:min-h-[44px]"
+      className="group relative flex min-h-9 items-center gap-1.5 rounded-[8px] ps-1 pe-1 hover:bg-accent/30 [@media(pointer:coarse)]:min-h-[44px]"
     >
       <TooltipButton tooltip={msg("agent.pending.drag")} side="top">
         <button
@@ -126,7 +131,7 @@ function PendingRow({
           <ArrowBendDownRight className="size-4 rtl:-scale-x-100" />
         </IconAction>
       )}
-      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling || !!item.extra}>
+      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling || !canEdit(item)}>
         <PencilSimple className="size-4" />
       </IconAction>
       <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={item.pulling}>
@@ -152,7 +157,7 @@ function PendingSection({
   onReorder: (ids: string[]) => void;
   rowProps: Pick<
     React.ComponentProps<typeof PendingRow>,
-    "noPlanMode" | "canPromote" | "onPromote" | "onEdit" | "onRemove"
+    "noPlanMode" | "canPromote" | "canEdit" | "onPromote" | "onEdit" | "onRemove"
   >;
 }) {
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
@@ -203,24 +208,33 @@ function Tray({
   queued,
   steering,
   canPromote,
+  canEdit,
+  onResume,
   onPromote,
   onEdit,
   onRemove,
   onReorderQueued,
   onReorderSteering,
 }: PendingMessagesProps) {
-  const rowProps = { noPlanMode, canPromote, onPromote, onEdit, onRemove };
+  const rowProps = { noPlanMode, canPromote, canEdit, onPromote, onEdit, onRemove };
   return (
     <RemovableRow
       as="div"
       opens
       aria-label={msg("agent.pending.list_label")}
       role="group"
-      className="mx-3 rounded-t-xl border border-b-0 border-border bg-muted/40 p-1"
+      className="mx-3 rounded-t-[12px] border border-b-0 border-border bg-muted/40 p-1"
     >
       {paused && (
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 px-2 py-1 text-xs text-muted-foreground">
           <span role="status" className="me-auto">{msg("agent.pending.paused")}</span>
+          <button
+            type="button"
+            onClick={onResume}
+            className="shrink-0 px-1.5 text-foreground hover:underline [@media(pointer:coarse)]:min-h-[44px]"
+          >
+            {msg("agent.pending.resume")}
+          </button>
         </div>
       )}
       {!streaming && sendNowReason && <p role="status" className="px-2 py-1 text-xs text-destructive">{sendNowReason}</p>}

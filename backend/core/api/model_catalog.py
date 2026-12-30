@@ -528,6 +528,9 @@ _PLATFORM_PROVIDERS: frozenset[str] = frozenset({"openrouter"})
 # Weakest first; the order the effort menus list levels in.
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 REASONING_EFFORTS: tuple[str, ...] = get_args(ReasoningEffort)
+# Codex and Muse also report ``ultra``, and Codex ``persistent``. No hosted model takes them, so only a local CLI's
+# model lists them.
+CLI_EFFORTS: tuple[str, ...] = (*REASONING_EFFORTS, "ultra", "persistent")
 
 _DATE_SUFFIX_RE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 

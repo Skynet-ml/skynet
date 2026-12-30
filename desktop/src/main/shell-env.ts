@@ -7,11 +7,14 @@ import { SECRET_ENV_KEYS } from "./secrets";
 /**
  * The only variables a child inherits from the app's environment (§1.7). Every
  * other variable is dropped, so no provider key, base URL, profile, federation
- * id, socket or config switch reaches claude, codex or the stack. The
+ * id or config switch reaches claude, codex or the stack. The
  * stack gets its settings (APP_*, ports) as explicit overrides from index.ts,
  * never from the user's shell. Its secrets are in a file (writeStackSecrets).
  * The DOCKER_* keys select the Docker daemon (Colima, remote contexts); they
- * carry no provider credential.
+ * carry no provider credential. The names from SSH_AUTH_SOCK on are the ones
+ * that backend/core/local/login_env.py reads from the login shell, so that git,
+ * Java and Android commands work. __MISE_DIFF stays out: it can hold the values
+ * of other variables.
  */
 export const ALLOWED_ENV_KEYS = [
   "PATH",
@@ -42,6 +45,21 @@ export const ALLOWED_ENV_KEYS = [
   "DOCKER_CONFIG",
   "DOCKER_CERT_PATH",
   "DOCKER_TLS_VERIFY",
+  "SSH_AUTH_SOCK",
+  "JAVA_HOME",
+  "ANDROID_HOME",
+  "ANDROID_SDK_ROOT",
+  "PNPM_HOME",
+  "HOMEBREW_PREFIX",
+  "HOMEBREW_CELLAR",
+  "HOMEBREW_REPOSITORY",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "AZURE_CONFIG_DIR",
+  "GH_CONFIG_DIR",
+  "GLAB_CONFIG_DIR",
+  "DO_NOT_TRACK",
 ] as const;
 
 /** Every variable with one of these prefixes is inherited too (locale and XDG directories). */

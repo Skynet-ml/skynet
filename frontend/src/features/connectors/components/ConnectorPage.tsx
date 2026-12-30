@@ -78,7 +78,7 @@ export function ConnectorPage({
             {status ?? (
               <span role="status" className="flex h-4 items-center gap-1">
                 <span className="sr-only">{msg("share.loading")}</span>
-                <Bone className="size-2 rounded-full" />
+                <Bone className="size-2 rounded-none" />
                 <Bone className="h-3 w-20" />
               </span>
             )}
@@ -94,7 +94,7 @@ export function ConnectorPage({
               aria-busy={action.busy || undefined}
               onClick={action.run}
             >
-              {action.busy && <Spinner size="sm" />}
+              {action.busy && <Spinner size="sm" name="connector-page-action" idle={null} />}
               {action.label}
             </Button>
           )}

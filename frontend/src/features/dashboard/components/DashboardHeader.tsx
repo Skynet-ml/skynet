@@ -41,7 +41,7 @@ function StatCell({
       <div className="flex min-w-0 items-start gap-2 text-[0.625rem] [&>p]:min-w-0 [&>p]:overflow-visible [&>p]:break-words [&>p]:whitespace-normal">
         {icon ?? (
           <span
-            className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]} ${pulse ? "animate-pulse" : ""}`}
+            className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 ${ACCENT_DOT[accent]} ${pulse ? "animate-pulse" : ""}`}
             aria-hidden
           />
         )}

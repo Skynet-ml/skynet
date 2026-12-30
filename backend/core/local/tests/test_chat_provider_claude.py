@@ -8,10 +8,12 @@ import os
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from base64 import b64encode
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import partial
@@ -20,8 +22,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pypdf import PdfWriter
 
-from core.local import claude_code, cli_update
+from core.local import claude_code, claude_messages, cli_update
 from core.local.chat_providers import claude, kept_clis
 from core.local.chat_providers.base import (
     USER_AWAY,
@@ -33,6 +36,7 @@ from core.local.chat_providers.base import (
     ContextCompacted,
     ContextCompacting,
     FileChange,
+    GoalUpdated,
     InputOption,
     InputQuestion,
     McpEndpoint,
@@ -41,6 +45,7 @@ from core.local.chat_providers.base import (
     PlanUpdated,
     PromptSuggestions,
     ProposedPlan,
+    ProviderEvent,
     ReasoningDelta,
     SessionConfig,
     SessionTitled,
@@ -82,8 +87,18 @@ def read():
     if not line:
         sys.exit(0)
     message = json.loads(line)
+    if answer_mcp(message):
+        return read()
     log("stdin", message)
     return message
+
+def answer_mcp(message):
+    # The session asks for the state of the MCP servers after its first prompt; the scenarios do not count it.
+    if message.get("request", {}).get("subtype") != "mcp_status":
+        return False
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+         "response": {"mcpServers": []}}})
+    return True
 
 log("argv", args)
 log("pid", os.getpid())
@@ -244,6 +259,22 @@ elif scenario == "rich":
          "content": "Stop says: keep going"})
     result(total_cost_usd=0.25, modelUsage={"claude-opus-5-5": {"contextWindow": 200000}})
     finish()
+elif scenario == "limit":
+    after = os.environ["FAKE_AFTER"]
+    out({"type": "rate_limit_event", "session_id": "sess-1", "rate_limit_info": {
+         "rateLimitType": "five_hour", "resetsAt": 4102444800, **json.loads(os.environ["FAKE_LIMIT"])}})
+    if after == "wait":
+        while read().get("request", {}).get("subtype") != "interrupt":
+            pass
+        time.sleep(30)
+    if after == "exit":
+        sys.exit(1)
+    if after == "answer":
+        delta("text_delta", "text", "hello")
+    if after in ("answer", "slow"):
+        time.sleep(1)
+    result(is_error=after == "refuse", text={"empty": "", "refuse": "You have hit your limit"}.get(after, "done"))
+    finish()
 elif scenario == "overage":
     info = {"status": "allowed", "rateLimitType": "seven_day_overage_included", "utilization": 0.7,
             "resetsAt": 4102444800}
@@ -371,6 +402,8 @@ elif scenario == "titled":
         if not line:
             break
         message = json.loads(line)
+        if answer_mcp(message):
+            continue
         log("stdin", message)
         if message.get("request", {}).get("subtype") == "get_context_usage":
             answer_context(message)
@@ -643,6 +676,7 @@ def _config(tmp_path: Path, scenario: str, **changes: Any) -> SessionConfig:
         "mode": ChatMode.SUPERVISED,
         "mcp": McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-secret"),
         "env": {"FAKE_SCENARIO": scenario},
+        "prompt_suggestions": True,
     }
     values.update(changes)
     return SessionConfig(**values)
@@ -755,7 +789,7 @@ async def test_launch_args_per_mode(fake_cli: Path, tmp_path: Path, mode: ChatMo
     assert "--include-partial-messages" in argv
     assert argv[argv.index("--prompt-suggestions") + 1] == "true"
     assert "--thinking=adaptive" in argv
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"fastMode": False, "showThinkingSummaries": True}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"showThinkingSummaries": True}
     assert "--effort" not in argv
     assert "--resume" not in argv
     assert not any("tok-secret" in arg for arg in argv)
@@ -842,39 +876,20 @@ async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: Approva
         ]
 
 
-async def test_full_access_answers_a_permission_request_itself(fake_cli: Path, tmp_path: Path) -> None:
-    """A Full access chat allows a call that the CLI asks about, with no card, as after ``EnterPlanMode``.
-
-    Args:
-        fake_cli: The log file that the fake ``claude`` writes.
-        tmp_path: The test's temporary folder.
-    """
-    session = claude.PROVIDER.create()
-    events = await _collect(session, _config(tmp_path, "tool", mode=ChatMode.FULL_ACCESS))
-    await session.close()
-    assert not [event for event in events if isinstance(event, ApprovalRequested)]
-    assert ToolFinished(call_id="toolu_1", output="file.txt") in events
-    replies = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
-    assert replies[0]["response"] == {
-        "behavior": "allow",
-        "updatedInput": {"command": "ls -la"},
-        "toolUseID": "toolu_1",
-    }
-
-
 @pytest.mark.parametrize(
     ("ask", "changes"),
     [
+        ({}, {}),
         ({"matched_ask_rule": {"rule": "Bash(ls:*)"}}, {}),
         ({"requires_user_interaction": True}, {}),
         ({"decision_reason_type": "safetyCheck"}, {}),
         ({}, {"interaction_mode": "plan"}),
     ],
 )
-async def test_full_access_still_asks_when_a_person_must_answer(
+async def test_full_access_asks_the_user_when_the_cli_asks(
     fake_cli: Path, tmp_path: Path, ask: dict[str, Any], changes: dict[str, Any]
 ) -> None:
-    """The user's ask rules, the CLI's own safety asks and a chosen plan turn keep their card.
+    """The CLI answers what its bypass mode allows, so each request that it still sends gets a card.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -893,50 +908,235 @@ async def test_full_access_still_asks_when_a_person_must_answer(
     assert [event.request_id for event in events if isinstance(event, ApprovalRequested)] == ["perm-1"]
 
 
-@pytest.mark.parametrize("ask", ["early", "late"])
-@pytest.mark.parametrize("fields", [{}, {"parent_tool_use_id": "toolu_bg"}])
-async def test_a_background_subagent_gets_its_full_access_answer_between_turns(
-    fake_cli: Path, tmp_path: Path, no_live: None, ask: str, fields: dict[str, str]
+@pytest.mark.parametrize(
+    ("mode", "reported", "asks"),
+    [
+        (ChatMode.FULL_ACCESS, [], False),
+        (ChatMode.FULL_ACCESS, ["plan"], True),
+        (ChatMode.FULL_ACCESS, ["plan", "bypassPermissions"], False),
+        (ChatMode.SUPERVISED, [], True),
+    ],
+)
+async def test_a_removal_is_denied_only_while_the_cli_is_in_bypass_mode(
+    fed: _Fed, mode: ChatMode, reported: list[str], asks: bool
 ) -> None:
-    """A subagent that asks after the turn ended goes on at once; its end still wakes the chat.
+    """The mode that the CLI reports decides, not the mode of the chat.
+
+    Args:
+        fed: The chat.
+        mode: The chat's mode.
+        reported: The modes that the CLI reports after its start.
+        asks: Whether the removal gets a card.
+    """
+    request = {
+        "subtype": "can_use_tool",
+        "tool_name": "Bash",
+        "input": {"command": "rm -rf /"},
+        "tool_use_id": "tu_rm",
+        "decision_reason": "Dangerous rm operation",
+    }
+    session = claude.PROVIDER.create()
+
+    async def decline(event: ApprovalRequested) -> None:
+        """Decline a card.
+
+        Args:
+            event: The request.
+        """
+        await session.respond(event.request_id, ApprovalDecision.DECLINE)
+
+    turn = asyncio.create_task(_collect(session, replace(fed.config, mode=mode), decline))
+    await _until(lambda: fed.prompts() == 1)
+    fed.feed(
+        _INIT,
+        *({"type": "system", "subtype": "status", "permissionMode": name} for name in reported),
+        {"type": "control_request", "request_id": "perm-rm", "request": request},
+        _RESULT,
+        _SUGGESTION,
+    )
+    events = await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert bool([event for event in events if isinstance(event, ApprovalRequested)]) is asks
+    (reply,) = [m["response"]["response"] for m in _log(fed.log, "stdin") if m.get("type") == "control_response"]
+    assert reply["behavior"] == "deny"
+    assert ("removal safety check" in reply["message"]) is not asks
+
+
+_BASH_ASK = {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_sub"}
+_QUESTION_ASK = {
+    "subtype": "can_use_tool",
+    "tool_name": "AskUserQuestion",
+    "input": {"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]},
+    "tool_use_id": "toolu_sub",
+}
+
+
+@pytest.mark.parametrize("ask", ["early", "late"])
+@pytest.mark.parametrize("mode", [ChatMode.SUPERVISED, ChatMode.FULL_ACCESS])
+@pytest.mark.parametrize("decision", [ApprovalDecision.ACCEPT, ApprovalDecision.DECLINE])
+async def test_a_background_subagents_ask_between_turns_waits_for_the_user(
+    fake_cli: Path, tmp_path: Path, no_live: None, ask: str, mode: ChatMode, decision: ApprovalDecision
+) -> None:
+    """The ask wakes the chat unanswered, its card gets the user's answer, and the CLI is kept while the work goes on.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
         tmp_path: The test's temporary folder.
         no_live: Clears the kept CLIs.
         ask: When the subagent asks.
-        fields: More top-level fields of the request, as a subagent's other lines have.
+        mode: The chat's permission mode. The CLI asks in its bypass mode only for what that mode does not allow.
+        decision: The user's answer.
+    """
+
+    def replies() -> list[dict[str, Any]]:
+        """Read the host's answers from the fake CLI's log.
+
+        Returns:
+            The answers so far.
+        """
+        return [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
+
+    woke = asyncio.Event()
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake", "FAKE_BG_ASK": ask, "FAKE_BG_LONG": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set, mode=mode))
+    await session.close()
+    await asyncio.wait_for(woke.wait(), 5)
+    assert replies() == []
+
+    async def answer(event: ApprovalRequested) -> None:
+        """Answer the card after a wait, in which nothing else answers it.
+
+        Args:
+            event: The request.
+        """
+        await asyncio.sleep(0.3)
+        assert replies() == []
+        await session.respond(event.request_id, decision)
+
+    session = claude.PROVIDER.create()
+    config = _kept_config(tmp_path, env=env, resume_id="sess-1", wake=True, on_wake=woke.set, mode=mode)
+    events = await asyncio.wait_for(_collect(session, config, answer), 5)
+    await session.close()
+    assert [e.request_id for e in events if isinstance(e, ApprovalRequested)] == ["perm-bg"]
+    assert not [e for e in events if isinstance(e, ToolStarted)]
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].stop_reason == "end_turn"
+    (sent,) = replies()
+    assert sent["response"]["behavior"] == ("allow" if decision is ApprovalDecision.ACCEPT else "deny")
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, env=env, resume_id="sess-1", mode=mode))
+    await session.close()
+    assert TextDelta(text="turn 2") in events
+    assert len(_log(fake_cli, "argv")) == 1
+
+
+async def test_a_background_subagents_question_shows_in_a_wake_turn(
+    fake_cli: Path, tmp_path: Path, no_live: None
+) -> None:
+    """The answer reaches the subagent, and the turn goes on when the CLI begins its own.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
     """
     woke = asyncio.Event()
     env = {
         "FAKE_SCENARIO": "multi",
         "FAKE_TASK": "wake",
-        "FAKE_BG_ASK": ask,
-        "FAKE_BG_FIELDS": json.dumps(fields),
+        "FAKE_BG_ASK": "late",
+        "FAKE_BG_REQUEST": json.dumps(_QUESTION_ASK),
     }
     session = claude.PROVIDER.create()
-    await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set, mode=ChatMode.FULL_ACCESS))
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set))
     await session.close()
     await asyncio.wait_for(woke.wait(), 5)
-    entry = kept_clis.kept["sess-1"]
-    assert isinstance(entry, claude._Live)
-    assert b"control_request" not in entry.buffer[0]
-    replies = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
-    assert [(r["request_id"], r["response"]["behavior"]) for r in replies] == [("perm-bg", "allow")]
+    session = claude.PROVIDER.create()
+    asked: list[UserInputRequested] = []
+    async for event in session.run_turn(_kept_config(tmp_path, env=env, resume_id="sess-1", wake=True), ""):
+        if isinstance(event, UserInputRequested):
+            asked.append(event)
+            await session.respond_input(event.request_id, {event.questions[0].id: ["A"]})
+    await session.close()
+    assert len(asked) == 1
+    (sent,) = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
+    assert sent["response"]["behavior"] == "allow"
+
+
+async def test_stop_ends_a_wake_turn_whose_card_waits(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """A stopped card is no approval.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    woke = asyncio.Event()
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake", "FAKE_BG_ASK": "late", "FAKE_BG_LONG": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set))
+    await session.close()
+    await asyncio.wait_for(woke.wait(), 5)
+    session = claude.PROVIDER.create()
+    config = _kept_config(tmp_path, env=env, resume_id="sess-1", wake=True)
+    events = await asyncio.wait_for(_collect(session, config, lambda _event: session.interrupt()), 10)
+    await session.close()
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].stop_reason == "interrupted"
+    answers = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
+    assert all(sent["response"]["behavior"] == "deny" for sent in answers)
+
+
+@pytest.mark.parametrize("full_access", [True, False])
+@pytest.mark.parametrize("body", [_BASH_ASK, _QUESTION_ASK])
+def test_an_ask_that_no_wake_turn_can_show_is_declined(full_access: bool, body: dict[str, Any]) -> None:
+    """Without a wake turn nobody can answer, so the ask gets a denial and never an approval.
+
+    Args:
+        full_access: Whether the CLI is in its bypass mode.
+        body: What the CLI asks.
+    """
+    line = json.dumps({"type": "control_request", "request_id": "r", "request": body}).encode()
+    sent = claude._between_turns_answer(line, full_access, wakes=False)
+    assert sent is not None
+    assert sent["response"]["response"]["behavior"] == "deny"
+    assert sent["response"]["response"]["message"] == USER_AWAY
+    assert claude._between_turns_answer(line, full_access, wakes=True) is None
+
+
+async def test_a_card_names_only_the_background_subagent_that_asks() -> None:
+    """The main agent and a subagent that it waits for get no name."""
+    session = claude.ClaudeCodeSession()
+    for task in ("bg", "fg"):
+        session._open_tasks.add(task)
+        session._task_calls[task] = f"call-{task}"
+        session._titles[task] = f"Look at {task}"
+    session._started_tools |= {"call-bg", "call-fg"}
+    session._finished_tools.add("call-bg")
+    ask = {**_BASH_ASK, "decision_reason": "Needs a check"}
+    reasons = [
+        event.reason
+        for agent in ("bg", "fg", None)
+        for event in await session._control_request({"request_id": "r", "request": {**ask, "agent_id": agent}})
+        if isinstance(event, ApprovalRequested)
+    ]
+    assert reasons == ["Look at bg\nNeeds a check", "Needs a check", "Needs a check"]
+    headers = [
+        event.questions[0].header
+        for agent in ("bg", None)
+        for event in await session._control_request(
+            {"request_id": "q", "request": {**_QUESTION_ASK, "agent_id": agent}}
+        )
+        if isinstance(event, UserInputRequested)
+    ]
+    assert headers == ["Look at bg \u00b7 Pick", "Pick"]
 
 
 @pytest.mark.parametrize("ask", ["early", "late"])
 @pytest.mark.parametrize(
     ("request_body", "answer"),
     [
-        (
-            {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_sub"},
-            {"behavior": "deny", "message": USER_AWAY, "toolUseID": "toolu_sub"},
-        ),
-        (
-            {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": []}},
-            {"behavior": "deny", "message": USER_AWAY},
-        ),
         ({"subtype": "elicitation"}, {"action": "cancel"}),
         ({"subtype": "other"}, None),
     ],
@@ -944,7 +1144,7 @@ async def test_a_background_subagent_gets_its_full_access_answer_between_turns(
 async def test_a_background_subagents_request_between_turns_holds_back_no_message(
     fake_cli: Path, tmp_path: Path, no_live: None, ask: str, request_body: dict[str, Any], answer: dict[str, Any] | None
 ) -> None:
-    """A supervised chat answers the request at once with no wake turn, and a message runs while the work goes on.
+    """A request that no card can show gets its answer at once with no wake turn, and a message runs while the work goes on.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -991,53 +1191,6 @@ async def test_a_background_subagents_request_between_turns_holds_back_no_messag
     assert len(_log(fake_cli, "argv")) == 1
     assert kept_clis.open_background_calls() == {"toolu_bg"}
     assert not woke.is_set()
-
-
-async def test_a_decline_in_a_wake_turn_says_that_the_user_is_away(
-    fake_cli: Path, tmp_path: Path, no_live: None
-) -> None:
-    """The model must not read that the user declined, because the user never saw the request.
-
-    Args:
-        fake_cli: The log file that the fake ``claude`` writes.
-        tmp_path: The test's temporary folder.
-        no_live: Clears the kept CLIs.
-    """
-    woke = asyncio.Event()
-    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake", "FAKE_BG_ASK": "turn"}
-    session = claude.PROVIDER.create()
-    await _collect(session, _kept_config(tmp_path, env=env, on_wake=woke.set))
-    await session.close()
-    await asyncio.wait_for(woke.wait(), 5)
-    session = claude.PROVIDER.create()
-    await _collect(
-        session,
-        _kept_config(tmp_path, env=env, resume_id="sess-1", wake=True),
-        lambda event: session.respond(event.request_id, ApprovalDecision.DECLINE),
-    )
-    session._inputs["q"] = {"input": {"questions": []}, "tool_use_id": "toolu_q"}
-    replies: list[dict[str, Any]] = []
-
-    async def reply(request_id: str, response: dict[str, Any]) -> bool:
-        """Record an answer.
-
-        Args:
-            request_id: The request.
-            response: The answer.
-
-        Returns:
-            ``True``.
-        """
-        replies.append(response)
-        return True
-
-    session._reply = reply
-    await session.respond_input("q", {})
-    await session.close()
-    (sent,) = [m["response"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_response"]
-    assert (sent["request_id"], sent["response"]["behavior"]) == ("perm-bg", "deny")
-    assert sent["response"]["message"] == USER_AWAY
-    assert replies == [{"behavior": "deny", "message": USER_AWAY, "toolUseID": "toolu_q"}]
 
 
 async def test_approval_decline(fake_cli: Path, tmp_path: Path) -> None:
@@ -1402,15 +1555,22 @@ async def test_an_added_account_lists_its_own_models(tmp_path: Path, monkeypatch
     assert (tmp_path / "reads").read_text().split() == ["first:skynet-account", "added:"]
 
 
-def test_claude_env_offers_todo_write() -> None:
-    """The CLI gets the switches that offer ``TodoWrite``, which the plan card reads."""
-    env = claude_code.claude_env()
+def test_claude_env_leaves_the_tools_and_timeouts_to_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skynet sets no to-do switch and no global MCP timeout, and the user's own values reach the CLI.
 
-    # Claude Code 2.1 offers no to-do tool in print mode without these two.
-    assert env["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == "1"
-    assert env["CLAUDE_CODE_ENABLE_TASKS"] == "0"
-    # Tool search would defer it behind a ToolSearch call.
-    assert env["CLAUDE_CODE_UPFRONT_TOOLS"] == "TodoWrite"
+    Args:
+        monkeypatch: Sets the variables of the CLI settings.
+    """
+    names = ("ENABLE_TODO_TOOLS", "ENABLE_TASKS", "UPFRONT_TOOLS")
+    own = {"MCP_TOOL_TIMEOUT": "5000", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}
+    monkeypatch.setattr(claude_code, "cli_env", dict)
+    monkeypatch.setattr(claude_code.cli_settings, "user_env", lambda _provider: {})
+    env = claude_code.claude_env()
+    assert not {"MCP_TOOL_TIMEOUT", *(f"CLAUDE_CODE_{name}" for name in names)} & env.keys()
+    assert env["DISABLE_AUTOUPDATER"] == "1"
+
+    monkeypatch.setattr(claude_code.cli_settings, "user_env", lambda _provider: own)
+    assert own.items() <= claude_code.claude_env().items()
 
 
 def test_tool_classification() -> None:
@@ -1525,8 +1685,6 @@ async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> Non
     assert json.loads(argv[argv.index("--settings") + 1]) == {
         "fastMode": True,
         "showThinkingSummaries": True,
-        # The classifier of Auto mode would approve commands in place of the user.
-        "useAutoModeDuringPlan": False,
     }
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert "--allow-dangerously-skip-permissions" not in argv
@@ -1568,11 +1726,9 @@ async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
     events = await _collect(session, normal, _answer(session, ApprovalDecision.ACCEPT))
     await session.close()
     asked = [event for event in events if isinstance(event, ApprovalRequested)]
-    assert len(asked) == (0 if mode is ChatMode.FULL_ACCESS else 1)
+    assert len(asked) == 1
     first, second = _log(fake_cli, "argv")
-    settings = [json.loads(argv[argv.index("--settings") + 1]) for argv in (first, second)]
     assert [argv[argv.index("--permission-mode") + 1] for argv in (first, second)] == ["plan", flag]
-    assert [item.get("useAutoModeDuringPlan") for item in settings] == [False, None]
 
 
 @pytest.mark.parametrize("scoped", [[], [{"display_name": "Fable", "utilization": 40, "resets_at": None}]])
@@ -1591,9 +1747,9 @@ async def test_overage_included_window(fake_cli: Path, tmp_path: Path, scoped: l
     await session.close()
     notice = next(event for event in events if isinstance(event, Notice))
     if scoped:
-        assert "until the 7-day Fable limit resets" in notice.message
+        assert notice.message == "Claude 7-day Fable usage limit reached."
     else:
-        assert "until the 7-day model limit resets" in notice.message
+        assert notice.message == "Claude 7-day model usage limit reached."
 
 
 async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
@@ -1655,8 +1811,10 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
         level="warning", message="Claude API rate limit. Retry 1 of 10.", kind="retry", retry_in_s=1.5
     )
     assert notices[2].kind == "rate_limit"
-    assert notices[2].message.startswith("Claude usage limit reached. This turn is paused until the 5-hour limit")
-    assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached(4102444800.0)]
+    assert notices[2].message == "Claude 5-hour usage limit reached."
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [
+        UsageLimitReached(4102444800.0, window_label="5h")
+    ]
     assert notices[3] == Notice(level="warning", message="Model is deprecated")
     assert len(notices) == 4
     assert events[-3] == UsageUpdated(
@@ -1868,13 +2026,18 @@ async def test_attachments(fake_cli: Path, tmp_path: Path) -> None:
     png = tmp_path / "a.png"
     png.write_bytes(b"PNG")
     pdf = tmp_path / "b.pdf"
-    pdf.write_bytes(b"PDF")
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.write(pdf)
+    broken = tmp_path / "d.pdf"
+    broken.write_bytes(b"PDF")
     txt = tmp_path / "c.txt"
     txt.write_text("text")
     attachments = (
         Attachment(path=png, name="a.png", mime_type="image/png"),
         Attachment(path=pdf, name="b.pdf", mime_type="application/pdf"),
         Attachment(path=txt, name="c.txt", mime_type="text/plain"),
+        Attachment(path=broken, name="d.pdf", mime_type="application/pdf"),
     )
     session = claude.PROVIDER.create()
     await _collect(session, _config(tmp_path, "text", attachments=attachments))
@@ -1883,13 +2046,14 @@ async def test_attachments(fake_cli: Path, tmp_path: Path) -> None:
     assert content[0] == {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "UE5H"}}
     assert content[1] == {
         "type": "document",
-        "source": {"type": "base64", "media_type": "application/pdf", "data": "UERG"},
+        "source": {"type": "base64", "media_type": "application/pdf", "data": b64encode(pdf.read_bytes()).decode()},
     }
     assert content[2] == {
         "type": "text",
         "text": (
             f'hi\n\n[Attached image "a.png" is saved at: {png}]\n\n'
             f'[Attached file "b.pdf" is saved at: {pdf}]\n\n[Attached file "c.txt" is saved at: {txt}]'
+            f'\n\n[Attached file "d.pdf" is saved at: {broken}]'
         ),
     }
 
@@ -2046,6 +2210,31 @@ async def test_fork_argv(fake_cli: Path, tmp_path: Path) -> None:
     assert "--resume-session-at" not in argv
 
 
+@pytest.mark.parametrize("keep_alive", [False, True])
+async def test_the_setting_off_asks_claude_for_no_suggestion(
+    tmp_path: Path, fake_cli: Path, no_live: None, monkeypatch: pytest.MonkeyPatch, keep_alive: bool
+) -> None:
+    """With the setting off, the CLI gets no flag, so it makes no extra call, and a kept CLI holds no turn.
+
+    Args:
+        tmp_path: The working folder.
+        fake_cli: The fake CLI's log.
+        no_live: Stops a kept CLI.
+        monkeypatch: Makes a wait for a suggestion longer than the test allows.
+        keep_alive: Whether the CLI stays up after the turn.
+    """
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 60.0)
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "multi" if keep_alive else "text", keep_alive=keep_alive, prompt_suggestions=False)
+    try:
+        async with asyncio.timeout(20):
+            events = await _collect(session, config)
+    finally:
+        await session.close()
+    assert events[-1].stop_reason == "end_turn"
+    assert "--prompt-suggestions" not in _log(fake_cli, "argv")[0]
+
+
 def test_offerable_suggestion() -> None:
     """Suggestions follow T3's filter."""
     assert claude.offerable_suggestion(" Ship it ", "hi", False) == "Ship it"
@@ -2077,19 +2266,58 @@ async def test_a_limit_names_its_window_only_when_it_stops_one_model(kind: str |
     """
     session = claude.PROVIDER.create()
     reached = session._limit_notice({"status": "rejected", "rateLimitType": kind, "resetsAt": 4102444800})
-    assert reached[1:] == [UsageLimitReached(4102444800.0, window)]
+    label = {"five_hour": "5h", "seven_day": "7d"}.get(str(kind))
+    assert reached[1:] == [UsageLimitReached(4102444800.0, window, label)]
 
 
 def test_usage_limit_notice() -> None:
-    """The usage-limit text and wait match T3's describeClaudeUsageLimit."""
+    """The text names the limit and its reset, and never says that the turn waits."""
     info = {"rateLimitType": "seven_day", "resetsAt": 1000 + 2 * 3600 + 5 * 60}
-    assert claude._usage_limit_notice(info, 1000) == (
-        "Claude usage limit reached. This turn is paused until the 7-day limit resets in 2h 5m."
-    )
-    assert (
-        claude._usage_limit_notice({}, 1000)
-        == "Claude usage limit reached. This turn is paused until the limit resets."
-    )
+    assert claude._usage_limit_notice(info, 1000) == "Claude 7-day usage limit reached. It resets in 2h 5m."
+    assert claude._usage_limit_notice({}, 1000) == "Claude usage limit reached."
+
+
+@pytest.mark.parametrize(
+    ("last", "after", "error"),
+    [
+        ({"status": "rejected"}, "wait", "Claude 5-hour usage limit reached."),
+        ({"status": "rejected"}, "exit", "Claude 5-hour usage limit reached."),
+        ({"status": "rejected"}, "empty", "Claude 5-hour usage limit reached."),
+        ({"status": "rejected"}, "refuse", "You have hit your limit"),
+        ({"status": "rejected"}, "answer", None),
+        ({"status": "allowed_warning"}, "slow", None),
+        ({"status": "rejected", "overageStatus": "allowed"}, "slow", None),
+        ({"status": "rejected", "isUsingOverage": True}, "slow", None),
+    ],
+)
+async def test_a_usage_limit_ends_the_turn_with_its_error(
+    fake_cli: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    last: dict[str, Any],
+    after: str,
+    error: str | None,
+) -> None:
+    """A CLI that waits for the reset is stopped. A warning, credits or a model that answers end nothing.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Shortens the time that the CLI has to end by itself.
+        last: The limit event's state.
+        after: What the CLI does after the event.
+        error: The turn's error, or ``None`` when it ends well.
+    """
+    monkeypatch.setattr(claude, "_USAGE_LIMIT_GRACE_SECONDS", 0.3)
+    env = {"FAKE_SCENARIO": "limit", "FAKE_LIMIT": json.dumps(last), "FAKE_AFTER": after}
+    session = claude.PROVIDER.create()
+    events = await asyncio.wait_for(_collect(session, _config(tmp_path, "limit", env=env)), 15)
+    await session.close()
+    done = events[-1]
+    assert isinstance(done, TurnCompleted)
+    assert (done.stop_reason, done.error) == ("error" if error else "end_turn", error)
+    reached = [event for event in events if isinstance(event, UsageLimitReached)]
+    assert reached == ([UsageLimitReached(4102444800.0, window_label="5h")] if last == {"status": "rejected"} else [])
 
 
 @pytest.mark.parametrize(
@@ -2547,7 +2775,7 @@ async def test_a_resumed_session_knows_its_cost_from_the_second_turn(
 
 
 async def test_a_turn_with_other_options_starts_cold(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
-    """A changed model stops the kept CLI and resumes the session in a new one.
+    """A changed system prompt stops the kept CLI and resumes the session in a new one.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -2557,7 +2785,7 @@ async def test_a_turn_with_other_options_starts_cold(fake_cli: Path, tmp_path: P
     _save_session(tmp_path)
     pid = await _first_turn(tmp_path)
     session = claude.PROVIDER.create()
-    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", model="claude-sonnet-5-5"))
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", system_prompt="Be brief."))
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
     first, second = _log(fake_cli, "argv")
@@ -3788,6 +4016,48 @@ async def test_a_task_that_ends_in_a_kept_cli_reaches_the_next_turn(
     assert kept_clis.open_background_calls() == set()
 
 
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_suggestion_setting_waits_for_background_work(
+    fake_cli: Path, tmp_path: Path, no_live: None, on: bool
+) -> None:
+    """A changed setting does not stop a kept CLI with background work, and starts a new CLI when that work ended.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        on: Whether the setting was on when the CLI started.
+    """
+    _save_session(tmp_path)
+    env = {"FAKE_SCENARIO": "multi", "FAKE_TASK": "1"}
+
+    async def turn(suggest: bool, **changes: Any) -> list[ProviderEvent]:
+        """Run one turn of the chat.
+
+        Args:
+            suggest: The setting.
+            **changes: Other fields of the config.
+
+        Returns:
+            The events.
+        """
+        session = claude.PROVIDER.create()
+        config = _kept_config(tmp_path, env=env, on_wake=lambda: None, prompt_suggestions=suggest, **changes)
+        events = await _collect(session, config)
+        await session.close()
+        return events
+
+    await turn(on)
+    events = await turn(not on, resume_id="sess-1")
+    # The fake suggests with and without the flag, so only the setting of this turn can hide it.
+    hidden = BackgroundEnded | PromptSuggestions if on else BackgroundEnded
+    assert not [event for event in events if isinstance(event, hidden)]
+    assert len(_log(fake_cli, "argv")) == 1
+    kept_clis.kept["sess-1"].open_tasks.clear()
+    await turn(not on, resume_id="sess-1")
+    assert len(_log(fake_cli, "argv")) == 2
+
+
 async def test_background_work_that_stops_with_its_cli_ends_as_lost(
     fake_cli: Path, tmp_path: Path, no_live: None
 ) -> None:
@@ -3812,10 +4082,10 @@ async def test_background_work_that_stops_with_its_cli_ends_as_lost(
 
 
 @pytest.mark.parametrize("late", ["line", "ask"])
-async def test_an_earlier_turns_subagent_adds_no_row_to_a_later_turn(
+async def test_an_earlier_turns_subagent_adds_only_its_ask_to_a_later_turn(
     fake_cli: Path, tmp_path: Path, no_live: None, late: str
 ) -> None:
-    """A background subagent's own work stays out of a later turn, which has no row to put it under.
+    """A background subagent's own work has no row in a later turn, but its permission request gets a card there.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -3829,11 +4099,13 @@ async def test_an_earlier_turns_subagent_adds_no_row_to_a_later_turn(
     await session.close()
     session = claude.PROVIDER.create()
     config = _kept_config(tmp_path, env=env, resume_id="sess-1", mode=ChatMode.FULL_ACCESS, on_wake=lambda: None)
-    events = await _collect(session, config)
+    events = await _collect(session, config, _answer(session, ApprovalDecision.ACCEPT))
     await session.close()
     assert len(_log(fake_cli, "argv")) == 1
     assert TextDelta(text="turn 2") in events
-    assert not [e for e in events if isinstance(e, ToolStarted)]
+    asked = ["perm-late"] if late == "ask" else []
+    assert [e.request_id for e in events if isinstance(e, ApprovalRequested)] == asked
+    assert len([e for e in events if isinstance(e, ToolStarted)]) == len(asked)
     assert not [e for e in events if isinstance(e, TextDelta) and e.parent_call_id]
 
 
@@ -3892,6 +4164,7 @@ async def test_a_wake_turn_uses_the_woken_cli_after_a_setting_changed(
     ("tool", "tool_input", "title"),
     [
         ("TodoWrite", {"todos": [{"content": "a"}]}, ""),
+        ("TaskCreate", {"subject": "Fix it", "description": "A long text"}, "Fix it"),
         ("Bash", {"command": "ls -la", "description": "List files"}, "List files"),
         ("Bash", {"command": "ls -la"}, "ls -la"),
         ("Read", {"file_path": "/a/b.py"}, "/a/b.py"),
@@ -3929,10 +4202,8 @@ async def test_a_wake_turn_with_no_woken_cli_fails_without_a_start(
 
 
 _CODE_MODE_SETTINGS = {
-    "fastMode": False,
     "showThinkingSummaries": True,
     "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
-    "useAutoModeDuringPlan": False,
 }
 
 
@@ -3951,9 +4222,9 @@ async def test_the_code_mode_switch_goes_only_to_the_settings_of_the_started_cli
         await session.close()
     off, on = _log(fake_cli, "argv")
     place = off.index("--settings") + 1
-    assert json.loads(off[place]) == {"fastMode": False, "showThinkingSummaries": True}
+    assert json.loads(off[place]) == {"showThinkingSummaries": True}
     assert json.loads(on[place]) == _CODE_MODE_SETTINGS
-    assert claude.claude_settings(_config(tmp_path, "text")) == {"fastMode": False, "showThinkingSummaries": True}
+    assert claude.claude_settings(_config(tmp_path, "text")) == {"showThinkingSummaries": True}
 
 
 async def test_a_changed_code_mode_switch_replaces_the_kept_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
@@ -3971,7 +4242,7 @@ async def test_a_changed_code_mode_switch_replaces_the_kept_cli(fake_cli: Path, 
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
     first, second = _log(fake_cli, "argv")
-    assert json.loads(first[first.index("--settings") + 1]) == {"fastMode": False, "showThinkingSummaries": True}
+    assert json.loads(first[first.index("--settings") + 1]) == {"showThinkingSummaries": True}
     assert json.loads(second[second.index("--settings") + 1]) == _CODE_MODE_SETTINGS
     assert second[second.index("--resume") + 1] == "sess-1"
     assert await _gone(pid)
@@ -4079,7 +4350,7 @@ def test_auto_mode_never_turns_code_mode_on(tmp_path: Path, interaction_mode: st
         )
         # A plan turn is Supervised, so it asks for each call. ``cli_turn`` sends no code mode for an Auto chat's one.
         off = mode is ChatMode.AUTO and interaction_mode == "default"
-        assert settings == ({"fastMode": False, "showThinkingSummaries": True} if off else _CODE_MODE_SETTINGS)
+        assert settings == ({"showThinkingSummaries": True} if off else _CODE_MODE_SETTINGS)
 
 
 def _answer(session: claude.ClaudeCodeSession, decision: ApprovalDecision) -> Any:
@@ -4290,7 +4561,7 @@ async def test_with_the_switch_off_a_claude_chat_is_the_same_as_before_the_switc
         "-p",
         *("--output-format", "stream-json", "--verbose", "--input-format", "stream-json"),
         *("--thinking=adaptive", "--thinking-display", "summarized"),
-        *("--settings", '{"fastMode": false, "showThinkingSummaries": true}', "--model", "claude-opus-5-5"),
+        *("--settings", '{"showThinkingSummaries": true}', "--model", "claude-opus-5-5"),
         *("--permission-prompt-tool=stdio", "--allowedTools", "mcp__skynet__*", "--mcp-config", "mcp.json"),
         *("--permission-mode", "default", "--include-partial-messages", "--prompt-suggestions", "true"),
     ]
@@ -4300,7 +4571,8 @@ async def test_with_the_switch_off_a_claude_chat_is_the_same_as_before_the_switc
     )
     # The shell and Python of the fake add these by themselves.
     added = {"_", "PWD", "SHLVL", "OLDPWD", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
-    assert set(child) - set(env) - added == {"PATH", "FAKE_LOG", "CLAUDE_CONFIG_DIR"}
+    assert set(child) - set(env) - added == {"PATH", "FAKE_LOG", "CLAUDE_CONFIG_DIR", *claude.FILE_CHECKPOINTS}
+    assert child["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "true"
     assert [
         (event.call_id, event.parent_call_id)
         if isinstance(event, ToolStarted)
@@ -5217,3 +5489,485 @@ async def test_a_background_command_of_a_script_still_owes_a_reply_when_it_ends(
     session._end_asked(["tu_a"], "", is_error=False)
     await session._handle(_task_line("task_notification"))
     assert session._reply_due
+
+
+def _task_call(call: str, tool: str, tool_input: dict[str, Any], text: str, detail: Any = None) -> list[dict[str, Any]]:
+    """Build the lines of one call of a task tool.
+
+    Args:
+        call: The call's id.
+        tool: The tool.
+        tool_input: The call's input.
+        text: The result's text; one that starts with ``Error`` is a failed call.
+        detail: The CLI's ``tool_use_result``, if any.
+
+    Returns:
+        The call's line and its result's line.
+    """
+    use = {"type": "tool_use", "id": call, "name": tool, "input": tool_input}
+    done = {"type": "tool_result", "tool_use_id": call, "content": text, "is_error": text.startswith("Error")}
+    result = {"type": "user", "session_id": "sess-1", "message": {"role": "user", "content": [done]}}
+    return [
+        {"type": "assistant", "session_id": "sess-1", "message": {"role": "assistant", "content": [use]}},
+        result if detail is None else {**result, "tool_use_result": detail},
+    ]
+
+
+async def test_the_task_tools_fill_the_to_do_list(fed: _Fed) -> None:
+    """Each ``TaskCreate`` and ``TaskUpdate`` that worked sends the whole list, and other calls send none.
+
+    Args:
+        fed: The chat.
+    """
+    events = await fed.turn(
+        _INIT,
+        *_task_call(
+            "c1",
+            "TaskCreate",
+            {"subject": "Read", "activeForm": "Reading"},
+            "ok",
+            {"task": {"id": "1", "subject": "Read"}},
+        ),
+        *_task_call("c2", "TaskCreate", {"subject": "Fix"}, "Task #2 created successfully: Fix"),
+        *_task_call("c3", "TaskCreate", {"subject": "No"}, "Error: no"),
+        *_task_call("u1", "TaskUpdate", {"taskId": "1", "status": "in_progress"}, "Updated task #1 status"),
+        *_task_call("u2", "TaskUpdate", {"taskId": "2", "status": "completed"}, "", {"success": False, "taskId": "2"}),
+        *_task_call("u3", "TaskUpdate", {"taskId": "9", "status": "completed"}, "Updated task #9 status"),
+        *_task_call("u4", "TaskUpdate", {"taskId": "2", "status": "deleted"}, "", {"success": True, "taskId": "2"}),
+        *_task_call("l1", "TaskList", {}, "#1 Read"),
+        _RESULT,
+        _SUGGESTION,
+    )
+    read, fix = PlanStep("Read", "pending", "Reading"), PlanStep("Fix", "pending")
+    reading = PlanStep("Read", "in_progress", "Reading")
+    assert [event.steps for event in events if isinstance(event, PlanUpdated)] == [
+        (read,),
+        (read, fix),
+        (reading, fix),
+        (reading,),
+    ]
+
+
+async def test_a_later_turn_updates_the_tasks_of_an_earlier_one(fed: _Fed, tmp_path: Path) -> None:
+    """A turn that only updates a task still sends the whole list, which the CLI keeps in its folder.
+
+    Args:
+        fed: The chat.
+        tmp_path: Holds the CLI's folder.
+    """
+    folder = tmp_path / "cfg/tasks/sess-1"
+    folder.mkdir(parents=True)
+    rows = {
+        "10": {"id": "10", "subject": "Ship", "status": "pending"},
+        "2": {"id": "2", "subject": "Fix", "status": "in_progress", "activeForm": "Fixing"},
+        "3": {"id": "3", "subject": "Hidden", "status": "pending", "metadata": {"_internal": True}},
+    }
+    for name, row in rows.items():
+        (folder / f"{name}.json").write_text(json.dumps(row))
+    (folder / "4.json").write_text("{")
+    call = _task_call("u1", "TaskUpdate", {"taskId": "2", "status": "completed"}, "Updated task #2 status")
+    events = await fed.turn(_INIT, *call, _RESULT, _SUGGESTION)
+    (plan,) = [event for event in events if isinstance(event, PlanUpdated)]
+    assert plan.steps == (PlanStep("Fix", "completed", "Fixing"), PlanStep("Ship", "pending"))
+
+
+def _root(kind: str, *blocks: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """Build a whole message of the main thread.
+
+    Args:
+        kind: ``assistant`` or ``user``.
+        *blocks: The content blocks.
+        **fields: Other fields of the record.
+
+    Returns:
+        The record.
+    """
+    message = {"role": kind, "id": "msg_1", "content": list(blocks)}
+    return {"type": kind, "session_id": "sess-1", "parent_tool_use_id": None, "message": message, **fields}
+
+
+def _requests(fed: _Fed, subtype: str) -> list[dict[str, Any]]:
+    """List the control requests of one kind that the CLIs got.
+
+    Args:
+        fed: The chat.
+        subtype: The kind.
+
+    Returns:
+        The requests, oldest first.
+    """
+    sent = [message.get("request") or {} for message in _log(fed.log, "stdin")]
+    return [request for request in sent if request.get("subtype") == subtype]
+
+
+def _notices(events: list[Any]) -> list[str]:
+    """List the texts of a turn's notices.
+
+    Args:
+        events: The turn's events.
+
+    Returns:
+        The texts.
+    """
+    return [event.message for event in events if isinstance(event, Notice)]
+
+
+async def test_a_refused_call_gives_one_notice_with_the_subagent_name(fed: _Fed) -> None:
+    """A call that Claude Code refuses by itself is told once, also between turns, with its subagent's name.
+
+    Args:
+        fed: The chat.
+    """
+    denied = {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "agent_id": "a",
+        "decision_reason": "Rule Bash(rm:*)",
+    }
+    started = {**_task_line("task_started"), "description": "Check the docs"}
+    text = 'Claude Code blocked Bash in subagent "Check the docs": Rule Bash(rm:*)'
+    events = await fed.turn(_INIT, started, denied, denied, _said("first"), _RESULT, _SUGGESTION)
+    assert _notices(events) == [text]
+    nested = {**_task_line("task_started", "b"), "description": "Read the code"}
+    fed.feed(nested, {**denied, "agent_id": "b"}, {**denied, "agent_id": "b"})
+    await _until(lambda: bool(fed.ends))
+    assert _notices(fed.ends) == ['Claude Code blocked Bash in subagent "Read the code": Rule Bash(rm:*)']
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({"terminal_reason": "prompt_too_long"}, claude_messages._CONTEXT_FULL),
+        ({"is_error": True, "api_error_status": 529, "result": "x"}, claude_messages._OVERLOADED),
+        ({"is_error": True, "result": "", "errors": ["[ede_diagnostic] x", "It broke."]}, "It broke."),
+        ({"terminal_reason": "completed"}, None),
+    ],
+)
+async def test_a_result_that_failed_says_why(fed: _Fed, fields: dict[str, Any], error: str | None) -> None:
+    """A result that says success but did no work is an error, and the CLI's debug lines stay out of it.
+
+    Args:
+        fed: The chat.
+        fields: The result's fields.
+        error: The turn's error.
+    """
+    events = await fed.turn(_INIT, _said("a"), {**_RESULT, **fields}, _SUGGESTION)
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert done.error == error
+
+
+async def test_a_standard_speed_reply_to_a_fast_turn_is_told_once(fed: _Fed) -> None:
+    """A turn that asked for fast mode and got standard speed says why, once in a session.
+
+    Args:
+        fed: The chat.
+    """
+    claude._told.clear()
+    usage = {"input_tokens": 1, "output_tokens": 1, "speed": "standard"}
+    reply = _root("assistant", {"type": "text", "text": "a"})
+    reply["message"]["usage"] = usage
+    result = {**_RESULT, "fast_mode_state": "cooldown"}
+    fast = TurnOptions(fast_mode=True)
+    start = {"type": "message_start", "message": {"usage": usage}}
+    stream = {"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": None, "event": start}
+    first = await fed.turn(_INIT, stream, reply, result, _SUGGESTION, options=fast)
+    second = await fed.turn(_INIT, stream, reply, result, _SUGGESTION, options=fast, resume_id="sess-1")
+    assert _notices(first) == ["Fast mode is cooling down after a rate limit. Claude is answering at standard speed."]
+    assert _notices(second) == []
+
+
+async def test_a_goal_is_followed_until_it_is_met(fed: _Fed) -> None:
+    """A set goal is active, stays so in the next turn, and is met when Claude ends that turn by itself.
+
+    Args:
+        fed: The chat.
+    """
+    said = _root("assistant", {"type": "text", "text": "Goal set: All tests pass"})
+    said["message"]["model"] = "<synthetic>"
+    first = await fed.turn(_INIT, said, _RESULT, _SUGGESTION)
+    work = _root("assistant", {"type": "text", "text": "Done."})
+    second = await fed.turn(_INIT, work, {**_RESULT, "terminal_reason": "completed"}, _SUGGESTION, resume_id="sess-1")
+    goals = [[event for event in events if isinstance(event, GoalUpdated)] for events in (first, second)]
+    assert goals == [
+        [GoalUpdated(objective="All tests pass", status="active")],
+        [GoalUpdated(objective="All tests pass", status="complete")],
+    ]
+
+
+async def test_a_silent_model_api_ends_the_turn(fed: _Fed, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that gets nothing ends the turn with an error; a running command does not count as silence.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Shortens the wait.
+    """
+    monkeypatch.setattr(claude, "_API_SILENCE_SECONDS", 0.3)
+    requesting = {"type": "system", "subtype": "status", "status": "requesting"}
+    events = await fed.turn(_INIT, requesting)
+    assert isinstance(events[-1], TurnCompleted)
+    assert (events[-1].error or "").startswith("Claude sent nothing for 10 minutes.")
+    assert _requests(fed, "interrupt")
+    call = _root("assistant", {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {"command": "sleep 1"}})
+    session = claude.PROVIDER.create()
+    before = fed.prompts()
+    turn = asyncio.create_task(_collect(session, replace(fed.config, resume_id="sess-1")))
+    await _until(lambda: fed.prompts() > before)
+    fed.feed(_INIT, requesting, call)
+    await asyncio.sleep(0.6)
+    assert not turn.done()
+    fed.feed(_RESULT, _SUGGESTION)
+    events = await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert events[-1].error is None
+
+
+@pytest.mark.parametrize("in_background", [False, True])
+async def test_a_steer_moves_the_running_command_to_the_background(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, in_background: bool
+) -> None:
+    """A message of the user moves the running command to the background once, unless it runs there already.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Shortens the wait.
+        in_background: Whether the command started in the background.
+    """
+    monkeypatch.setattr(claude, "_MOVE_AFTER_SECONDS", 0.1)
+    given = {"command": "sleep 100", "run_in_background": in_background}
+    call = _root("assistant", {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": given})
+    session = claude.PROVIDER.create()
+    turn = asyncio.create_task(_collect(session, fed.config))
+    await _until(lambda: fed.prompts() == 1)
+    fed.feed(_INIT, call)
+    await _until(lambda: bool(session._running_calls))
+    await asyncio.sleep(0.4)
+    assert _requests(fed, "background_tasks") == []
+    await session.steer("Also check the docs.")
+    if in_background:
+        await asyncio.sleep(0.5)
+    else:
+        await _until(lambda: bool(_requests(fed, "background_tasks")))
+        await asyncio.sleep(0.5)
+    moved = [{"subtype": "background_tasks", "tool_use_id": "tu_1"}]
+    assert _requests(fed, "background_tasks") == ([] if in_background else moved)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    await session.close()
+
+
+async def test_a_kept_cli_changes_its_model_and_effort(fed: _Fed) -> None:
+    """The next turn's model, effort and fast mode reach the kept CLI; the way back to a default starts cold.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.turn(_INIT, _RESULT, _SUGGESTION, options=TurnOptions(effort="low"))
+    turn = partial(fed.turn, _INIT, _RESULT, _SUGGESTION, resume_id="sess-1", model="claude-sonnet-5-5")
+    await turn(options=TurnOptions(effort="high", fast_mode=True))
+    await turn(options=TurnOptions(effort="high", fast_mode=True))
+    assert len(fed.pids()) == 1
+    assert _requests(fed, "set_model") == [{"subtype": "set_model", "model": "claude-sonnet-5-5"}]
+    assert _requests(fed, "apply_flag_settings") == [
+        {"subtype": "apply_flag_settings", "settings": {"effortLevel": "high", "fastMode": True}}
+    ]
+    await turn()
+    assert len(fed.pids()) == 2
+
+
+async def test_a_session_that_the_terminal_continued_starts_cold(fed: _Fed, tmp_path: Path) -> None:
+    """A kept CLI does not answer without the messages that another process added to its session.
+
+    Args:
+        fed: The chat.
+        tmp_path: The test's temporary folder.
+    """
+    reply = _root("assistant", {"type": "text", "text": "Hi"}, uuid="u-reply")
+    await fed.turn(_INIT, reply, _RESULT, _SUGGESTION)
+    path = tmp_path / "cfg" / "projects" / claude.project_folder_name(tmp_path) / "sess-1.jsonl"
+
+    def add(row: dict[str, Any]) -> None:
+        """Add a row to the transcript.
+
+        Args:
+            row: The row.
+        """
+        with path.open("a") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    add(reply)
+    await fed.turn(_INIT, _RESULT, _SUGGESTION, resume_id="sess-1")
+    assert len(fed.pids()) == 1
+    add(_root("user", {"type": "text", "text": "From the terminal"}, uuid="u-other"))
+    await fed.turn(_INIT, _RESULT, _SUGGESTION, resume_id="sess-1")
+    assert len(fed.pids()) == 2
+
+
+async def test_a_schedule_keeps_the_cli_and_its_loss_is_told(fed: _Fed) -> None:
+    """A prompt that Claude scheduled keeps its CLI up as work does, and the chat hears when it is lost.
+
+    Args:
+        fed: The chat.
+    """
+    call = _root("assistant", {"type": "tool_use", "id": "tu_1", "name": "CronCreate", "input": {}})
+    done = _root(
+        "user",
+        {"type": "tool_result", "tool_use_id": "tu_1", "content": "ok"},
+        tool_use_result={"id": "c1", "recurring": True},
+    )
+    await fed.turn(_INIT, call, done, _RESULT, _SUGGESTION)
+    entry = kept_clis.kept["sess-1"]
+    assert entry.works
+    await fed.turn(_INIT, _RESULT, _SUGGESTION, resume_id="sess-1")
+    assert kept_clis.kept["sess-1"].works
+    events = await fed.turn(_INIT, _RESULT, _SUGGESTION, resume_id="sess-1", system_prompt="Be brief.")
+    assert any("scheduled for itself will not run" in text for text in _notices(events))
+    assert not kept_clis.kept["sess-1"].works
+
+
+async def test_a_scheduled_prompt_holds_the_cli_and_can_be_cancelled(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI stays until its scheduled prompt cannot come any more, and does not hold up an update.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Replaces the updater.
+    """
+    fires_at = time.time() + 5 * 3600
+    call = _root(
+        "assistant",
+        {"type": "tool_use", "id": "tu_1", "name": "ScheduleWakeup", "input": {"prompt": "Look again", "reason": "r"}},
+    )
+    done = _root(
+        "user",
+        {"type": "tool_result", "tool_use_id": "tu_1", "content": "ok"},
+        tool_use_result={"scheduledFor": fires_at * 1000},
+    )
+    await fed.turn(_INIT, call, done, _RESULT, _SUGGESTION)
+    entry = kept_clis.kept["sess-1"]
+    [prompt] = kept_clis.scheduled_prompts("sess-1")
+    assert (prompt.id, prompt.prompt, prompt.recurring) == ("wakeup", "Look again", False)
+    assert prompt.fires_at == pytest.approx(fires_at)
+    assert entry.limit == pytest.approx(5 * 3600 + claude._SCHEDULE_LATE_SECONDS, abs=30)
+    assert not kept_clis.works(claude.PROVIDER_ID)
+    kept_clis.end_session("sess-1", "user")
+    assert not kept_clis.scheduled_prompts("sess-1")
+    assert await _gone(entry.proc.pid)
+
+
+@pytest.mark.parametrize("serves", [True, False])
+async def test_a_cli_whose_command_serves_a_port_stays_past_its_time_limit(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, serves: bool
+) -> None:
+    """A server that a command started holds the CLI, and without one the time limit ends it.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Replaces the look at the system's ports.
+        serves: Whether a server listens.
+    """
+    monkeypatch.setattr(kept_clis, "_serves", lambda _pid: serves)
+    entry = await fed.reach("open")
+    assert entry.timer is not None
+    first = entry.timer
+    first.cancel()
+    kept_clis._expire("sess-1", entry)
+    if serves:
+        await _until(lambda: entry.timer is not first)
+        assert kept_clis.kept["sess-1"] is entry
+        assert entry.limit == kept_clis.TASK_SECONDS
+    else:
+        assert await _gone(entry.proc.pid)
+        assert not kept_clis.kept
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups")
+def test_only_a_listening_command_with_its_own_group_counts_as_a_server() -> None:
+    """A command's server is found under the CLI, and a server in the CLI's own group is not."""
+    serve = "import socket,time; s=socket.create_server(('127.0.0.1',0)); print('up',flush=True); time.sleep(60)"
+    cli = (
+        "import subprocess,sys,time; "
+        "p=subprocess.Popen([sys.executable,'-c',sys.argv[1]],start_new_session=sys.argv[2]=='own'); time.sleep(60)"
+    )
+    for group, found in (("own", True), ("shared", False)):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", cli, serve, group], stdout=subprocess.PIPE, start_new_session=True
+        )
+        try:
+            assert proc.stdout is not None
+            assert proc.stdout.readline() == b"up\n"
+            if group == "own" and not kept_clis.started_groups(proc.pid):
+                pytest.skip("this sandbox refuses ps")
+            assert kept_clis._serves(proc.pid) is found
+        finally:
+            for started in kept_clis.started_groups(proc.pid) | {proc.pid}:
+                os.killpg(started, signal.SIGKILL)
+            proc.communicate()
+
+
+async def test_a_broken_mcp_server_is_told_once(fed: _Fed) -> None:
+    """The first turn asks for the state of the MCP servers, and tells of one that does not work.
+
+    Args:
+        fed: The chat.
+    """
+    claude._told.clear()
+    session = claude.PROVIDER.create()
+    session._session_id, session._mcp_name = "sess-1", "skynet"
+    servers = [
+        {"name": "skynet", "status": "failed"},
+        {"name": "docs", "status": "failed", "error": "refused"},
+        {"name": "mail", "status": "needs-auth", "scope": "claudeai"},
+        {"name": "slow", "status": "pending"},
+    ]
+    told = []
+    for _ in range(2):
+        session._mcp_request = "r1"
+        answer = {"response": {"request_id": "r1", "response": {"mcpServers": servers}}}
+        told.append(_notices(session._mcp_response(answer)))
+        assert not session._mcp_checked
+    assert told == [['MCP server "docs" did not connect: refused'], []]
+    await fed.turn(_INIT, _RESULT, _SUGGESTION)
+    await fed.turn(_INIT, _RESULT, _SUGGESTION, resume_id="sess-1")
+    assert len(_requests(fed, "mcp_status")) == 1
+
+
+def test_files_that_do_not_fit_stay_out_of_the_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files of one request stay under the API's size and page limits.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Lowers the limits.
+    """
+    files = []
+    for name in ("a.pdf", "b.pdf"):
+        writer = PdfWriter()
+        for _ in range(2):
+            writer.add_blank_page(100, 100)
+        writer.write(tmp_path / name)
+        files.append(Attachment(path=tmp_path / name, name=name, mime_type="application/pdf"))
+    monkeypatch.setattr(claude, "_PDF_MAX_PAGES", 3)
+    assert [block["type"] for block in claude.prompt_content("hi", tuple(files))] == ["document", "text"]
+    monkeypatch.setattr(claude, "_FILES_MAX_BYTES", 100)
+    assert [block["type"] for block in claude.prompt_content("hi", tuple(files))] == ["text"]
+
+
+def test_thinking_can_be_off_only_on_a_model_that_works_without_it(tmp_path: Path) -> None:
+    """Haiku 4.5 starts with no thinking, and a kept CLI that thinks does not serve the turn.
+
+    Args:
+        tmp_path: The chat's folder.
+    """
+    off = TurnOptions(model_options=(("thinking", False),))
+    haiku = replace(_config(tmp_path, "text"), model="claude-haiku-4-5-20251001")
+    opus = replace(haiku, model="claude-opus-5-6")
+    argv = claude.claude_argv("claude", replace(haiku, options=off), None)
+    assert "--thinking=adaptive" not in argv
+    assert "--thinking-display" not in argv
+    assert claude.claude_settings(replace(haiku, options=off))["alwaysThinkingEnabled"] is False
+    for config in (haiku, opus, replace(opus, options=off)):
+        assert "--thinking=adaptive" in claude.claude_argv("claude", config, None)
+        assert "alwaysThinkingEnabled" not in claude.claude_settings(config)
+    assert claude._live_key("claude", replace(haiku, options=off), {}) != claude._live_key("claude", haiku, {})
+    assert claude._live_key("claude", replace(opus, options=off), {}) == claude._live_key("claude", haiku, {})

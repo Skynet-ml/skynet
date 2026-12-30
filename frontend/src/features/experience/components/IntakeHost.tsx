@@ -22,6 +22,7 @@ import {
 import { newRunHref } from "@/shared/lib/generalist-flag";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
+import { OnPageCover } from "@/shared/lib/page-visible";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import {
   FULL_TRANSLATION_LOCALES,
@@ -35,6 +36,7 @@ import { QuestionChoices } from "@/shared/ui/agent";
 import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { EvolutionMorph } from "@/shared/ui/evolution-morph";
 import { ArrowRight, X } from "@/shared/ui/icons";
+import { PageCover } from "@/shared/ui/page-cover";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SplashFrame } from "@/shared/ui/splash-frame";
@@ -616,131 +618,134 @@ function IntakeSurface() {
                       : { duration: PANEL_S, ease: SPLASH_EASE }
                   }
                 >
+                  <PageCover />
                   <DialogPrimitive.Title className="sr-only">
                     {en("experience.intake.entrance.title")}
                   </DialogPrimitive.Title>
 
-                  <AnimatePresence mode="wait" initial={false}>
-                    {stage === "title" && initial.sameFrame ? (
-                      <motion.div
-                        key="title"
-                        // The splash's exact layout, so the handover frame does not move.
-                        className="flex min-h-0 flex-1 items-center justify-center"
-                        exit={step.exit}
-                        transition={stepTransition}
-                      >
-                        <SplashFrame
-                          figure={<EvolutionMorph scene still width={300} />}
-                          wordmark={<AnimatedWordmark fluid morphSpeed={120} />}
-                        >
-                          <div className="absolute top-full left-1/2 mt-[clamp(1rem,2.5dvh,1.5rem)] -translate-x-1/2">
-                            {revealed && (
-                              <motion.p
-                                aria-hidden
-                                className="whitespace-nowrap text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1rem,2.4vw,1.5rem)] font-medium leading-snug tracking-tight text-muted-foreground"
-                                initial={step.initial}
-                                animate={step.animate}
-                                transition={splash(0)}
-                              >
-                                {en("experience.intake.entrance.title")}
-                              </motion.p>
-                            )}
-                          </div>
-                        </SplashFrame>
-                      </motion.div>
-                    ) : stage === "title" ? (
-                      <motion.div
-                        key="title"
-                        // The bottom padding lifts the pair to the optical middle of the screen.
-                        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-[clamp(1rem,2.5dvh,1.5rem)] px-6 pt-[env(safe-area-inset-top)] pb-[calc(env(safe-area-inset-bottom)+6dvh)]"
-                        exit={step.exit}
-                        transition={stepTransition}
-                      >
+                  <OnPageCover value={true}>
+                    <AnimatePresence mode="wait" initial={false}>
+                      {stage === "title" && initial.sameFrame ? (
                         <motion.div
-                          // Fluid, so the wordmark narrows with a phone instead of overflowing it.
-                          className="relative w-[min(20.5rem,72vw)] [&_svg]:![color:var(--splash-ink)]"
-                          initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          transition={splash(WORDMARK_DELAY_S)}
+                          key="title"
+                          // The splash's exact layout, so the handover frame does not move.
+                          className="flex min-h-0 flex-1 items-center justify-center"
+                          exit={step.exit}
+                          transition={stepTransition}
                         >
-                          {/* A rerun has no app-load splash, so the figure evolves here.
-                              On a phone it takes its own space, so the group centres with it. */}
-                          <EvolutionMorph
-                            durationMs={TITLE_IN_MS}
-                            width={240}
-                            className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 splash-phone:relative splash-phone:bottom-auto splash-phone:h-auto splash-phone:w-[min(240px,60svh)]"
-                          />
-                          <AnimatedWordmark fluid autoMorph={!reduceMotion} morphSpeed={120} />
-                        </motion.div>
-                        <motion.p
-                          aria-hidden
-                          className="whitespace-nowrap text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1rem,2.4vw,1.5rem)] font-medium leading-snug tracking-tight text-[color-mix(in_oklab,var(--splash-ink)_72%,transparent)]"
-                          initial={step.initial}
-                          animate={step.animate}
-                          transition={splash(TITLE_DELAY_S)}
-                        >
-                          {en("experience.intake.entrance.title")}
-                        </motion.p>
-                      </motion.div>
-                    ) : (
-                      <motion.div
-                        key="language"
-                        className="flex min-h-0 flex-1 flex-col bg-background"
-                        {...step}
-                        transition={stepTransition}
-                      >
-                        {/* The question and its buttons sit as one group in the optical
-                      middle of the screen; safe centering keeps the top in view
-                      when a short screen has no room to spare. */}
-                        <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-6 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] [justify-content:safe_center] sm:gap-8 sm:px-7 [@media(max-height:700px)]:gap-4">
-                          <section className="flex min-h-0 flex-col gap-4 sm:gap-6 [@media(max-height:700px)]:gap-3">
-                            <div className="flex flex-col gap-1.5">
-                              <h2 className="text-xl font-semibold leading-snug tracking-tight text-balance sm:text-3xl [@media(max-height:700px)]:text-xl">
-                                {en("experience.intake.language.title")}
-                              </h2>
-                              <p className="text-sm leading-relaxed text-muted-foreground sm:text-base [@media(max-height:700px)]:text-sm">
-                                {en("experience.intake.language.hint")}
-                              </p>
-                            </div>
-                            <Choices
-                              options={languageOptions}
-                              selected={
-                                (picked && languageOptions[choices.indexOf(picked)]?.label) || []
-                              }
-                              ariaLabel={en("experience.intake.language.title")}
-                              // Seventeen languages fit as a three-column grid (two on a
-                              // phone, where each card shows only the language's own name).
-                              className="[&>div]:grid-cols-2 sm:[&>div]:grid-cols-3 sm:[&_button]:py-2.5 max-sm:[&_[dir=auto]+[dir=auto]]:hidden [@media(min-height:860px)]:sm:[&_button]:py-3 [@media(max-height:700px)]:[&_button]:py-1.5"
-                              // A click marks the language; Continue or the right arrow switches to it.
-                              onSelect={(_, index) => setTappedLanguage(choices[index] ?? null)}
-                            />
-                          </section>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <Button
-                              variant="ghost"
-                              size="icon-lg"
-                              className={cn(
-                                TOUCH_TAP_SQUARE,
-                                "-ms-3 text-muted-foreground hover:text-foreground",
+                          <SplashFrame
+                            figure={<EvolutionMorph scene still width={300} />}
+                            wordmark={<AnimatedWordmark fluid morphSpeed={120} />}
+                          >
+                            <div className="absolute top-full left-1/2 mt-[clamp(1rem,2.5dvh,1.5rem)] -translate-x-1/2">
+                              {revealed && (
+                                <motion.p
+                                  aria-hidden
+                                  className="whitespace-nowrap text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1rem,2.4vw,1.5rem)] font-medium leading-snug tracking-tight text-muted-foreground"
+                                  initial={step.initial}
+                                  animate={step.animate}
+                                  transition={splash(0)}
+                                >
+                                  {en("experience.intake.entrance.title")}
+                                </motion.p>
                               )}
-                              aria-label={en("experience.intake.skip")}
-                              onClick={skip}
-                            >
-                              <X className="size-4" aria-hidden />
-                            </Button>
-                            <Button
-                              size="icon-lg"
-                              className={cn(TOUCH_TAP_SQUARE, "ms-auto")}
-                              aria-label={en("experience.intake.next")}
-                              onClick={() => chooseLanguage(picked ?? locale)}
-                            >
-                              <ArrowRight className="size-4" aria-hidden />
-                            </Button>
+                            </div>
+                          </SplashFrame>
+                        </motion.div>
+                      ) : stage === "title" ? (
+                        <motion.div
+                          key="title"
+                          // The bottom padding lifts the pair to the optical middle of the screen.
+                          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-[clamp(1rem,2.5dvh,1.5rem)] px-6 pt-[env(safe-area-inset-top)] pb-[calc(env(safe-area-inset-bottom)+6dvh)]"
+                          exit={step.exit}
+                          transition={stepTransition}
+                        >
+                          <motion.div
+                            // Fluid, so the wordmark narrows with a phone instead of overflowing it.
+                            className="relative w-[min(20.5rem,72vw)] [&_svg]:![color:var(--splash-ink)]"
+                            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            transition={splash(WORDMARK_DELAY_S)}
+                          >
+                            {/* A rerun has no app-load splash, so the figure evolves here.
+                                On a phone it takes its own space, so the group centres with it. */}
+                            <EvolutionMorph
+                              durationMs={TITLE_IN_MS}
+                              width={240}
+                              className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 splash-phone:relative splash-phone:bottom-auto splash-phone:h-auto splash-phone:w-[min(240px,60svh)]"
+                            />
+                            <AnimatedWordmark fluid autoMorph={!reduceMotion} morphSpeed={120} />
+                          </motion.div>
+                          <motion.p
+                            aria-hidden
+                            className="whitespace-nowrap text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1rem,2.4vw,1.5rem)] font-medium leading-snug tracking-tight text-[color-mix(in_oklab,var(--splash-ink)_72%,transparent)]"
+                            initial={step.initial}
+                            animate={step.animate}
+                            transition={splash(TITLE_DELAY_S)}
+                          >
+                            {en("experience.intake.entrance.title")}
+                          </motion.p>
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key="language"
+                          className="flex min-h-0 flex-1 flex-col bg-background"
+                          {...step}
+                          transition={stepTransition}
+                        >
+                          {/* The question and its buttons sit as one group in the optical
+                        middle of the screen; safe centering keeps the top in view
+                        when a short screen has no room to spare. */}
+                          <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-6 px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] [justify-content:safe_center] sm:gap-8 sm:px-7 [@media(max-height:700px)]:gap-4">
+                            <section className="flex min-h-0 flex-col gap-4 sm:gap-6 [@media(max-height:700px)]:gap-3">
+                              <div className="flex flex-col gap-1.5">
+                                <h2 className="text-xl font-semibold leading-snug tracking-tight text-balance sm:text-3xl [@media(max-height:700px)]:text-xl">
+                                  {en("experience.intake.language.title")}
+                                </h2>
+                                <p className="text-sm leading-relaxed text-muted-foreground sm:text-base [@media(max-height:700px)]:text-sm">
+                                  {en("experience.intake.language.hint")}
+                                </p>
+                              </div>
+                              <Choices
+                                options={languageOptions}
+                                selected={
+                                  (picked && languageOptions[choices.indexOf(picked)]?.label) || []
+                                }
+                                ariaLabel={en("experience.intake.language.title")}
+                                // Seventeen languages fit as a three-column grid (two on a
+                                // phone, where each card shows only the language's own name).
+                                className="[&>div]:grid-cols-2 sm:[&>div]:grid-cols-3 sm:[&_button]:py-2.5 max-sm:[&_[dir=auto]+[dir=auto]]:hidden [@media(min-height:860px)]:sm:[&_button]:py-3 [@media(max-height:700px)]:[&_button]:py-1.5"
+                                // A click marks the language; Continue or the right arrow switches to it.
+                                onSelect={(_, index) => setTappedLanguage(choices[index] ?? null)}
+                              />
+                            </section>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <Button
+                                variant="ghost"
+                                size="icon-lg"
+                                className={cn(
+                                  TOUCH_TAP_SQUARE,
+                                  "-ms-3 text-muted-foreground hover:text-foreground",
+                                )}
+                                aria-label={en("experience.intake.skip")}
+                                onClick={skip}
+                              >
+                                <X className="size-4" aria-hidden />
+                              </Button>
+                              <Button
+                                size="icon-lg"
+                                className={cn(TOUCH_TAP_SQUARE, "ms-auto")}
+                                aria-label={en("experience.intake.next")}
+                                onClick={() => chooseLanguage(picked ?? locale)}
+                              >
+                                <ArrowRight className="size-4" aria-hidden />
+                              </Button>
+                            </div>
                           </div>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </OnPageCover>
                 </motion.div>
               </DialogPrimitive.Content>
             </DialogPrimitive.Portal>

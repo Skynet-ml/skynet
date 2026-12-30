@@ -243,7 +243,7 @@ export function ColumnHeader<K extends string>({
                 <button
                   type="button"
                   ref={filterIconRef}
-                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[2px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-full press duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer any-pointer-coarse:my-0 ${filterActive ? "text-primary" : "text-muted-foreground"}`}
+                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[2px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-soft press duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer any-pointer-coarse:my-0 ${filterActive ? "text-primary" : "text-muted-foreground"}`}
                   onClick={(e) => e.stopPropagation()}
                   aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
                 >

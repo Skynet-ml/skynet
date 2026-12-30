@@ -820,7 +820,7 @@ function SubagentDetail({
             data-back
             onClick={onBack}
             aria-label={msg("agent.subagents.back")}
-            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
+            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-soft focus-visible:ring-2 focus-visible:ring-ring transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
           >
             <ArrowLeft
               className="size-3.5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5"

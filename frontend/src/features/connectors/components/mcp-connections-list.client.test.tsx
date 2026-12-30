@@ -268,7 +268,7 @@ function byLabel(label: string): HTMLElement {
 
 function buttonByText(text: string): HTMLElement {
   const el = [...document.querySelectorAll<HTMLElement>("button")].find(
-    (b) => b.textContent?.trim() === text,
+    (b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === text,
   );
   assert.ok(el, `no button ${text}`);
   return el;
@@ -298,12 +298,12 @@ function row(id: string): HTMLElement {
 }
 
 /**
- * Let a wait look 2 s longer, up to its next real tick. A mocked setInterval would
+ * Let a wait look 5 s longer, up to its next real tick. A mocked setInterval would
  * also catch the frame timer of jsdom, which then never stops, and the file hangs.
  */
-async function skipTwoSeconds() {
+async function skipFiveSeconds() {
   const realNow = performance.now.bind(performance);
-  mock.method(performance, "now", () => realNow() + 2000);
+  mock.method(performance, "now", () => realNow() + 5000);
   await React.act(() => new Promise((done) => setTimeout(done, 600)));
 }
 
@@ -783,7 +783,7 @@ void test("a slow tool list shows bones and a progress line until the server ans
     const progress = () => row(LINEAR_ID).querySelector("[role=progressbar]");
     assert.ok(row(LINEAR_ID).querySelector("[role=status]"), "the bones show");
     assert.ok(!progress(), "a short read shows no progress line");
-    await skipTwoSeconds();
+    await skipFiveSeconds();
     assert.equal(progress()?.getAttribute("aria-label"), "Loading…");
     assert.ok(!row(LINEAR_ID).querySelector("[role=status] [role=progressbar]"));
     answer();
@@ -907,7 +907,7 @@ void test("web callback: the row is busy and the wait shows until the finish ans
     const busyButtons = () =>
       [...row(LINEAR_ID).querySelectorAll("button")].filter((b) => b.disabled).length;
     assert.ok(busyButtons() > 0, "the row does not start a second sign-in");
-    await skipTwoSeconds();
+    await skipFiveSeconds();
     const line = document.querySelector("[role=progressbar]");
     assert.equal(line?.getAttribute("aria-label"), "Signing in…");
     connections = [connection()];
@@ -1987,7 +1987,7 @@ void test("a first load shows one progress line at a time, and an error teaches 
       const page = await mount();
       const lines = () => [...page.querySelectorAll("[role=progressbar]")];
       assert.equal(lines().length, 0);
-      await skipTwoSeconds();
+      await skipFiveSeconds();
       assert.equal(lines().length, 1);
       assert.ok(!lines()[0]!.closest("[role=status]"));
       answerList();
@@ -2202,7 +2202,7 @@ void test("mac: account, dataset and Mac servers share one list with one add but
   assert.ok(rows[0]?.parentElement);
   assert.ok(rows.every((el) => el?.parentElement === rows[0]?.parentElement));
   const adds = [...document.querySelectorAll("button")].filter((b) =>
-    /Add a server/.test(b.textContent ?? ""),
+    /Add a server/.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
   );
   assert.equal(adds.length, 1);
 });
@@ -2907,4 +2907,65 @@ void test("a Mac server of the same service does not stop the connect of the acc
   assert.equal(post?.path, "/mcp/connections");
   assert.ok(post?.hosted);
   assert.deepEqual(post?.body, { preset: "notion", client: "mac" });
+});
+
+void test("signing out keeps the row and asks for a new sign-in", async () => {
+  connections = [
+    connection({ signed_in: true }),
+    connection({ id: SENTRY_ID, name: "acme", title: "Acme", uses_key: true, signed_in: false }),
+  ];
+  extra = (call) =>
+    call.path.endsWith("/logout")
+      ? { body: connection({ status: "needs_auth", signed_in: false }) }
+      : undefined;
+  await mount();
+  assert.equal(document.querySelector('[aria-label="Sign out of Acme"]'), null, "a key has none");
+  await click(byLabel("Sign out of Linear"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.equal(post?.path, `/mcp/connections/${LINEAR_ID}/logout`);
+  assert.ok(row(LINEAR_ID), "the row stays");
+  assert.equal(document.querySelector('[aria-label="Sign out of Linear"]'), null);
+});
+
+void test("mac: the filter shows only local servers or only remote ones", async () => {
+  fakeMacServers([
+    macServer(),
+    macServer({ name: "digup", type: "stdio", command: "python", url: null }),
+  ]);
+  connections = [connection()];
+  await mount();
+  const trigger = () => document.querySelector<HTMLElement>("[data-place-menu]")!;
+  const pick = async (place: string) => {
+    await React.act(async () => {
+      trigger().dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    await React.act(flush);
+    const option = document.querySelector<HTMLElement>(`[data-place="${place}"]`);
+    assert.ok(option, `no option ${place}`);
+    await click(option);
+    assert.equal(document.querySelector("[data-place]"), null, "the menu closes");
+  };
+  const seen = () => [
+    document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`) !== null,
+    macRow() !== null,
+    macRow("digup") !== null,
+  ];
+  assert.deepEqual(seen(), [true, true, true]);
+  await pick("local");
+  assert.equal(trigger().getAttribute("aria-label"), "Where the server runs: Local");
+  assert.deepEqual(seen(), [false, false, true]);
+  await pick("remote");
+  assert.equal(trigger().getAttribute("aria-label"), "Where the server runs: Remote");
+  assert.deepEqual(seen(), [true, true, false]);
+  await pick("all");
+  assert.equal(trigger().getAttribute("aria-label"), "Where the server runs: All");
+  assert.deepEqual(seen(), [true, true, true]);
+});
+
+void test("the filter is absent when every server is remote", async () => {
+  connections = [connection()];
+  await mount();
+  assert.equal(document.querySelector("[data-place-menu]"), null);
 });

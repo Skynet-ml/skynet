@@ -161,7 +161,12 @@ export function SidebarListError({
       message={message}
       className="mt-2 items-center py-2"
       action={
-        <RetryIconButton label={msg("settings.retry")} onClick={onRetry} loading={retrying} />
+        <RetryIconButton
+          label={msg("settings.retry")}
+          onClick={onRetry}
+          loading={retrying}
+          loadingName="sidebar-list-retry"
+        />
       }
     />
   );

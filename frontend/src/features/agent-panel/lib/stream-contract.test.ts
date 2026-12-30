@@ -12,6 +12,7 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import type { useGeneralistAgent as Hook } from "../hooks/use-generalist-agent";
 
 const stubs: Record<string, string> = {
+  "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null; export const localAgentModel = async () => null;" +
@@ -175,14 +176,6 @@ function messageView(m: AgentMessage): Json {
         // The web words this notice itself, in the user's language.
         text: n.kind === "compaction" ? null : n.message,
         retry_in_s: n.retryInS,
-        limit: n.limit
-          ? {
-              provider: n.limit.provider,
-              account: n.limit.account.id,
-              others: n.limit.others.map((o) => o.id),
-              resets_at: n.limit.resetsAt! / 1000,
-            }
-          : null,
       }),
     ),
     model: m.model,
@@ -240,6 +233,7 @@ function transcriptOf(agent: Agent, titles: Map<string, string>): Json {
             header: q.header,
             options: q.options.map((o) => compact({ label: o.label, description: o.description })),
             multi_select: q.multiSelect,
+            max_selections: q.maxSelections,
             optional: q.optional,
           }),
         ),

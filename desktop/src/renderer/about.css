@@ -161,7 +161,7 @@ body {
   height: 36px;
   padding: 0 16px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 0;
   font-size: 14px;
   font-weight: 500;
   text-decoration: none;

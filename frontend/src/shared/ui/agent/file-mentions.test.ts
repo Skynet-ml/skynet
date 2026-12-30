@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { insertMention, matchMentions, matchModels, matchSkills, mentionAt } from "./file-mentions.ts";
+import { chatHref, insertMention, matchChats, matchMentions, matchModels, matchSkills, mentionAt, pathToken } from "./file-mentions.ts";
 
 const PATHS = ["README.md", "src/triage/classifier.py", "tests/test_classifier.py", "metric.py"];
 
@@ -40,9 +40,25 @@ test("insertMention replaces the query and puts the caret after one space", () =
 });
 
 test("matchMentions leaves out paths that a mention token cannot hold", () => {
-  const paths = ["docs/my notes.md", "node_modules/@types/x.d.ts", "docs/notes.md"];
-  assert.deepEqual(matchMentions(paths, "notes"), ["docs/notes.md"]);
-  assert.deepEqual(matchMentions(paths, "x.d"), []);
+  const paths = ["docs/my notes.md", 'docs/"notes".md', "docs/notes\n.md", "docs/notes.md"];
+  assert.deepEqual(matchMentions(paths, "notes"), ["docs/notes.md", "docs/my notes.md"]);
+});
+
+test("a path with a space goes in quotes", () => {
+  assert.equal(pathToken("docs/notes.md"), "@docs/notes.md");
+  assert.equal(pathToken("docs/my notes.md"), '@"docs/my notes.md"');
+  assert.deepEqual(insertMention("@my", 3, 0, "docs/my notes.md"), {
+    text: '@"docs/my notes.md" ',
+    caret: 20,
+  });
+});
+
+test("a folder ranks by its own name", () => {
+  assert.deepEqual(matchMentions(["src/triage/a.py", "src/triage/"], "tri"), ["src/triage/", "src/triage/a.py"]);
+});
+
+test("mentionAt finds a mention after a direction mark", () => {
+  assert.deepEqual(mentionAt("\u05e9\u05dc\u05d5\u05dd \u200e@cla", 10), { start: 6, query: "cla" });
 });
 
 const SKILLS = [
@@ -116,4 +132,13 @@ test("matchModels takes a provider and a model in one query, and only word start
   assert.deepEqual(values("(lar"), ["vendor/cafe"]);
   assert.deepEqual(values("pus"), []);
   assert.deepEqual(values(":"), []);
+});
+
+test("matchChats ranks title starts first and keeps the given order", () => {
+  const chats = ["Fix the login", "Login page", "Billing"].map((title, i) => ({ id: `c${i}`, title }));
+  const found = (query: string, limit?: number) => matchChats(chats, query, limit).map((chat) => chat.id);
+  assert.deepEqual(found("log"), ["c1", "c0"]);
+  assert.deepEqual(found("", 2), ["c0", "c1"]);
+  assert.deepEqual(found("zzz"), []);
+  assert.equal(chatHref("a b&c"), "/chat?chat=a%20b%26c");
 });

@@ -4,6 +4,7 @@ import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { askSession } from "@/shared/lib/ask-session";
 import { isEndingSession } from "@/shared/lib/end-session";
+import { AppSkeleton } from "@/shared/layout/app-skeleton";
 import { PageLoading } from "@/shared/ui/page-loading";
 
 /**
@@ -31,5 +32,5 @@ export function SessionGate() {
   // The page goes when the server answers, so no time is learned: the line shows the time so far.
   const wait = useWait({ key: "session-check", active: true });
 
-  return <PageLoading wait={wait} />;
+  return <PageLoading wait={wait} skeleton={<AppSkeleton />} />;
 }

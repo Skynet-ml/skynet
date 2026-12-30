@@ -35,6 +35,7 @@ from ..storage.artifacts import make_storable
 from ..storage.models import (
     AgentConversationModel,
     AgentMessageModel,
+    ChatPullRequestModel,
     ChatScheduleModel,
     ChatShareGrantModel,
     ScheduleRunModel,
@@ -905,7 +906,7 @@ def end_own_schedule(session: Session, claimed_token: str, schedule_id: str, now
 
 
 def note_user_turn(session: Session, username: str, conversation_id: str, trust_mode: str) -> None:
-    """Apply the user's own message to the chat's schedules: they saw the chat, and its mode may be narrower.
+    """Apply the user's own message to the chat's schedules and watches: its permission mode may be narrower.
 
     Args:
         session: The open session; the caller commits.
@@ -924,6 +925,17 @@ def note_user_turn(session: Session, username: str, conversation_id: str, trust_
         row.needs_user = False
         if trust_mode in _TRUST_ORDER and _TRUST_ORDER.index(trust_mode) < _TRUST_ORDER.index(row.trust_mode):
             row.trust_mode = trust_mode
+    # Only a local chat's watch keeps a mode; a follow-up of the web has none.
+    watches = session.scalars(
+        select(ChatPullRequestModel)
+        .where(ChatPullRequestModel.conversation_id == conversation_id)
+        .order_by(ChatPullRequestModel.id)
+        .with_for_update()
+    )
+    for watch in watches:
+        kept = watch.options.get("trust_mode")
+        if kept and trust_mode in _TRUST_ORDER and wider_mode(kept, trust_mode):
+            watch.options = {**watch.options, "trust_mode": trust_mode}
 
 
 def chat_has_run(session: Session, conversation_id: str, now: datetime) -> bool:

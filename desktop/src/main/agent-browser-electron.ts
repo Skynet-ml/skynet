@@ -481,6 +481,9 @@ export async function setupAgentBrowser(options: {
   ipcMain.handle("browser:turn-ended", (event, chat: unknown) => {
     if (options.isAppSender(event) && typeof chat === "string") browser.turnEnded(chat);
   });
+  ipcMain.handle("browser:chat-deleted", (event, chat: unknown) => {
+    if (options.isAppSender(event) && typeof chat === "string") browser.chatDeleted(chat);
+  });
   ipcMain.handle("browser:bounds", (event, raw: unknown) => {
     if (!options.isAppSender(event)) return;
     watch(event.sender);

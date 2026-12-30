@@ -57,7 +57,11 @@ function keepSignIn(login: string, usable: boolean | undefined): void {
 }
 
 // The Usage tab names the CLIs in its own way.
-const LOGIN_PROVIDERS: Readonly<Record<string, string>> = { claude: "claude-code", codex: "codex-cli" };
+const LOGIN_PROVIDERS: Readonly<Record<string, string>> = {
+  claude: "claude-code",
+  codex: "codex-cli",
+  droid: "acp:factory-droid",
+};
 
 /**
  * Tell every open list about a change that the app made, and keep the state it left `login` in.
@@ -71,7 +75,7 @@ export function tellAccountsChanged(login?: string, usable?: boolean, provider =
 
 /**
  * Take the answer of a sign-in check. The two functions that read a sign-in, `getLoginFolder` and
- * `cliAccountSignedIn`, call it themselves, so a change that no open screen saw, such as a sign-in
+ * `cliAccountStatus`, call it themselves, so a change that no open screen saw, such as a sign-in
  * that ended during a page reload, still reaches every open list, once.
  * The first answer about a sign-in only learns its state.
  */
@@ -86,7 +90,15 @@ export function noteSignIn(login: string, usable: boolean): void {
 export const FIRST_ACCOUNT = "first";
 
 /** The CLIs that can have several accounts. */
-export const ACCOUNT_CLIS = ["claude-code", "codex-cli", "pi", "opencode", "fx"] as const;
+export const ACCOUNT_CLIS = [
+  "claude-code",
+  "codex-cli",
+  "pi",
+  "opencode",
+  "fx",
+  "antigravity",
+  "acp:factory-droid",
+] as const;
 
 /** A pick that says "not known": nothing goes out on it until the user chooses an account. */
 export const ASK_ACCOUNT = "";
@@ -162,9 +174,13 @@ export function skillsAccount(
 /**
  * The accounts whose models and sign-in the model list shows, as the list's query. A CLI that
  * is not named uses its default account. A CLI is named only when there is a choice, so most
- * chats share one list.
+ * chats share one list. `folder` is the chat's folder on this Mac: OpenCode also has models of a project.
  */
-export function listAccountsOf(data: CliAccounts | null, picks: Readonly<Record<string, string>>): string {
+export function listAccountsOf(
+  data: CliAccounts | null,
+  picks: Readonly<Record<string, string>>,
+  folder?: string | null,
+): string {
   const query = new URLSearchParams();
   const codex = picks["codex-cli"] || data?.chat["codex-cli"];
   if (codex && (!data || (data.accounts["codex-cli"]?.length ?? 0) > 1)) query.set("codex_account", codex);
@@ -173,10 +189,13 @@ export function listAccountsOf(data: CliAccounts | null, picks: Readonly<Record<
     ["pi", "pi_account"],
     ["opencode", "opencode_account"],
     ["fx", "fx_account"],
+    ["antigravity", "antigravity_account"],
+    ["acp:factory-droid", "droid_account"],
   ] as const) {
     const account = picks[cli] || data?.chat[cli];
     if (account && (data?.accounts[cli]?.length ?? 0) > 1) query.set(param, account);
   }
+  if (folder) query.set("folder", folder);
   return query.toString();
 }
 

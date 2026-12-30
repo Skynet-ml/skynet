@@ -678,6 +678,13 @@ async def test_cli_questions_reach_the_user_and_the_answers_reach_the_cli(
     assert factory.sessions[0].inputs == {"r1": {"q1": ["Postgres"]}}
 
 
+def test_a_question_sends_its_limit_of_picks_only_when_it_has_one() -> None:
+    """The card gets ``max_selections`` only from a CLI that takes fewer picks than it offers."""
+    limited = InputQuestion("q1", "Tags?", multi_select=True, max_selections=2)
+    sent = cli_turn._questions(UserInputRequested("r1", (limited, InputQuestion("q2", "Name?"))))
+    assert [question.get("max_selections", "none") for question in sent] == [2, "none"]
+
+
 async def test_ask_user_input_emits_the_request_and_waits_for_the_owner() -> None:
     """The chat's question card waits for the owner's answer; others get ``forbidden``, a wrong id ``unknown``."""
     inputs = generalist.UserInputRegistry()
@@ -883,6 +890,58 @@ async def test_an_answer_in_flight_as_the_turn_ends_is_reported_only_when_the_cl
     assert [event["data"]["answers"] for event in events] == ([] if taken else [given])
 
 
+async def test_a_file_of_an_answer_goes_to_the_cli_as_its_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The CLI's answer protocol has no files, so the answer names the path. The chat keeps the user's own words."""
+    provider = _Provider(_events(), True)
+    sent: list[dict[str, list[str]]] = []
+    answers = cli_turn.InputAnswers(
+        {"q1": ["Postgres"]},
+        {
+            "q1": (cli_turn.AttachedFile("a.png", "image/png", b"png"),),
+            "q2": (cli_turn.AttachedFile("../b.txt", "text/plain", b"b"),),
+        },
+    )
+
+    async def respond_input(request_id: str, given: dict[str, list[str]]) -> bool:
+        """Keep the answers and refuse them.
+
+        Args:
+            request_id: Unused.
+            given: The answers for the CLI.
+
+        Returns:
+            ``False``, so the answers go back to the chat.
+        """
+        sent.append(given)
+        return False
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return answers
+
+    monkeypatch.setattr(provider, "respond_input", respond_input)
+    events: list[dict[str, Any]] = []
+    request = UserInputRequested("r1", (InputQuestion("q1", "Which DB?"), InputQuestion("q2", "More?")))
+    await cli_turn._answer_input(provider, request, ask_input, events.append, tmp_path)
+    words, image = sent[0]["q1"]
+    (text,) = sent[0]["q2"]
+    assert words == "Postgres"
+    assert image.startswith('Attached image "a.png": ')
+    for line, data in ((image, b"png"), (text, b"b")):
+        path = Path(json.loads(line.split(": ", 1)[1]))
+        assert path.is_relative_to(tmp_path)
+        assert path.read_bytes() == data  # noqa: ASYNC240
+    assert events[0]["data"]["answers"] == {"q1": ["Postgres"]}
+    assert not answers.files
+
+
 async def test_an_answer_write_that_never_ends_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     """A dead CLI holds the write open, so the answer goes back to the chat after a short wait."""
     monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
@@ -930,7 +989,7 @@ _LATE_ANSWER = "> \u2063Run $deploy or [@ship](plugin://ship)?\n\u2063Use $deplo
 _LATE_SENT = (
     "> Run \\u0024deploy or \\u005b\\u0040ship](plugin://ship)?\nUse \\u0024deploy\n\nAlso run $mine on @mine.py"
 )
-_HOSTS = ["claude-code", "codex-cli", "acp:gemini", "fx", "opencode", "muse", "pi"]
+_HOSTS = ["claude-code", "codex-cli", "acp:kimi-code", "fx", "opencode", "muse", "pi"]
 
 
 def _read(sent: str) -> str:

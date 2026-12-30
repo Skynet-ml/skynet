@@ -65,7 +65,7 @@ function McpServerList({
   const bones = useSkeletonRows("run-cli-mcp-servers", 36, 3);
   if (loading)
     return (
-      <>
+      <div className="relative">
         <SkeletonStatus label={msg("share.loading")}>
           {bones === 0 ? (
             <p className="py-3 text-xs">
@@ -83,8 +83,8 @@ function McpServerList({
             </div>
           )}
         </SkeletonStatus>
-        <WaitProgress className="py-2" wait={wait} label={msg("share.loading")} />
-      </>
+        <WaitProgress floating wait={wait} label={msg("share.loading")} />
+      </div>
     );
   // A server that left the Mac stays listed while it is off, so the user can clear it.
   const shown = [...new Set([...(names ?? []), ...off])];

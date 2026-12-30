@@ -25,7 +25,7 @@ const SUGGEST_DEBOUNCE_MS = 600;
 
 /** Fetches one suggestion; the default is the signed-in agents' endpoint. */
 export type SuggestFetcher = (
-  body: SuggestPayload & { locale: string; model: string | null },
+  body: SuggestPayload & { locale: string; model: string | null; conversation_id: string | null },
 ) => Promise<string>;
 
 interface UseNextPromptOptions {
@@ -55,8 +55,8 @@ function browserStorage(): Storage | null {
 /**
  * Fetch one next-message suggestion after each agent turn the user watched
  * finish, and expose it while the composer is empty. A new turn or typing
- * before the request goes out cancels it; a request already sent finishes,
- * because the server runs the model either way, and a sequence number keeps
+ * before the request goes out cancels it; a request already sent finishes
+ * (the Mac app ends it when the next turn starts), and a sequence number keeps
  * an answer for an older turn or another chat off the screen. With a chat id,
  * the answer is saved for that chat, so a reload or a chat switch shows it
  * again until the user sends a new message.
@@ -110,6 +110,17 @@ export function useNextPrompt({
     seq.current += 1;
   }, [chat]);
 
+  // A suggestion runs on the turn's own model, also when the user picks another one after the turn.
+  const modelRef = React.useRef(model);
+  const lastUser = messages?.findLastIndex((message) => message.role === "user") ?? -1;
+  const latestModel = React.useRef(model);
+  React.useEffect(() => {
+    latestModel.current = model;
+  }, [model]);
+  React.useEffect(() => {
+    if (streaming) modelRef.current = latestModel.current;
+  }, [streaming, lastUser]);
+
   React.useEffect(() => {
     // A thread restored from history gets no new suggestion; only a turn that
     // ran here does, so opening old chats costs nothing.
@@ -135,7 +146,12 @@ export function useNextPrompt({
       fetched.current = signature;
       const mine = ++seq.current;
       const forChat = chatRef.current;
-      (fetcherRef.current ?? fetchNextPromptSuggestion)({ ...payload, locale, model: model ?? null })
+      (fetcherRef.current ?? fetchNextPromptSuggestion)({
+        ...payload,
+        locale,
+        model: modelRef.current ?? null,
+        conversation_id: forChat,
+      })
         .then((text) => {
           const next = { signature, text, dismissed: false };
           if (text) saveSuggestion(browserStorage(), forChat, next);
@@ -146,7 +162,7 @@ export function useNextPrompt({
         });
     }, SUGGEST_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [due, signature, locale, model]);
+  }, [due, signature, locale]);
 
   const suggestion = hasProvided
     ? providedSuggestion(provided, {

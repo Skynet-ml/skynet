@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CaretDown, CloudArrowDown, Plug } from "@/shared/ui/icons";
+import { CloudArrowDown, Plug } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -15,7 +15,8 @@ import type { ConnectorProvider, DatasetSummary } from "@/shared/lib/api";
 import { useWait } from "@/shared/hooks/use-wait";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { cn } from "@/shared/lib/utils";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useSettingsActions } from "@/features/settings";
@@ -29,22 +30,42 @@ export interface ImportFromMenuProps {
   /** Called with the library record once an import finished, whichever provider served it. */
   onImported: (dataset: DatasetSummary, provider: ConnectorProvider) => void;
   variant?: React.ComponentProps<typeof Button>["variant"];
-  size?: "default" | "sm" | "lg" | "xs";
+  size?: "icon" | "icon-sm";
   className?: string;
   "data-telemetry"?: string;
 }
 
 const LAYOUT_KEY = "import-menu";
 
+/** The place of one provider while the lists load. */
+function ProviderBone() {
+  return (
+    <div
+      aria-hidden="true"
+      className="flex min-h-[44px] items-center gap-2.5 p-2 text-sm lg:min-h-0 any-pointer-coarse:min-h-[44px]"
+    >
+      <Skeleton
+        width={20}
+        height={20}
+        borderRadius={0}
+        containerClassName="shrink-0 leading-none"
+      />
+      <div className="min-w-0 flex-1">
+        <Skeleton width="50%" />
+      </div>
+    </div>
+  );
+}
+
 /**
- * "Import from…" button that fans out to the connected dataset connectors. It
+ * "Import from…" icon button that fans out to the connected dataset connectors. It
  * owns the two dialogs (the Hugging Face picker and the generic browser), so a
  * call site only has to say what to do with the imported dataset.
  */
 export function ImportFromMenu({
   onImported,
-  variant = "outline",
-  size,
+  variant = "ghost",
+  size = "icon-sm",
   className,
   "data-telemetry": telemetry,
 }: ImportFromMenuProps) {
@@ -53,6 +74,7 @@ export function ImportFromMenu({
   const [browseProvider, setBrowseProvider] = React.useState<ConnectorProvider>("github");
   // The connections are fetched the first time the menu opens, and again on every open.
   const [menuOpened, setMenuOpened] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
   const { connections, refetch, ...own } = useMcpConnections(menuOpened);
   const links = useConnectors(menuOpened);
   const settingsModal = useSettingsActions();
@@ -79,14 +101,12 @@ export function ImportFromMenu({
     key: "mcp:import-menu",
     // Each open of the menu reads the lists again.
     subject: `${own.request}:${links.request}`,
-    active: loading,
-    failed,
+    active: loading && menuOpen,
+    // A menu that closes before the answer teaches no time.
+    failed: failed || !menuOpen,
     typicalMs: 2000,
   });
-  // The card starts at the top of the place that it covers.
-  const waitLine = (
-    <WaitProgress floating wait={wait} label={msg("share.loading")} className="-mt-5" />
-  );
+  const waitLine = <WaitProgress floating wait={wait} label={msg("share.loading")} />;
 
   const choose = (provider: ConnectorProvider) => {
     if (provider !== "huggingface") setBrowseProvider(provider);
@@ -97,6 +117,7 @@ export function ImportFromMenu({
     <>
       <DropdownMenu
         onOpenChange={(open) => {
+          setMenuOpen(open);
           if (!open) return;
           setMenuOpened(true);
           refetch();
@@ -104,10 +125,14 @@ export function ImportFromMenu({
         }}
       >
         <DropdownMenuTrigger asChild>
-          <Button variant={variant} size={size} className={className} data-telemetry={telemetry}>
-            <CloudArrowDown className="size-4" />
-            {msg("connector_import.button")}
-            <CaretDown className="size-3 opacity-60" />
+          <Button
+            variant={variant}
+            size={size}
+            className={cn("text-muted-foreground hover:text-foreground", className)}
+            aria-label={msg("connector_import.button")}
+            data-telemetry={telemetry}
+          >
+            <CloudArrowDown className="size-4 group-hover/btn:translate-y-0.5" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[15rem]">
@@ -133,20 +158,7 @@ export function ImportFromMenu({
                           {waitLine}
                         </>
                       )}
-                      <div
-                        aria-hidden="true"
-                        className="flex min-h-[44px] items-center gap-2.5 p-2 text-sm lg:min-h-0 any-pointer-coarse:min-h-[44px]"
-                      >
-                        <Skeleton
-                          width={20}
-                          height={20}
-                          borderRadius={5}
-                          containerClassName="shrink-0 leading-none"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <Skeleton width="50%" />
-                        </div>
-                      </div>
+                      <ProviderBone />
                     </div>
                   );
                 const meta = providerMeta(id);
@@ -165,7 +177,13 @@ export function ImportFromMenu({
           {loading && remembered === null && (
             <div className="relative">
               {waitLine}
-              <LoadingState className="py-4" />
+              <SkeletonStatus>
+                <DropdownMenuLabel>
+                  <Skeleton width={72} />
+                </DropdownMenuLabel>
+                <ProviderBone />
+                <ProviderBone />
+              </SkeletonStatus>
             </div>
           )}
           <DropdownMenuSeparator />

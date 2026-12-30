@@ -12,6 +12,8 @@ import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { Sparkle } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -194,10 +196,36 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
           className="aria-disabled:opacity-50"
           onClick={() => now.state !== "asking" && void ask()}
         >
-          {now.state === "asking" ? <Spinner /> : <Sparkle aria-hidden />}
+          {now.state === "asking" ? (
+            <Spinner name="artifact-ai-help" idle={<Sparkle aria-hidden />} />
+          ) : (
+            <Sparkle aria-hidden />
+          )}
           {msg("artifacts.kit.ai.suggest")}
         </Button>
       </div>
+      {now.state === "asking" && !wait && (
+        <LoadingState
+          wait={null}
+          srLabel={msg("artifacts.kit.ai.asking")}
+          skeleton={
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1">
+                {kit.view.controls.map((c) => (
+                  <div key={c.column} className="flex h-5 items-center gap-2">
+                    <Bone className="h-3.5 w-20" />
+                    <Bone className="h-3.5 w-16" />
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Bone className="h-6 w-16" />
+                <Bone className="h-6 w-16" />
+              </div>
+            </div>
+          }
+        />
+      )}
       <WaitProgress wait={wait} label={msg("artifacts.kit.ai.asking")} />
       {now.state === "error" && (
         <p role="alert" className="text-xs text-destructive">

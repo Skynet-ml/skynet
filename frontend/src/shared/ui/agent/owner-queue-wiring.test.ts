@@ -5,7 +5,7 @@ import ts from "typescript";
 
 import { discardStaleDocsResponse, docsAskFailure } from "../../../features/docs/lib/docs-queue.ts";
 import { askBody, isQuestionTooLong, trimHistory, MAX_QUESTION_CHARS } from "../../../features/docs/lib/docs-answer.ts";
-import { handleComposerEscape } from "./composer-keys.ts";
+import { handleComposerEscape, heldKeyActs } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { asWritten, changed, partsToWire } from "./model-parts.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
@@ -200,7 +200,7 @@ for (const reason of ["stopped", "superseded"]) {
 test("Composer Escape ignores a popup owned by another field", () => {
   let stops = 0;
   const callback = expression("src/shared/ui/agent/composer.tsx", "keyDown", {
-    streaming: true, suggestion: "", handleComposerEscape, onStop: () => { stops++; },
+    streaming: true, suggestion: "", handleComposerEscape, heldKeyActs, isModLetter: () => false, stash: undefined, onStop: () => { stops++; },
     suggestKeyAction: () => null, value: "", midTurn: null,
   });
   callback({ key: "Escape", keyCode: 27, isComposing: false, preventDefault: () => {} },
@@ -210,7 +210,7 @@ test("Composer Escape ignores a popup owned by another field", () => {
 
 test("Composer leaves native IME and keyCode 229 Escape untouched", () => {
   const callback = expression("src/shared/ui/agent/composer.tsx", "keyDown", {
-    streaming: true, suggestion: "", handleComposerEscape, onStop: () => assert.fail("stopped during IME"),
+    streaming: true, suggestion: "", handleComposerEscape, heldKeyActs, onStop: () => assert.fail("stopped during IME"),
   });
   const view = { dom: { getAttribute: () => null, ownerDocument: { getElementById: () => null } } };
   for (const [isComposing, keyCode] of [[true, 27], [false, 229]]) {
@@ -284,7 +284,7 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
   const callback = expression("src/shared/ui/agent/composer.tsx", "sendMidTurn", {
     midTurn: { maxLength: 3, queue: () => { queued = true; } }, value: "long", disabled: false,
     maxLength: 3,
-    dictating: false, attaching: 0, hasDraft: true, acceptsMidTurn: undefined, mediaWaiting: false,
+    dictating: false, attaching: 0, hasDraft: true, secretWaits: () => false, acceptsMidTurn: undefined, mediaWaiting: false,
     onChange: () => assert.fail("cleared rejected text"), resetHeight: () => {},
     setLengthNotice: () => {},
   });

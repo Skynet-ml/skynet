@@ -101,14 +101,12 @@ export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
 /** Sent by `requestSetupLaunch`; the Setup tab starts the run that the agent queued. */
 export const SETUP_LAUNCH_EVENT = "skynet:setup-launch";
 
-// The tools whose results carry a tab or the launch action (SKY-1149). The terminal
-// tools that type open the Terminal tab, so the user watches each key. A read or a stop does not.
+// The tools whose results carry a tab or the launch action (SKY-1149). The terminal tools
+// are not here: only the user opens the Terminal tab.
 const TAB_TOOLS: ReadonlySet<string> = new Set([
   "open_tab",
   "start_optimization",
   "launch_optimization",
-  "terminal_run",
-  "terminal_write",
 ]);
 
 // The built-in browser's tools that change what the page shows open the Browser tab, so the
@@ -585,6 +583,8 @@ export interface TabContext {
   conversationId: string | null;
   /** The chat that the pane shows, local or hosted; null for a blank chat. */
   chatKey: string | null;
+  /** The chat's project folder on this Mac; file links in the terminal's output open from it. */
+  folder?: string | null;
   /** Changes on each chat change, but not when a blank chat becomes a chat on its first turn. */
   paneChat: number;
   background: ArtifactJobsState;

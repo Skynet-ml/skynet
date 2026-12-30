@@ -195,7 +195,12 @@
      "repo_provider": "github",
      "repository": "octo/app",
      "repo_path": null,
-     "repo_branch": "repo_branch שלום"
+     "repo_branch": "repo_branch שלום",
+     "env_mode": null,
+     "worktree_path": null,
+     "worktree_branch": null,
+     "worktree_base": null,
+     "worktree_from_origin": null
     },
     "environment_id": "environment_id שלום",
     "extra_repositories": [
@@ -209,7 +214,12 @@
     "background_running": 3,
     "schedule": "active",
     "start_mark": "start_mark שלום",
-    "turn_id": "turn_id שלום"
+    "turn_id": "turn_id שלום",
+    "forked_from": {
+     "id": "id שלום",
+     "title": "title שלום",
+     "user_turns": 3
+    }
    }
   ],
   []
@@ -383,7 +393,12 @@
     "repo_provider": "github",
     "repository": "octo/app",
     "repo_path": null,
-    "repo_branch": "repo_branch שלום"
+    "repo_branch": "repo_branch שלום",
+    "env_mode": null,
+    "worktree_path": null,
+    "worktree_branch": null,
+    "worktree_base": null,
+    "worktree_from_origin": null
    },
    "environment_id": "environment_id שלום",
    "extra_repositories": [
@@ -409,7 +424,12 @@
    ],
    "owned": true,
    "turn_id": "turn_id שלום",
-   "own_key_model": "own_key_model שלום"
+   "own_key_model": "own_key_model שלום",
+   "forked_from": {
+    "id": "id שלום",
+    "title": "title שלום",
+    "user_turns": 3
+   }
   },
   {
    "id": "id שלום",
@@ -426,7 +446,8 @@
    "tool_names": [],
    "owned": false,
    "turn_id": null,
-   "own_key_model": null
+   "own_key_model": null,
+   "forked_from": null
   }
  ],
  "PATCH /agent/conversations/{conversation_id}": [
@@ -442,7 +463,12 @@
     "repo_provider": "github",
     "repository": "octo/app",
     "repo_path": null,
-    "repo_branch": "repo_branch שלום"
+    "repo_branch": "repo_branch שלום",
+    "env_mode": null,
+    "worktree_path": null,
+    "worktree_branch": null,
+    "worktree_base": null,
+    "worktree_from_origin": null
    },
    "environment_id": "environment_id שלום",
    "extra_repositories": [
@@ -456,7 +482,12 @@
    "background_running": 3,
    "schedule": "active",
    "start_mark": "start_mark שלום",
-   "turn_id": "turn_id שלום"
+   "turn_id": "turn_id שלום",
+   "forked_from": {
+    "id": "id שלום",
+    "title": "title שלום",
+    "user_turns": 3
+   }
   },
   {
    "id": "id שלום",
@@ -474,7 +505,8 @@
    "background_running": 0,
    "schedule": null,
    "start_mark": null,
-   "turn_id": null
+   "turn_id": null,
+   "forked_from": null
   }
  ],
  "GET /agent/environments": [
@@ -1868,7 +1900,12 @@
     "repo_provider": "github",
     "repository": "octo/app",
     "repo_path": null,
-    "repo_branch": "repo_branch שלום"
+    "repo_branch": "repo_branch שלום",
+    "env_mode": null,
+    "worktree_path": null,
+    "worktree_branch": null,
+    "worktree_base": null,
+    "worktree_from_origin": null
    },
    "environment_id": "environment_id שלום",
    "extra_repositories": [
@@ -1894,7 +1931,12 @@
    ],
    "owned": true,
    "turn_id": "turn_id שלום",
-   "own_key_model": "own_key_model שלום"
+   "own_key_model": "own_key_model שלום",
+   "forked_from": {
+    "id": "id שלום",
+    "title": "title שלום",
+    "user_turns": 3
+   }
   },
   {
    "id": "id שלום",
@@ -1911,7 +1953,8 @@
    "tool_names": [],
    "owned": false,
    "turn_id": null,
-   "own_key_model": null
+   "own_key_model": null,
+   "forked_from": null
   }
  ],
  "GET /optimizations/{optimization_id}/logs": [

@@ -4,10 +4,10 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { toast } from "react-toastify";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useWait, WAIT_DELAY_MS } from "@/shared/hooks/use-wait";
+import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { rememberWait } from "@/shared/lib/wait-estimate";
 import { UploadSimple } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -280,8 +280,6 @@ export function useDatasetDraft({
   attachLibrary: (picked: ConfirmedLibraryDataset, owner?: string) => void;
   holds: (draft: string) => boolean;
   staging: (draft: string) => boolean;
-  /** The turn override of the draft's upload. It changes nothing; ``take`` applies the upload. */
-  uploadOverride: (draft: string) => WizardState | undefined;
   take: (draft: string) => { override: WizardState | undefined } | null;
   discard: (chat: string) => void;
 } {
@@ -372,19 +370,6 @@ export function useDatasetDraft({
     [pending],
   );
 
-  // The turn override of the draft's upload; nothing changes until ``take``.
-  // The wizard still holds the earlier file's roles then, so the override drops them (SKY-742).
-  const uploadOverride = React.useCallback((draft: string): WizardState | undefined => {
-    const current = pendingRef.current[draftId];
-    if (current?.kind !== "upload" || !draftHasChip(draft, current.chip)) return undefined;
-    return {
-      ...applyDatasetUpload(null, current.dataset, current.stagedId).override,
-      input_fields: undefined,
-      expected_field: undefined,
-      columns_configured: undefined,
-    };
-  }, [draftId]);
-
   const take = React.useCallback(
     (draft: string): { override: WizardState | undefined } | null => {
       const current = pendingRef.current[draftId];
@@ -432,8 +417,8 @@ export function useDatasetDraft({
   );
 
   return React.useMemo(
-    () => ({ attach, attachLibrary, holds, staging, uploadOverride, take, discard }),
-    [attach, attachLibrary, holds, staging, uploadOverride, take, discard],
+    () => ({ attach, attachLibrary, holds, staging, take, discard }),
+    [attach, attachLibrary, holds, staging, take, discard],
   );
 }
 
@@ -497,7 +482,8 @@ export function useComposerDatasetAttach(
       const toastId = earlier?.toastId ?? `composer-dataset-read-${++composerToastCount}`;
       const reading = <ReadingFile key={read} size={file.size} />;
       if (!earlier) {
-        toast.loading(reading, { toastId });
+        // Its content shows the wait, so the toast needs no ring of its own.
+        toast.loading(reading, { toastId, type: "info", icon: false });
       } else {
         toast.update(toastId, { render: reading });
       }
@@ -514,7 +500,7 @@ export function useComposerDatasetAttach(
       void readDatasetFile(file).then(
         (confirmed) => {
           const took = performance.now() - startedAt;
-          if (took >= WAIT_DELAY_MS) rememberWait(DATASET_READ_WAIT, took, file.size);
+          rememberWait(DATASET_READ_WAIT, took, file.size);
           if (end()) onReadRef.current(confirmed, file, chat);
         },
         () => {
@@ -530,8 +516,25 @@ export function useComposerDatasetAttach(
 /** The toast of a file that is read, with the time left for a large one. */
 function ReadingFile({ size }: { size: number }) {
   const wait = useWait({ key: DATASET_READ_WAIT, active: true, size });
+  return <ReadProgress wait={wait} />;
+}
+
+/** The progress of a file that is read; a short read shows its bones in the same layout. */
+function ReadProgress({ wait }: { wait: Wait | null }) {
   const label = msg("auto.features.agent.panel.components.datasetuploadcard.parsing");
-  return wait ? <WaitProgress wait={wait} label={label} /> : label;
+  if (wait) return <WaitProgress wait={wait} label={label} />;
+  return (
+    <div className="flex w-full max-w-sm flex-col gap-2 text-start">
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
+        <Bone className="h-3 w-16" />
+      </div>
+      <div className="flex h-5 items-center gap-3">
+        <Bone className="h-1 min-w-24 flex-1" />
+        <Bone className="h-3 w-8" />
+      </div>
+    </div>
+  );
 }
 
 export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCardProps) {
@@ -638,7 +641,7 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
           <div className="flex items-start gap-2.5">
             <div
               className={cn(
-                "shrink-0 size-7 rounded-full inline-flex items-center justify-center",
+                "shrink-0 size-7 inline-flex items-center justify-center",
                 "bg-primary-fill text-primary-foreground",
               )}
             >
@@ -682,7 +685,7 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
                   "disabled:cursor-not-allowed disabled:opacity-50",
                 )}
               >
-                <div className="inline-flex size-10 items-center justify-center rounded-full bg-border text-muted-foreground">
+                <div className="inline-flex size-10 items-center justify-center bg-border text-muted-foreground">
                   <UploadSimple className="size-5" />
                 </div>
                 <div className="text-center">
@@ -701,15 +704,7 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
               {...fade}
               className="px-4 py-6 flex flex-wrap items-center justify-center gap-2 text-[0.75rem] text-[#6B5B4A] dark:text-[#cfbdaa]"
             >
-              <Spinner className="size-3.5" />
-              {wait ? (
-                <WaitProgress
-                  wait={wait}
-                  label={msg("auto.features.agent.panel.components.datasetuploadcard.parsing")}
-                />
-              ) : (
-                msg("auto.features.agent.panel.components.datasetuploadcard.parsing")
-              )}
+              <ReadProgress wait={wait} />
             </motion.div>
           )}
         </AnimatePresence>

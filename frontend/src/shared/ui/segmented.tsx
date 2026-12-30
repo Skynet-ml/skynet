@@ -41,6 +41,7 @@ export function Segmented<T extends string>({
   size = "default",
   iconOnly = false,
   fitLabels = false,
+  square = false,
   className,
   segmentClassName,
   controls,
@@ -59,6 +60,8 @@ export function Segmented<T extends string>({
    * takes the free space of the short ones. Wider screens keep equal columns.
    */
   fitLabels?: boolean;
+  /** Square corners, for a control that sits in the square header. */
+  square?: boolean;
   /** Layout for the track (width, alignment). */
   className?: string;
   /** Layout for every segment (e.g. a fixed width). */
@@ -78,7 +81,6 @@ export function Segmented<T extends string>({
   const segment = `((100% - ${2 * inset + inset * (count - 1)}px) / ${count})`;
   // Columns that fit their labels are not equal, so there the pill is measured.
   const { ref, box, moved } = useIndicator<HTMLDivElement>(value);
-  const radius = sm ? "rounded-md" : "rounded-sm";
 
   const moveTo = (from: number, key: string, target: HTMLElement) => {
     const rtl = getActiveDir() === "rtl";
@@ -100,11 +102,14 @@ export function Segmented<T extends string>({
     <div
       ref={fitLabels ? ref : undefined}
       className={cn(
-        "relative grid rounded-lg bg-muted",
+        "relative grid bg-muted",
         fitLabels
           ? "grid-cols-[repeat(var(--segments),auto)] sm:grid-cols-[repeat(var(--segments),minmax(0,1fr))]"
           : "grid-cols-[repeat(var(--segments),minmax(0,1fr))]",
-        sm ? "inline-grid w-auto gap-0.5 p-0.5" : "w-full gap-1 p-1",
+        sm
+          ? "inline-grid w-auto gap-0.5 rounded-[calc(var(--radius-soft)+0.125rem)] p-0.5"
+          : "w-full gap-1 rounded-[calc(var(--radius-soft)+0.25rem)] p-1",
+        square && "rounded-none",
         className,
       )}
       style={{ "--segments": count } as CSSProperties}
@@ -116,7 +121,7 @@ export function Segmented<T extends string>({
           aria-hidden="true"
           className={cn(
             "pointer-events-none absolute bg-primary-fill",
-            radius,
+            square ? "rounded-none" : "rounded-soft",
             (!fitLabels || moved) &&
               cn("transition-[inset-inline-start,left,width]", HIGHLIGHT_EASE_CLASS),
           )}
@@ -152,7 +157,7 @@ export function Segmented<T extends string>({
             onClick={() => onChange(o.value)}
             className={cn(
               "relative min-w-0 cursor-pointer text-center font-medium press duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40",
-              radius,
+              square ? "rounded-none" : "rounded-soft",
               sm ? "min-h-[44px] px-2.5 py-1 text-xs" : "min-h-[44px] px-2 py-2 text-sm sm:px-3",
               "lg:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
               selected

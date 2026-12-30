@@ -138,7 +138,7 @@ async function mountView() {
   return { container, root };
 }
 
-void test("the search bar grows only in the row layout, so the column layout keeps its height", async () => {
+void test("the search bar and the icon buttons stay on one row at every width", async () => {
   const { container, root } = await mountView();
   await settle();
 
@@ -147,11 +147,11 @@ void test("the search bar grows only in the row layout, so the column layout kee
   // Before the checks: a mounted view keeps the process alive after a failure.
   await React.act(async () => root.unmount());
   assert.ok(bar, "the search bar shows");
-  assert.ok(row?.classList.contains("flex-col"));
-  // In a column, flex-1 sets the height to 0 and lets the bar shrink.
-  assert.equal(bar.classList.contains("flex-1"), false);
-  assert.equal(bar.classList.contains("shrink-0"), true);
-  assert.equal(bar.classList.contains("sm:flex-1"), true);
+  assert.ok(row);
+  assert.ok(row.classList.contains("flex"));
+  // In a column, flex-1 sets the height of the bar to 0.
+  assert.doesNotMatch(row.className, /flex-col/);
+  assert.equal(bar.classList.contains("flex-1"), true);
 });
 
 void test("a slow first load and a slow upload each show one progress line", async (t) => {
@@ -172,7 +172,7 @@ void test("a slow first load and a slow upload each show one progress line", asy
   const { container, root } = await mountView();
   try {
     await settle();
-    await pass(1500);
+    await pass(5500);
     assert.equal(container.querySelectorAll('[aria-busy="true"]').length > 0, true);
     assert.equal(progress(), 1);
     await React.act(async () => answerLibrary(Response.json({ datasets: [dataset] })));
@@ -191,7 +191,7 @@ void test("a slow first load and a slow upload each show one progress line", asy
       });
     await pick();
     await settle();
-    await pass(1500);
+    await pass(5500);
     assert.equal(saves, 1);
     assert.equal(progress(), 1);
     assert.ok(container.textContent?.includes("First"), "the list stays during the upload");
@@ -343,8 +343,8 @@ void test("a slow list of a dataset's runs shows a progress line and teaches no 
     await React.act(async () => container.querySelector("button")!.click());
     assert.equal(progress(), 0);
     await React.act(async () => {
-      now += 1500;
-      t.mock.timers.tick(1500);
+      now += 5500;
+      t.mock.timers.tick(5500);
     });
     assert.equal(progress(), 1);
     await show([]);

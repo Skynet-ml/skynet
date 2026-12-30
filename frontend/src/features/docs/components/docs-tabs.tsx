@@ -80,7 +80,7 @@ export function DocsTabs({
           <span
             aria-hidden="true"
             className={cn(
-              "pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-primary",
+              "pointer-events-none absolute bottom-0 left-0 h-0.5 bg-primary",
               moved && "docs-indicator",
             )}
             style={{

@@ -7,6 +7,7 @@ import { JSDOM } from "jsdom";
 
 // The real hook on the real stream reader: only the network and the modules that node cannot load are fakes.
 const stubs: Record<string, string> = {
+  "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +

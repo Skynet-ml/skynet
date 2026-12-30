@@ -320,3 +320,31 @@ def test_a_key_in_the_environment_of_a_cli_is_refused(client: TestClient, name: 
     answer = client.put(route, json={"env": {"FOO": "1", name: "x"}})
     assert (answer.status_code, answer.json()["detail"]) == (422, {"code": "env_credential", "name": name})
     assert client.get(route).json()["env"] == []
+
+
+@pytest.mark.parametrize(
+    ("flags", "blocked"),
+    [
+        ("--fallback-model sonnet --strict-mcp-config --disallowedTools WebSearch", None),
+        ("--tools Bash,Read --system-prompt-file /tmp/p.md --chrome", None),
+        ("--output-format text", "--output-format"),
+        ("--resume abc", "--resume"),
+        ("--dangerously-skip-permissions", "--dangerously-skip-permissions"),
+        ("--permission-mode=bypassPermissions", "--permission-mode"),
+        ("--allowedTools Bash", "--allowedTools"),
+    ],
+)
+def test_claude_refuses_only_the_flags_that_skynet_needs(client: TestClient, flags: str, blocked: str | None) -> None:
+    """A flag that Skynet never sends passes; one that holds the connection or the permissions gives 422.
+
+    Args:
+        client: The routes.
+        flags: The launch flags that the user typed.
+        blocked: The refused flag, or ``None``.
+    """
+    answer = client.put(f"{_ROUTE}/claude-code/settings", json={"values": {"launchFlags": flags}})
+    if blocked is None:
+        assert answer.status_code == 200
+        assert cli_settings.launch_flags("claude-code") == flags.split()
+    else:
+        assert (answer.status_code, answer.json()["detail"]) == (422, {"code": "flag_blocked", "name": blocked})

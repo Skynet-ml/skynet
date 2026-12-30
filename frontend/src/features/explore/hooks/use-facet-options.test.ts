@@ -11,7 +11,7 @@ registerHooks({
         "export const getCorpusFacets = () => new Promise((resolve, reject) => globalThis.facetTest.push({ resolve, reject }));";
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}` };
     }
-    if (/^@\/shared\/(hooks\/use-wait|lib\/(wait-estimate|layout-hint))$/.test(specifier)) {
+    if (/^@\/shared\/(hooks\/use-wait|lib\/(wait-estimate|layout-hint|page-visible))$/.test(specifier)) {
       const url = new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href;
       return { shortCircuit: true, url };
     }
@@ -69,21 +69,21 @@ test("slow filter values show their progress, and only a good read teaches a tim
     await open("models");
     await pass(500);
     assert.equal(current!.wait, null, "a short read shows no line");
-    await pass(3500);
+    await pass(5500);
     assert.ok(current!.wait);
     await React.act(async () => requests[0]!.reject(new Error("offline")));
     assert.deepEqual([current!.wait, current!.loading], [null, false]);
     assert.equal(expectedWait("explore-facets"), unknown, "a failed read teaches nothing");
 
     await open("optimizers");
-    await pass(4000);
+    await pass(6000);
     assert.ok(current!.wait);
     await open(null);
     assert.equal(current!.wait, null);
     assert.equal(expectedWait("explore-facets"), unknown, "a closed picker teaches nothing");
 
     await open("models");
-    await pass(4000);
+    await pass(6000);
     await React.act(async () =>
       requests[2]!.resolve({ models: [], optimizers: [], totals: { models: 0, optimizers: 0 } }),
     );

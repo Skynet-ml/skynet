@@ -55,6 +55,8 @@ import { SETTINGS_SELECT_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { PrefSelect, PrefSwitch } from "./PrefRows";
+import { UpkeepSettings } from "./UpkeepSettings";
+import { WorktreeSettings } from "./WorktreeSettings";
 
 // Each font draws its name at its own width, so the width is fixed.
 const TRIGGER = cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "sm:w-60");
@@ -171,7 +173,7 @@ function CodeSwatch({ palette: c }: { palette: CodePalette }) {
       style={{ background: c.bg }}
     >
       {[c.keyword, c.string, c.fn, c.type].map((color, i) => (
-        <span key={i} className="size-2 rounded-full" style={{ background: color }} />
+        <span key={i} className="size-2" style={{ background: color }} />
       ))}
     </span>
   );
@@ -364,7 +366,7 @@ function TerminalSection() {
   );
 }
 
-/** Settings > Code: the code theme, font, size, diff markers and wrap, and the terminal. */
+/** Settings > Code: the code theme, font, size, diff markers and wrap, the terminal and the worktrees. */
 export function CodeTab() {
   const prefs = useCodeAppearance();
   const wrap = useCodeWrap();
@@ -439,6 +441,8 @@ export function CodeTab() {
         onChange={setCodeWrap}
       />
       {isLocalMode() && <TerminalSection />}
+      {isLocalMode() && <WorktreeSettings />}
+      {isLocalMode() && <UpkeepSettings />}
     </div>
   );
 }

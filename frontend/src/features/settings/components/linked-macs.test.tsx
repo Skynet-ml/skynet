@@ -103,7 +103,9 @@ void describe("Linked Macs list (SKY-273)", () => {
   void it("disables every Remove button while one removal runs", () => {
     const { html } = render([link(), link({ link_id: "l2", device_name: "Office iMac" })], "l1");
     assert.equal(html.match(/disabled=""/g)?.length, 2);
-    assert.equal(html.match(/animate-spin/g)?.length, 1);
+    // The wait has no past times, so the button keeps its icon and shows no ring.
+    assert.doesNotMatch(html, /animate-spin/);
+    assert.equal(html.match(/<svg/g)?.length, 2);
   });
 
   void it("has every string in English and Hebrew with the same placeholders", () => {

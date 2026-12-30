@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "每个仓库只能添加一次。{repository} 已在此聊天中。",
     "agent.follow_up.busy": "此聊天的另一轮正在运行。",
     "agent.follow_up.message": "{repository} 的拉取请求 #{number} 有新情况。请查看，并在需要时修复代码。",
-    "agent.follow_up.shared": "其他人可以或以前可以在此聊天中写消息，因此跟进保持关闭。"
+    "agent.follow_up.shared": "其他人可以或以前可以在此聊天中写消息，因此跟进保持关闭。",
+    "mcp.cli_disabled": "CLI 控制服务器已关闭。请先在 Skynet 的设置中将其打开。",
+    "mcp.client_not_found": "此连接已不存在。",
+    "agent.branch.busy": "聊天“{chat}”正在此文件夹中工作。请在它结束后再切换分支。",
+    "agent.branch.failed": "Git 未切换分支：{reason}"
   }
 }

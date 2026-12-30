@@ -50,6 +50,7 @@ const { createRoot } = await import("react-dom/client");
 const { ConversationList } = await import("./ConversationDrawer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
+const { msg } = await import("@/shared/lib/messages");
 const { SIDEBAR_ROW_CLASS } = await import("@/shared/ui/sidebar-row");
 
 after(() => dom.window.close());
@@ -70,6 +71,8 @@ async function mount(busyIds: ReadonlySet<string> = new Set()) {
   const reads: Array<[string, boolean]> = [];
   const forks: string[] = [];
   const deletes: string[] = [];
+  const titles: string[] = [];
+  const archives: string[] = [];
   const show = (rows: typeof ROWS, loading = false, hideWorkspace = false) =>
     React.act(async () =>
       root.render(
@@ -86,13 +89,15 @@ async function mount(busyIds: ReadonlySet<string> = new Set()) {
             onToggleRead={(id: string, read: boolean) => reads.push([id, read])}
             onFork={(id: string) => forks.push(id)}
             onTogglePin={noop}
+            onRegenerateTitle={(id: string) => titles.push(id)}
+            onArchive={(id: string) => archives.push(id)}
             onDelete={(id: string) => deletes.push(id)}
           />
         </LocaleProvider>,
       ),
     );
   await show(ROWS);
-  return { container, root, show, renames, reads, forks, deletes };
+  return { container, root, show, renames, reads, forks, deletes, titles, archives };
 }
 
 /** Open row `index`'s menu and pick the action named `label`. */
@@ -322,14 +327,24 @@ void test("a working chat cannot change its read state", async () => {
   container.remove();
 });
 
-void test("a row's menu lists Pin, Mark as unread, Rename, Fork, then Delete after a line", async () => {
+void test("a row's menu lists its actions, then Archive and Delete after a line", async () => {
   const { container, root } = await mount();
   await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
   const menu = document.querySelector('[role="dialog"]')!;
   const items = [...menu.querySelectorAll('button, [role="separator"]')].map((el) =>
     el.getAttribute("role") === "separator" ? "---" : el.textContent,
   );
-  assert.deepEqual(items, ["Pin", "Mark as unread", "Rename chat", "Fork", "---", "Delete"]);
+  assert.deepEqual(items, [
+    "Pin",
+    "Mark as unread",
+    "Rename chat",
+    msg("sidebar.chats.regenerate_title"),
+    "Fork",
+    msg("sidebar.chats.copy_link"),
+    "---",
+    msg("sidebar.chats.archive"),
+    "Delete",
+  ]);
   await React.act(async () => root.unmount());
   container.remove();
 });
@@ -344,6 +359,32 @@ void test("Fork in a row's menu forks that chat and closes the menu", async () =
   );
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("Regenerate title and Archive in a row's menu act on that chat, with no question", async () => {
+  const { container, root, titles, archives } = await mount();
+  await pickAction(container, 1, msg("sidebar.chats.regenerate_title"));
+  await pickAction(container, 1, msg("sidebar.chats.archive"));
+  assert.deepEqual([titles, archives], [["b"], ["b"]]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("Copy chat link copies a full address that opens the chat", async () => {
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => void copied.push(text) },
+  });
+  const { container, root } = await mount();
+  try {
+    await pickAction(container, 1, msg("sidebar.chats.copy_link"));
+    assert.deepEqual(copied, ["https://example.test/chat?chat=b"]);
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 void test("Open in Finder shows an error only when the folder does not open", async () => {
@@ -533,7 +574,7 @@ void test("a chat with a schedule has a mark, and one that needs the user says s
   container.remove();
 });
 
-void test("a long load of the chat's code teaches the next one, and a short one does not", async (t) => {
+void test("each load of the chat's code teaches the next one", async (t) => {
   const { loadPanel } = await import("./GeneralistPanel.lazy");
   const { expectedWait } = await import("@/shared/lib/wait-estimate");
   let now = 0;
@@ -544,7 +585,8 @@ void test("a long load of the chat's code teaches the next one, and a short one 
       return "code";
     });
   assert.equal(await load(200), "code");
-  assert.equal(expectedWait("chat-panel-code"), null);
+  assert.equal(expectedWait("chat-panel-code"), 200);
+  await load(5000);
   await load(5000);
   assert.equal(expectedWait("chat-panel-code"), 5000);
 });
@@ -569,13 +611,21 @@ void test("the chat's dock says it loads until the chat's code arrives", async (
     );
   await show(false, true);
   assert.equal(container.textContent, "", "no page shows the chat, so nothing loads in view");
+  await React.act(async () => {
+    now += 20_000;
+    t.mock.timers.tick(20_000);
+  });
   await show(true, true);
   const dock = container.querySelector(".dock")!;
-  assert.ok(dock.querySelector('[role="status"]'), dock.innerHTML);
-  assert.equal(dock.querySelector('[role="progressbar"]'), null);
+  assert.ok(dock.querySelector("[data-thread-loading]"), dock.innerHTML);
+  assert.equal(
+    dock.querySelector('[role="progressbar"]'),
+    null,
+    "the time before the chat was on view does not count",
+  );
   await React.act(async () => {
-    now += 4000;
-    t.mock.timers.tick(4000);
+    now += 6000;
+    t.mock.timers.tick(6000);
   });
   assert.ok(dock.querySelector('[role="progressbar"]'), dock.innerHTML);
   await show(true, false);

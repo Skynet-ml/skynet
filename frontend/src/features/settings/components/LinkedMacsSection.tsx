@@ -2,12 +2,10 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
-import { Desktop, Trash } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
-import { Button } from "@/shared/ui/primitives/button";
+import { Desktop } from "@/shared/ui/icons";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { RowList } from "@/shared/ui/list-motion";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
@@ -16,6 +14,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { TextBone } from "@/shared/ui/skeleton";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { AccessRow } from "./AccessRow";
 import { CardRowsSkeleton } from "./CardRowsSkeleton";
 import { LoadingArea } from "@/shared/ui/loading-area";
 
@@ -44,41 +43,26 @@ export function LinkedMacsList({
   return (
     <RowList className="flex flex-col gap-2.5 ps-7">
       {links.map((link) => (
-        <RemovableRow
+        <AccessRow
           key={link.link_id}
-          className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
+          name={link.device_name}
+          removeLabel={formatMsg("settings.security.macs.remove_aria", { name: link.device_name })}
+          spinnerName="linked-device-remove"
+          removing={removing === link.link_id}
+          disabled={removing !== null}
+          onRemove={() => onRemove(link)}
         >
-          {/* The box starts at the page's start edge; the name inside keeps its own direction. */}
-          <div className="flex min-w-0 flex-col items-start">
-            <p
-              dir="auto"
-              title={link.device_name}
-              className="max-w-full truncate text-sm font-medium text-foreground"
-            >
-              {link.device_name}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {link.client_kind === "phone" && `${msg("settings.security.macs.iphone")} · `}
-              {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
-              {" · "}
-              {link.last_used_at
-                ? formatMsg("settings.security.macs.last_used", {
-                    date: wholeDate(link.last_used_at),
-                  })
-                : msg("settings.security.macs.never_used")}
-            </p>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={formatMsg("settings.security.macs.remove_aria", { name: link.device_name })}
-            disabled={removing !== null}
-            onClick={() => onRemove(link)}
-            className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          >
-            {removing === link.link_id ? <Spinner /> : <Trash className="size-4" />}
-          </Button>
-        </RemovableRow>
+          <p className="text-xs text-muted-foreground">
+            {link.client_kind === "phone" && `${msg("settings.security.macs.iphone")} · `}
+            {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
+            {" · "}
+            {link.last_used_at
+              ? formatMsg("settings.security.macs.last_used", {
+                  date: wholeDate(link.last_used_at),
+                })
+              : msg("settings.security.macs.never_used")}
+          </p>
+        </AccessRow>
       ))}
     </RowList>
   );

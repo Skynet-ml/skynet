@@ -20,7 +20,7 @@ export default function StoragePage() {
   // The Mac's own data has no storage budget (SKY-1187).
   if (isLocalMode() && !web) notFound();
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<StorageSkeleton />}>
       <StorageView />
     </Suspense>
   );

@@ -8,9 +8,9 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal
 
 import pytest
 
@@ -336,19 +336,37 @@ def test_an_unavailable_read_drops_a_good_quota_whose_reset_passed(monkeypatch: 
     assert later["status"] == "unavailable"
 
 
-def test_an_unavailable_read_drops_a_good_quota_older_than_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A good quota older than the age limit is stale, so the failed read shows ``unavailable``."""
+def test_a_good_quota_stays_with_no_age_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed read keeps the good numbers for as long as their reset times are ahead."""
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
     now = [1_000.0]
     monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
-    good = _good_quota("2030-01-01T00:00:00+00:00")
+    good = _good_quota("2999-01-01T00:00:00+00:00")
     cli_quota._cached_quota("claude", lambda: good)
-    now[0] += cli_quota._GOOD_QUOTA_SECONDS - 1
+    now[0] += 7 * 24 * 3600
     assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
-    # The reuse above does not renew the good read's age.
-    now[0] += 2
+
+
+def test_a_failed_read_drops_only_the_limits_that_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 5-hour window ended, so its number is wrong, but the week's number is still true."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    week = {"window": "7d", "used_percent": 55.0, "resets_at": "2999-01-01T00:00:00+00:00"}
+    good = _good_quota("2020-01-01T00:00:00+00:00")
+    good["windows"].append(week)
+    cli_quota._cached_quota("claude", lambda: good)
     later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
-    assert later["status"] == "unavailable"
+    assert (later["status"], later["windows"]) == ("ok", [week])
+
+
+def test_a_failed_read_of_another_account_drops_the_old_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can change the Mac's sign-in outside Skynet, so the old account's numbers must go."""
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    old = {"account": {"email": "old@example.com", "plan": None}}
+    new = {"account": {"email": "new@example.com", "plan": None}}
+    cli_quota._cached_quota("claude", lambda: {**_good_quota(None), **old})
+    failed = {"status": "unavailable", "windows": [], "models": []}
+    assert cli_quota._cached_quota("claude", lambda: {**failed, **old})["status"] == "ok"
+    assert cli_quota._cached_quota("claude", lambda: {**failed, **new})["status"] == "unavailable"
 
 
 def test_quota_age_counts_from_the_good_read_not_from_its_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -380,7 +398,7 @@ def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.Monkey
 def test_a_reset_time_with_no_time_zone_does_not_break_the_check() -> None:
     """A reset time with no time zone counts as not passed, so it does not raise."""
     quota = {"status": "ok", "windows": [{"window": "5h", "used_percent": 1.0, "resets_at": "2020-01-01T00:00:00"}]}
-    assert cli_quota._reset_passed({**quota, "models": []}) is False
+    assert cli_quota._without_passed(quota) is quota
 
 
 def test_a_read_that_spans_a_clear_does_not_store_its_old_answer() -> None:
@@ -524,8 +542,8 @@ def test_codex_names_the_signed_in_account(monkeypatch: pytest.MonkeyPatch) -> N
     assert cli_quota.read_codex_quota(Settings())["account"] is None
 
 
-def test_codex_reads_model_limits_and_credits(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Other limit ids become model limits; the balance and limit resets become credits."""
+def test_codex_shows_its_resets_but_no_model_limits_or_balance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in T3 Code, the limits of one model and the credit balance stay out; the resets stay."""
     answer = {
         "rateLimits": {
             **CODEX_LIMITS,
@@ -552,8 +570,8 @@ def test_codex_reads_model_limits_and_credits(monkeypatch: pytest.MonkeyPatch) -
     }
     _fake_codex(monkeypatch, answer)
     quota = cli_quota.read_codex_quota(Settings())
-    assert quota["models"] == [{"name": "GPT Mini", "used_percent": 60.0, "resets_at": "2030-01-01T00:00:00+00:00"}]
-    assert quota["credits"] == {"balance": 12.5, "resets_available": 2, "resets_expire_at": "2030-01-01T00:00:00+00:00"}
+    assert quota["models"] == []
+    assert quota["credits"] == {"resets_available": 2, "resets_expire_at": "2030-01-01T00:00:00+00:00"}
     assert "products" not in quota
 
 
@@ -626,6 +644,16 @@ def test_only_a_codex_reset_that_worked_clears_the_saved_limit(
     assert [row.limited for row in cli_accounts.accounts("codex-cli")] == [outcome != "reset", True]
 
 
+def test_codex_reset_keeps_its_key_until_codex_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A try after no clear answer is the same request; a try after an answer is a new one."""
+    keys: list[str] = []
+    for answer in (None, {"result": {"outcome": "reset"}}, {"result": {"outcome": "reset"}}):
+        log = _fake_codex_reset(monkeypatch, answer)
+        cli_quota.use_codex_reset(Settings())
+        keys += [request["params"]["idempotencyKey"] for request in log if request.get("id") == 2]
+    assert keys[0] == keys[1] != keys[2]
+
+
 def test_codex_reset_drops_the_cached_codex_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     """After a reset the next read asks Codex again, so the panel shows the refilled limits."""
     cli_quota._cache["codex"] = (time.monotonic(), {"status": "ok"})
@@ -636,124 +664,238 @@ def test_codex_reset_drops_the_cached_codex_quota(monkeypatch: pytest.MonkeyPatc
     assert "claude" in cli_quota._cache
 
 
-# The real ``agy usage`` output (agy 1.5.25): group, window, percent left, reset.
+def _agy_usage(*groups: dict[str, Any]) -> str:
+    """Write the answer of ``agy usage --json``.
+
+    Args:
+        groups: The model groups.
+
+    Returns:
+        agy's stdout.
+    """
+    return json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}) + "\n"
+
+
+def _agy_bucket(bucket_id: str, window: str, left: Any, reset: str | None = None, name: str = "") -> dict[str, Any]:
+    """Write one bucket of a model group.
+
+    Args:
+        bucket_id: The bucket's id.
+        window: agy's window name.
+        left: The fraction left.
+        reset: The reset time.
+        name: The bucket's shown name.
+
+    Returns:
+        The bucket.
+    """
+    return {"id": bucket_id, "name": name, "window": window, "remaining_fraction": left, "reset_time": reset}
+
+
 # A reset at the Unix epoch means the window has no reset time.
-AGY_USAGE = (
-    "Gemini Models\tWeekly Limit Remaining\t59%\t2026-12-09T04:56:36Z\n"
-    "Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z\n"
-    "Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-06T06:01:00Z\n"
-    "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
+AGY_USAGE = _agy_usage(
+    {
+        "name": "Gemini Models",
+        "buckets": [
+            _agy_bucket("gemini-weekly", "weekly", 0.59, "2026-12-09T04:56:36Z"),
+            _agy_bucket("gemini-5h", "5h", 0.98, "2026-12-06T01:37:58Z"),
+        ],
+    },
+    {
+        "name": "Claude and GPT models",
+        "buckets": [
+            _agy_bucket("3p-weekly", "weekly", 0.5, "2026-12-06T06:01:00Z"),
+            _agy_bucket("3p-5h", "5h", 1.0, "1970-01-01T00:00:00Z"),
+        ],
+    },
 )
-AGY_SIGNED_OUT = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"
 
 
-def _fake_agy(monkeypatch: pytest.MonkeyPatch, output: str, exit_code: int = 0, *, stderr: str = "") -> FakeRead:
-    """Answer the agy read with fixed output.
+AgyState = Literal["ok", "sign_in", "update", "failed"]
+
+
+def _fake_agy(
+    monkeypatch: pytest.MonkeyPatch, output: str, state: AgyState = "ok", *, email: str | None = None
+) -> list[Path]:
+    """Answer the agy read with a fixed result.
 
     Args:
         monkeypatch: The pytest monkeypatch.
         output: What agy prints on stdout.
-        exit_code: agy's exit code.
-        stderr: What agy prints on stderr.
+        state: The state of the read.
+        email: The account that the read names.
 
     Returns:
-        The fake read.
+        The state folder of each read, filled as reads happen.
     """
-    fake = FakeRead(lambda *_: ExecResult(exit_code=exit_code, stdout=output, stderr=stderr))
-    monkeypatch.setattr(cli_quota, "read_with_login", fake)
-    return fake
+    calls: list[Path] = []
+
+    def read_usage(state_dir: Path) -> cli_quota.antigravity_usage.AntigravityUsage:
+        """Note the call and answer it.
+
+        Args:
+            state_dir: The local state folder.
+
+        Returns:
+            The fixed result.
+        """
+        calls.append(state_dir)
+        return cli_quota.antigravity_usage.AntigravityUsage(state, output, email)
+
+    monkeypatch.setattr(cli_quota.antigravity_usage, "read_usage", read_usage)
+    return calls
 
 
-def test_antigravity_usage_gives_windows_and_a_model_limit() -> None:
-    """Read the Gemini windows, and the Claude and GPT group as a model limit at its tightest window."""
+def _agy_rows(entries: list[dict[str, Any]], key: str) -> list[tuple[str, float]]:
+    """List the name and the rounded use of each limit.
+
+    Args:
+        entries: The limits.
+        key: The field with the name.
+
+    Returns:
+        The pairs.
+    """
+    return [(entry[key], round(entry["used_percent"], 3)) for entry in entries]
+
+
+def test_antigravity_usage_gives_windows_and_a_row_for_each_other_limit() -> None:
+    """Read the Gemini windows, and each Claude and GPT window as its own row, the session first."""
     parsed = cli_quota.parse_antigravity_usage(AGY_USAGE)
-    assert [(entry["window"], entry["used_percent"]) for entry in parsed["windows"]] == [("5h", 2.0), ("7d", 41.0)]
+    assert parsed is not None
+    assert _agy_rows(parsed["windows"], "window") == [("5h", 2.0), ("7d", 41.0)]
     assert [entry["resets_at"] is not None for entry in parsed["windows"]] == [True, True]
-    [model] = parsed["models"]
-    assert (model["name"], model["used_percent"]) == ("Claude and GPT models", 50.0)
-    assert model["resets_at"] is not None
+    assert _agy_rows(parsed["models"], "name") == [("Claude and GPT session", 0.0), ("Claude and GPT weekly", 50.0)]
+    assert [entry["resets_at"] is not None for entry in parsed["models"]] == [False, True]
 
 
-def test_antigravity_epoch_reset_means_no_reset() -> None:
-    """Give no reset time for a window that agy shows with the Unix epoch."""
-    parsed = cli_quota.parse_antigravity_usage("Gemini Models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z")
-    assert parsed["windows"] == [{"window": "5h", "used_percent": 0.0, "resets_at": None}]
+def test_antigravity_names_a_group_without_a_name_by_its_bucket() -> None:
+    """The bucket id tells the family, and a window that is not known keeps agy's own name."""
+    parsed = cli_quota.parse_antigravity_usage(
+        _agy_usage(
+            {
+                "buckets": [
+                    _agy_bucket("new-1", "daily", 0.9, name="Daily Limit"),
+                    _agy_bucket("new-2", "daily", 0.8),
+                    _agy_bucket("3p-5h", "5h", 0.7),
+                    _agy_bucket("gemini-5h", "5h", 0.6),
+                    _agy_bucket("gemini-weekly", "weekly", None),
+                ]
+            }
+        )
+    )
+    assert parsed is not None
+    assert _agy_rows(parsed["windows"], "window") == [("5h", 40.0)]
+    assert _agy_rows(parsed["models"], "name") == [
+        ("Claude and GPT session", 30.0),
+        ("Antigravity Daily Limit", 10.0),
+        ("Antigravity quota", 20.0),
+    ]
 
 
 @pytest.mark.parametrize(
     "text",
-    ["", "Usage is not available for this plan.", "Gemini Models\tDaily Limit Remaining\t50%\tx", "a\tb\tc"],
-    ids=["empty", "prose", "unknown_window", "short_row"],
+    [
+        "",
+        "Usage is not available for this plan.",
+        json.dumps({"status": "ERROR", "command": {"name": "usage", "data": {"groups": []}}}),
+        json.dumps({"status": "SUCCESS", "command": {"name": "models", "data": {"groups": []}}}),
+        json.dumps({"status": "SUCCESS", "command": None}),
+        _agy_usage(),
+        _agy_usage({"name": "Gemini Models", "buckets": [_agy_bucket("gemini-5h", "5h", float("nan"))]}),
+    ],
+    ids=["empty", "prose", "error", "other_command", "no_command", "no_groups", "no_number"],
 )
-def test_antigravity_usage_skips_rows_of_another_shape(text: str) -> None:
-    """Skip every row that is not a known window with a percent."""
-    assert cli_quota.parse_antigravity_usage(text) == {"windows": [], "models": []}
+def test_antigravity_usage_without_a_limit_is_none(text: str) -> None:
+    """An answer with no usable limit must not look like no use."""
+    assert cli_quota.parse_antigravity_usage(text) is None
 
 
-def test_antigravity_reads_its_quota_in_its_login_folder(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run ``agy usage`` on the Antigravity login, and give the windows and the model limit."""
-    fake = _fake_agy(monkeypatch, AGY_USAGE)
-    quota = cli_quota.read_antigravity_quota(Settings())
+def test_antigravity_reads_the_quota_of_its_chat_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the usage of the chats' profile, and give the windows and the other limits."""
+    calls = _fake_agy(monkeypatch, AGY_USAGE)
+    quota = cli_quota.read_antigravity_quota(Settings(local_state_dir=str(tmp_path)))
     assert quota["status"] == "ok"
     assert [entry["window"] for entry in quota["windows"]] == ["5h", "7d"]
-    assert [entry["name"] for entry in quota["models"]] == ["Claude and GPT models"]
-    [(cli, command, _seconds, env)] = fake.calls
-    assert (cli, env) == ("antigravity", {})
-    assert 'agy --log-file "$d/agy.log" usage </dev/null' in command
+    assert [entry["name"] for entry in quota["models"]] == ["Claude and GPT session", "Claude and GPT weekly"]
+    assert calls == [tmp_path]
     assert quota["account"] is None
+
+
+def test_antigravity_managed_account_has_no_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Google does not report the limits of a managed account, so the read is good but has no rows."""
+    text = "Please contact your administrator for usage details."
+    _fake_agy(monkeypatch, _agy_usage({"name": "Gemini Models", "description": text, "buckets": []}))
+    quota = cli_quota.read_antigravity_quota(Settings(local_state_dir=str(tmp_path)))
+    assert (quota["status"], quota["windows"], quota["models"]) == ("ok", [], [])
+
+
+@pytest.mark.parametrize(
+    ("sign_in", "status"),
+    [(None, "ok"), ("oauth-personal", "ok"), ("oauth-business", "ok"), ("api-key", "unavailable")],
+)
+def test_antigravity_reads_limits_only_for_a_google_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: str | None, status: str
+) -> None:
+    """An API key has no account limits, so agy does not run."""
+    calls = _fake_agy(monkeypatch, AGY_USAGE)
+    monkeypatch.setattr(cli_quota.cli_settings, "value_for", lambda *_args: sign_in)
+    assert cli_quota.read_antigravity_quota(Settings(local_state_dir=str(tmp_path)))["status"] == status
+    assert len(calls) == (status == "ok")
 
 
 @pytest.mark.parametrize(
     ("usage", "status"), [(AGY_USAGE, "ok"), ("", "unavailable")], ids=["with_windows", "without_windows"]
 )
-def test_antigravity_gives_the_account_its_log_names(monkeypatch: pytest.MonkeyPatch, usage: str, status: str) -> None:
-    """Give the signed-in email from the run's log, also when no plan use shows."""
-    _fake_agy(monkeypatch, usage + "authenticated successfully as user@example.test\n")
-    quota = cli_quota.read_antigravity_quota(Settings())
+def test_antigravity_gives_the_account_of_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage: str, status: str
+) -> None:
+    """Give the signed-in email, also when no plan use shows."""
+    _fake_agy(monkeypatch, usage, email="user@example.test")
+    quota = cli_quota.read_antigravity_quota(Settings(local_state_dir=str(tmp_path)))
     assert quota["status"] == status
     assert quota["account"] == {"email": "user@example.test", "plan": None}
 
 
 @pytest.mark.parametrize(
-    ("output", "stderr", "exit_code", "status"),
+    ("output", "state", "status"),
     [
-        ("", AGY_SIGNED_OUT, 1, "reconnect"),
-        ("Usage is not available for this plan.\n", "", 0, "unavailable"),
-        (AGY_USAGE, "", 3, "unavailable"),
+        ("", "sign_in", "reconnect"),
+        ("Usage is not available for this plan.\n", "ok", "unavailable"),
+        ("", "failed", "unavailable"),
+        ("", "update", "unknown"),
     ],
-    ids=["signed_out", "no_rows", "failed"],
+    ids=["signed_out", "no_rows", "failed", "too_old"],
 )
-def test_antigravity_without_windows_is_reconnect_or_unavailable(
-    monkeypatch: pytest.MonkeyPatch, output: str, stderr: str, exit_code: int, status: str
+def test_antigravity_without_windows_tells_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, state: AgyState, status: str
 ) -> None:
-    """Ask to reconnect when agy needs a sign-in, and say unavailable when it shows no window."""
-    _fake_agy(monkeypatch, output, exit_code, stderr=stderr)
-    assert cli_quota.read_antigravity_quota(Settings())["status"] == status
+    """Ask to reconnect when agy needs a sign-in, and tell an old agy from a failed one."""
+    _fake_agy(monkeypatch, output, state)
+    assert cli_quota.read_antigravity_quota(Settings(local_state_dir=str(tmp_path)))["status"] == status
 
 
-def test_antigravity_read_that_cannot_run_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Say unavailable when agy is not in its login folder or its helper VM fails."""
-    monkeypatch.setattr(cli_quota, "read_with_login", FakeRead(lambda *_: None))
-    assert cli_quota.read_antigravity_quota(Settings())["status"] == "unavailable"
+def test_antigravity_without_a_state_folder_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A backend with no local state has no chat sign-in, so nothing runs."""
+    calls = _fake_agy(monkeypatch, AGY_USAGE)
+    assert cli_quota.read_antigravity_quota(Settings(local_state_dir=""))["status"] == "unavailable"
+    assert calls == []
 
 
-# Real ``claude -p /usage`` stdout from Claude Code 2.1.346 on 2026-12-14, with
-# the usage breakdown shortened. A session line comes from the same release's
-# format; this account printed none at the time.
-CLAUDE_USAGE_OUTPUT = (
-    "You are currently using your subscription to power your Claude Code usage\n"
-    "\n"
-    "Current session: 12% used · resets 3pm (America/New_York)\n"
-    "Current week (all models): 73% used · day 4 of 7 · resets Dec 17 at 10am (America/New_York)\n"
-    "Current week (Fable): 18% used · resets Dec 17 at 10am (America/New_York)\n"
-    "\n"
-    "What's contributing to your usage?\n"
-    "Approximate · sessions on this machine only · shares overlap\n"
-    "\n"
-    "Last 24h · 10022 requests · 3 sessions\n"
-    "  79%  Review sessions active over many hours\n"
+# The event that the one-word Haiku call prints, with synthetic values.
+CLAUDE_USAGE_OUTPUT = json.dumps(
+    {
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "allowed",
+            "unifiedWindows": {
+                "five_hour": {"utilization": 0.12, "resetsAt": 1797519600},
+                "seven_day": {"utilization": 0.73, "resetsAt": 1797519600},
+                "seven_day_fable": {"utilization": 0.18, "resetsAt": 1797519600},
+            },
+        },
+    }
 )
-CLAUDE_NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
 
 def _fake_claude(monkeypatch: pytest.MonkeyPatch, output: str, exit_code: int = 0) -> FakeRead:
@@ -792,57 +934,157 @@ def test_claude_setup_token_output_gives_windows_from_the_rate_limit_event() -> 
     assert [(m["name"], m["used_percent"]) for m in parsed["models"]] == [("Opus", 40.0)]
 
 
-def test_claude_usage_gives_windows_and_a_model_limit() -> None:
-    """The session and all-models week lines are the windows; another week line is a model limit."""
-    parsed = cli_quota.parse_claude_usage(CLAUDE_USAGE_OUTPUT, now=CLAUDE_NOW)
-    assert parsed["status"] == "ok"
-    assert parsed["windows"] == [
-        # 3pm in New York on 2026-12-14 is 20:00 UTC, still ahead of noon UTC.
-        {"window": "5h", "used_percent": 12.0, "resets_at": "2026-12-14T20:00:00+00:00"},
-        {"window": "7d", "used_percent": 73.0, "resets_at": "2026-12-17T15:00:00+00:00"},
-    ]
-    assert parsed["models"] == [{"name": "Fable", "used_percent": 18.0, "resets_at": "2026-12-17T15:00:00+00:00"}]
+def _usage(**limits: Any) -> dict[str, Any]:
+    """Build a ``get_usage`` answer of a sign-in with plan limits.
+
+    Args:
+        **limits: The ``rate_limits``.
+
+    Returns:
+        The answer's ``response``.
+    """
+    return {"rate_limits_available": True, "rate_limits": limits}
 
 
-def test_claude_usage_reset_times_roll_forward() -> None:
-    """A clock that already passed today is tomorrow; a date well in the past is next year."""
-    text = (
-        "Current session: 5% used · resets 9am (UTC)\nCurrent week (all models): 1% used · resets Jan 2 at 1:30pm (UTC)"
+def test_claude_get_usage_gives_the_windows_the_model_limits_and_the_spend() -> None:
+    """The percents need no scaling, and each kind of limit has its own row."""
+    quota = cli_quota.parse_claude_limits(
+        _usage(
+            five_hour={"utilization": 52, "resets_at": "2030-01-01T05:00:00Z"},
+            seven_day={"utilization": 130.5, "resets_at": None},
+            seven_day_opus={"utilization": 9},
+            model_scoped=[{"display_name": "Fable", "utilization": 18, "resets_at": "2030-01-02T00:00:00Z"}, None],
+            extra_usage={"is_enabled": True, "used_credits": 25, "monthly_limit": 100, "utilization": 99},
+        )
     )
-    parsed = cli_quota.parse_claude_usage(text, now=CLAUDE_NOW)
-    assert [item["resets_at"] for item in parsed["windows"]] == [
-        "2026-12-15T09:00:00+00:00",
-        "2027-01-02T13:30:00+00:00",
+    assert quota["status"] == "ok"
+    assert quota["windows"] == [
+        {"window": "5h", "used_percent": 52.0, "resets_at": "2030-01-01T05:00:00+00:00"},
+        {"window": "7d", "used_percent": 100.0, "resets_at": None},
     ]
-
-
-def test_claude_usage_reads_mixed_case_lines() -> None:
-    """A capitalized line kind and reset word still give the right window and reset time."""
-    text = (
-        "Current Session: 5% used · Resets 9am (UTC)\nCURRENT WEEK (All Models): 1% used · RESETS Dec 17 at 3pm (UTC)"
-    )
-    parsed = cli_quota.parse_claude_usage(text, now=CLAUDE_NOW)
-    assert parsed["windows"] == [
-        {"window": "5h", "used_percent": 5.0, "resets_at": "2026-12-15T09:00:00+00:00"},
-        {"window": "7d", "used_percent": 1.0, "resets_at": "2026-12-17T15:00:00+00:00"},
+    assert quota["models"] == [
+        {"name": "Fable", "used_percent": 18.0, "resets_at": "2030-01-02T00:00:00+00:00"},
+        {"name": cli_quota.MONTHLY_SPEND, "used_percent": 25.0, "resets_at": None},
     ]
 
 
 @pytest.mark.parametrize(
-    "reset",
+    ("limits", "used"),
     [
-        "resets soon",
-        "resets Dec 17 at 10am (Mars/Olympus_Mons)",
-        "resets Smarch 40 at 10am (UTC)",
-        "resets Jan 1, 0001 at 1am (Asia/Tokyo)",
-        "resets Dec 31, 9999 at 11pm (America/New_York)",
-        "",
+        (
+            {
+                "spend": {
+                    "enabled": True,
+                    "used": {"amount_minor": 500, "currency": "USD", "exponent": 2},
+                    "limit": {"amount_minor": 2000, "currency": "USD", "exponent": 2},
+                }
+            },
+            25.0,
+        ),
+        (
+            {
+                "spend": {
+                    "enabled": True,
+                    "used": {"amount_minor": 500, "currency": "USD", "exponent": 2},
+                    "limit": {"amount_minor": 2000, "currency": "EUR", "exponent": 2},
+                },
+                "extra_usage": {"is_enabled": True, "utilization": 40},
+            },
+            40.0,
+        ),
+        ({"extra_usage": {"is_enabled": False, "utilization": 40}}, None),
+        ({"extra_usage": {"is_enabled": True, "utilization": None}}, None),
+        ({}, None),
+    ],
+    ids=["spend", "other_currency", "off", "no_number", "none"],
+)
+def test_claude_monthly_spend(limits: dict[str, Any], used: float | None) -> None:
+    """The spend row needs a limit in the same money, else the extra usage gives the percent."""
+    models = cli_quota.parse_claude_limits(_usage(**limits))["models"]
+    assert [item["used_percent"] for item in models] == ([] if used is None else [used])
+
+
+@pytest.mark.parametrize(
+    ("usage", "status"),
+    [
+        (None, "unavailable"),
+        ({"rate_limits_available": True, "rate_limits": None}, "unavailable"),
+        ({"rate_limits_available": False}, "ok"),
+        ({"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": True}, "seven_day": 3}}, "ok"),
     ],
 )
-def test_claude_usage_unknown_reset_keeps_the_percent(reset: str) -> None:
-    """A reset time of another shape gives no reset time, never an error."""
-    parsed = cli_quota.parse_claude_usage(f"Current week (all models): 40% used · {reset}", now=CLAUDE_NOW)
-    assert parsed["windows"] == [{"window": "7d", "used_percent": 40.0, "resets_at": None}]
+def test_claude_get_usage_with_no_numbers(usage: Any, status: str) -> None:
+    """A failed plan read is ``unavailable``; a sign-in with no plan limits is ``ok`` with no rows."""
+    quota = cli_quota.parse_claude_limits(usage)
+    assert (quota["status"], quota["windows"], quota["models"]) == (status, [], [])
+
+
+def test_a_chat_event_updates_the_claude_bars_at_once() -> None:
+    """An event changes its own window, keeps a known reset time, and leaves the other windows."""
+    reset = "2999-01-01T00:00:00+00:00"
+    first = {**_good_quota(reset), "models": []}
+    cli_quota._cached_quota("claude", lambda: first)
+    cli_quota.note_claude_limit(cli_accounts.FIRST, {"rateLimitType": "five_hour", "utilization": 0.5}, None)
+    cli_quota.note_claude_limit(cli_accounts.FIRST, {"rateLimitType": "seven_day", "utilization": 0.25}, None)
+    cli_quota.note_claude_limit(
+        cli_accounts.FIRST, {"rateLimitType": "seven_day_overage_included", "utilization": 0.1}, "Fable"
+    )
+    # These have no number, no known window, or no known model.
+    cli_quota.note_claude_limit(cli_accounts.FIRST, {"rateLimitType": "five_hour"}, None)
+    cli_quota.note_claude_limit(cli_accounts.FIRST, {"rateLimitType": "overage", "utilization": 0.9}, None)
+    cli_quota.note_claude_limit(
+        cli_accounts.FIRST, {"rateLimitType": "seven_day_overage_included", "utilization": 0.9}, None
+    )
+    shown = cli_quota._cached_quota("claude", lambda: pytest.fail("read again"))
+    assert shown["windows"] == [
+        {"window": "5h", "used_percent": 50.0, "resets_at": reset},
+        {"window": "7d", "used_percent": 25.0, "resets_at": None},
+    ]
+    assert [(item["name"], item["used_percent"]) for item in shown["models"]] == [("Fable", 10.0)]
+
+
+def test_a_chat_usage_answer_updates_only_its_own_account() -> None:
+    """The full answer of a chat goes to the bars of the account that the chat uses."""
+    cli_quota._cached_quota("claude", lambda: _good_quota(None))
+    cli_quota._cached_quota("claude-code@work", lambda: _good_quota(None))
+    cli_quota.note_claude_usage("work", _usage(five_hour={"utilization": 80}))
+    used = {
+        cli: cli_quota._cached_quota(cli, lambda: pytest.fail("read again"))["windows"][0]["used_percent"]
+        for cli in ("claude", "claude-code@work")
+    }
+    assert used == {"claude": 10.0, "claude-code@work": 80.0}
+
+
+def test_a_chat_event_during_a_read_wins_over_that_read() -> None:
+    """The read began before the event, so its number for that window is older."""
+
+    def reader() -> dict[str, Any]:
+        """Report a chat event while the read runs, then give the older number."""
+        cli_quota.note_claude_limit(cli_accounts.FIRST, {"rateLimitType": "five_hour", "utilization": 0.6}, None)
+        return _good_quota(None)
+
+    assert cli_quota._cached_quota("claude", reader)["windows"][0]["used_percent"] == 60.0
+
+
+def test_a_sign_in_with_no_plan_limits_ignores_chat_events() -> None:
+    """An API key has no plan windows, so an event adds none."""
+    cli_quota._cached_quota("claude", lambda: cli_quota._quota("ok"))
+    cli_quota.note_claude_limit(cli_accounts.FIRST, {"rateLimitType": "five_hour", "utilization": 0.6}, None)
+    assert cli_quota._cached_quota("claude", lambda: pytest.fail("read again"))["windows"] == []
+
+
+@pytest.mark.parametrize(("host", "shown"), [("unavailable", "unavailable"), ("reconnect", "ok")])
+def test_an_unanswered_sign_in_check_reads_the_macs_own_claude_first(
+    monkeypatch: pytest.MonkeyPatch, host: str, shown: str
+) -> None:
+    """Skynet's token can belong to another account, so only a clear sign-out of the Mac uses it."""
+    monkeypatch.setattr(cli_quota, "mac_signed_in", lambda: False)
+    monkeypatch.setattr(cli_quota, "sign_in_unanswered", lambda: True)
+    monkeypatch.setattr(cli_quota, "_read_claude_host", lambda: cli_quota._quota(host))
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    _fake_claude(monkeypatch, CLAUDE_USAGE_OUTPUT)
+    quota = cli_quota.read_claude_quota(Settings().model_copy(update={"local_mode": True}))
+    assert quota["status"] == shown
 
 
 @pytest.mark.parametrize(
@@ -948,11 +1190,16 @@ def test_a_login_change_clears_the_quota_cache() -> None:
     assert "codex" not in cli_quota._cache
 
 
-@pytest.mark.parametrize("cli", ["claude", "antigravity"])
-def test_cli_reset_is_unsupported_without_a_codex_call(cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only Codex has a reset; the other CLIs answer ``unsupported`` and start nothing."""
+@pytest.mark.parametrize(
+    ("cli", "account", "outcome"),
+    [("antigravity", cli_accounts.FIRST, "unsupported"), ("codex", "added", "noCredit")],
+)
+def test_cli_reset_starts_nothing_where_the_panel_offers_none(
+    cli: str, account: str, outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI without resets, and an added Codex account, start no Codex call."""
     monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: pytest.fail("codex ran"))
-    assert cli_quota.use_cli_reset(cli, Settings()) == "unsupported"
+    assert cli_quota.use_cli_reset(cli, Settings(), account) == {"outcome": outcome}
 
 
 class FakeVm:
@@ -1071,7 +1318,7 @@ def test_a_cli_outside_its_login_folder_is_unavailable_and_starts_nothing(
     """With no CLI in its login folder, the read boots no VM and runs no host CLI."""
     settings, _home = _login_folder(tmp_path, monkeypatch, "claude")
     assert cli_quota.read_codex_quota(settings)["status"] == "unavailable"
-    assert cli_quota.read_antigravity_quota(settings)["status"] == "unavailable"
+    assert cli_quota.read_antigravity_quota(settings)["status"] == "reconnect"
     assert cli_quota.read_codex_quota(Settings())["status"] == "unavailable"
     assert FakeVm.instances == []
 
@@ -1092,19 +1339,19 @@ def test_codex_read_sends_its_requests_on_stdin(tmp_path: Path, monkeypatch: pyt
 
 def test_a_read_while_a_sign_in_holds_the_lock_does_not_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A sign-in can hold the vendor lock for minutes, so the usage read gives up at once."""
-    settings, _home = _login_folder(tmp_path, monkeypatch, "antigravity")
+    settings, _home = _login_folder(tmp_path, monkeypatch, "codex")
 
     async def hold() -> None:
         """Take the vendor lock on the bridge loop and keep it."""
-        await cli_login_folders._lock("antigravity").acquire()
+        await cli_login_folders._lock("codex").acquire()
 
     async def release() -> None:
         """Give the vendor lock back."""
-        cli_login_folders._lock("antigravity").release()
+        cli_login_folders._lock("codex").release()
 
     sync_bridge.run(hold)
     try:
-        assert cli_quota.read_antigravity_quota(settings)["status"] == "unavailable"
+        assert cli_quota.read_codex_quota(settings)["status"] == "unavailable"
     finally:
         sync_bridge.run(release)
     assert FakeVm.instances == []
@@ -1169,3 +1416,158 @@ def test_a_codex_launcher_that_never_answers_ends_at_the_time_limit(
     started = time.monotonic()
     assert cli_quota._host_codex_requests(str(launcher), [{"id": 2, "method": "account/read"}]) == {}
     assert time.monotonic() - started < 10
+
+
+def test_a_host_codex_of_another_account_wins_over_the_login_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Chats use the Mac's own codex, so its account shows and not the one signed in to Skynet."""
+    _fake_codex(monkeypatch, {"rateLimits": CODEX_LIMITS}, {"account": {"email": "old@example.com"}})
+    limits = {"primary": {"usedPercent": 63, "windowDurationMins": 300}}
+    _host_codex(monkeypatch, tmp_path, {"account": {"email": "new@example.com"}}, {"result": {"rateLimits": limits}})
+    quota = cli_quota.read_codex_quota(Settings())
+    assert (quota["account"]["email"], quota["host"]) == ("new@example.com", True)
+    assert [item["used_percent"] for item in quota["windows"]] == [63]
+
+
+def test_the_same_codex_account_keeps_its_credits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With one account in both places, the login folder's read stays, because the reset button needs it."""
+    account = {"account": {"email": "user@example.com", "planType": "plus"}}
+    _fake_codex(monkeypatch, {"rateLimits": CODEX_LIMITS}, account)
+    _host_codex(monkeypatch, tmp_path, account, {"result": {"rateLimits": CODEX_LIMITS}})
+    quota = cli_quota.read_codex_quota(Settings())
+    assert quota["status"] == "ok"
+    assert "host" not in quota
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"rateLimits": {"primary": {"usedPercent": 55, "windowDurationMins": 43200}}}, [("month", 55)]),
+        ({"rateLimits": {"planType": "free", "primary": {"usedPercent": 55}}}, [("month", 55)]),
+        ({"rateLimits": {"planType": "plus", "primary": {"usedPercent": 55}}}, [("5h", 55)]),
+        ({"rateLimits": {"secondary": {"usedPercent": 55}}}, [("7d", 55)]),
+        (
+            {
+                "rateLimits": {"limitId": "small", "primary": {"usedPercent": 0, "windowDurationMins": 300}},
+                "rateLimitsByLimitId": {
+                    "codex": {"limitId": "codex", "primary": {"usedPercent": 55, "windowDurationMins": 300}}
+                },
+            },
+            [("5h", 55)],
+        ),
+    ],
+    ids=["monthly", "free_no_length", "plus_no_length", "weekly_no_length", "plan_snapshot"],
+)
+def test_codex_windows_of_every_plan_show(
+    monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], expected: list[tuple[str, float]]
+) -> None:
+    """A window with another length, or with none, still shows its use."""
+    _fake_codex(monkeypatch, result)
+    quota = cli_quota.read_codex_quota(Settings())
+    assert quota["status"] == "ok"
+    assert [(item["window"], item["used_percent"]) for item in quota["windows"]] == expected
+
+
+def test_codex_monthly_credit_limit_is_its_own_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The credit limit of a team member is not a plan window. A reset time of 0 means none."""
+    own = {"individualLimit": {"remainingPercent": 30, "resetsAt": 0}}
+    _fake_codex(monkeypatch, {"rateLimits": own})
+    quota = cli_quota.read_codex_quota(Settings())
+    assert (quota["status"], quota["windows"]) == ("ok", [])
+    assert [(item["name"], item["used_percent"], item["resets_at"]) for item in quota["models"]] == [
+        ("Monthly credit limit", 70, None)
+    ]
+
+
+def test_the_limit_of_one_codex_model_is_not_the_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An answer with only a model's own limit gives no plan window."""
+    _fake_codex(
+        monkeypatch, {"rateLimits": {"limitId": "small", "primary": {"usedPercent": 90, "windowDurationMins": 300}}}
+    )
+    assert cli_quota.read_codex_quota(Settings())["windows"] == []
+
+
+@pytest.mark.parametrize("percent", [None, "55", True, float("nan"), float("inf")])
+def test_a_limit_without_a_finite_number_gives_no_window(percent: Any) -> None:
+    """A value that is no number must not show as a use."""
+    assert cli_quota._window("5h", percent, None) is None
+
+
+def _codex_five_hours(used: float) -> dict[str, Any]:
+    """Write a live Codex snapshot with only the five-hour limit.
+
+    Args:
+        used: The used percent.
+
+    Returns:
+        The snapshot.
+    """
+    return {"limitId": "codex", "primary": {"usedPercent": used, "windowDurationMins": 300}}
+
+
+def test_a_live_codex_snapshot_merges_into_the_one_before() -> None:
+    """A partial snapshot keeps the other limits, and a model's own limit changes nothing."""
+    first = cli_quota.merge_codex_limits(None, {**CODEX_LIMITS, "limitId": "codex"})
+    assert first is not None
+    merged = cli_quota.merge_codex_limits(first, _codex_five_hours(60))
+    assert merged is not None
+    assert merged["primary"]["usedPercent"] == 60
+    assert merged["secondary"] == CODEX_LIMITS["secondary"]
+    assert cli_quota.merge_codex_limits(merged, {**_codex_five_hours(99), "limitId": "small"}) is merged
+
+
+def test_a_codex_chat_updates_the_bars_of_its_own_account() -> None:
+    """Only the limit that changed replaces the number of the last read."""
+    for key in ("codex", "codex-cli@work"):
+        cli_quota._cached_quota(key, lambda: _good_quota(None))
+    before = {**_codex_five_hours(20), "secondary": {"usedPercent": 90, "windowDurationMins": 10080}}
+    after = cli_quota.merge_codex_limits(before, _codex_five_hours(60))
+    assert after is not None
+    cli_quota.note_codex_limits("work", after, before)
+    windows = {
+        key: {item["window"]: item["used_percent"] for item in cli_quota._cached_quota(key, dict)["windows"]}
+        for key in ("codex", "codex-cli@work")
+    }
+    assert windows["codex"]["5h"] == 10.0
+    assert windows["codex-cli@work"]["5h"] == 60
+    assert windows["codex-cli@work"].get("7d") != 90
+
+
+def test_codex_limits_in_an_unknown_format_are_no_empty_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Limits that cannot be read must not look like no use."""
+    _fake_codex(monkeypatch, {"rateLimits": {"primary": {"percent": 55}}})
+    assert cli_quota.read_codex_quota(Settings())["status"] == "unknown"
+
+
+def test_a_claude_event_with_one_window_shows_it() -> None:
+    """An event without the full window list names one window."""
+    info = {"rateLimitType": "five_hour", "utilization": 0.55, "resetsAt": 1893456000}
+    output = json.dumps({"type": "rate_limit_event", "rate_limit_info": info})
+    parsed = cli_quota._parse_claude_rate_limits(output)
+    assert parsed is not None
+    assert [(item["window"], item["used_percent"]) for item in parsed["windows"]] == [("5h", 55)]
+
+
+def test_a_failed_read_does_not_show_another_accounts_last_numbers() -> None:
+    """After a sign-in to another account, the old account's good read is not served."""
+    old = {"email": "old@example.com", "plan": None}
+    new = {"email": "new@example.com", "plan": None}
+    window = [{"window": "5h", "used_percent": 0, "resets_at": None}]
+    answers = iter([cli_quota._quota("ok", window, old), cli_quota._quota("unavailable", account=new)])
+    cli_quota._cached_quota("claude", lambda: next(answers))
+    cli_quota._cache.clear()
+    assert cli_quota._cached_quota("claude", lambda: next(answers))["status"] == "unavailable"
+
+
+@pytest.mark.parametrize(("saved", "refreshed"), [("old@example.com", True), ("new@example.com", False), ("", False)])
+def test_a_codex_sign_in_made_outside_skynet_updates_the_saved_account(
+    monkeypatch: pytest.MonkeyPatch, saved: str, refreshed: bool
+) -> None:
+    """The token history counts by the saved id, so another email asks codex for the new id once."""
+    asked: list[str] = []
+    account = SimpleNamespace(id=cli_quota.cli_accounts.FIRST, email=saved, vendor_id="")
+    monkeypatch.setattr(cli_quota.cli_accounts, "find", lambda *_args: account)
+    monkeypatch.setattr(cli_quota, "keep_codex_email", lambda row: asked.append(row.id))
+    cli_quota._refresh_codex_account("new@example.com")
+    assert bool(asked) is refreshed

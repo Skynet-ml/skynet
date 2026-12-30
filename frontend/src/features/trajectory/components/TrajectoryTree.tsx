@@ -1216,7 +1216,7 @@ function WinnerBadge({ x, y }: { x: number; y: number }) {
   const top = y + 4;
   return (
     <g pointerEvents="none">
-      <rect x={cx - w / 2} y={top} width={w} height={h} rx={3} ry={3} fill={WINNER_BADGE_FILL} />
+      <rect x={cx - w / 2} y={top} width={w} height={h} fill={WINNER_BADGE_FILL} />
       <text
         x={cx}
         y={top + h / 2 + 3.4}

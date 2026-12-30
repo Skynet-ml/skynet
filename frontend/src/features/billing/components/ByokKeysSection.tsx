@@ -20,7 +20,7 @@ import {
   X,
   type Icon,
 } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel, Spinner } from "@/shared/ui/spinner";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { toast } from "react-toastify";
 import {
@@ -300,7 +300,7 @@ function KeyField({
 }: { icon: Icon; label: string } & React.ComponentProps<typeof Input>) {
   const id = React.useId();
   return (
-    <div className="grid grid-cols-[7rem_1fr] items-center gap-2 px-3 py-1 [&:not(:last-child)]:border-b [&:not(:last-child)]:border-border/40">
+    <div className="grid grid-cols-[7rem_1fr] items-center gap-2 px-3 py-1.5 [&:not(:last-child)]:border-b [&:not(:last-child)]:border-border/40">
       <Label htmlFor={id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <RowIcon className="size-3.5 shrink-0" aria-hidden="true" />
         {label}
@@ -310,7 +310,9 @@ function KeyField({
         {...input}
         className={cn(
           TOUCH_FIELD,
-          "border-0 bg-transparent px-0 text-xs md:text-xs shadow-none focus-visible:ring-0 dark:bg-transparent",
+          "rounded-none border-border/60 bg-transparent px-3 text-xs md:text-xs dark:bg-transparent",
+          // `!` beats the unlayered red focus rule for inputs in globals.css.
+          "focus:border-foreground/50! focus:shadow-none! focus-visible:ring-0",
           fieldAlign(),
           input.className,
         )}
@@ -319,12 +321,14 @@ function KeyField({
   );
 }
 
-/** The form that adds one key, in the same box as the JSON import. The secret goes when it closes. */
+/** The form that adds one key. The secret goes when it closes. */
 function AddKeyForm({
   provider,
   onSubmit,
+  onCancel,
 }: {
   provider: ByokProviderInfo;
+  onCancel: () => void;
   onSubmit: (
     secret: string,
     opts: { label: string | null; apiBase: string | null },
@@ -369,8 +373,8 @@ function AddKeyForm({
       }}
       className="mt-2.5 flex flex-col gap-2.5 ps-7 animate-in fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
     >
-      <div className="rounded-xl border border-border/60 focus-within:border-ring">
-        <div className="flex items-center gap-1.5 rounded-t-xl border-b border-border-subtle bg-muted px-3 py-1.5 text-[0.6875rem] font-semibold tracking-wide text-[var(--text-2)]">
+      <div className="border border-border/60">
+        <div className="flex items-center gap-1.5 border-b border-border-subtle bg-muted px-3 py-1.5 text-[0.6875rem] font-semibold tracking-wide text-[var(--text-2)]">
           <ProviderLogo slug={provider.slug} size={14} />
           {title}
         </div>
@@ -414,16 +418,28 @@ function AddKeyForm({
           onChange={(e) => setBaseUrl(e.target.value)}
         />
       </div>
-      <Button
-        type="submit"
-        variant="outline"
-        size="sm"
-        className="w-full"
-        disabled={!ready || saving}
-        aria-busy={saving}
-      >
-        {saving ? <Spinner /> : msg("settings.keys.save")}
-      </Button>
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="flex-1"
+          disabled={saving}
+          onClick={onCancel}
+        >
+          {msg("settings.keys.cancel")}
+        </Button>
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          className="flex-1"
+          disabled={!ready || saving}
+          aria-busy={saving}
+        >
+          <BusyLabel busy={saving} name="byok-key-save">{msg("settings.keys.save")}</BusyLabel>
+        </Button>
+      </div>
     </form>
   );
 }
@@ -463,14 +479,17 @@ function KeyLabelInput({ saved, nameId }: { saved: ByokKey; nameId: string }) {
         if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
       }}
       className={cn(
-        "-ms-2 h-7 w-56 max-w-full border-transparent bg-transparent px-2 text-xs font-medium shadow-none placeholder:font-normal hover:bg-muted/60 md:text-xs dark:bg-transparent",
-        fieldAlign(),
+        "h-7 w-56 max-w-[calc(100%+0.5rem)] border-transparent bg-transparent px-2 text-xs font-medium shadow-none placeholder:font-normal hover:bg-muted/60 md:text-xs dark:bg-transparent",
+        // The value side. `text-end` and `-me-2` follow the text's own direction, so they would jump.
+        getActiveDir() === "rtl"
+          ? "-ml-2 text-left placeholder:text-left"
+          : "-mr-2 text-right placeholder:text-right",
       )}
     />
   );
 }
 
-/** One label and value line of a key card. The values share one start edge. */
+/** One label and value line of a key card. The values share one end edge. */
 function KeyDetail({
   icon: RowIcon,
   label,
@@ -481,8 +500,8 @@ function KeyDetail({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid min-h-7 grid-cols-[7rem_minmax(0,1fr)] items-center gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
-      <span className="flex items-center gap-1.5 text-muted-foreground">
+    <div className="flex min-h-7 items-center justify-between gap-3">
+      <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
         <RowIcon className="size-3.5 shrink-0" aria-hidden="true" />
         {label}
       </span>
@@ -523,18 +542,19 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
       </StatusPill>
       <Button
         variant="ghost"
-        size="xs"
+        size="icon-xs"
+        className="-me-1.5 text-muted-foreground hover:text-foreground"
         onClick={() => void handleVerify()}
         disabled={checking}
         aria-busy={checking}
+        aria-label={msg("settings.keys.verify")}
         aria-describedby={nameId}
       >
         {checking ? (
-          <Spinner className="size-3.5" />
+          <Spinner name="byok-key-verify" className="size-3.5" idle={<ArrowClockwise className="size-3.5 text-muted-foreground" aria-hidden />} />
         ) : (
           <ArrowClockwise className="size-3.5 text-muted-foreground" aria-hidden />
         )}
-        {msg("settings.keys.verify")}
       </Button>
     </div>
   );
@@ -615,7 +635,7 @@ function SavedKeyCard({
           variant="ghost"
           size="icon-sm"
           onClick={handleRemove}
-          className="ms-auto size-[44px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+          className="-me-2 size-[44px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.keys.remove")}
           aria-describedby={nameId}
         >
@@ -747,7 +767,7 @@ function ProviderKeyRow({
                   aria-label={msg("settings.keys.openrouter_oauth")}
                 >
                   {oauthBusy ? (
-                    <Spinner className="size-3.5" />
+                    <Spinner name={finishingOAuth ? "openrouter-key-finish" : "openrouter-key-start"} className="size-3.5" idle={<SignIn className="size-3.5 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" />} />
                   ) : (
                     <SignIn className="size-3.5 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" />
                   )}
@@ -788,7 +808,7 @@ function ProviderKeyRow({
           {Array.from({ length: bones }, (_, bone) => (
             <Skeleton
               key={bone}
-              borderRadius={6}
+              borderRadius={0}
               className={KEY_CARD_CLASS}
               containerClassName="flex"
             />
@@ -804,7 +824,16 @@ function ProviderKeyRow({
         </RowList>
       )}
 
-      {adding && <AddKeyForm provider={provider} onSubmit={handleAdd} />}
+      {adding && (
+        <AddKeyForm
+          provider={provider}
+          onSubmit={handleAdd}
+          onCancel={() => {
+            setAdding(false);
+            addRef.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

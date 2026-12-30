@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "Her depoyu yalnızca bir kez ekleyebilirsiniz. {repository} zaten bu sohbette.",
     "agent.follow_up.busy": "Bu sohbetin başka bir turu şu anda çalışıyor.",
     "agent.follow_up.message": "{repository} deposundaki #{number} numaralı pull request’te bir şey oldu. İncele ve gerekirse kodu düzelt.",
-    "agent.follow_up.shared": "Bu sohbete başka biri yazabildiği veya daha önce yazabilmiş olduğu için takip kapalı kalıyor."
+    "agent.follow_up.shared": "Bu sohbete başka biri yazabildiği veya daha önce yazabilmiş olduğu için takip kapalı kalıyor.",
+    "mcp.cli_disabled": "CLI kontrol sunucusu kapalı. Önce Skynet ayarlarından açın.",
+    "mcp.client_not_found": "Bu bağlantı artık yok.",
+    "agent.branch.busy": "Şu anda bu klasörde \"{chat}\" sohbeti çalışıyor. Bitince dalı değiştirin.",
+    "agent.branch.failed": "Git dalı değiştirmedi: {reason}"
   }
 }

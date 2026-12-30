@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
 import { datasetHref } from "@/features/artifacts";
+import { DatasetEditorSkeleton } from "@/features/datasets";
 import { claimSharedDataset, setApiAuthToken } from "@/shared/lib/api";
 import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
@@ -63,5 +64,5 @@ export default function DatasetSharePage() {
     );
   }
 
-  return <PageLoading wait={wait} />;
+  return <PageLoading wait={wait} skeleton={<DatasetEditorSkeleton />} />;
 }

@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 
 import { EvolutionMorph } from "@/shared/ui/evolution-morph";
+import { PageCover } from "@/shared/ui/page-cover";
 import { SplashFrame } from "@/shared/ui/splash-frame";
 import { SplashWordmark } from "@/shared/ui/splash-wordmark";
 
@@ -59,6 +60,7 @@ export function SubmitSplashOverlay({
           }
           transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
         >
+          <PageCover />
           <SplashFrame
             figure={<EvolutionMorph launch width={300} durationMs={SUBMIT_SPLASH_HOLD_MS} />}
             wordmark={<SplashWordmark morphMs={LETTERS_MORPH_MS} />}

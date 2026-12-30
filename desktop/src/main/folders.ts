@@ -199,6 +199,26 @@ export function resolveWithPickedRoot(
 }
 
 /**
+ * Resolve a picked folder, or a folder below one, to its real path. Return null
+ * when `folder` is not on the picked-folder list (or below an entry), is
+ * missing, or is not a directory.
+ */
+export function resolvePickedFolder(stateDir: string, folder: unknown, platform?: Platform): string | null {
+  if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return null;
+  if (folder.includes("\0") || namesStream(folder, platform)) return null;
+  let picked: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
+    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
+    if (isUnpickedNetworkPath(folder, picked, platform)) return null;
+    const root = fs.realpathSync(folder);
+    return picked.some((entry) => isInside(root, entry, platform)) && fs.statSync(root).isDirectory() ? root : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Show a picked folder in Finder, for a chat's "Open in" menu. Return false
  * when `folder` is not on the picked-folder list (or below an entry), is
  * missing, or is not a directory. It never opens the folder: on macOS an app
@@ -210,20 +230,10 @@ export async function revealPickedFolder(
   shell: Pick<FileShell, "showItemInFolder">,
   platform?: Platform,
 ): Promise<boolean> {
-  if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return false;
-  if (folder.includes("\0") || namesStream(folder, platform)) return false;
-  let picked: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
-    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
-    if (isUnpickedNetworkPath(folder, picked, platform)) return false;
-    const root = fs.realpathSync(folder);
-    if (!picked.some((entry) => isInside(root, entry, platform)) || !fs.statSync(root).isDirectory()) return false;
-    shell.showItemInFolder(root);
-    return true;
-  } catch {
-    return false;
-  }
+  const root = resolvePickedFolder(stateDir, folder, platform);
+  if (root === null) return false;
+  shell.showItemInFolder(root);
+  return true;
 }
 
 /** Whether a resolved file may open in its default app: a document type, not executable. */

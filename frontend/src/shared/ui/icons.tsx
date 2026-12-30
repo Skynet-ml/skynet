@@ -327,7 +327,7 @@ function fillable(name: string, path: string, fill: string): FillableIcon {
   return drawn(name, { bold: path, fill });
 }
 
-/** Like `bold`, for the X, + and - icons: globals.css keeps them from moving on hover, whatever their button does. */
+/** Like `bold`, for the X and - icons: globals.css keeps them from moving on hover, whatever their button does. */
 function still(name: string, path: string, fill: string): FillableIcon;
 function still(name: string, path: string): Icon;
 function still(name: string, path: string, fill?: string): Icon {
@@ -557,7 +557,7 @@ export const PencilSimpleLine = /* @__PURE__ */ bold("PencilSimpleLine", PencilS
 export const Play = /* @__PURE__ */ fillable("Play", PlayBold, PlayFill);
 export const PlayPause = /* @__PURE__ */ bold("PlayPause", PlayPauseBold);
 export const Plug = /* @__PURE__ */ bold("Plug", PlugBold);
-export const Plus = /* @__PURE__ */ still("Plus", PlusBold);
+export const Plus = /* @__PURE__ */ bold("Plus", PlusBold);
 export const PlusMinus = /* @__PURE__ */ bold("PlusMinus", PlusMinusBold);
 export const Pulse = /* @__PURE__ */ bold("Pulse", PulseBold);
 export const PushPin = /* @__PURE__ */ bold("PushPin", PushPinBold);

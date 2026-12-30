@@ -190,7 +190,7 @@ export function ConnectedAccounts({
                     onClick={() => void unlink(provider)}
                     className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   >
-                    {pending === provider ? <Spinner /> : <Trash className="size-4" />}
+                    {pending === provider ? <Spinner name="sign-in-account-unlink" idle={<Trash className="size-4" />} /> : <Trash className="size-4" />}
                   </Button>
                 ) : (
                   <Button
@@ -200,7 +200,7 @@ export function ConnectedAccounts({
                     onClick={() => void link(provider)}
                     className="shrink-0"
                   >
-                    {pending === provider && <Spinner />}
+                    {pending === provider && <Spinner name="sign-in-account-link" idle={null} />}
                     {msg("settings.security.connected.link")}
                   </Button>
                 )}

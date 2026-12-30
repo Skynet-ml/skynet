@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -14,8 +15,8 @@ import pytest
 
 from core.api.routers import local_accounts
 from core.config import settings
-from core.local import cli_accounts, cli_quota, host_login
-from core.local.chat_providers import kept_clis, registry
+from core.local import claude_reset_credits, cli_accounts, cli_quota, host_login
+from core.local.chat_providers import kept_clis
 
 # Logs ``folder|arguments|token``. The file ``used`` in an account's folder holds its session percent, and a
 # file ``slow`` keeps a read of the limits open. The Codex answers do not wait for the requests.
@@ -40,7 +41,21 @@ case "$*" in
       echo '{"id": 2, "error": {"message": "codex account authentication required to read rate limits"}}'
     fi
     exec sleep 60 ;;
-  *) [ -n "$used" ] && echo "Current session: $used% used" || echo "Total cost: \\$0.00" ;;
+  *)
+    who='{}'; limits='"rate_limits_available": false'
+    if [ -n "$used" ]; then
+      who='{"tokenSource": "claude.ai", "subscriptionType": "max"}'
+      limits='"rate_limits_available": true, "rate_limits": {"five_hour": {"utilization": '"$used"'}}'
+    fi
+    while read -r line; do
+      case "$line" in
+        *initialize*) id=models; answer='"account": '"$who" ;;
+        *get_usage*) id=usage; answer="$limits" ;;
+        *) continue ;;
+      esac
+      printf '{"type": "control_response", "response": '
+      printf '{"subtype": "success", "request_id": "%s", "response": {%s}}}\\n' "$id" "$answer"
+    done ;;
 esac
 """
 
@@ -135,7 +150,7 @@ def _reads(log: Path) -> list[str]:
     Returns:
         One ``folder|arguments|token`` line for each read.
     """
-    return [line for line in log.read_text().splitlines() if "/usage" in line or "app-server" in line]
+    return [line for line in log.read_text().splitlines() if "stream-json" in line or "app-server" in line]
 
 
 @_BOTH
@@ -192,7 +207,7 @@ def test_a_read_with_no_numbers_is_no_sign_out(
     """Only the CLI's clear answer asks the user to sign in again."""
     _add("claude-code", "Work", None)
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: answer)
-    assert _shown("claude") == [("Work", "unknown", [])]
+    assert _shown("claude") == [("Work", "unavailable", [])]
 
 
 def test_a_damaged_account_list_shows_no_added_accounts(calls: Path, tmp_path: Path) -> None:
@@ -201,7 +216,7 @@ def test_a_damaged_account_list_shows_no_added_accounts(calls: Path, tmp_path: P
     [saved] = (tmp_path / "state").rglob("*.json")
     saved.write_text("{")
     none = {"account_name": "", "accounts": [], "order": []}
-    assert cli_quota.read_account_quotas(wait_seconds=30) == {"claude": none, "codex": none}
+    assert cli_quota.read_account_quotas(wait_seconds=30) == {"claude": none, "codex": none, "droid": none}
     assert saved.read_text() == "{"
 
 
@@ -405,7 +420,7 @@ async def test_a_sign_in_shows_the_new_limits_at_once(
 ) -> None:
     """The end of an account's sign-in drops the cached signed-out answer."""
     monkeypatch.setattr(host_login, "find_cli", lambda _name: str(tmp_path / "fake-cli"))
-    monkeypatch.setitem(registry.PROVIDERS, provider, object())
+    monkeypatch.setenv("SHELL", "/bin/sh")
     account, _ = _add(provider, "Work", None)
     assert _shown(cli) == [("Work", "reconnect", [])]
     key = f"{provider}@{account}"
@@ -525,3 +540,276 @@ def test_a_codex_that_is_not_installed_keeps_the_saved_email(calls: Path, monkey
     monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: None)
     cli_quota.keep_codex_email(cli_accounts.find("codex-cli", work))
     assert cli_accounts.find("codex-cli", work).email == "old@example.com"
+
+
+@pytest.mark.parametrize("used", [55, None])
+def test_the_first_claude_account_follows_the_macs_own_sign_in(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, used: int | None
+) -> None:
+    """Chats use the Mac's sign-in, so its use shows, and a failed read never shows Skynet's token's account."""
+    folder = tmp_path / "mac-claude"
+    folder.mkdir()
+    (folder / ".claude.json").write_text('{"oauthAccount": {"emailAddress": "mac@example.com"}}')
+    if used is not None:
+        (folder / "used").write_text(str(used))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(folder))
+    monkeypatch.setattr(cli_quota, "mac_signed_in", lambda: True)
+    monkeypatch.setattr(cli_quota, "read_with_login", lambda *_args, **_kwargs: pytest.fail("read Skynet's token"))
+    quota = cli_quota.read_claude_quota(settings.model_copy(update={"local_mode": True}))
+    assert (quota["account"] or {}).get("email") == (None if used is None else "mac@example.com")
+    assert [item["used_percent"] for item in quota["windows"]] == ([] if used is None else [used])
+    assert quota["status"] == ("reconnect" if used is None else "ok")
+    assert all(line.endswith("|none") for line in calls.read_text().splitlines())
+
+
+@pytest.mark.parametrize(("local_mode", "signed_in"), [(True, False), (False, True)])
+def test_claude_without_a_mac_sign_in_uses_skynets_token(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, local_mode: bool, signed_in: bool
+) -> None:
+    """A signed-out Mac, and a server, keep the read with Skynet's own sign-in."""
+    reads: list[str] = []
+    monkeypatch.setattr(cli_quota, "mac_signed_in", lambda: signed_in)
+    monkeypatch.setattr(cli_quota, "read_with_login", lambda cli, *_args, **_kwargs: reads.append(cli))
+    monkeypatch.setattr(cli_quota, "claude_account", lambda _settings: None)
+    cli_quota.read_claude_quota(settings.model_copy(update={"local_mode": local_mode}))
+    assert reads == ["claude"]
+    assert not calls.read_text()
+
+
+_CREDITS = {
+    "resets_available": 1,
+    "resets_expire_at": None,
+    "next_id": "weekly_a",
+    "options": [{"id": "weekly_a", "kind": "weekly", "count": 1, "expires_at": None}],
+}
+
+
+@pytest.fixture
+def resets(calls: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Give each Claude account one reset, with no network.
+
+    Args:
+        calls: The fake CLI.
+        monkeypatch: The patcher.
+
+    Returns:
+        The log of ``(folder, grant)`` for each used reset.
+    """
+    log: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli_quota, "_claude_version", lambda _binary: "2.1.0")
+    monkeypatch.setattr(cli_quota, "_REFRESH_DELAYS", (0.0,))
+    monkeypatch.setattr(claude_reset_credits, "read_credits", lambda _env, _version: _CREDITS)
+    monkeypatch.setattr(
+        claude_reset_credits,
+        "claim_reset",
+        lambda env, _version, grant, _request: log.append((env["CLAUDE_CONFIG_DIR"], grant)) or "reset",
+    )
+    return log
+
+
+@pytest.mark.parametrize("credit", [None, "weekly_a"])
+def test_a_claude_reset_uses_the_account_that_the_user_picked(
+    calls: Path, resets: list[tuple[str, str]], credit: str | None
+) -> None:
+    """The reset goes to that account's folder, clears its saved limit and reads its limits again."""
+    work, folder = _add("claude-code", "work", 100)
+    other, _ = _add("claude-code", "other", 100)
+    for account in (work, other):
+        cli_accounts.mark_limited("claude-code", account, None)
+    assert cli_quota.read_account_quotas(wait_seconds=30)["claude"]["accounts"][0]["quota"]["credits"] == _CREDITS
+    (folder / "used").write_text("0")
+    assert cli_quota.use_cli_reset("claude", settings, work, credit) == {"outcome": "reset"}
+    assert resets == [(str(folder), "weekly_a")]
+    assert _shown("claude")[0] == ("work", "ok", [0.0])
+    assert [row.limited for row in cli_accounts.accounts("claude-code") if row.id in (work, other)] == [False, True]
+
+
+def test_a_reset_that_the_account_does_not_show_is_not_used(resets: list[tuple[str, str]]) -> None:
+    """An old page can name a reset of an earlier sign-in, or an account that is gone."""
+    work, _ = _add("claude-code", "work", 100)
+    assert cli_quota.use_cli_reset("claude", settings, work, "old") == {"outcome": "noCredit"}
+    assert cli_quota.use_cli_reset("claude", settings, "gone", None) == {"outcome": "noCredit"}
+    assert resets == []
+
+
+def test_a_claude_reset_says_what_it_could_not_confirm(
+    resets: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused claim gives its reason; a used reset without new limits is still a used reset."""
+    work, folder = _add("claude-code", "work", 100)
+
+    def refuse(*_args: Any) -> str:
+        """Refuse the claim."""
+        raise claude_reset_credits.ClaudeResetError("coolingDown")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(claude_reset_credits, "claim_reset", refuse)
+        assert cli_quota.use_cli_reset("claude", settings, work) == {"outcome": "error", "reason": "coolingDown"}
+    (folder / "used").unlink()
+    assert cli_quota.use_cli_reset("claude", settings, work) == {"outcome": "reset", "reason": "limitsUnconfirmed"}
+
+
+def test_no_claude_resets_still_shows_the_limits(
+    resets: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read of the resets hides only the resets."""
+    monkeypatch.setattr(claude_reset_credits, "read_credits", lambda _env, _version: None)
+    _add("claude-code", "work", 40)
+    assert _shown("claude") == [("work", "ok", [40.0])]
+
+
+@pytest.mark.parametrize(
+    ("info", "env", "expected"),
+    [
+        ({"subscriptionType": "max"}, {}, True),
+        ({"subscriptionType": "max", "apiKeySource": "none"}, {}, True),
+        ({"subscriptionType": "max", "apiKeySource": "user"}, {}, False),
+        ({"subscriptionType": "max"}, {"CLAUDE_CODE_OAUTH_TOKEN": "fake"}, False),
+        ({}, {}, False),
+        (None, {}, False),
+    ],
+)
+def test_only_the_sign_in_of_the_folder_has_resets(info: Any, env: dict[str, str], expected: bool) -> None:
+    """An API key or a token of the environment is another account."""
+    assert cli_quota._has_saved_plan(info, env) is expected
+
+
+def _quota(
+    *used: float, status: str = "ok", spend: float | None = None, resets_at: str | None = None
+) -> dict[str, Any]:
+    """Build a quota document.
+
+    Args:
+        *used: The used percent of each window of the plan.
+        status: The status of the read.
+        spend: The used percent of the monthly spend, or ``None`` for a plan without it.
+        resets_at: When each window resets.
+
+    Returns:
+        The document.
+    """
+    windows = [{"window": "5h", "used_percent": percent, "resets_at": resets_at} for percent in used]
+    models = [{"name": "Opus", "used_percent": 100.0, "resets_at": None}]
+    if spend is not None:
+        models.append({"name": cli_quota.MONTHLY_SPEND, "used_percent": spend, "resets_at": None})
+    return {"status": status, "windows": windows, "models": models}
+
+
+@pytest.mark.parametrize(
+    ("quota", "used_up"),
+    [
+        (_quota(100, status="unavailable"), None),
+        (_quota(100, status="reconnect"), None),
+        (_quota(status="loading"), None),
+        (_quota(), False),
+        (_quota(99.9, 10), False),
+        (_quota(100, 10), True),
+        (_quota(10, 100), True),
+        (_quota(100, resets_at="2001-01-01T00:00:00+00:00"), False),
+        (_quota(100, resets_at="2999-01-01T00:00:00+00:00"), True),
+        (_quota(100, spend=99), False),
+        (_quota(100, spend=100), True),
+    ],
+)
+def test_a_quota_is_used_up_only_when_no_model_can_answer(quota: dict[str, Any], used_up: bool | None) -> None:
+    """One full window of the plan stops each model, but not while the monthly spend can pay.
+
+    Args:
+        quota: The quota document. Its limit of one model is always full, and must never count.
+        used_up: Whether it is used up; ``None`` when the read does not say.
+    """
+    assert cli_quota._used_up(quota) is used_up
+
+
+@_BOTH
+def test_each_account_tells_whether_its_quota_is_used_up(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, provider: str, cli: str
+) -> None:
+    """The first account and the added ones each answer from their own read.
+
+    Args:
+        calls: The calls of the fake CLI.
+        monkeypatch: The patcher.
+        provider: The provider.
+        cli: The CLI's id in the usage panel.
+    """
+    monkeypatch.setattr(cli_quota, f"read_{cli}_quota", lambda _settings: _quota(100))
+    left, _ = _add(provider, "left", 20)
+    full, _ = _add(provider, "full", 100)
+    out, _ = _add(provider, "out", None)
+    answers = cli_quota.used_up_accounts(settings, cli_accounts.accounts(provider), wait_seconds=30)
+    assert answers == {cli_accounts.FIRST: True, left: False, full: True, out: None}
+
+
+@pytest.mark.parametrize("provider", ["pi", "opencode", "fx"])
+def test_a_cli_without_a_quota_read_starts_nothing(calls: Path, monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    """Skynet cannot read these quotas, so each one is unknown at once.
+
+    Args:
+        calls: The calls of the fake CLI.
+        monkeypatch: Records a read.
+        provider: The provider.
+    """
+    reads: list[Any] = []
+    monkeypatch.setattr(cli_quota, "_read_all", lambda readers, _wait: reads.append(readers) or {})
+    work = cli_accounts.add(provider).id
+    assert cli_quota.used_up_accounts(settings, cli_accounts.accounts(provider)) == {
+        cli_accounts.FIRST: None,
+        work: None,
+    }
+    assert reads == []
+    assert calls.read_text() == ""
+
+
+def test_a_failed_quota_read_is_unknown_and_stops_no_message(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check only helps a message.
+
+    Args:
+        calls: The calls of the fake CLI.
+        monkeypatch: Breaks the read.
+    """
+
+    def fail(_settings: Any) -> dict[str, Any]:
+        """Fail as a broken reader does.
+
+        Args:
+            _settings: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(cli_quota, "read_claude_quota", fail)
+    accounts = cli_accounts.accounts("claude-code")
+    assert cli_quota.used_up_accounts(settings, accounts, wait_seconds=30) == {cli_accounts.FIRST: None}
+
+
+def test_a_slow_quota_read_does_not_hold_a_message(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer is unknown until the read ends, and the next message gets it.
+
+    Args:
+        calls: The calls of the fake CLI.
+        monkeypatch: Holds the read open.
+    """
+    ready = threading.Event()
+
+    def slow(_settings: Any) -> dict[str, Any]:
+        """Wait for the test, then answer.
+
+        Args:
+            _settings: Unused.
+
+        Returns:
+            A full quota.
+        """
+        assert ready.wait(30)
+        return _quota(100)
+
+    monkeypatch.setattr(cli_quota, "read_codex_quota", slow)
+    accounts = cli_accounts.accounts("codex-cli")
+    try:
+        assert cli_quota.used_up_accounts(settings, accounts, wait_seconds=0.01) == {cli_accounts.FIRST: None}
+    finally:
+        ready.set()
+    assert cli_quota.used_up_accounts(settings, accounts, wait_seconds=30) == {cli_accounts.FIRST: True}

@@ -50,7 +50,6 @@ export { CliSettingsTab } from "./components/CliSettingsTab";
 export {
   cliAccountName,
   cliAccountNumber,
-  cliAccountSignedIn,
   turnAccountName,
   useChatCliAccount,
   useChatCliAccounts,
@@ -65,5 +64,6 @@ export {
   tellAccountsChanged,
   turnAccount,
 } from "./lib/cli-accounts";
-export { PROVIDERS_CHANGED_EVENT } from "./lib/add-provider";
+export { PROVIDERS_CHANGED_EVENT, providerName } from "./lib/add-provider";
+export { useHostCliProviders } from "./hooks/use-host-cli-providers";
 export { useCliCommands } from "./hooks/use-cli-commands";

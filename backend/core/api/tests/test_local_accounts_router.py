@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
-from ...local import cli_accounts
+from ...local import cli_accounts, cli_sign_out, run_clis
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -92,9 +92,11 @@ def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_pat
                 first,
                 {"id": work, "name": "work@example.com", "default": False, "paused": False, "limited": False},
             ],
+            "antigravity": [first],
             "pi": [first],
             "opencode": [first],
             "fx": [first],
+            "acp:factory-droid": [first],
         },
         "chat": {"codex-cli": work},
         "chat_unreadable": [],
@@ -130,7 +132,7 @@ def test_an_account_cannot_be_paused_or_removed(client: TestClient, method: str)
 @pytest.mark.parametrize(
     ("method", "path", "body", "status", "reason"),
     [
-        ("POST", "", {"provider": "antigravity"}, 404, "unknown_provider"),
+        ("POST", "", {"provider": "copilot"}, 404, "unknown_provider"),
         ("PUT", "/codex-cli/order", {"accounts": ["nope"]}, 404, "removed"),
         ("PUT", "/muse/order", {"accounts": ["first"]}, 404, "unknown_provider"),
         ("GET", "/muse/first/status", None, 404, "unknown_provider"),
@@ -179,3 +181,21 @@ def test_the_list_names_the_clis_whose_choice_is_unreadable(client: TestClient) 
     body = client.get(_URL, params={"chat": "mine"}).json()
     assert (body["chat"], sorted(body["chat_unreadable"])) == ({}, sorted(cli_accounts.VENDORS))
     assert [row["id"] for row in body["accounts"]["codex-cli"]] == ["first", work]
+
+
+def test_a_provider_sign_out_answers_404_409_or_signed_out(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unknown provider is 404, one with no way is 409, and a sign-out answers ``signed_in: false``."""
+    url = "/local/host-cli/providers/{}/logout"
+    assert client.post(url.format("nothing")).status_code == 404
+    refused = client.post(url.format("claude-code"))
+    assert refused.status_code == 409
+    assert "cannot sign this CLI out" in refused.json()["detail"]
+
+    async def done(_provider_id: str) -> None:
+        """Sign nothing out."""
+
+    monkeypatch.setattr(cli_sign_out, "sign_out", done)
+    monkeypatch.setattr(run_clis, "forget_sign_in", lambda _provider_id: None)
+    assert client.post(url.format("muse")).json() == {"signed_in": False}
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.post(url.format("muse")).status_code == 404

@@ -6,6 +6,8 @@ import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { BrowseCard, BrowseGroups } from "@/shared/ui/browse";
 import { Plus } from "@/shared/ui/icons";
 import { CliLogos } from "@/shared/ui/provider-logo";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone, IconButtonBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
@@ -62,6 +64,32 @@ export function directoryGroups(entries: PluginDirectoryEntry[], needle: string)
     .filter((group) => group.entries.length > 0);
 }
 
+/** The bones of the first group of `PluginDirectory`. */
+export function PluginDirectorySkeleton() {
+  return (
+    <SkeletonStatus>
+      <div className="flex flex-col gap-1.5">
+        <Bone className="h-4 w-24" />
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {Array.from({ length: FIRST }, (_, index) => (
+            <div
+              key={index}
+              className="flex items-center gap-2.5 rounded-lg border border-border/50 py-2 ps-3 pe-1.5"
+            >
+              <Bone className="size-7" />
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <Bone className="h-3.5 w-2/5" />
+                <Bone className="h-3 w-4/5" />
+              </div>
+              <IconButtonBone />
+            </div>
+          ))}
+        </div>
+      </div>
+    </SkeletonStatus>
+  );
+}
+
 /** The plugins that this Mac can install, in groups, each with an install button. */
 export function PluginDirectory({
   groups,
@@ -102,7 +130,7 @@ export function PluginDirectory({
                   aria-busy={busy || undefined}
                   onClick={() => onInstall(entry)}
                 >
-                  {busy ? <Spinner size="sm" /> : <Plus className="size-4" />}
+                  {busy ? <Spinner name="plugin-install" size="sm" idle={<Plus className="size-4" />} /> : <Plus className="size-4" />}
                 </IconAction>
                 <WaitProgress
                   wait={waitOf(entry.id)}

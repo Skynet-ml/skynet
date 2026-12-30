@@ -35,6 +35,8 @@ export function carryLineCommentId(from: LineComment, to: LineComment): LineComm
 export interface LineComment {
   path: string;
   line: number;
+  /** The last line of a comment on more than one line. */
+  endLine?: number;
   text: string;
   /** The file's text when the user commented; the queued `line` is a line of it. */
   on?: string;
@@ -58,9 +60,15 @@ export interface LineComment {
 }
 
 const BLOCK_RE =
-  /\n*<line_comment path="([^"]*)" line="(\d+)">\n?(?:<line_text>(.*)<\/line_text>\n)?([\s\S]*?)\n?<\/line_comment>/g;
+  /\n*<line_comment path="([^"]*)" line="(\d+)(?:-(\d+))?">\n?(?:<line_text>(.*)<\/line_text>\n)?([\s\S]*?)\n?<\/line_comment>/g;
 
 const MAX_QUOTE_CHARS = 200;
+
+/** The comment's line, or its first and last line: "3" or "3-7". */
+export function lineSpan({ line, endLine }: LineComment): string {
+  const first = Math.max(1, Math.floor(line));
+  return endLine && endLine > first ? `${first}-${Math.floor(endLine)}` : `${first}`;
+}
 
 /** Cut a file's line to the short, one-line text that goes with its comment. */
 export function quoteLine(text: string): string {
@@ -90,7 +98,7 @@ export function joinLineComments(message: string, comments: readonly LineComment
         c.quote === undefined
           ? ""
           : `<line_text>${quoteLine(c.quote).replace(/<(?=\/?line_)/g, "< ")}</line_text>\n`;
-      return `<line_comment path="${path}" line="${Math.max(1, Math.floor(c.line))}">\n${quote}${text}\n</line_comment>`;
+      return `<line_comment path="${path}" line="${lineSpan(c)}">\n${quote}${text}\n</line_comment>`;
     })
     .join("\n\n");
   return message ? `${message}\n\n${blocks}` : blocks;
@@ -109,8 +117,14 @@ export function splitLineComments(message: string): { rest: string; comments: Li
   const comments: LineComment[] = [];
   const rest = message.replace(
     BLOCK_RE,
-    (_, path: string, line: string, quote: string | undefined, text: string) => {
-      comments.push({ path, line: Number(line), text, ...(quote !== undefined && { quote }) });
+    (_, path: string, line: string, end: string | undefined, quote: string | undefined, text: string) => {
+      comments.push({
+        path,
+        line: Number(line),
+        ...(end !== undefined && { endLine: Number(end) }),
+        text,
+        ...(quote !== undefined && { quote }),
+      });
       return "";
     },
   );

@@ -44,6 +44,7 @@
             "compaction",
             "compaction_error",
             "provider_notice",
+            "account_switched",
             "prompt_suggestions",
             "goal_update",
             "done",
@@ -561,6 +562,22 @@
         "properties": {
           "data": {
             "$ref": "#/$defs/provider_notice"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "account_switched"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/account_switched"
           }
         }
       }
@@ -1264,6 +1281,7 @@
             "enum": [
               "accept",
               "accept_for_session",
+              "accept_always",
               "decline",
               "cancel"
             ]
@@ -1296,6 +1314,7 @@
           "enum": [
             "once",
             "conversation",
+            "always",
             "cancel"
           ]
         },
@@ -1702,9 +1721,6 @@
             "null"
           ]
         },
-        "limit": {
-          "$ref": "#/$defs/AccountLimit"
-        },
         "at": {
           "type": "integer"
         }
@@ -1713,6 +1729,30 @@
         "level",
         "kind",
         "message"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "account_switched": {
+      "description": "A command line agent (CLI) turn moved to another account, because its own has no quota left.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "from",
+        "to"
       ],
       "patternProperties": {
         "^x_": {}
@@ -2118,6 +2158,10 @@
         "multi_select": {
           "type": "boolean"
         },
+        "max_selections": {
+          "type": "integer",
+          "minimum": 1
+        },
         "optional": {
           "type": "boolean"
         },
@@ -2181,59 +2225,6 @@
       "required": [
         "id",
         "tokens"
-      ],
-      "patternProperties": {
-        "^x_": {}
-      },
-      "additionalProperties": false
-    },
-    "AccountLimit": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "provider": {
-          "type": "string"
-        },
-        "account": {
-          "$ref": "#/$defs/LimitAccount"
-        },
-        "others": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LimitAccount"
-          }
-        },
-        "resets_at": {
-          "type": [
-            "number",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "provider",
-        "account",
-        "others"
-      ],
-      "patternProperties": {
-        "^x_": {}
-      },
-      "additionalProperties": false
-    },
-    "LimitAccount": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
       ],
       "patternProperties": {
         "^x_": {}

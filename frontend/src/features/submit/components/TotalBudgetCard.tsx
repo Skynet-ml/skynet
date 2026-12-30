@@ -466,12 +466,10 @@ function Row({
       {label}
     </span>
   );
-  const valueClass =
-    "max-w-[55%] shrink-0 text-end text-sm font-medium wrap-break-word tabular-nums text-foreground";
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-border/40 py-2.5">
+    <div className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] items-baseline gap-3 border-b border-border/40 py-2">
       <dt className="min-w-0">{tip ? <HelpTip text={tip}>{name}</HelpTip> : name}</dt>
-      <dd className={cn(valueClass, "flex justify-end")}>
+      <dd className="min-w-0 text-sm font-medium wrap-break-word tabular-nums text-foreground">
         <span dir="auto">{value}</span>
       </dd>
     </div>

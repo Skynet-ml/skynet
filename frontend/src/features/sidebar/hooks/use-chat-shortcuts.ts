@@ -1,0 +1,73 @@
+"use client";
+
+import * as React from "react";
+
+import { requestSidebarToggle } from "@/shared/lib/sidebar-toggle";
+import { chatShortcut, steppedChat } from "../lib/chat-shortcuts";
+
+type ShortcutActions = {
+  /** The chats in the order that the list shows. */
+  ids: readonly string[];
+  activeId: string | null;
+  onNew: () => void;
+  onPick: (id: string) => void;
+  onTogglePin: (id: string) => void;
+  onMarkUnread: (id: string) => void;
+};
+
+/** An open dialog covers the chats, so their keys wait until it closes. */
+const OPEN_DIALOG =
+  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+
+/**
+ * The keys of the chat list, from any place in the app. The terminal keeps its keys, and a key
+ * that the focused control used does nothing here.
+ */
+export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): void {
+  const onKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.repeat || event.isComposing) return;
+    if (event.target instanceof Element && event.target.closest(".xterm")) return;
+    const shortcut = chatShortcut(event, Boolean(window.skynetDesktop));
+    if (!shortcut || document.querySelector(OPEN_DIALOG)) return;
+    event.preventDefault();
+    const { ids, activeId } = actions;
+    switch (shortcut.type) {
+      case "new":
+        return actions.onNew();
+      case "toggle-sidebar":
+        return requestSidebarToggle();
+      case "pin":
+        return activeId ? actions.onTogglePin(activeId) : undefined;
+      case "unread":
+        return activeId ? actions.onMarkUnread(activeId) : undefined;
+      default: {
+        const id =
+          shortcut.type === "jump" ? ids[shortcut.index] : steppedChat(ids, activeId, shortcut.by);
+        if (id && id !== activeId) actions.onPick(id);
+      }
+    }
+  });
+  React.useEffect(() => {
+    if (!enabled) return;
+    const listener = (event: KeyboardEvent) => onKeyDown(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, [enabled]);
+}
+
+/**
+ * Put the open chat's status before the window title, for a screen reader and the window switcher.
+ * The chat's name stays out of it, because a shared screen shows the title.
+ */
+export function useStatusTitle(status: string | null): void {
+  React.useEffect(() => {
+    if (!status) return;
+    const base = document.title;
+    const title = `${status} · ${base}`;
+    document.title = title;
+    return () => {
+      // A page that opened in the meantime has its own title.
+      if (document.title === title) document.title = base;
+    };
+  }, [status]);
+}

@@ -17,6 +17,7 @@ export function KeyFormActions({
   submitLabel,
   submitIcon,
   busy,
+  busyName = "key-form-save",
   disabled,
   onSubmit,
   onCancel,
@@ -24,6 +25,8 @@ export function KeyFormActions({
   submitLabel: string;
   submitIcon: React.ReactNode;
   busy: boolean;
+  /** Names the submit work for its time forecast. */
+  busyName?: string;
   disabled: boolean;
   onSubmit: () => void;
   onCancel: () => void;
@@ -48,7 +51,7 @@ export function KeyFormActions({
         className={cn(TOUCH_FIELD_SM, "w-full px-2.5")}
       >
         <IconSwap id={busy ? "busy" : "submit"}>
-          {busy ? <Spinner className="size-4" /> : submitIcon}
+          {busy ? <Spinner className="size-4" name={busyName} idle={submitIcon} /> : submitIcon}
         </IconSwap>
         {submitLabel}
       </Button>

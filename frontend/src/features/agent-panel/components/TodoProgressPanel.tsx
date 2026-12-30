@@ -61,7 +61,7 @@ export function TodoProgressPanel({
           <section
             aria-label={intro ? undefined : msg("agent.cli.todos")}
             aria-labelledby={intro ? introId : undefined}
-            className="mb-1.5 flex flex-col gap-3 rounded-lg border border-border/60 bg-background px-3 py-3"
+            className="mb-1.5 flex flex-col gap-3 rounded-soft border border-border/60 bg-background px-3 py-3"
             data-testid="todo-progress"
           >
             {intro && (
@@ -86,7 +86,7 @@ export function TodoProgressPanel({
                 className="flex w-fit cursor-pointer items-center gap-2 rounded text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <span className="flex w-4 justify-center">
-                  <Spinner className="size-3" />
+                  <Spinner now className="size-3" />
                 </span>
                 {formatMsg("agent.cli.todos_running", { count: tasks })}
               </button>
@@ -162,7 +162,7 @@ function StepMark({ step, live, waiting }: { step: TodoStep; live: boolean; wait
         {state === "completed" ? (
           <CheckCircle aria-hidden="true" weight="fill" className="size-4 text-muted-foreground" />
         ) : state === "in_progress" && !waiting ? (
-          <Spinner className="size-3.5 text-foreground" />
+          <Spinner now className="size-3.5 text-foreground" />
         ) : state !== "pending" ? (
           <span
             aria-hidden="true"

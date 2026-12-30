@@ -2,6 +2,9 @@
 
 import * as React from "react";
 
+/** The window event that puts the text `detail` in the open chat's message box. */
+export const ADD_TO_CHAT_EVENT = "skynet:add-to-chat";
+
 /** What the Changes pane reads and asks of the pane's file tabs. */
 export interface FileTabs {
   /** The file whose tab is selected; null while the Changes tab shows. */

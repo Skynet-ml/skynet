@@ -56,7 +56,6 @@ const SOURCE_SLUGS: Record<string, string> = {
   Codex: "codex-cli",
   Copilot: "copilot",
   Kiro: "kiro",
-  Gemini: "acp:gemini",
   Antigravity: "antigravity",
   OpenCode: "opencode",
 };
@@ -226,7 +225,7 @@ export function LocalServerRow({
               <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
                 <span
                   aria-hidden="true"
-                  className="size-2 rounded-full"
+                  className="size-2"
                   style={{ backgroundColor: STATUS_DOT[kind] }}
                 />
                 {msg(`connectors.mcp.status.${kind}`)}
@@ -712,7 +711,7 @@ export function PluginServers({
                       <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
                         <span
                           aria-hidden="true"
-                          className="size-2 rounded-full"
+                          className="size-2"
                           style={{ backgroundColor: STATUS_DOT[kind] }}
                         />
                         {msg(`connectors.mcp.status.${kind}`)}

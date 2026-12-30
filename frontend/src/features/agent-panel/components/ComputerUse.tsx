@@ -7,7 +7,7 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Desktop, Square } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel, Spinner } from "@/shared/ui/spinner";
 
 import {
   chatComputer,
@@ -168,7 +168,7 @@ export function ComputerAccessCard({
                 >
                   {app.name}
                 </span>
-                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] text-muted-foreground">
+                <span className="shrink-0 bg-muted px-2 py-0.5 text-[0.6875rem] text-muted-foreground">
                   {msg(TIER_LABEL[app.tier])}
                 </span>
               </li>
@@ -187,10 +187,14 @@ export function ComputerAccessCard({
           disabled={busy !== null}
           onClick={() => void answer(false)}
         >
-          {busy === "deny" ? <Spinner /> : msg("agent.computer.deny")}
+          <BusyLabel busy={busy === "deny"} name="computer-access-deny">
+            {msg("agent.computer.deny")}
+          </BusyLabel>
         </Button>
         <Button type="button" size="sm" disabled={busy !== null} onClick={() => void answer(true)}>
-          {busy === "allow" ? <Spinner /> : msg("agent.computer.allow")}
+          <BusyLabel busy={busy === "allow"} name="computer-access-allow">
+            {msg("agent.computer.allow")}
+          </BusyLabel>
         </Button>
       </div>
     </div>
@@ -252,7 +256,7 @@ export function ComputerUseBar({
         className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-1.5 text-[0.75rem] text-foreground"
       >
         <span
-          className={cn("size-2 shrink-0 rounded-full bg-primary", app && "animate-pulse")}
+          className={cn("size-2 shrink-0 bg-primary", app && "animate-pulse")}
           aria-hidden="true"
         />
         <span dir="auto" className="min-w-0 flex-1 truncate">
@@ -264,14 +268,14 @@ export function ComputerUseBar({
         </span>
         <Button
           type="button"
-          size="sm"
-          variant="outline"
-          className="h-6 gap-1 px-2"
+          size="icon-xs"
+          variant="ghost"
+          className="text-muted-foreground hover:text-foreground size-6"
           disabled={stopping}
+          aria-label={msg("agent.computer.stop")}
           onClick={() => void stop()}
         >
-          {stopping ? <Spinner /> : <Square className="size-3" weight="fill" aria-hidden="true" />}
-          {msg("agent.computer.stop")}
+          {stopping ? <Spinner name="computer-use-stop" idle={<Square className="size-3" weight="fill" aria-hidden="true" />} /> : <Square className="size-3" weight="fill" aria-hidden="true" />}
         </Button>
       </div>
     </div>

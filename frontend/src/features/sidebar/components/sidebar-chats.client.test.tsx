@@ -694,7 +694,7 @@ void test("a slow first read of the chats shows its progress (SKY-1760)", async 
   const view = await mount(true);
   try {
     assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 0);
-    now += 3000;
+    now += 6000;
     await React.act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
     assert.equal(view.container.querySelectorAll('[role="progressbar"]').length, 1);
     for (const answer of waiting.splice(0)) answer();
@@ -1562,5 +1562,80 @@ void test("a moved group leaves the stored groups that are not on view in their 
   } finally {
     view.unmount();
     server.restore();
+  }
+});
+
+/** Press a key on the page and return the event. */
+async function pressKey(key: string, code: string, init: KeyboardEventInit = {}, type = "keydown") {
+  const event = new window.KeyboardEvent(type, {
+    key,
+    code,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  await React.act(async () => {
+    document.body.dispatchEvent(event);
+  });
+  return event;
+}
+
+void test("the chat keys open chats from any place, and an open dialog holds them", async () => {
+  const server = serveChats(200);
+  const { container, unmount } = await mount(true);
+  try {
+    await settle();
+    pushes.length = 0;
+    await pressKey("}", "BracketRight", { metaKey: true, shiftKey: true });
+    // A browser owns Cmd+1.
+    assert.equal((await pressKey("1", "Digit1", { metaKey: true })).defaultPrevented, false);
+    assert.deepEqual(pushes, ["/chat?chat=a"], container.innerHTML);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-state", "open");
+    document.body.append(dialog);
+    await pressKey("}", "BracketRight", { metaKey: true, shiftKey: true });
+    dialog.remove();
+    assert.equal(pushes.length, 1);
+    await pressKey("n", "KeyN", { metaKey: true });
+    assert.equal(pushes.length, 2);
+    assert.match(pushes[1]!, /^\/chat\?new=/);
+  } finally {
+    unmount();
+    server.restore();
+  }
+});
+
+void test("in the desktop app Ctrl+Tab picks a recent chat, Escape cancels, and the badge gets its count", async () => {
+  const badges: number[] = [];
+  Object.assign(window, {
+    skynetDesktop: { setBadgeCount: async (count: number) => void badges.push(count) },
+  });
+  const server = serveChats(200);
+  // The list is hidden, and its keys and badge still work.
+  const { unmount } = await mount(false);
+  try {
+    await settle();
+    assert.deepEqual(badges, [0]);
+    pushes.length = 0;
+    const ctrl = { ctrlKey: true };
+    await pressKey("Tab", "Tab", ctrl);
+    await pressKey("Escape", "Escape", ctrl);
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.deepEqual(pushes, []);
+    await pressKey("Tab", "Tab", ctrl);
+    await pressKey("Tab", "Tab", ctrl);
+    assert.match(
+      document.querySelector('[role="listbox"] [aria-selected="true"]')?.textContent ?? "",
+      /Tune the prompt/,
+    );
+    await pressKey("Control", "ControlLeft", {}, "keyup");
+    assert.deepEqual(pushes, ["/chat?chat=a"]);
+    await pressKey("1", "Digit1", { metaKey: true });
+    assert.deepEqual(pushes, ["/chat?chat=a", "/chat?chat=a"]);
+  } finally {
+    unmount();
+    server.restore();
+    Reflect.deleteProperty(window, "skynetDesktop");
   }
 });

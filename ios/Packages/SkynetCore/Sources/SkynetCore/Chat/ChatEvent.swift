@@ -35,6 +35,8 @@ public enum ChatEvent: Sendable, Equatable {
     case cliCompaction
     case compactionError(cents: Double?)
     case notice(ChatNotice)
+    /// A command line agent's account has no quota left, so the turn runs on another account.
+    case accountSwitched(provider: String, from: String, to: String)
     case suggestions([String])
     case goal(ChatGoal)
     case done(ChatDone)
@@ -293,6 +295,8 @@ public struct ChatQuestion: Sendable, Equatable, Identifiable {
     public var header: String
     public var options: [Option]
     public var multiSelect: Bool
+    /// The most options that a multi-select answer takes; nil when there is no limit.
+    public var maxSelections: Int?
     public var optional: Bool
     public var skippable: Bool
     /// The question takes only accept or decline.
@@ -310,6 +314,7 @@ public struct ChatQuestion: Sendable, Equatable, Identifiable {
                 option.text("label").map { Option(label: $0, description: option.string("description") ?? "") }
             } ?? []
         multiSelect = fields.flag("multi_select")
+        maxSelections = fields.int("max_selections")
         optional = fields.flag("optional")
         skippable = fields.flag("skippable")
         confirm = fields.flag("confirm")
@@ -625,6 +630,11 @@ extension ChatEvent {
             return .compactionError(cents: fields.double("cents"))
         case "provider_notice":
             return ChatNotice(&fields).map { .notice($0) }
+        case "account_switched":
+            guard let provider = fields.string("provider"), let from = fields.string("from"),
+                let to = fields.string("to")
+            else { return nil }
+            return .accountSwitched(provider: provider, from: from, to: to)
         case "prompt_suggestions":
             return fields.strings("suggestions").map { .suggestions($0) }
         case "goal_update":

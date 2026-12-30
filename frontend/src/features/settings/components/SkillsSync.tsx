@@ -27,6 +27,8 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
@@ -174,7 +176,14 @@ function VersionReview({
           }
         />
       )}
-      {reading && <Spinner size="sm" />}
+      {reading && !wait && (
+        <SkeletonStatus>
+          <div className="flex flex-col gap-1">
+            <Bone className="my-0.5 h-3 w-3/5" />
+            <Bone className="my-0.5 h-3 w-2/5" />
+          </div>
+        </SkeletonStatus>
+      )}
       <WaitProgress wait={wait} label={msg("share.loading")} />
       {files && files.length > 0 && (
         <ul className="flex flex-col gap-1">
@@ -591,7 +600,7 @@ export function SkillsSync({ control }: { control: SkillsSyncControl }) {
         label={msg("settings.skills.sync.label")}
         description={msg("settings.skills.sync.description")}
       >
-        {isComparing("all") && <Spinner size="sm" />}
+        {isComparing("all") && <Spinner name="skills-sync-compare-all" size="sm" idle={null} />}
         <Switch
           checked={!!sync?.choice.all}
           disabled={busy || !data}

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
 
 // The same window later shows the web app from http://127.0.0.1; the bridge
 // exists only on the bundled onboarding page.
@@ -84,6 +84,12 @@ if (window.location.protocol === "file:") {
       copyReceivedFile: (name: string, bytes: Uint8Array): Promise<boolean> =>
         ipcRenderer.invoke("files:copy-received", name, bytes),
       revealFolder: (folder: string): Promise<boolean> => ipcRenderer.invoke("folders:reveal", folder),
+      listEditors: (): Promise<{ editors: { id: string; label: string }[]; chosen: string | null }> => ipcRenderer.invoke("editors:list"),
+      openInEditor: (folder: string, file: string | null, line: number | null, editor: string | null): Promise<boolean> =>
+        ipcRenderer.invoke("editors:open", folder, file, line, editor),
+      setBadgeCount: (count: number): Promise<void> => ipcRenderer.invoke("badge:set", count),
+      // It only names the path. The folder still needs a pick before an agent or an action may use it.
+      pathForFile: (file: File): string | null => webUtils.getPathForFile(file) || null,
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
         connectorsListeners.add(listener);
         // A result from before the page subscribed (a cold start) goes to the first listener.
@@ -134,6 +140,8 @@ if (window.location.protocol === "file:") {
           return ipcRenderer.invoke("computer:turn-ended", chat);
         },
         chatEnded: (chat: string): Promise<boolean> => ipcRenderer.invoke("computer:chat-ended", chat),
+        // Only a deleted chat closes its browser tabs. A chat that leaves the screen keeps them.
+        chatDeleted: (chat: string): Promise<unknown> => ipcRenderer.invoke("browser:chat-deleted", chat),
         onChanged: (listener: (state: unknown) => void): (() => void) => {
           const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
           ipcRenderer.on("computer:changed", handler);

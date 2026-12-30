@@ -52,7 +52,7 @@ from core.local.chat_providers.base import (
 # `{type: "response", id, command, success}` answers, agent events and extension_ui_request dialogs.
 _FAKE = textwrap.dedent(
     """
-    import json, os, subprocess, sys, time
+    import json, os, subprocess, sys, threading, time
 
     log = open(os.environ["FAKE_PI_LOG"], "a")
     scenario = os.environ.get("FAKE_PI_SCENARIO", "text")
@@ -76,6 +76,8 @@ _FAKE = textwrap.dedent(
     if "--fork" in argv:
         SESSION = "/sessions/copy.jsonl"
     running = False
+    opened = False
+    writing = threading.Lock()
     ENTRIES = [
         {"id": "u1", "parentId": None, "type": "message", "message": {"role": "user"}},
         {"id": "a1", "parentId": "u1", "type": "message", "message": {"role": "assistant"}},
@@ -84,8 +86,9 @@ _FAKE = textwrap.dedent(
     ]
 
     def send(message):
-        sys.stdout.write(json.dumps(message) + "\\n")
-        sys.stdout.flush()
+        with writing:
+            sys.stdout.write(json.dumps(message) + "\\n")
+            sys.stdout.flush()
 
     def read():
         line = sys.stdin.readline()
@@ -122,8 +125,46 @@ _FAKE = textwrap.dedent(
     def tool(phase, call_id, name, **extra):
         send({"type": "tool_execution_" + phase, "toolCallId": call_id, "toolName": name, **extra})
 
-    def run_scenario():
+    def runs(state):
+        steps = [{"id": "run_1:0", "kind": "step", "agent": "scout", "state": state}]
+        snapshot = {"kind": "pi-subagents.async-status-snapshot", "version": 1, "generatedAt": 1, "runs": [
+            {"id": "run_1", "kind": "run", "label": "scout", "state": state, "children": steps}]}
+        send({"type": "extension_ui_request", "id": "w1", "method": "setWidget", "widgetKey": "subagent-async",
+              "widgetLines": ["PI_SUBAGENT_ASYNC_JSON:" + json.dumps(snapshot)]})
+
+    def later():
+        # What Pi does after the reply, one word at a time from the test.
         global running
+        trigger = os.environ["FAKE_PI_LOG"] + ".next"
+        while True:
+            while not os.path.exists(trigger):
+                time.sleep(0.02)
+            word = open(trigger).read()
+            os.remove(trigger)
+            if word == "die":
+                os._exit(1)
+            elif word == "ask":
+                send({"type": "extension_ui_request", "id": "k1", "method": "confirm", "title": "Allow bash?",
+                      "message": "{}"})
+            elif word in ("turn", "start"):
+                running = word == "start"
+                send({"type": "agent_start"})
+                send({"type": "message_start", "message": {"role": "assistant"}})
+                delta("text_delta", "by itself")
+                if word == "turn":
+                    end()
+            elif word == "finish":
+                delta("text_delta", " and more")
+                running = False
+                end()
+            elif scenario == "asyncrun":
+                runs("complete" if word == "0" else "failed")
+            else:
+                tool("end", "o1", "bash", isError=word != "0", result={
+                    "content": [{"type": "text", "text": "done"}], "details": {"exitCode": int(word)}})
+
+    def run_scenario():
+        global running, opened
         running = True
         send({"type": "agent_start"})
         send({"type": "message_start", "message": {"role": "user"}})
@@ -334,11 +375,27 @@ _FAKE = textwrap.dedent(
                 tool("end", call_id, "skynet_subagent", result={"content": [{"type": "text", "text": result["report"]}]},
                      isError=result["isError"])
             end()
-        elif scenario == "opentool":
+        elif scenario == "opentool" and not opened:
+            opened = True
             tool("start", "o1", "bash", args={"command": "npm run dev"})
+            end()
+            threading.Thread(target=later, daemon=True).start()
+        elif scenario in ("asyncrun", "asyncearly") and not opened:
+            opened = True
+            tool("start", "o1", "subagent", args={"agent": "scout", "task": "look", "async": True})
+            runs("running" if scenario == "asyncrun" else "complete")
+            tool("end", "o1", "subagent", isError=False, result={
+                "content": [{"type": "text", "text": "started run_1"}], "details": {"asyncId": "run_1"}})
+            end()
+            threading.Thread(target=later, daemon=True).start()
+        elif opened:
+            delta("text_delta", "again")
             end()
         elif scenario == "error":
             end("error", os.environ.get("FAKE_PI_ERROR", "rate limited"))
+        elif scenario == "retry_limit":
+            send({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 1500,
+                  "errorMessage": os.environ["FAKE_PI_ERROR"]})
         elif scenario == "crash":
             sys.stderr.write("boom: sign-in expired\\n")
             sys.stderr.flush()
@@ -356,7 +413,7 @@ _FAKE = textwrap.dedent(
             if message["message"].startswith("/skynet-subagents"):
                 ok(message, {"disposition": os.environ.get("FAKE_PI_OFFER_DISPOSITION", "handled")})
                 return
-            if message["message"].startswith("/skynet-service-tier"):
+            if message["message"].startswith(("/skynet-service-tier", "/skynet-mcp")):
                 ok(message, {"disposition": "handled"})
                 return
             if running:
@@ -395,7 +452,7 @@ _FAKE = textwrap.dedent(
         elif kind == "set_model":
             ok(message, {"provider": message["provider"], "id": message["modelId"]})
         elif kind == "get_commands":
-            names = ["skynet-service-tier", "skynet-subagents"]
+            names = ["skynet-service-tier", "skynet-subagents", "skynet-mcp"]
             default = [{"name": name, "source": "extension"} for name in names]
             ok(message, {"commands": json.loads(os.environ.get("FAKE_PI_COMMANDS", json.dumps(default)))})
         elif kind == "get_available_models" and os.environ.get("FAKE_PI_NO_MODELS"):
@@ -1073,7 +1130,18 @@ async def test_rollback_past_history_is_an_error(tmp_path: Path, fake_pi: Path) 
 def test_capabilities() -> None:
     """Pi declares the T3 features it ports, and no plan mode."""
     assert pi.PROVIDER.capabilities == frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "stop_subagent", "user_input"}
+        {
+            "attachments",
+            "background_work",
+            "effort",
+            "fast_mode",
+            "fork",
+            "interrupt",
+            "rollback",
+            "steer",
+            "stop_subagent",
+            "user_input",
+        }
     )
     assert pi.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
@@ -1146,6 +1214,25 @@ async def test_a_used_up_plan_is_a_usage_limit(
     expected = None if minutes is None else pytest.approx(time.time() + 60 * minutes, abs=60)
     assert (limit.resets_at, limit.window) == (expected, window)
     assert end == TurnCompleted("/sessions/new.jsonl", "error", error)
+
+
+async def test_a_retried_plan_limit_ends_the_turn(tmp_path: Path, fake_pi: Path) -> None:
+    """Pi does not wait for the plan: the retry stops, and the turn ends with Pi's own text.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    error = "You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min."
+    config = _config(tmp_path, "retry_limit")
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        limit, end = await _run(session, replace(config, env={**config.env, "FAKE_PI_ERROR": error}))
+    finally:
+        await session.close()
+    assert isinstance(limit, UsageLimitReached)
+    assert end == TurnCompleted("/sessions/new.jsonl", "error", error)
+    assert "abort" in [message.get("type") for message in _log(tmp_path)]
 
 
 @pytest.mark.parametrize(
@@ -2808,7 +2895,7 @@ async def _typed(session: pi.PiChatSession, config: SessionConfig, prompt: str) 
 
 
 async def test_typed_commands_of_pi(tmp_path: Path, fake_pi: Path) -> None:
-    """A template runs with its arguments, a handled extension command ends the turn, an unknown name stays here."""
+    """A template runs with its arguments, a handled extension command ends the turn, Pi decides about an unknown name."""
     session = pi.PiChatSession(str(fake_pi))
     config = _config(tmp_path, "text")
     rows = [
@@ -2816,6 +2903,7 @@ async def test_typed_commands_of_pi(tmp_path: Path, fake_pi: Path) -> None:
         {"name": "ext", "source": "extension"},
         {"name": pi.SUBAGENT_COMMAND, "source": "extension"},
         {"name": pi.SERVICE_TIER_COMMAND, "source": "extension"},
+        {"name": pi.MCP_COMMAND, "source": "extension"},
     ]
     config.env["FAKE_PI_COMMANDS"] = json.dumps(rows)
     try:
@@ -2823,13 +2911,14 @@ async def test_typed_commands_of_pi(tmp_path: Path, fake_pi: Path) -> None:
         listed = next(event for event in events if isinstance(event, CommandsListed))
         assert [row["name"] for row in listed.rows] == ["compact", "deploy", "ext"]
         assert (await _typed(session, config, "/ext on"))[-1].stop_reason != "error"
-        assert (await _typed(session, config, "/gone x"))[-1].unknown_command == "gone"
-        assert (await _typed(session, config, f"/{pi.SUBAGENT_COMMAND} x"))[-1].unknown_command == pi.SUBAGENT_COMMAND
+        for prompt in ("/gone x", f"/{pi.SUBAGENT_COMMAND} x"):
+            end = (await _typed(session, config, prompt))[-1]
+            assert (end.stop_reason, end.unknown_command) == ("end_turn", "")
         assert (await _typed(session, config, "/compact keep the names"))[-1].stop_reason != "error"
     finally:
         await session.close()
     sent = [m["message"] for m in _commands(tmp_path, "prompt") if "skynet-" not in m["message"]]
-    assert sent == ["/deploy prod now", "/ext on"]
+    assert sent == ["/deploy prod now", "/ext on", "/gone x"]
     assert [m.get("customInstructions") for m in _commands(tmp_path, "compact")] == ["keep the names"]
 
 

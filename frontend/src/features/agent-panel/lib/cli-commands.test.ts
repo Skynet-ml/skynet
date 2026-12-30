@@ -198,8 +198,6 @@ void test("this app's own command takes any text when the CLI has a command of t
     !!commands.find((c) => c.name === name && !c.cli)!.claimed;
   assert.equal(claimed(merge("claude-code"), "new"), true);
   assert.equal(claimed(merge("claude-code"), "copy"), true);
-  // The CLI listed it, so a call with text is the CLI's.
-  assert.equal(claimed(merge("claude-code", [row("copy")]), "copy"), false);
   assert.equal(claimed(merge("claude-code"), "hotkeys"), false);
   assert.equal(claimed(merge("acp:some-agent"), "new"), true);
 });
@@ -217,15 +215,38 @@ void test("the list of the CLI wins over the table", () => {
   assert.deepEqual([found!.send, found!.notice, more], [true, undefined, []]);
 });
 
-void test("a command with the name of this app's own is a second row", () => {
-  const rows = byName(merge("claude-code", [row("fork"), row("compact")]), "fork");
+void test("a listed command wins over this app's command of the same name", () => {
+  for (const provider of ["claude-code", "acp:some-agent"]) {
+    const commands = merge(provider, [row("compact"), row("copy")]);
+    for (const name of ["compact", "copy"])
+      assert.deepEqual(
+        byName(commands, name).map((c) => [c.cli, c.send]),
+        [["CLI", true]],
+        `${provider} /${name}`,
+      );
+  }
+});
+
+void test("a CLI's name for a command wins over an alias of this app's command", () => {
+  const settings = { name: "settings", aliases: ["prefs", "options"], description: "" };
+  const commands = cliCommands([settings], "acp:some-agent", "CLI", [row("prefs")], texts);
   assert.deepEqual(
-    rows.map((c) => [c.cli, c.send]),
+    commands.map((c) => [c.name, c.aliases, c.send]),
     [
-      [undefined, undefined],
-      ["CLI", true],
+      ["settings", ["options"], undefined],
+      ["prefs", [], true],
     ],
   );
+});
+
+void test("a chat with a CLI never has this app's own compact", () => {
+  for (const provider of [...Object.keys(CLI_COMMAND_TABLES), "acp:some-agent"])
+    for (const rows of [[], [row("compact")]])
+      assert.deepEqual(
+        merge(provider, rows).filter((c) => c.name === "compact" && !c.send),
+        [],
+        provider,
+      );
 });
 
 void test("the settings of the chat stay with this app, also when the CLI lists them", () => {
@@ -234,16 +255,24 @@ void test("the settings of the chat stay with this app, also when the CLI lists 
     merge("antigravity", listed).filter((c) => c.send),
     [],
   );
+  // Also for a CLI with no table.
+  const names = ["model", "new", "resume", "fork"];
+  const commands = merge("acp:some-agent", names.map((name) => row(name)));
+  for (const name of names)
+    assert.deepEqual(
+      byName(commands, name).map((c) => c.description),
+      [`own ${name}`],
+    );
 });
 
 void test("a new command of a newer CLI needs no table row, and an unknown CLI needs no table", () => {
   assert.equal(byName(merge("kiro", [row("brand-new", ["bn"])]), "bn")[0]!.send, true);
   const custom = merge("acp:some-agent", [row("plan")]);
   assert.deepEqual(
-    custom.slice(own.length).map((c) => c.name),
+    custom.slice(own.length - 1).map((c) => c.name),
     ["plan"],
   );
-  assert.equal(merge("constructor").length, own.length);
+  assert.equal(merge("constructor").length, own.length - 1);
 });
 
 void test("fx has a fixed list, because it gives none", () => {

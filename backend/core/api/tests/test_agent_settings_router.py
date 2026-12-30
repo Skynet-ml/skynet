@@ -404,12 +404,14 @@ def test_settings_tools_are_on_the_generalist_roster() -> None:
     # use_folder asks in every trust mode too: it opens a folder of the user's to the Mac shell.
     # open_draft_pull_request (SKY-1403) sends the chat's edits to GitHub, so the user approves each one.
     # allow_network_host (SKY-1408) opens the sandbox's network to one more host.
+    # add_mcp_server changes the MCP servers that every later chat loads.
     assert {
         "change_protected_setting",
         "request_secret",
         "use_folder",
         "open_draft_pull_request",
         "allow_network_host",
+        "add_mcp_server",
     } == _ALWAYS_CONFIRM_TOOLS
 
 

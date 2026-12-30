@@ -29,6 +29,8 @@ import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { FileLinkMenu } from "./file-actions";
 import type { CodeToken } from "./markdown-highlight";
@@ -73,6 +75,7 @@ import {
   withoutTagMarks,
   type ModelToken,
 } from "./model-tags";
+import { cleanCopy } from "./selection-markdown";
 import { useSkillHover } from "./skill-hover-card";
 import type { ModelTag } from "./types";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
@@ -289,7 +292,7 @@ function CodeBlock({
   const runCommand = React.useContext(UiActionsContext)?.runCommand;
   const runLine = runCommand && !open ? runnableLine(language, code) : null;
   return (
-    <div ref={root} className="md-code app-own-colors">
+    <div ref={root} className="md-code app-own-colors" data-language={language || undefined}>
       <CodeThemeStyle />
       <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
         <CodeLanguageIcon name={codeIconName(language || guessed || "")} />
@@ -301,7 +304,7 @@ function CodeBlock({
         <div className="flex shrink-0 items-center gap-0.5">
           {open && (
             <span className="flex size-6 items-center justify-center text-foreground/60">
-              <Spinner size="xs" />
+              <Spinner now size="xs" />
             </span>
           )}
           {preview != null && (
@@ -401,24 +404,10 @@ function MathFormula({
 
 type Edges = { left: boolean; right: boolean };
 
-// The attributes a copied table keeps; the app's classes and data attributes stay behind.
-const COPY_ATTRS: Record<string, string[]> = {
-  A: ["href", "title"],
-  IMG: ["src", "alt", "title", "width", "height"],
-  TD: ["align", "colspan", "rowspan"],
-  TH: ["align", "colspan", "rowspan"],
-};
-
 /** The table as clean HTML for the clipboard, as Codex copies it. */
 function tableHtml(table: HTMLTableElement): string {
   const copy = table.cloneNode(true) as HTMLTableElement;
-  for (const el of [copy, ...copy.querySelectorAll("*")]) {
-    const keep = COPY_ATTRS[el.tagName] ?? [];
-    // The renderer writes a column's alignment as a style; pasted HTML reads `align`.
-    const align = (el as HTMLElement).style?.textAlign;
-    for (const name of el.getAttributeNames()) if (!keep.includes(name)) el.removeAttribute(name);
-    if (align && keep.includes("align")) el.setAttribute("align", align);
-  }
+  cleanCopy([copy, ...copy.querySelectorAll("*")]);
   return copy.outerHTML;
 }
 
@@ -875,7 +864,7 @@ function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
   const drive = href !== undefined && isDriveHref(href);
   if (links && file && links.canOpen(file.path))
     return (
-      <FileLinkMenu target={() => links.target(file.path)}>
+      <FileLinkMenu target={() => ({ ...links.target(file.path), line: file.line ?? undefined })}>
         <a
           {...rest}
           {...(drive
@@ -955,8 +944,14 @@ const urlTransform: UrlTransform = (url, key, node) => {
   return defaultUrlTransform(url);
 };
 
-function VisualizationNote({ text }: { text: string }) {
-  return <LoadingState srLabel={text} className="md-visualization h-60 py-0" />;
+/** The place of a visualization that the model still writes. */
+function CreatingVisualization() {
+  return (
+    <div role="status" className="md-visualization flex h-60 items-center justify-center">
+      <Spinner now size="page" className="text-primary" />
+      <span className="sr-only">{msg("shared.agent.visualization_creating")}</span>
+    </div>
+  );
 }
 
 /**
@@ -968,10 +963,20 @@ function VisualizationNote({ text }: { text: string }) {
 function LiveVisualization({ code }: { code: string }) {
   const root = React.useRef<HTMLDivElement>(null);
   const near = useNearViewport(root);
-  const loading = <VisualizationNote text={msg("shared.agent.visualization_loading")} />;
-  if (!near) return <div ref={root}>{loading}</div>;
+  const place = {
+    srLabel: msg("shared.agent.visualization_loading"),
+    className: "md-visualization h-60 py-0",
+    skeleton: <ChartSkeleton height={240} />,
+  };
+  // Nothing loads far from the viewport, so that time is no wait to measure.
+  if (!near)
+    return (
+      <div ref={root}>
+        <LoadingState wait={null} {...place} />
+      </div>
+    );
   return (
-    <React.Suspense fallback={loading}>
+    <React.Suspense fallback={<LoadingState name="visualization-code" {...place} />}>
       <MarkdownVisualization code={code} />
     </React.Suspense>
   );
@@ -994,7 +999,7 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
     return (
       <pre
         dir="ltr"
-        className="my-2 overflow-x-auto whitespace-pre rounded-xl bg-current/10 p-2 text-left"
+        className="my-2 overflow-x-auto whitespace-pre rounded-[12px] bg-current/10 p-2 text-left"
       >
         {code}
       </pre>
@@ -1009,7 +1014,7 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
     (open || isVisualizationFragment(code))
   )
     return open ? (
-      <VisualizationNote text={msg("shared.agent.visualization_creating")} />
+      <CreatingVisualization />
     ) : (
       <LiveVisualization code={code} />
     );
@@ -1030,7 +1035,15 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
     <MathFormula tex={code} display onError={onMathError} />
   ) : language.toLowerCase() === "mermaid" && !mermaidFailed ? (
     // A diagram Mermaid cannot parse shows its source, as in Codex.
-    <React.Suspense fallback={<LoadingState className="h-24 py-0" />}>
+    <React.Suspense
+      fallback={
+        <LoadingState
+          name="mermaid-code"
+          className="h-24 py-0"
+          skeleton={<Bone className="h-24 w-full" />}
+        />
+      }
+    >
       <MarkdownMermaid code={code} onError={onMermaidError} />
     </React.Suspense>
   ) : undefined;
@@ -1214,7 +1227,7 @@ export function InlineMarkdown({ content }: { content: string }) {
       <code
         key={span.index}
         dir="ltr"
-        className="rounded bg-muted px-1 py-px font-mono text-[0.92em]"
+        className="rounded-[4px] bg-muted px-1 py-px font-mono text-[0.92em]"
       >
         {span[2]}
       </code>,

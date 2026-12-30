@@ -15,7 +15,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from ...local import cli_accounts, cli_quota, host_login
+from ...local import cli_accounts, cli_quota, cli_sign_out, host_login, run_clis
+from ...local.chat_providers import registry
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -221,6 +222,31 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             await cli_accounts.sign_out(provider_id, account_id)
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
+        return {"signed_in": False}
+
+    @router.post("/local/host-cli/providers/{provider_id}/logout", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    async def sign_out_provider(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Sign out the one account, or the CLI's own account, of a CLI.
+
+        Args:
+            provider_id: The chat provider.
+            user: The authenticated caller.
+
+        Returns:
+            ``signed_in``, which is ``False``.
+
+        Raises:
+            HTTPException: 404 for an unknown provider, 409 with the reason when the CLI stays signed in.
+        """
+        if provider_id not in registry.PROVIDERS and not provider_id.startswith("acp:"):
+            raise HTTPException(status_code=404, detail="unknown_provider")
+        for login in (provider_id, f"{provider_id}@{cli_accounts.FIRST}"):
+            await asyncio.to_thread(host_login.cancel, login)
+        try:
+            await cli_sign_out.sign_out(provider_id)
+        except cli_sign_out.SignOutError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        run_clis.forget_sign_in(provider_id)
         return {"signed_in": False}
 
     return router

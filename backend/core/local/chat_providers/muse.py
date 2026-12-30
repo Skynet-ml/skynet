@@ -26,6 +26,7 @@ import re
 import tempfile
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +60,7 @@ from core.local.chat_providers.base import (
     UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    max_selections,
     mcp_name,
     unsent_text,
 )
@@ -105,6 +107,9 @@ def last_usage() -> dict[str, Any] | None:
 _COMPACT = "compact"
 # The error code of ``turn/start`` for a skill that Muse does not have (``skillNotFound``).
 _NO_SKILL = -32032
+# The instructions each session holds. Each turn can be a new process, so the session object cannot keep them.
+_MAX_NOTES = 512
+_NOTES: OrderedDict[str, str] = OrderedDict()
 
 
 class MuseRpcError(RuntimeError):
@@ -425,13 +430,16 @@ def question(params: dict[str, Any]) -> UserInputRequested:
             InputOption(str(option.get("label")), str(option.get("description") or option.get("label")))
             for option in raw.get("options") or []
         )
+        selection = raw.get("selection") or {}
+        multiple = selection.get("mode") == "multiple"
         questions.append(
             InputQuestion(
                 str(raw.get("id")),
                 str(raw.get("question") or ""),
                 str(raw.get("header") or ""),
                 options,
-                (raw.get("selection") or {}).get("mode") == "multiple",
+                multiple,
+                max_selections=max_selections(selection.get("maxSelections"), len(options)) if multiple else None,
             )
         )
     return UserInputRequested(str(params.get("userInputId")), tuple(questions))
@@ -886,6 +894,8 @@ class MuseChatSession:
         if status == "completed":
             trigger = "manual" if item.get("trigger") == "manual" else "auto"
             self._events.put_nowait(ContextCompacted(trigger, summary))
+            # The summary can drop the instructions, so the next message brings them again.
+            _NOTES.pop(str(self._session_id), None)
         else:
             self._events.put_nowait(Notice("error", reason))
         # T3: the compaction item, not ``turn/completed``, ends a manual compaction turn.
@@ -1201,21 +1211,20 @@ class MuseChatSession:
         typed = split_command(prompt.strip())
         compact = not config.attachments and typed is not None and typed[0].lower() == _COMPACT
         try:
-            # T3 puts its runtime instructions in each turn's input, before the user's text.
+            await self._ensure_session(config)
+            # Muse has no field for instructions, so they go before the user's text, once per session.
+            note = config.system_prompt
+            send_note = bool(note) and _NOTES.get(str(self._session_id)) != note
             parts = [
-                *([{"type": "text", "text": config.system_prompt}] if config.system_prompt else []),
+                *([{"type": "text", "text": note}] if send_note else []),
                 *prompt_parts(prompt, config.attachments),
             ]
-            await self._ensure_session(config)
             await self._select_model(config.model)
             if typed and not compact:
                 rows = await self._command_rows()
                 yield CommandsListed(rows)
                 text, known = resolve_command(clean(rows), prompt.strip())
                 skill = split_command(text) if known == "command" else None
-                if known == "unknown":
-                    yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
-                    return
                 if skill:
                     # Muse reads a skill only from its own input part; as text it is a paid question to the model.
                     part = {"type": "skill", "selector": skill[0], **({"arguments": skill[1]} if skill[1] else {})}
@@ -1246,6 +1255,10 @@ class MuseChatSession:
                     yield TurnCompleted(self._session_id, "error", reason)
                     return
             else:
+                if send_note:
+                    _NOTES[str(self._session_id)] = note
+                    if len(_NOTES) > _MAX_NOTES:
+                        _NOTES.popitem(last=False)
                 await self._command(
                     "turn/start",
                     {
@@ -1260,6 +1273,9 @@ class MuseChatSession:
         except (MuseRpcError, OSError) as exc:
             # A Stop while ``session/compact`` waits already ended the turn and stopped the host.
             stopped = compact and self._turn_id is None
+            # Muse refused the message, so the session may not hold the instructions that it brought.
+            if not compact:
+                _NOTES.pop(str(self._session_id), None)
             self._turn_id = None
             self._compacting = False
             failed = isinstance(exc, MuseResumeError)

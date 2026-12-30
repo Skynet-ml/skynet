@@ -594,7 +594,7 @@ void describe("UiBlock SPEC props", () => {
     assert.match(html, /data-variant="destructive"/);
     assert.match(html, /data-size="lg"/);
     assert.match(html, /w-full/);
-    assert.match(html, /rounded-full/);
+    assert.match(html, /rounded-none/);
     assert.match(
       render("<form><input label=a /><button loading>Go</button></form>"),
       /disabled=""/,

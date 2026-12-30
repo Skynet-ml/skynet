@@ -17,6 +17,7 @@ import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
 import { SessionGate } from "@/shared/layout/session-gate";
+import { SidebarSkeleton } from "@/shared/layout/app-skeleton";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { whenOnline } from "@/shared/lib/when-online";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
@@ -31,7 +32,7 @@ import {
 } from "@/features/agent-panel";
 import { IntakeHost } from "@/features/experience";
 
-// The rail's surface holds its place (the width .app-main already reserves)
+// The rail's bones hold its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
 const Sidebar = dynamic(
   async () => {
@@ -41,13 +42,7 @@ const Sidebar = dynamic(
   },
   {
     ssr: false,
-    loading: () => (
-      <div
-        aria-hidden="true"
-        className="hidden h-full border-e border-sidebar-border/60 bg-sidebar md:block"
-        style={{ width: "var(--app-sidebar-width, min(291px, 40vw, 92vw))" }}
-      />
-    ),
+    loading: () => <SidebarSkeleton />,
   },
 );
 
@@ -239,8 +234,8 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           {isRtl && (
             <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}
-          <BalanceChip />
           <ResourceModeSwitch />
+          <BalanceChip />
           <NotificationBell />
           <Button
             type="button"

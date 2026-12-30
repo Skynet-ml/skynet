@@ -121,7 +121,7 @@ function Block({ block }: { block: LegalBlock }) {
           <li key={index} className="grid grid-cols-[0.75rem_minmax(0,1fr)] items-start gap-3">
             <span
               aria-hidden="true"
-              className="mt-[0.68rem] size-1.5 rounded-full bg-muted-foreground"
+              className="mt-[0.68rem] size-1.5 bg-muted-foreground"
             />
             <span>{legalText(item)}</span>
           </li>
@@ -186,7 +186,7 @@ export function LegalDocumentBody({
         className={`relative overflow-hidden bg-primary-fill text-primary-foreground print:rounded-none print:border-b print:border-black/20 print:bg-white print:text-black print:shadow-none ${
           compact
             ? "rounded-2xl px-6 py-8 sm:px-10 sm:py-10"
-            : "rounded-[2rem] px-6 py-8 sm:px-10 sm:py-12 lg:px-14 lg:py-16"
+            : "px-6 py-8 sm:px-10 sm:py-12 lg:px-14 lg:py-16"
         }`}
       >
         <DocumentIcon

@@ -45,6 +45,7 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     monkeypatch.setenv("HOME", str(folder))
     monkeypatch.setattr(cli_update, "_latest", {})
     monkeypatch.setattr(cli_update, "_jobs", {})
+    monkeypatch.setattr(cli_update, "_seen", {})
     monkeypatch.setattr(cli_update, "_download_size", lambda *_a: None)
     monkeypatch.setattr(cli_update, "_count_bytes", lambda *_a: None)
 
@@ -368,8 +369,43 @@ async def test_status_of_an_installed_cli(
     _find(monkeypatch, fx=_script(home / ".local/bin/fx"))
     _newest(monkeypatch, newest)
     assert await cli_update.read_updates() == [
-        {"id": "fx", "current": "1.0.0", "latest": newest, "status": status, "automatic": True, "manual": None}
+        {
+            "id": "fx",
+            "current": "1.0.0",
+            "latest": newest,
+            "status": status,
+            "automatic": True,
+            "manual": None,
+            "compatibility": None,
+        }
     ]
+
+
+async def test_a_bad_newest_version_is_not_offered(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry warns about the installed version, and an update never moves to an unsupported one."""
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx", "echo 0.0.10"))
+    _newest(monkeypatch, "0.0.12")
+    [entry] = await cli_update.read_updates()
+    assert entry["status"] == "current"
+    assert entry["compatibility"] == {"status": "unsupported", "recommended": "0.0.13"}
+    monkeypatch.setattr(cli_update, "_latest", {})
+    _newest(monkeypatch, "0.0.13")
+    [entry] = await cli_update.read_updates()
+    assert entry["status"] == "available"
+
+
+def test_a_broken_version_is_refused_until_the_user_updates(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal names both versions, starts no CLI before a version is known, and ends with the update."""
+    pi = _script(home / ".local/bin/pi", "echo 0.80.0")
+    _find(monkeypatch, pi=pi)
+    assert cli_update.broken_problem("pi") is None
+    cli_update.read_versions()
+    message = cli_update.broken_problem("pi")
+    assert message is not None
+    assert "0.80.0 does not work with this version of Skynet." in message
+    assert "to 1.0.0 or later" in message
+    _script(pi, "echo 1.0.0")
+    assert cli_update.broken_problem("pi") is None
 
 
 async def test_offline_is_unknown_and_retries_soon(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,24 +1,25 @@
 // The effort slider's stops and keys. Kept free of React so `node --test` covers them.
 
 /**
- * A saved effort, with a retired level read as "max". Codex's "ultra" and
- * Claude Code's "ultracode" only added subagents, which Skynet keeps off; the
- * backend also runs either one at the model's top level. "none" now uses
- * the model default instead of a separate reasoning-off stop.
+ * A saved effort as a model with these `levels` runs it. Only a local CLI's
+ * model lists "ultra" and "persistent"; the backend runs a hosted model at its top
+ * level for them and for "ultracode", so they read as "max" there. "none" now uses the
+ * model default instead of a separate reasoning-off stop.
  */
-export function liveEffort(effort: string | null): string | null {
+export function liveEffort(effort: string | null, levels: readonly string[] = []): string | null {
   if (effort === "none") return null;
-  return effort === "ultra" || effort === "ultracode" ? "max" : effort;
+  if (effort !== "ultra" && effort !== "persistent") return effort === "ultracode" ? "max" : effort;
+  return levels.includes(effort) ? effort : "max";
 }
 
 /**
  * The level a CLI model runs for a saved effort, as the backend maps it: Max
- * (and a retired level) on a model whose top level is lower runs at that top
+ * (and a level that reads as Max) on a model whose top level is lower runs at that top
  * level. A level the CLI does not take ("none", or one saved for another
  * model) runs the CLI's default, `null`.
  */
 export function cliEffort(effort: string | null, levels: readonly string[]): string | null {
-  const live = liveEffort(effort);
+  const live = liveEffort(effort, levels);
   if (live === "max" && !levels.includes("max")) return levels.at(-1) ?? null;
   return live && levels.includes(live) ? live : null;
 }

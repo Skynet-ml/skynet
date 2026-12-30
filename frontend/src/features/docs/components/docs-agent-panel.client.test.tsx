@@ -86,10 +86,12 @@ const labels = {
 };
 const flush = () => React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
 
-void test("New chat after a rewind starts with an empty composer", async () => {
+void test("New chat after a rewind keeps the message, which is only in the composer now", async () => {
   dom.window.sessionStorage.setItem(
     "docs-agent-history",
     JSON.stringify([
+      { role: "user", content: "first question" },
+      { role: "assistant", content: "first answer" },
       { role: "user", content: "old question" },
       { role: "assistant", content: "old answer" },
     ]),
@@ -98,7 +100,7 @@ void test("New chat after a rewind starts with an empty composer", async () => {
   document.body.append(container);
   const root = createRoot(container);
   const button = (label: string) =>
-    document.querySelector<HTMLElement>(`button[aria-label="${label}"]`);
+    [...document.querySelectorAll<HTMLElement>(`button[aria-label="${label}"]`)].at(-1) ?? null;
   const text = () =>
     serializeMarkdown(
       (document.querySelector(".ProseMirror") as unknown as { pmView: EditorView }).pmView.state
@@ -131,11 +133,19 @@ void test("New chat after a rewind starts with an empty composer", async () => {
       ),
     );
     await flush();
-    await click("Rewind to here");
+    await click("Edit from here");
+    const keep = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "Revert and keep changes",
+    );
+    assert.ok(keep);
+    await React.act(async () => keep.click());
+    await flush();
     assert.equal(text(), "old question");
+    assert.match(document.body.textContent ?? "", /first answer/);
+    assert.doesNotMatch(document.body.textContent ?? "", /old answer/);
     await click("New chat");
-    assert.equal(button("Rewind to here"), null);
-    assert.equal(text(), "");
+    assert.equal(button("Edit from here"), null);
+    assert.equal(text(), "old question");
   } finally {
     await React.act(async () => root.unmount());
   }

@@ -30,8 +30,9 @@ from sqlalchemy.pool import StaticPool
 from ...billing.budgets import BudgetInsufficientError
 from ...billing.tests.test_decision_dispatch import CATALOG
 from ...config import settings
+from ...local.chat_providers.kept_clis import ScheduledPrompt
 from ...models import ModelConfig
-from ...service_gateway.agents import approval_choices
+from ...service_gateway.agents import approval_choices, cli_turn
 from ...service_gateway.agents import auto_review as review_mod
 from ...service_gateway.agents import generalist as generalist_module
 from ...service_gateway.agents.approval_choices import (
@@ -1390,6 +1391,38 @@ def test_the_stop_route_reaches_work_that_a_kept_cli_runs(
     )
     assert response.status_code == status
     assert asked == [("mine", "call-1")]
+
+
+def test_the_prompts_that_a_cli_scheduled_are_listed_and_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner reads and cancels them; a running turn hides them and refuses the cancel.
+
+    Args:
+        tmp_path: Holds the database and the app's state.
+        monkeypatch: Sets the mode and replaces the CLI.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    prompt = ScheduledPrompt("cron:1", "Check CI", None, True, "Every hour", 1e12)
+    monkeypatch.setattr(cli_turn, "_own_session_id", lambda _file: "sess-1")
+    monkeypatch.setattr(cli_turn, "scheduled_prompts", lambda _session: [prompt])
+    ended: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli_turn, "end_session", lambda *args: ended.append(args))
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_ChatStore(tmp_path)))
+    bypass_auth(app)
+    client = TestClient(app)
+    path = "/optimizations/generalist-agent/cli-schedules?conversation_id="
+    row = {"id": "cron:1", "prompt": "Check CI", "fires_at": None, "recurring": True, "schedule": "Every hour"}
+    assert client.get(f"{path}mine").json() == {"prompts": [row]}
+    assert client.delete(f"{path}mine").status_code == 204
+    assert ended == [("sess-1", "user")]
+    assert client.get(f"{path}nobody").status_code == client.delete(f"{path}nobody").status_code == 404
+    monkeypatch.setattr(cli_turn, "cli_turn_running", lambda _file: True)
+    assert client.get(f"{path}mine").json() == {"prompts": None}
+    assert client.delete(f"{path}mine").status_code == 409
+    assert len(ended) == 1
 
 
 def test_a_web_stop_without_a_confirmed_end_is_a_409(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,11 +10,7 @@ import Link from "next/link";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { useWait } from "@/shared/hooks/use-wait";
 import { useAfterPaint } from "@/shared/lib/use-after-paint";
-import {
-  prefetchResource,
-  useCachedResource,
-  useResourceAccount,
-} from "@/shared/hooks/use-cached-resource";
+import { useResourceAccount } from "@/shared/hooks/use-cached-resource";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
@@ -23,14 +19,11 @@ import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowUpRight,
   BookOpen,
-  CalendarBlank,
   CaretRight,
-  Clock,
   Columns,
   FastForward,
   GithubLogo,
   Scroll,
-  Key,
   ArrowSquareOut,
   HardDrive,
   Translate,
@@ -39,9 +32,7 @@ import {
   ShieldCheck,
   Sparkle,
   Table as TableIcon,
-  Trash,
   User,
-  Info,
   X,
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
@@ -55,7 +46,6 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Button } from "@/shared/ui/primitives/button";
-import { CopyButton } from "@/shared/ui/copy-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection, prefetchSavedSecrets } from "@/features/connectors";
 import { CliSettingsTab } from "@/features/local-runtime";
@@ -87,7 +77,6 @@ import {
   useColumnFilters,
   useColumnResize,
 } from "@/shared/ui/excel-filter";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
 import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
@@ -99,18 +88,13 @@ import { useLocale } from "@/shared/providers";
 import { docsPathForLocale } from "@/shared/lib/locale";
 import { SOURCE_CODE_URL } from "@/features/legal/legal-config";
 import { LegalDialog, type LegalDialogKind } from "@/features/legal/LegalDialog";
-import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import {
   deleteStorageQuotaOverride,
-  generateApiToken,
-  getApiToken,
   getStorageQuotaOverrides,
-  revokeApiToken,
   searchAdminUsers,
   setStorageQuotaOverride,
-  type ApiTokenInfo,
   type DirectoryUserMatch,
   type StorageQuotaOverride,
 } from "@/shared/lib/api";
@@ -118,6 +102,7 @@ import {
 import { cancelHeldDeletes } from "@/shared/ui/undo-delete";
 import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
+import { ApiTab, prefetchApiTab } from "./ApiTab";
 import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
 import { ChatTab } from "./ChatTab";
 import { CodeTab } from "./CodeTab";
@@ -127,7 +112,6 @@ import { CustomThemeNote } from "./CustomThemeNote";
 import { PrefSwitch } from "./PrefRows";
 import { useHiddenColors } from "../lib/color-removal";
 import { prefetchAccountSkills } from "../lib/account-skills-resource";
-import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { prefetchMods } from "../lib/mods-resource";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { WaitProgress } from "@/shared/ui/wait-progress";
@@ -147,9 +131,9 @@ import {
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
-import { IconButtonBone, TextBone } from "@/shared/ui/skeleton";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { TextBone } from "@/shared/ui/skeleton";
 import { Separator } from "@/shared/ui/primitives/separator";
-import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
@@ -323,13 +307,15 @@ function UsernameCombobox({
   const [results, setResults] = React.useState<DirectoryUserMatch[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
+  const [open, setOpen] = React.useState(false);
+  const dropdownOpen = open && value.trim().length > 0;
   const wait = useWait({
     key: "admin-user-search",
-    active: loading,
+    active: loading && dropdownOpen,
     subject: value.trim(),
-    failed,
+    // A list that closes during the search did not see its end, so it teaches no time.
+    failed: failed || loading,
   });
-  const [open, setOpen] = React.useState(false);
   const [pos, setPos] = React.useState<{
     top: number;
     left: number;
@@ -370,8 +356,6 @@ function UsernameCombobox({
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, [value]);
-
-  const dropdownOpen = open && value.trim().length > 0;
 
   // Render the suggestion list in a body portal with fixed positioning: the
   // cell sits inside the table's overflow-auto scroller, which clips an in-flow
@@ -447,9 +431,12 @@ function UsernameCombobox({
               className="px-3 py-2"
             />
             {wait && results.length === 0 ? null : loading && results.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-muted-foreground">
-                {msg("settings.admin.storage.searching")}
-              </div>
+              <RowsSkeleton
+                rows={3}
+                label={msg("settings.admin.storage.searching")}
+                className="py-1"
+                rowClassName="min-h-[44px] px-3 py-1.5 lg:min-h-0"
+              />
             ) : results.length === 0 ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">
                 {msg("settings.admin.storage.no_suggestions")}
@@ -1084,259 +1071,6 @@ function AdminTab() {
   );
 }
 
-// The token's last four characters and dates only; the full token never comes back after it is made.
-const API_TOKEN_KEY = "settings:api-token";
-const readApiToken = timedRead(API_TOKEN_KEY, getApiToken);
-// With no backend auth the tab reads nothing, under its own key.
-const NO_AUTH_KEY = "settings:api-token:no-auth";
-const readNoToken = () => Promise.resolve(null);
-
-/** Start the API token read before the tab opens, so the tab shows it at once. */
-function prefetchApiToken(): void {
-  void prefetchResource(API_TOKEN_KEY, readApiToken).catch(() => undefined);
-}
-
-function ApiTab() {
-  const { data: session } = useSession();
-  const { locale } = useLocale();
-  const hasAuth = !!session?.backendAccessToken;
-  // The kept answer shows at once; the read below joins this hook's read and keeps the error text.
-  const { data: cachedInfo, set: setInfo } = useCachedResource<ApiTokenInfo | null>(
-    hasAuth ? API_TOKEN_KEY : NO_AUTH_KEY,
-    hasAuth ? readApiToken : readNoToken,
-  );
-  const info = cachedInfo ?? null;
-  const [loaded, setLoaded] = React.useState(cachedInfo !== undefined);
-  const [busy, setBusy] = React.useState(false);
-  const [revealed, setRevealed] = React.useState<string | null>(null);
-  const [loadError, setLoadError] = React.useState<string | null>(null);
-  const wait = useFirstLoadWait(API_TOKEN_KEY, hasAuth && !loaded, loadError !== null);
-
-  // A failed passive load (most often the backend being unreachable) surfaces as
-  // a calm inline banner rather than an error toast — the token panel is not
-  // critical enough to interrupt, and a toast on tab-open reads as a bug. Toasts
-  // stay reserved for the user-initiated generate/revoke actions below.
-  const load = React.useCallback(async () => {
-    if (!hasAuth) {
-      setLoaded(true);
-      return;
-    }
-    setLoadError(null);
-    try {
-      await prefetchResource(API_TOKEN_KEY, readApiToken);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoaded(true);
-    }
-  }, [hasAuth]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  const handleGenerate = React.useCallback(async () => {
-    setBusy(true);
-    try {
-      const created = await generateApiToken();
-      setRevealed(created.token);
-      setInfo({ last4: created.last4, created_at: created.created_at, last_used_at: null });
-      toast.success(msg("settings.api.generated_toast"));
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("settings.api.generate_failed")));
-    } finally {
-      setBusy(false);
-    }
-  }, [setInfo]);
-
-  const handleRevoke = React.useCallback(async () => {
-    setBusy(true);
-    try {
-      await revokeApiToken();
-      setInfo(null);
-      setRevealed(null);
-      toast.success(msg("settings.api.revoked_toast"));
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("settings.api.revoke_failed")));
-    } finally {
-      setBusy(false);
-    }
-  }, [setInfo]);
-
-  const formatTimestamp = (iso: string) => new Date(iso).toLocaleString(getActiveIntlLocale());
-  const docsUrl = `${getRuntimeEnv().apiUrl}/scalar`;
-  // The Mac app shows the API reference in a popup: its window opens only app pages.
-  const local = isLocalMode();
-  const [referenceOpen, setReferenceOpen] = React.useState(false);
-
-  if (!hasAuth) {
-    return <InlineErrorRow message={msg("settings.api.auth_missing")} />;
-  }
-
-  return (
-    <div className="space-y-4">
-      {loadError && <InlineErrorRow message={loadError} />}
-
-      <LoadingArea wait={wait}>
-        <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
-          {!loaded && (
-            <IconButtonBone className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]" />
-          )}
-          {loaded &&
-            !revealed &&
-            (info ? (
-              <Button
-                size="icon-sm"
-                variant="plain"
-                disabled={busy}
-                onClick={handleRevoke}
-                className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-                aria-label={msg("settings.api.revoke")}
-              >
-                <Trash className="size-4 group-hover/btn:-rotate-12" />
-              </Button>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="plain"
-                    size="icon-sm"
-                    disabled={busy}
-                    aria-busy={busy || undefined}
-                    onClick={handleGenerate}
-                    className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-                    aria-label={msg("settings.api.generate")}
-                  >
-                    {busy ? <Spinner /> : <Key className="size-3.5 group-hover/btn:-rotate-45" />}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{msg("settings.api.generate")}</TooltipContent>
-              </Tooltip>
-            ))}
-        </SettingsRow>
-      </LoadingArea>
-
-      {revealed && (
-        <div className="space-y-2 rounded-md border border-primary-fill/40 bg-background px-3 py-3">
-          <div className="flex items-start gap-1.5 text-xs text-[#7A1E13] dark:text-[#ffb2a0]">
-            <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>{msg("settings.api.reveal_warning")}</span>
-          </div>
-          <div dir="ltr" className="flex items-center gap-2 rounded-lg bg-muted/40 py-1 ps-3 pe-1">
-            <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
-              {revealed}
-            </code>
-            <CopyButton
-              text={revealed ?? ""}
-              ariaLabel={msg("settings.api.copy")}
-              copiedAriaLabel={msg("settings.api.copied")}
-              className="shrink-0"
-            />
-          </div>
-          <Button variant="outline" size="sm" onClick={() => setRevealed(null)} className="w-full">
-            {msg("settings.api.done")}
-          </Button>
-        </div>
-      )}
-
-      {loaded && !revealed && info && (
-        <div className="space-y-2 rounded-md border border-border/50 px-3 py-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-              <Key className="size-3.5 shrink-0" aria-hidden="true" />
-              {msg("settings.api.active_label")}
-            </span>
-            <code dir="ltr" className="font-mono text-foreground">
-              {msg("settings.api.token_masked", { last4: info.last4 })}
-            </code>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-              <CalendarBlank className="size-3.5 shrink-0" aria-hidden="true" />
-              {msg("settings.api.created")}
-            </span>
-            <span dir="ltr">{formatTimestamp(info.created_at)}</span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-              <Clock className="size-3.5 shrink-0" aria-hidden="true" />
-              {msg("settings.api.last_used")}
-            </span>
-            <span dir="ltr">
-              {info.last_used_at
-                ? formatTimestamp(info.last_used_at)
-                : msg("settings.api.never_used")}
-            </span>
-          </div>
-        </div>
-      )}
-
-      <SettingsRow
-        inline
-        icon={BookOpen}
-        label={msg("settings.api.docs_label")}
-        description={msg("settings.api.docs_description")}
-      >
-        <Button
-          variant="plain"
-          size="icon-sm"
-          asChild
-          className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-          aria-label={msg("settings.api.docs_action")}
-          onClick={local ? () => setReferenceOpen(true) : undefined}
-        >
-          {local ? (
-            <button type="button">
-              <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
-            </button>
-          ) : (
-            <a href={docsUrl} target="_blank" rel="noopener noreferrer">
-              <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
-            </a>
-          )}
-        </Button>
-      </SettingsRow>
-      {local && (
-        <Dialog open={referenceOpen} onOpenChange={setReferenceOpen}>
-          <DialogContent
-            aria-describedby={undefined}
-            // pt-14 keeps a band for the close X above the page, as in Downloads.
-            className="h-[calc(100dvh-4rem)] w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0 pt-14 sm:max-w-6xl"
-          >
-            <DialogTitle className="sr-only">{msg("settings.api.docs_label")}</DialogTitle>
-            {referenceOpen && (
-              <iframe src={docsUrl} title={msg("settings.api.docs_label")} className="size-full border-0 border-t border-border" />
-            )}
-          </DialogContent>
-        </Dialog>
-      )}
-
-      <SettingsRow
-        inline
-        icon={BookOpen}
-        label={msg("settings.api.guide_label")}
-        description={msg("settings.api.guide_description")}
-      >
-        <Button
-          variant="plain"
-          size="icon-sm"
-          asChild
-          className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-          aria-label={msg("settings.api.guide_action")}
-        >
-          <a
-            href={docsPathForLocale(locale, "api")}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
-          </a>
-        </Button>
-      </SettingsRow>
-    </div>
-  );
-}
-
 const SETTINGS_GROUPS = [
   { key: "account", labelKey: "settings.group.account" },
   { key: "workflows", labelKey: "settings.group.workflows" },
@@ -1349,7 +1083,7 @@ const SETTINGS_GROUPS = [
 // to scan. On mobile the rail becomes a horizontal
 // strip, so each item drops back to its intrinsic width.
 const SETTINGS_RAIL_ITEM_CLASS =
-  "h-auto min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-lg px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
+  "h-auto min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-soft px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
 
 /**
  * Draw the tab body one paint after the click, so the window and the selected
@@ -1430,7 +1164,7 @@ export function SettingsModal() {
         if (tabs.includes("notifications")) prefetchNotifications();
         if (tabs.includes("privacy")) prefetchModelPrivacy();
       }
-      if (tabs.includes("api") && session?.backendAccessToken) prefetchApiToken();
+      if (tabs.includes("api") && session?.backendAccessToken) prefetchApiTab();
       // Every plain open starts on Account; a deep link already picked its tab.
       if (!targetTab) setActiveTab("account");
     }
@@ -1496,6 +1230,7 @@ export function SettingsModal() {
                 }}
                 placeholder={msg("settings.search.placeholder")}
                 aria-label={msg("settings.search.placeholder")}
+                className="has-[input:focus]:border-border has-[input:focus]:ring-0"
               />
             </div>
             {hits && (
@@ -1513,7 +1248,7 @@ export function SettingsModal() {
                       type="button"
                       onClick={() => selectTab(hit.tab)}
                       aria-current={hit.id === activeTab || undefined}
-                      className="flex w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm font-medium text-sidebar-foreground/60 transition-colors duration-150 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 aria-[current=true]:bg-primary-fill aria-[current=true]:text-primary-foreground motion-reduce:transition-none"
+                      className="flex w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-soft px-3 py-2 text-start text-sm font-medium text-sidebar-foreground/60 transition-colors duration-150 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 aria-[current=true]:bg-primary-fill aria-[current=true]:text-primary-foreground motion-reduce:transition-none"
                     >
                       <Icon aria-hidden="true" className="size-4 shrink-0" />
                       <span className="min-w-0 flex-1">
@@ -1554,7 +1289,7 @@ export function SettingsModal() {
                           {tab === activeTab && (
                             <motion.div
                               layoutId="settings-rail-active"
-                              className="absolute inset-0 rounded-lg bg-primary-fill"
+                              className="absolute inset-0 rounded-soft bg-primary-fill"
                               transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
                             />
                           )}

@@ -7,6 +7,7 @@ import { msg } from "@/shared/lib/messages";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
 
@@ -34,6 +35,31 @@ let lastForm: Promise<void> = Promise.resolve();
 export interface EmbeddedCheckoutSession {
   clientSecret: string;
   publishableKey: string;
+}
+
+/** The card form while it loads: the amount, the fields and the pay button. */
+function CheckoutSkeleton() {
+  return (
+    <div className="space-y-5">
+      <div className="space-y-2">
+        <Bone className="h-4 w-1/3" />
+        <Bone className="h-8 w-2/5" />
+      </div>
+      <div className="space-y-2">
+        <Bone className="h-3.5 w-1/4" />
+        <Bone className="h-[44px] w-full" />
+      </div>
+      <div className="space-y-2">
+        <Bone className="h-3.5 w-1/3" />
+        <Bone className="h-[44px] w-full" />
+        <div className="flex gap-2">
+          <Bone className="h-[44px] flex-1" />
+          <Bone className="h-[44px] flex-1" />
+        </div>
+      </div>
+      <Bone className="h-[44px] w-full" />
+    </div>
+  );
 }
 
 /**
@@ -125,7 +151,11 @@ export function EmbeddedCheckoutDialog({
         <div className="relative min-h-[24rem]">
           {!ready && (
             <>
-              <LoadingState className="absolute inset-0 py-0" />
+              <LoadingState
+                wait={wait}
+                skeleton={<CheckoutSkeleton />}
+                className="absolute inset-0 py-0"
+              />
               <WaitProgress
                 wait={wait}
                 label={msg("billing.checkout.loading")}

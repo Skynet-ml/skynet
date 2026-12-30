@@ -30,6 +30,7 @@ from ..service_gateway.agents.skills import (
     SKILL_FILE,
     Skill,
     _load_skill,
+    _project_dirs,
     _skill_dirs,
     discover_skills,
 )
@@ -135,17 +136,60 @@ def _skill_roots(home: Path, codex: Path) -> list[tuple[str, str, Path]]:
         ("codex-cli", "Codex", codex / "skills"),
         ("codex-cli", "Codex", home / ".agents" / "skills"),
         ("copilot", "Copilot", home / ".copilot" / "skills"),
-        ("acp:cursor", "Cursor", home / ".cursor" / "skills"),
+        ("acp:cursor", "Grok Build", home / ".cursor" / "skills"),
+        ("acp:cursor", "Grok Build", home / ".grok" / "skills"),
         ("antigravity", "Antigravity", gemini / "config" / "skills"),
         ("antigravity", "Antigravity", gemini / "antigravity-cli" / "skills"),
-        ("acp:gemini", "Gemini", gemini / "skills"),
         ("opencode", "OpenCode", home / ".config" / "opencode" / "skills"),
-        ("acp:grok-build", "Grok", home / ".grok" / "skills"),
         ("acp:factory-droid", "Factory Droid", home / ".factory" / "skills"),
         ("kiro", "Kiro", home / ".kiro" / "skills"),
         ("pi", "Pi", home / ".pi" / "agent" / "skills"),
         ("fx", "fx", home / ".fx" / "skills"),
     ]
+
+
+# The other folders where a CLI finds skills by itself: under the home folder, and under the chat's project.
+_AGENTS = ".agents/skills"
+_SHARED_ROOTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "codex-cli": ((), (_AGENTS,)),
+    "opencode": ((".claude/skills", _AGENTS), (".opencode/skills", ".claude/skills", _AGENTS)),
+    "copilot": ((_AGENTS,), (".github/skills", ".claude/skills", _AGENTS)),
+    "acp:factory-droid": ((_AGENTS,), (".factory/skills", _AGENTS)),
+    "kiro": ((_AGENTS,), (".kiro/skills", _AGENTS)),
+}
+# The variable that moves the folder of an added account, and the folder that it replaces.
+_MOVED = {
+    "pi": ("PI_CODING_AGENT_DIR", ".pi/agent"),
+    "fx": ("FX_HOME", ".fx"),
+    "antigravity": ("GEMINI_HOME", ".gemini"),
+}
+
+
+def own_skill_names(
+    provider_id: str, project: Path | None, *, home: Path | None = None, environ: Mapping[str, str] | None = None
+) -> set[str]:
+    """Return the names of the skills that a CLI loads itself, so Skynet does not list them again.
+
+    Args:
+        provider_id: The CLI's chat provider.
+        project: The chat's folder, or ``None``.
+        home: The user's home folder; the process home by default.
+        environ: The environment of the CLI's account, which can move its folder.
+
+    Returns:
+        The names. Claude Code is not here: its provider has the ``own_skills`` capability.
+    """
+    home, environ = places(home, environ)
+    codex = Path(environ.get("CODEX_HOME") or home / ".codex")
+    roots = [root for slug, _, root in _skill_roots(home, codex) if slug == provider_id]
+    variable, usual = _MOVED.get(provider_id, ("", ""))
+    if moved := environ.get(variable):
+        roots = [Path(moved) / root.relative_to(home / usual) for root in roots]
+    in_home, in_project = _SHARED_ROOTS.get(provider_id, ((), ()))
+    roots += [home / part for part in in_home]
+    claude = Path(environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    roots += [folder / part for folder in _project_dirs(project, home, claude) for part in in_project]
+    return {name for root in roots for name, _ in _skill_dirs(root)}
 
 
 def _off_records() -> list[dict[str, Any]]:
@@ -305,7 +349,9 @@ def installed_skills(*, home: Path | None = None, environ: Mapping[str, str] | N
 
     for skill in discover_skills(None, home=home, environ=environ, plugins=False):
         add("claude-code", "Claude Code", skill)
+    owners: dict[Path, tuple[str, str]] = {}
     for slug, cli, root in _skill_roots(home, codex):
+        owners[root] = (slug, cli)
         for name, path in _skill_dirs(root):
             add(slug, cli, _load_skill(name, path, {}))
     for record in _off_records():
@@ -314,7 +360,9 @@ def installed_skills(*, home: Path | None = None, environ: Mapping[str, str] | N
             if not _own_entry(path, folders, commands) or not _is_off(path):
                 continue
             skill = _load_skill(record["name"], _off_path(path), {})
-            add(copy["slug"], copy["cli"], skill and dataclasses.replace(skill, path=path), enabled=False)
+            # The record keeps the CLI's name of that day, and ``~/.grok`` had its own then.
+            slug, cli = owners.get(path.parent.parent, (copy["slug"], copy["cli"]))
+            add(slug, cli, skill and dataclasses.replace(skill, path=path), enabled=False)
     for entry in found.values():
         entry.deletable = all(_delete_target(copy.path, folders, commands) for copy in entry.copies)
     return sorted(found.values(), key=lambda entry: entry.skill.name.casefold())

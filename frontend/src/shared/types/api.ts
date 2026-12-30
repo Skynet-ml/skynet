@@ -747,6 +747,16 @@ export interface OptimizationPayloadResponse {
   payload: Record<string, unknown>;
 }
 
+/** One option of a local CLI's model besides its effort. A null default means that the CLI does not tell it. */
+export type ModelOption = { id: string; label: string; description: string } & (
+  | {
+      type: "select";
+      choices: Array<{ id: string; label: string; description: string }>;
+      default: string | null;
+    }
+  | { type: "boolean"; default: boolean | null }
+);
+
 export interface CatalogModel {
   value: string;
   label: string;
@@ -765,6 +775,8 @@ export interface CatalogModel {
   reasoning_default_enabled?: boolean | null;
   // A local CLI row whose CLI takes fast mode for this model; absent elsewhere.
   supports_fast?: boolean;
+  // The other options of a local CLI row's model; absent elsewhere.
+  options?: ModelOption[];
   // Newest headline model of a leading lab, derived from provider metadata.
   featured?: boolean;
   // The best-value default thinker that the composer's Auto mode runs.

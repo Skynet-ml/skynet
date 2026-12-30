@@ -8,7 +8,7 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions, webContents, type WebContents } from "electron";
 import { hostedAppOrigin } from "./app-url";
 import { isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
@@ -276,6 +276,27 @@ export async function serveToSquirrel(file: string, update: FeedUpdate): Promise
   return { feed: `${base}/feed`, close: () => server.close() };
 }
 
+/**
+ * Go one page back or forward, as the browser's own keys do. The page gets the
+ * key first, so a text editor that uses it keeps it. A page of another scheme is
+ * the sign-in window's own page, and the web app never goes back to it.
+ */
+export function goInHistory(contents: Pick<WebContents, "navigationHistory"> | null, step: -1 | 1): void {
+  const history = contents?.navigationHistory;
+  if (!history?.canGoToOffset(step)) return;
+  const at = history.getActiveIndex();
+  const scheme = (index: number) => history.getEntryAtIndex(index).url.split(":")[0] === "file";
+  if (scheme(at) === scheme(at + step)) history.goToOffset(step);
+}
+
+const historyMenu = (): MenuItemConstructorOptions => ({
+  label: "Go",
+  submenu: [
+    { label: "Back", accelerator: "CmdOrCtrl+[", click: () => goInHistory(webContents.getFocusedWebContents(), -1) },
+    { label: "Forward", accelerator: "CmdOrCtrl+]", click: () => goInHistory(webContents.getFocusedWebContents(), 1) },
+  ],
+});
+
 /** The app menu: Electron's default menu, with the Skynet About window and the update items in the app submenu. */
 export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
   const updateItems: MenuItemConstructorOptions[] = [];
@@ -301,6 +322,7 @@ export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout:
     { role: "fileMenu" },
     { role: "editMenu" },
     { role: "viewMenu" },
+    historyMenu(),
     { role: "windowMenu" },
   ];
 }
@@ -314,6 +336,7 @@ export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void)
     { role: "fileMenu", submenu: [{ role: "minimize" }, { role: "quit" }] },
     { role: "editMenu" },
     { role: "viewMenu" },
+    historyMenu(),
     {
       label: "Help",
       submenu: [

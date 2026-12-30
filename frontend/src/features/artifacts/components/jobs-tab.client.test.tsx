@@ -806,7 +806,7 @@ void it("opens the tab on a job from the card's Details button, with LTR output 
     </>,
   );
   const details = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find(
-    (b) => b.textContent === msg("artifacts.jobs_tab.details"),
+    (b) => (b.getAttribute("aria-label") ?? b.textContent) === msg("artifacts.jobs_tab.details"),
   );
   assert.ok(details, "the card shows Details while a pane listens");
   await act(async () => details.click());
@@ -825,7 +825,7 @@ void it("opens the tab on a job from the card's Details button, with LTR output 
   // With no pane on screen the card has no Details button.
   const alone = await mount(<ArtifactJobCard call={call as never} />);
   assert.ok(
-    ![...alone.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.jobs_tab.details")),
+    ![...alone.host.querySelectorAll("button")].some((b) => (b.getAttribute("aria-label") ?? b.textContent) === msg("artifacts.jobs_tab.details")),
   );
   await alone.unmount();
 });
@@ -890,7 +890,7 @@ void it("shows the card's Details button only while the listening pane is not un
     </>,
   );
   const hasDetails = () =>
-    [...view.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.jobs_tab.details"));
+    [...view.host.querySelectorAll("button")].some((b) => (b.getAttribute("aria-label") ?? b.textContent) === msg("artifacts.jobs_tab.details"));
   assert.equal(hasDetails(), false, "a pane in a hidden step does not count");
   await act(async () => view.host.querySelector("[data-step]")!.removeAttribute("hidden"));
   await flush();
@@ -962,8 +962,8 @@ void it("a tab that opens during the first read shows its progress and teaches n
   mock.method(performance, "now", () => now);
   const view = await mount(tab(false));
   try {
-    now += 3000;
-    await act(async () => mock.timers.tick(3000));
+    now += 6000;
+    await act(async () => mock.timers.tick(6000));
     const bar = view.host.querySelector('[role="progressbar"]');
     assert.ok(bar);
     assert.ok(!bar.closest('[role="status"]'), "a live region must not read each tick");

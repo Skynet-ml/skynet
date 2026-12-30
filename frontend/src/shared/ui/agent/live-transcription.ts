@@ -190,7 +190,7 @@ export function openLiveTranscription({
     const mic = captureMic();
     const [session, sampleRate] = await Promise.all([requestSession(abort.signal), mic]);
     if (over) return;
-    const ws = new WebSocket(session.url, ["soniox-api-key", session.api_key]);
+    const ws = new WebSocket(session.url, [session.protocol ?? "soniox-api-key", session.api_key]);
     socket = ws;
     ws.onopen = () => {
       ws.send(

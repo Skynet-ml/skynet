@@ -662,13 +662,21 @@ export function Sidebar() {
     RUN_LISTS.some((list) => paged[list] && failed[list]);
   const runsBones =
     swapping || (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0);
-  // Both waits run on while the section is closed: a reopen shows the true time.
   const runsSubject = `${web}:${view.owner}`;
+  // The load can run while the list is out of sight. The wait starts when the user sees it,
+  // and counts from the start of the load, so a reopen shows the true time.
+  const runsVisible = !isCollapsed && mode === "optimizations" && runsOpen;
+  const [runsBegan, setRunsBegan] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    setRunsBegan(runsBones ? Date.now() : null);
+  }, [runsBones, runsSubject]);
   const runsWait = useWait({
     key: "sidebar-runs",
-    active: runsBones,
+    active: runsBones && runsVisible,
     subject: runsSubject,
-    failed: loadFailed || moreFailed || hostedRetry.gaveUp,
+    startedAt: runsBegan,
+    // Hidden before it ended, the load teaches no time.
+    failed: runsBones || loadFailed || moreFailed || hostedRetry.gaveUp,
   });
   const moreWait = useWait({
     key: "sidebar-runs-more",
@@ -1012,6 +1020,7 @@ export function Sidebar() {
         confirmLabel={msg("auto.features.sidebar.components.sidebar.literal.10")}
         onConfirm={confirmDelete}
         pending={deleteLoading}
+        pendingName="optimization-delete"
       />
     </aside>
   );
@@ -1049,7 +1058,7 @@ function NavItem({
             aria-label={label}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "sidebar-collapse-in group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
+              "sidebar-collapse-in group relative flex items-center justify-center rounded-soft p-2.5 transition-colors duration-200",
               FOCUS_RING_OFFSET,
               active
                 ? "bg-primary-fill text-primary-foreground"
@@ -1081,7 +1090,7 @@ function NavItem({
     <Link
       href={href}
       className={cn(
-        "group relative flex min-h-[44px] items-center rounded-lg ps-2.5 pe-1.5 text-sm transition-colors duration-150 lg:min-h-9",
+        "group relative flex min-h-[44px] items-center rounded-soft ps-2.5 pe-1.5 text-sm transition-colors duration-150 lg:min-h-9",
         FOCUS_RING,
         active
           ? "text-sidebar-accent-foreground"
@@ -1091,7 +1100,7 @@ function NavItem({
       {active && (
         <motion.div
           layoutId="sidebar-active"
-          className="absolute inset-0 rounded-lg bg-sidebar-accent"
+          className="absolute inset-0 rounded-soft bg-sidebar-accent"
           transition={HIGHLIGHT_TRANSITION}
         />
       )}

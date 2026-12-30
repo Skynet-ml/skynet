@@ -46,6 +46,7 @@ import { FileDialog } from "./review/file-dialog";
 import { dirName, type RepoFile } from "./review/lib";
 import type { PaneComment } from "./review/parts";
 import { OpenFilePicker } from "./review/open-file-picker";
+import { LocalFilesView } from "./review/local-files";
 import { ReviewPane, type FileMark } from "./review/review-pane";
 import { clampShare, shareRange, snapAt, type Snap } from "./split";
 
@@ -226,6 +227,7 @@ function useWidth(): [(el: HTMLElement | null) => void, number] {
 export function AgenticIde({
   chat,
   texts,
+  browseLocal = false,
   repo,
   busy,
   loading = false,
@@ -244,6 +246,8 @@ export function AgenticIde({
   repo: RepoSource | null;
   /** The agent is on a turn; edits wait for it. */
   busy: boolean;
+  /** The files are the chat's own folder on this Mac, not a setup's draft: the Files tab lists the folder. */
+  browseLocal?: boolean;
   /** The chat's draft is still loading, so `texts` are not its files yet. */
   loading?: boolean;
   /** Edits would not save now (the setup is locked or stale); they wait, as on a turn. */
@@ -860,6 +864,8 @@ export function AgenticIde({
       mark={mark}
     />
   );
+  const files =
+    browseLocal && folder ? <LocalFilesView folder={folder}>{review}</LocalFilesView> : review;
   const renderPicker = React.useCallback(
     (props: FilePickerProps) => (
       <OpenFilePicker files={paneFiles} treeLoading={treeLoading} treeWait={treeWait} {...props} />
@@ -870,7 +876,7 @@ export function AgenticIde({
     <PaneHost
       renderPicker={renderPicker}
       hasFiles={repo !== null}
-      changes={review}
+      changes={files}
       openChanges={changesAsk}
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
@@ -879,6 +885,7 @@ export function AgenticIde({
       overviewAsk={overviewAsk}
       conversationId={conversationId}
       chatKey={chatKey}
+      folder={folder}
       firstPaneChat={firstPaneChat}
       adoptedChatKey={paneStore.adopted}
       onAdopted={takeAdopted}
@@ -934,7 +941,7 @@ export function AgenticIde({
   const tabClass = (active: boolean) =>
     cn(
       FOCUS_RING_INSET,
-      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium press",
+      "flex h-7 cursor-pointer items-center gap-1.5 rounded-soft px-2.5 text-xs font-medium press",
       active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
@@ -1007,7 +1014,7 @@ export function AgenticIde({
       {tabs && (
         <SlidingRow
           activeKey={tab}
-          pillClassName="rounded-md bg-muted"
+          pillClassName="rounded-soft bg-muted"
           className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
           onKeyDown={moveByArrowKeys}

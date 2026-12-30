@@ -19,14 +19,17 @@ from sqlalchemy import create_engine
 from core.config import settings
 from core.exceptions import ServiceError
 from core.i18n import t_locale
-from core.local import cli_accounts
+from core.local import cli_accounts, cli_quota, cli_settings, cli_suggestion
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ChatMode,
+    Notice,
     ProviderEvent,
     ProviderModel,
+    ReasoningDelta,
     SessionConfig,
     TextDelta,
+    ToolStarted,
     TurnCompleted,
     UsageLimitReached,
 )
@@ -36,7 +39,9 @@ from core.models import ModelConfig
 from core.service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, generalist
 from core.service_gateway.agents.cli_turn import CliTurnSettings
 from core.service_gateway.agents.feedback import FeedbackTarget
+from core.service_gateway.agents.steering import SteerInbox
 from core.service_gateway.tests.test_cli_turn import _events, _FakeFactory, _FakeProvider, _never, _program
+from core.service_gateway.tests.test_cli_turn_features import _Factory, _inbox, _Provider
 
 _OK = _events(TextDelta("ok"), TurnCompleted(resume_id="s-1", stop_reason="end_turn"))
 _BOTH = pytest.mark.parametrize("provider", ["claude-code", "codex-cli"])
@@ -47,7 +52,7 @@ _HISTORY = [{"role": "user", "content": "earlier text"}]
 def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Use an empty state folder, a Skynet Claude token for the first account only, and signed-in accounts.
 
-    Claude in Chrome is off, so that a test does not depend on the browsers of the computer that runs it.
+    No account's quota is known, so that no test starts a CLI to read one. Claude in Chrome is off, so that a test does not depend on the browsers of the computer that runs it.
 
     Args:
         tmp_path: A temp folder.
@@ -56,7 +61,37 @@ def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: "skynet-token")
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: True)
-    monkeypatch.setattr(cli_turn, "chrome_on", lambda: False)
+    monkeypatch.setattr(cli_turn, "chrome_on", lambda _folder: False)
+    _quotas(monkeypatch, {})
+
+
+def _quotas(monkeypatch: pytest.MonkeyPatch, used_up: dict[str, bool]) -> list[list[str]]:
+    """Fake the quota read of the accounts.
+
+    Args:
+        monkeypatch: The patcher.
+        used_up: Whether the quota of an account is used up, by its id; the other accounts are unknown.
+
+    Returns:
+        A list that gets the account ids of each read.
+    """
+    reads: list[list[str]] = []
+
+    def read(_settings: Any, accounts: list[cli_accounts.CliAccount]) -> dict[str, bool | None]:
+        """Answer one read.
+
+        Args:
+            _settings: Unused.
+            accounts: The accounts to read.
+
+        Returns:
+            The answer for each account.
+        """
+        reads.append([account.id for account in accounts])
+        return {account.id: used_up.get(account.id) for account in accounts}
+
+    monkeypatch.setattr(cli_quota, "used_up_accounts", read)
+    return reads
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, provider: str, script: Any = _OK) -> _FakeFactory:
@@ -85,6 +120,7 @@ async def _send(
     events: list[dict[str, Any]] | None = None,
     conversation_id: str | None = None,
     mode: ChatMode = ChatMode.SUPERVISED,
+    steer_inbox: SteerInbox | None = None,
     **turn: Any,
 ) -> str:
     """Run one turn.
@@ -96,6 +132,7 @@ async def _send(
         events: Receives the emitted events, or ``None``.
         conversation_id: The stored chat, or ``None``.
         mode: The chat mode.
+        steer_inbox: The turn's steer inbox, or ``None``.
         **turn: The turn settings.
 
     Returns:
@@ -113,6 +150,7 @@ async def _send(
         conversation_id=conversation_id,
         emit=(events if events is not None else []).append,
         approve=_never,
+        steer_inbox=steer_inbox,
         turn_settings=CliTurnSettings(**turn),
     )
 
@@ -470,109 +508,592 @@ async def test_a_spare_starts_on_the_drafts_account(
     assert not await cli_turn.prewarm_host_cli(f"{provider}/m1", ChatMode.SUPERVISED, settings_paused)
 
 
-async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+# What a CLI sends when its account's limit stops a turn midway.
+_LIMIT_NOTICE = Notice("error", "Usage limit reached.", "rate_limit")
+_STOPPED: tuple[ProviderEvent, ...] = (
+    TextDelta("half"),
+    _LIMIT_NOTICE,
+    UsageLimitReached(4102444800.0),
+    TurnCompleted(None, "error", "limit reached"),
+)
+
+# The CLI refuses the message before any work. Claude Code writes the refusal as a reply after its limit.
+_REFUSED: tuple[ProviderEvent, ...] = (
+    _LIMIT_NOTICE,
+    UsageLimitReached(4102444800.0),
+    TextDelta("You hit your limit."),
+    TurnCompleted(None, "error", "limit reached"),
+)
+
+
+def _limited(provider: str, *stopped: str, ending: tuple[ProviderEvent, ...] = _REFUSED) -> Any:
+    """Build a script that stops at the limit on some accounts and answers on the others.
+
+    Args:
+        provider: The provider id.
+        *stopped: The ids of the accounts at their limit.
+        ending: The events of a stopped turn.
+
+    Returns:
+        The script.
+    """
+
+    async def script(config: SessionConfig, _provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Play the turn of the account that the config names.
+
+        Args:
+            config: The turn's config.
+            _provider: Unused.
+
+        Yields:
+            The events of a stopped turn or of a good one.
+        """
+        at_limit = _account_of(provider, config) in stopped
+        for event in ending if at_limit else (TextDelta("ok"), TurnCompleted("s-1", "end_turn")):
+            yield event
+
+    return script
+
+
+def _account_of(provider: str, config: SessionConfig) -> str:
+    """Tell which account a turn ran on.
+
+    Args:
+        provider: The provider id.
+        config: The turn's config.
+
+    Returns:
+        The account id.
+    """
+    added = [row.id for row in cli_accounts.accounts(provider) if row.id != FIRST]
+    return next((id_ for id_ in added if cli_accounts.folder_env(provider, id_).items() <= config.env.items()), FIRST)
+
+
+def _ran_on(provider: str, factory: Any) -> list[str]:
+    """List the account of each CLI turn.
+
+    Args:
+        provider: The provider id.
+        factory: The fake provider.
+
+    Returns:
+        The account ids in order.
+    """
+    return [_account_of(provider, config) for config in _configs(factory)]
+
+
+def _told(events: list[dict[str, Any]]) -> list[Any]:
+    """List what Skynet tells the chat about a limit, in order.
+
+    Args:
+        events: The turn's events.
+
+    Returns:
+        The ids of each switch as ``(from, to)``, ``"reset"`` for each reset of the reply, and the kind of each notice.
+    """
+    told: list[Any] = []
+    for event in events:
+        data = event["data"]
+        if event["event"] == "account_switched":
+            told.append((data["from"], data["to"]))
+        elif event["event"] == "message_reset":
+            told.append("reset")
+        elif event["event"] == "provider_notice":
+            told.append(data["kind"])
+    return told
+
+
+@pytest.mark.parametrize("provider", ["claude-code", "codex-cli", "acp:factory-droid"])
+@pytest.mark.parametrize("known_by", ["mark", "quota"])
+async def test_a_message_on_a_used_up_account_goes_to_another_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, known_by: str
 ) -> None:
-    """Two limit events give one offer, without the paused and limited accounts; the turn stays on its account."""
-    limited = _events(
-        UsageLimitReached(4102444800.0),
-        UsageLimitReached(None),
-        TurnCompleted(resume_id="s-1", stop_reason="end_turn"),
-    )
-    factory = _install(monkeypatch, "claude-code", limited)
+    """One event names the switch before any CLI starts, the message runs once, and the chat stays there."""
+    events: list[dict[str, Any]] = []
+    before: list[list[dict[str, Any]]] = []
+
+    async def script(_config: SessionConfig, _provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Record what the chat knew when the CLI started.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's end.
+        """
+        before.append([event for event in events if event["event"] == "account_switched"])
+        yield TextDelta("ok")
+        yield TurnCompleted("s-1", "end_turn")
+
+    factory = _install(monkeypatch, provider, script)
+    work = cli_accounts.add(provider).id
+    chat = tmp_path / "chat"
+    cli_accounts.remember(provider, FIRST, chat)
+    if known_by == "mark":
+        cli_accounts.mark_limited(provider, FIRST, time.time() + 600)
+    else:
+        _quotas(monkeypatch, {FIRST: True, work: False})
+    assert await _send(provider, chat, tmp_path, events=events) == "ok"
+    ids = {"provider": provider, "from": FIRST, "to": work}
+    assert before == [[{"event": "account_switched", "data": ids}]]
+    assert _told(events) == [(FIRST, work)]
+    [prompt] = [prompt for session in factory.sessions for prompt in session.prompts]
+    assert prompt.count("hi") == 1
+    assert cli_accounts.recorded(provider, chat) == work
+
+    events.clear()
+    await _send(provider, chat, tmp_path, events=events)
+    assert _told(events) == []
+    assert _ran_on(provider, factory) == [work, work]
+
+
+async def test_an_unknown_quota_lets_the_turn_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The chat keeps its account when the read does not say that the quota is used up."""
+    factory = _install(monkeypatch, "claude-code")
     work = cli_accounts.add("claude-code").id
-    cli_accounts.keep_email("claude-code", work, "work@example.com")
-    pause("claude-code", cli_accounts.add("claude-code").id)
-    cli_accounts.mark_limited("claude-code", cli_accounts.add("claude-code").id, None)
+    reads = _quotas(monkeypatch, {work: False})
     events: list[dict[str, Any]] = []
     await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
-    [offer] = [event["data"] for event in events if event["event"] == "provider_notice"]
-    assert offer["kind"] == "account_limit"
-    assert offer["limit"].pop("id")
-    assert offer["limit"] == {
-        "provider": "claude-code",
-        "account": {"id": FIRST},
-        "others": [{"id": work}],
-        "resets_at": 4102444800.0,
-    }
-    assert len(factory.sessions) == 1
-    assert cli_accounts.recorded("claude-code", tmp_path / "chat") == FIRST
-    # The next new chat goes to the account that can work.
-    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == work
+    assert reads == [[FIRST]]
+    assert _told(events) == []
+    assert _ran_on("claude-code", factory) == [FIRST]
 
 
-@pytest.mark.parametrize("provider", ["pi", "opencode"])
-async def test_a_limit_of_an_added_pi_or_opencode_account_offers_the_first_one(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
+async def test_one_account_reads_no_quota(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """There is nothing to switch to, so the message must not wait for a read."""
+    _install(monkeypatch, "claude-code")
+    reads = _quotas(monkeypatch, {FIRST: True})
+    assert await _send("claude-code", tmp_path / "chat", tmp_path) == "ok"
+    assert reads == []
+
+
+async def test_an_account_with_known_quota_comes_before_an_unknown_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The turn runs on the account's own folder, and its limit offers the other account."""
-    factory = _install(
-        monkeypatch, provider, _events(UsageLimitReached(4102444800.0), TurnCompleted("s-1", "end_turn"))
-    )
-    work = cli_accounts.add(provider).id
-    events: list[dict[str, Any]] = []
-    await _send(provider, tmp_path / "chat", tmp_path, events=events, account=work)
-    assert _configs(factory)[0].env == cli_accounts.folder_env(provider, work)
-    [offer] = [event["data"]["limit"] for event in events if event["event"] == "provider_notice"]
-    assert (offer["account"], offer["others"]) == ({"id": work}, [{"id": FIRST}])
-    assert cli_accounts.find(provider, work).limited
-    assert not cli_accounts.find(provider, FIRST).limited
+    """The user's order counts only between accounts that are equally known."""
+    factory = _install(monkeypatch, "claude-code", _limited("claude-code", FIRST))
+    unknown, known, later = (cli_accounts.add("claude-code").id for _ in range(3))
+    _quotas(monkeypatch, {known: False, later: False})
+    await _send("claude-code", tmp_path / "chat", tmp_path)
+    assert _ran_on("claude-code", factory) == [FIRST, known]
+    # With no known account the unknown one still gets the message.
+    _quotas(monkeypatch, {known: True, later: True})
+    await _send("claude-code", tmp_path / "other", tmp_path, account=FIRST)
+    assert _ran_on("claude-code", factory)[2:] == [unknown]
 
 
-@pytest.mark.parametrize("later_first", [False, True])
-@pytest.mark.parametrize("others", [0, 1])
-async def test_each_limit_of_a_turn_is_saved(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, others: int, later_first: bool
+@pytest.mark.parametrize("provider", ["claude-code", "acp:factory-droid"])
+@pytest.mark.parametrize("limited_before", [False, True])
+async def test_with_the_setting_off_only_the_clis_error_shows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, limited_before: bool
 ) -> None:
-    """The 5-hour and the 7-day limit can come in one turn; the later reset counts, with one offer at most.
+    """The turn runs on the chat's account and fails there; Skynet adds no text, and marks the account.
 
     Args:
         monkeypatch: The patcher.
         tmp_path: A temp folder.
-        others: The number of other accounts.
+        provider: The provider id.
+        limited_before: Whether Skynet knows the limit before the turn.
+    """
+    cli_settings.save_settings(provider, {"values": {"autoSwitchAccount": False}})
+    factory = _install(monkeypatch, provider, _limited(provider, FIRST))
+    work = cli_accounts.add(provider).id
+    reads = _quotas(monkeypatch, {FIRST: limited_before, work: False})
+    chat = tmp_path / "chat"
+    cli_accounts.remember(provider, FIRST, chat)
+    if limited_before:
+        cli_accounts.mark_limited(provider, FIRST, time.time() + 600)
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send(provider, chat, tmp_path, events=events)
+    assert _told(events) == []
+    assert _ran_on(provider, factory) == [FIRST]
+    assert reads == []
+    assert cli_accounts.find(provider, FIRST).limited
+    assert cli_accounts.recorded(provider, chat) == FIRST
+
+
+@pytest.mark.parametrize("provider", ["claude-code", "codex-cli", "pi", "opencode", "acp:factory-droid"])
+@pytest.mark.parametrize("added_first", [False, True])
+async def test_a_refused_message_runs_on_another_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, added_first: bool
+) -> None:
+    """The chat drops the CLI's refusal and its notice, and the other account answers the message itself.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        provider: The provider id.
+        added_first: Whether the chat starts on the added account.
+    """
+    work = cli_accounts.add(provider).id
+    old, new = (work, FIRST) if added_first else (FIRST, work)
+    factory = _install(monkeypatch, provider, _limited(provider, old))
+    chat = tmp_path / "chat"
+    events: list[dict[str, Any]] = []
+    assert await _send(provider, chat, tmp_path, events=events, account=old) == "ok"
+    assert _told(events) == [(old, new), "reset"]
+    assert _ran_on(provider, factory) == [old, new]
+    first, second = [prompt for session in factory.sessions for prompt in session.prompts]
+    assert first == second
+    assert _configs(factory)[1].resume_id is None
+    assert cli_accounts.find(provider, old).limited
+    assert not cli_accounts.find(provider, new).limited
+    assert cli_accounts.recorded(provider, chat) == new
+    # The suggestion after the turn uses the account that answered.
+    assert cli_suggestion._turns[chat][::2] == (provider, new)
+
+
+@pytest.mark.parametrize("provider", ["claude-code", "codex-cli", "acp:factory-droid"])
+@pytest.mark.parametrize(
+    "work",
+    [
+        TextDelta("half"),
+        ReasoningDelta("hm"),
+        ToolStarted("t1", "Bash", "ls", {"command": "ls"}, "command"),
+    ],
+    ids=["text", "thought", "tool"],
+)
+async def test_a_limit_after_work_never_runs_the_message_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, work: ProviderEvent
+) -> None:
+    """A second run could repeat what the CLI already did, so the chat shows the CLI's own error.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        provider: The provider id.
+        work: What the CLI does before its limit.
+    """
+    factory = _install(monkeypatch, provider, _limited(provider, FIRST, ending=(work, *_REFUSED)))
+    cli_accounts.add(provider)
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send(provider, tmp_path / "chat", tmp_path, events=events)
+    assert _told(events) == []
+    assert _ran_on(provider, factory) == [FIRST]
+    assert cli_accounts.find(provider, FIRST).limited
+
+
+async def test_a_second_limit_moves_the_message_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Each account gets the message once, and the last one answers."""
+    second, third = (cli_accounts.add("claude-code").id for _ in range(2))
+    factory = _install(monkeypatch, "claude-code", _limited("claude-code", FIRST, second))
+    events: list[dict[str, Any]] = []
+    assert await _send("claude-code", tmp_path / "chat", tmp_path, events=events) == "ok"
+    assert _told(events) == [(FIRST, second), "reset", (second, third), "reset"]
+    assert _ran_on("claude-code", factory) == [FIRST, second, third]
+
+
+@pytest.mark.parametrize("window", [None, "seven_day_opus"])
+async def test_the_loop_ends_when_each_account_is_at_its_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str | None
+) -> None:
+    """No account runs twice, and the chat gets the last CLI error and no notice.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        window: The limit of one model, or ``None`` for the whole account.
+    """
+    work = cli_accounts.add("claude-code").id
+    # A reset time in the past marks no account, so only the list of tried accounts ends the loop.
+    ending = (_LIMIT_NOTICE, UsageLimitReached(1.0, window), TurnCompleted(None, "error", "limit reached"))
+    factory = _install(monkeypatch, "claude-code", _limited("claude-code", FIRST, work, ending=ending))
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
+    assert _ran_on("claude-code", factory) == [FIRST, work]
+    assert _told(events) == [(FIRST, work), "reset"]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["midway", "before"])
+@pytest.mark.parametrize("why", ["paused", "limited", "signed_out", "used_up"])
+async def test_without_a_usable_account_the_chat_stays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, why: str, known: bool
+) -> None:
+    """The turn runs once on the chat's account, and only the CLI's error shows.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        why: Why the other account cannot take over.
+        known: Whether Skynet knows the limit before the turn.
+    """
+    work = cli_accounts.add("codex-cli").id
+    factory = _install(monkeypatch, "codex-cli", _limited("codex-cli", FIRST))
+    chat = tmp_path / "chat"
+    cli_accounts.remember("codex-cli", FIRST, chat)
+    _quotas(monkeypatch, {FIRST: known, work: why == "used_up"})
+    if why == "paused":
+        pause("codex-cli", work)
+    elif why == "limited":
+        cli_accounts.mark_limited("codex-cli", work, time.time() + 600)
+    elif why == "signed_out":
+        monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, account: account != work)
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send("codex-cli", chat, tmp_path, events=events)
+    assert _ran_on("codex-cli", factory) == [FIRST]
+    assert _told(events) == []
+    assert cli_accounts.recorded("codex-cli", chat) == FIRST
+
+
+async def test_a_signed_out_account_is_passed_over(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The next account in the order takes the message."""
+    out, work = (cli_accounts.add("codex-cli").id for _ in range(2))
+    factory = _install(monkeypatch, "codex-cli", _limited("codex-cli", FIRST))
+    monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, account: account != out)
+    events: list[dict[str, Any]] = []
+    await _send("codex-cli", tmp_path / "chat", tmp_path, events=events)
+    assert _ran_on("codex-cli", factory) == [FIRST, work]
+    assert _told(events) == [(FIRST, work), "reset"]
+
+
+@pytest.mark.parametrize("ending", ["end_turn", "error"])
+async def test_the_clis_limit_notice_shows_only_when_the_turn_ends_well(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ending: Any
+) -> None:
+    """After a good end the notice is news, and it comes last; a failed turn's own error already says it.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        ending: How the turn ends.
+    """
+    retry = Notice("info", "Trying again.", "rate_limit")
+    _install(
+        monkeypatch,
+        "claude-code",
+        _events(
+            _LIMIT_NOTICE,
+            retry,
+            UsageLimitReached(4102444800.0),
+            TextDelta("ok"),
+            TurnCompleted("s-1", ending, "limit reached" if ending == "error" else None),
+        ),
+    )
+    events: list[dict[str, Any]] = []
+    if ending == "error":
+        with pytest.raises(ServiceError, match="limit reached"):
+            await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
+    else:
+        assert await _send("claude-code", tmp_path / "chat", tmp_path, events=events) == "ok"
+    shown = [event["data"]["message"] for event in events if event["event"] == "provider_notice"]
+    assert shown == [retry.message, *([_LIMIT_NOTICE.message] if ending == "end_turn" else [])]
+    assert (events[-1]["event"] == "provider_notice") == (ending == "end_turn")
+
+
+async def test_a_limit_that_does_not_stop_the_turn_moves_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reply is complete, so the chat keeps it; the next new chat goes to the other account."""
+    ending = (UsageLimitReached(4102444800.0), TextDelta("ok"), TurnCompleted("s-1", "end_turn"))
+    factory = _install(monkeypatch, "claude-code", _events(*ending))
+    work = cli_accounts.add("claude-code").id
+    events: list[dict[str, Any]] = []
+    assert await _send("claude-code", tmp_path / "chat", tmp_path, events=events) == "ok"
+    assert _told(events) == []
+    assert len(factory.sessions) == 1
+    assert cli_accounts.recorded("claude-code", tmp_path / "chat") == FIRST
+    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == work
+
+
+async def test_a_broken_version_starts_no_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The user reads which version to install."""
+    factory = _install(monkeypatch, "claude-code")
+    monkeypatch.setattr(cli_turn.cli_update, "broken_problem", lambda provider: f"{provider} is too old")
+    with pytest.raises(ServiceError, match="claude-code is too old"):
+        await _send("claude-code", tmp_path / "chat", tmp_path)
+    assert factory.sessions == []
+
+
+async def test_an_error_without_a_limit_is_not_tried_again(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Another account would not help, so the error shows at once."""
+    factory = _install(monkeypatch, "claude-code", _events(TurnCompleted(None, "error", "server broke")))
+    cli_accounts.add("claude-code")
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ServiceError, match="server broke"):
+        await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
+    assert len(factory.sessions) == 1
+    assert _told(events) == []
+
+
+@pytest.mark.parametrize("later_first", [False, True])
+async def test_each_limit_of_a_turn_is_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, later_first: bool
+) -> None:
+    """The 5-hour and the 7-day limit can come in one turn; the later reset counts, with one switch.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
         later_first: Whether the event of the later reset comes first.
     """
     soon, late = time.time() + 18_000, time.time() + 600_000
-    resets = (late, soon) if later_first else (soon, late)
-    limits = [UsageLimitReached(at) for at in resets]
-    _install(monkeypatch, "claude-code", _events(*limits, TurnCompleted("s-1", "end_turn")))
-    for _ in range(others):
-        cli_accounts.add("claude-code")
+    limits = [UsageLimitReached(at) for at in ((late, soon) if later_first else (soon, late))]
+    ending = (*limits, TurnCompleted(None, "error", "limit reached"))
+    _install(monkeypatch, "claude-code", _limited("claude-code", FIRST, ending=ending))
+    work = cli_accounts.add("claude-code").id
     events: list[dict[str, Any]] = []
     await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
-    assert len([event for event in events if event["event"] == "provider_notice"]) == others
+    assert _told(events) == [(FIRST, work), "reset"]
     assert cli_accounts.find("claude-code", FIRST).limited_until == late
 
 
-async def test_a_limit_of_one_model_moves_only_its_chat_and_never_back(
+async def test_a_limit_of_one_model_counts_for_that_model_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The chat moves to an account whose own limit is another model's, and new chats stay on the first account."""
+    until = time.time() + 600_000
+    ending = (UsageLimitReached(until, "seven_day_opus"), TurnCompleted(None, "error", "limit reached"))
+    same, other = (cli_accounts.add("claude-code").id for _ in range(2))
+    cli_accounts.mark_limited("claude-code", same, until, "seven_day_opus")
+    cli_accounts.mark_limited("claude-code", other, until, "seven_day_sonnet")
+    factory = _install(monkeypatch, "claude-code", _limited("claude-code", FIRST, ending=ending))
+    events: list[dict[str, Any]] = []
+    await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
+    assert _ran_on("claude-code", factory) == [FIRST, other]
+    assert _told(events) == [(FIRST, other), "reset"]
+    assert [row.limited for row in cli_accounts.accounts("claude-code")] == [False, False, False]
+    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == FIRST
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["midway", "before"])
+async def test_a_subagent_runs_on_another_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, known: bool) -> None:
+    """Its task moves on, and the chat keeps its own account.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        known: Whether Skynet knows the limit before the turn.
+    """
+    chat = tmp_path / "chat"
+    work = cli_accounts.add("codex-cli").id
+    _install(monkeypatch, "codex-cli")
+    await _send("codex-cli", chat, tmp_path, account=FIRST)
+    factory = _install(monkeypatch, "codex-cli", _limited("codex-cli", FIRST))
+    if known:
+        cli_accounts.mark_limited("codex-cli", FIRST, time.time() + 600)
+    assert await _send("codex-cli", None, tmp_path, subagent=True, account_chat=chat) == "ok"
+    assert _ran_on("codex-cli", factory) == ([work] if known else [FIRST, work])
+    assert cli_accounts.recorded("codex-cli", chat) == FIRST
+
+
+async def test_a_subagent_that_used_a_tool_shows_the_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A second run could repeat the edit, so the task ends with the CLI's error."""
+    cli_accounts.add("codex-cli")
+    worked = (ToolStarted("t1", "Bash", "ls", {"command": "ls"}, "command"), *_REFUSED)
+    factory = _install(monkeypatch, "codex-cli", _limited("codex-cli", FIRST, ending=worked))
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send("codex-cli", None, tmp_path, subagent=True, account_chat=tmp_path / "chat")
+    assert _ran_on("codex-cli", factory) == [FIRST]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["midway", "before"])
+async def test_a_wake_turn_never_switches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, known: bool) -> None:
+    """It streams what the kept CLI of its account began, so another account would end it with no text.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        known: Whether Skynet knows the limit before the turn.
+    """
+    chat = tmp_path / "chat"
+    work = cli_accounts.add("codex-cli").id
+    _install(monkeypatch, "codex-cli")
+    await _send("codex-cli", chat, tmp_path, account=FIRST)
+    factory = _install(monkeypatch, "codex-cli", _limited("codex-cli", FIRST))
+    if known:
+        cli_accounts.mark_limited("codex-cli", FIRST, time.time() + 600)
+    reads = _quotas(monkeypatch, {FIRST: known, work: False})
+    events: list[dict[str, Any]] = []
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send("codex-cli", chat, tmp_path, events=events, wake=True)
+    assert _ran_on("codex-cli", factory) == [FIRST]
+    assert reads == []
+    assert _told(events) == []
+    assert cli_accounts.find("codex-cli", FIRST).limited
+    assert cli_accounts.recorded("codex-cli", chat) == FIRST
+
+
+@pytest.mark.parametrize("stop", ["cancel", "interrupted"])
+async def test_a_stopped_turn_at_its_limit_is_not_tried_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    """The user ended the message, so no other account may run it.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: A temp folder.
+        stop: Whether the turn's task is cancelled, or the CLI ends the turn as interrupted.
+    """
+    at_limit = asyncio.Event()
+
+    async def script(_config: SessionConfig, _provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Reach the limit, then stay open or end as interrupted.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The limit and, without a cancel, the turn's end.
+        """
+        yield UsageLimitReached(4102444800.0)
+        at_limit.set()
+        if stop == "cancel":
+            await asyncio.Event().wait()
+        yield TurnCompleted("s-1", "interrupted")
+
+    factory = _install(monkeypatch, "claude-code", script)
+    cli_accounts.add("claude-code")
+    events: list[dict[str, Any]] = []
+    turn = asyncio.create_task(_send("claude-code", tmp_path / "chat", tmp_path, events=events))
+    await asyncio.wait_for(at_limit.wait(), 10)
+    if stop == "cancel":
+        turn.cancel()
+    with pytest.raises(asyncio.CancelledError if stop == "cancel" else cli_turn.TurnInterruptedError):
+        await asyncio.wait_for(turn, 10)
+    assert len(factory.sessions) == 1
+    assert _told(events) == []
+    assert cli_accounts.recorded("claude-code", tmp_path / "chat") == FIRST
+
+
+async def test_a_message_that_the_stopped_turn_took_keeps_the_turn_on_its_account(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The chat gets an offer, new chats stay, and the second account at the same limit offers no way back."""
-    reached = UsageLimitReached(time.time() + 600_000, "seven_day_opus")
-    _install(monkeypatch, "claude-code", _events(reached, TurnCompleted("s-1", "end_turn")))
-    work = cli_accounts.add("claude-code").id
-    offers = []
-    for account in (FIRST, work):
-        events: list[dict[str, Any]] = []
-        await _send("claude-code", tmp_path / "chat", tmp_path, events=events, account=account)
-        offers.append([event["data"]["limit"]["others"] for event in events if event["event"] == "provider_notice"])
-    assert offers == [[[{"id": work}]], []]
-    assert cli_accounts.choose("claude-code", None, tmp_path / "new").id == FIRST
-    assert [row.limited for row in cli_accounts.accounts("claude-code")] == [False, False]
+    """The CLI took a second message, so it began to work, and no other account runs the turn again."""
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
 
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Reach the limit after the steer on the first account; the other one could answer.
 
-@pytest.mark.parametrize("subagent", [False, True], ids=["one_account", "subagent"])
-async def test_a_limit_with_nothing_to_choose_makes_no_offer(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, subagent: bool
-) -> None:
-    """One account has nothing to offer, and a subagent only marks its account as limited."""
-    _install(monkeypatch, "codex-cli", _events(UsageLimitReached(), TurnCompleted("s-1", "end_turn")))
-    if subagent:
-        cli_accounts.add("codex-cli")
+        Args:
+            config: The turn's config.
+            provider: Records the steer.
+
+        Yields:
+            The turn's events.
+        """
+        if _account_of("codex-cli", config) == FIRST:
+            await asyncio.wait_for(provider.steered.wait(), 10)
+            for event in _REFUSED:
+                yield event
+        else:
+            yield TextDelta("ok")
+            yield TurnCompleted("s-1", "end_turn")
+
+    factory = _Factory(script, frozenset({"steer"}), True)
+    monkeypatch.setattr(factory, "provider_id", "codex-cli")
+    monkeypatch.setattr(registry, "PROVIDERS", {"codex-cli": factory})
+    cli_accounts.add("codex-cli")
     events: list[dict[str, Any]] = []
-    await _send("codex-cli", None if subagent else tmp_path / "chat", tmp_path, events=events, subagent=subagent)
-    assert not [event for event in events if event["event"] == "provider_notice"]
-    assert cli_accounts.find("codex-cli", FIRST).limited
+    stored: list[str] = []
+    inbox = _inbox(events, stored)
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send("codex-cli", tmp_path / "chat", tmp_path, events=events, steer_inbox=inbox)
+    assert _ran_on("codex-cli", factory) == [FIRST]
+    assert (_told(events), stored) == ([], ["use tabs"])
 
 
 async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -813,10 +1334,12 @@ async def test_a_typed_sign_out_names_the_account_and_runs_no_status_command(
     assert asked == ([account] if added and not signed_out else [])
 
 
-async def test_a_limit_with_an_unreadable_list_makes_no_offer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The turn ends as usual; there is no account to name."""
+async def test_a_limit_with_an_unreadable_list_shows_only_the_clis_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Skynet knows no other account, so the turn ends with the CLI's own error."""
 
-    async def script(_config: SessionConfig, _provider: Any) -> Any:
+    async def script(_config: SessionConfig, _provider: Any) -> AsyncIterator[ProviderEvent]:
         """Reach the limit after the list breaks.
 
         Args:
@@ -827,14 +1350,16 @@ async def test_a_limit_with_an_unreadable_list_makes_no_offer(monkeypatch: pytes
             The limit and the turn's end.
         """
         _damage(tmp_path / "state/cli-accounts/accounts.json")
-        yield UsageLimitReached()
-        yield TurnCompleted("s-1", "end_turn")
+        for event in _STOPPED:
+            yield event
 
-    _install(monkeypatch, "codex-cli", script)
+    factory = _install(monkeypatch, "codex-cli", script)
     cli_accounts.add("codex-cli")
     events: list[dict[str, Any]] = []
-    await _send("codex-cli", tmp_path / "chat", tmp_path, events=events)
-    assert not [event for event in events if event["event"] == "provider_notice"]
+    with pytest.raises(ServiceError, match="limit reached"):
+        await _send("codex-cli", tmp_path / "chat", tmp_path, events=events)
+    assert len(factory.sessions) == 1
+    assert _told(events) == []
 
 
 async def test_a_paused_account_with_no_email_has_its_own_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

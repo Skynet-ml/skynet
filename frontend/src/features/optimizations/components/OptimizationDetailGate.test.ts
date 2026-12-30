@@ -101,10 +101,11 @@ for (const name of [
 const { OptimizationDetailGate } = await jiti.import<{
   OptimizationDetailGate: React.ComponentType;
 }>("./OptimizationDetailGate");
-const { layoutHint } = await jiti.import<{
+const { layoutHint, resetLayoutHintsForTests } = await jiti.import<{
   layoutHint: (key: string) => number[] | null;
+  resetLayoutHintsForTests: () => void;
 }>("@/shared/lib/layout-hint");
-/** The times that this kind of wait taught so far, in all tests. */
+/** The times that this kind of wait taught so far, in this test. */
 const learned = (key: string) => layoutHint(`wait:${key}`) ?? [];
 const { createRoot } = await import("react-dom/client");
 
@@ -157,6 +158,8 @@ let unmount = async () => {};
 beforeEach(() => {
   mock.timers.enable({ apis: ["setInterval"] });
   mock.method(performance, "now", () => clock);
+  win.localStorage.clear();
+  resetLayoutHintsForTests();
   sent = [];
   held = [];
   hold = () => false;
@@ -183,7 +186,7 @@ void it("reads the run once and shows a long wait's progress over the bones", as
   await show();
   assert.ok(container.querySelector("[role=status]"), "the bones speak");
   assert.ok(!container.querySelector("[role=progressbar]"), "a short wait shows no progress");
-  await pass(3000);
+  await pass(6000);
   assert.ok(container.querySelector("[role=progressbar]"));
   await release();
   assert.match(text(), /Name of run-1/);
@@ -211,11 +214,11 @@ void it("another run starts the wait again, and only its own time is learned", a
   await show();
   await pass(500);
   assert.ok(!container.querySelector("[role=progressbar]"), "the clock starts again");
-  await pass(3500);
+  await pass(5500);
   assert.ok(container.querySelector("[role=progressbar]"));
   await release();
   assert.match(text(), /Name of run-4/);
-  assert.deepEqual(learned("run-page"), [...before, 4000]);
+  assert.deepEqual(learned("run-page"), [...before, 6000]);
 });
 
 void it("a run that only the public corpus has teaches no time and leaves with its address", async () => {
@@ -224,7 +227,7 @@ void it("a run that only the public corpus has teaches no time and leaves with i
   isPublic = true;
   hold = (at) => at === "";
   await show();
-  await pass(4000);
+  await pass(6000);
   await release();
   assert.match(text(), /Name of run-5/);
   assert.deepEqual(learned("run-page"), before);
@@ -239,7 +242,7 @@ void it("the Overview gets the wait for the payload", async () => {
   hold = (at) => at.startsWith("/payload");
   await show();
   assert.match(text(), /the OverviewTab$/);
-  await pass(3000);
+  await pass(6000);
   assert.match(text(), /the OverviewTab waits/);
   await release();
   assert.doesNotMatch(text(), /waits/);
@@ -252,7 +255,7 @@ void it("the config tab shows bones, not an empty config, until its payload come
   hold = (at) => at.startsWith("/payload");
   await show();
   assert.doesNotMatch(text(), /the ConfigTab/);
-  await pass(3000);
+  await pass(6000);
   assert.ok(container.querySelector("[role=progressbar]"));
   await release();
   assert.match(text(), /the ConfigTab/);

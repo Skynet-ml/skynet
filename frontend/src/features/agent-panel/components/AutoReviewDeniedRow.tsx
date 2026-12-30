@@ -5,7 +5,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Shield } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { McpCallNames } from "./McpCallNames";
@@ -100,11 +100,12 @@ export function AutoReviewDeniedRow({ payload, onResolve, className }: AutoRevie
               {i + 1}
             </kbd>
             <span className="min-w-0 truncate">
-              {busy === option.approved ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                option.label
-              )}
+              <BusyLabel
+                busy={busy === option.approved}
+                name={option.approved ? "auto-review-approve" : "auto-review-keep-denied"}
+              >
+                {option.label}
+              </BusyLabel>
             </span>
           </button>
         ))}

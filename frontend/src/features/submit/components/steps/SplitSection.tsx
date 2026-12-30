@@ -83,7 +83,7 @@ export function SplitSection({ w, totalRows }: { w: SplitControls; totalRows: nu
             <SplitRecommendationCard w={w} />
             {splitMode === "manual" && (
               <div className="space-y-3">
-                <div className="flex h-3 rounded-full overflow-hidden">
+                <div className="flex h-3 overflow-hidden">
                   <div
                     className="bg-primary-fill transition-all"
                     style={{ width: `${split.train * 100}%` }}
@@ -100,7 +100,7 @@ export function SplitSection({ w, totalRows }: { w: SplitControls; totalRows: nu
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1">
                     <Label htmlFor="split-train" className="flex items-center gap-1.5 text-xs">
-                      <span className="inline-block w-2 h-2 rounded-full bg-primary-fill" />
+                      <span className="inline-block w-2 h-2 bg-primary-fill" />
                       <HelpTip text={tip("data.split.train")}>
                         {msg("submit.split.label_train")}
                       </HelpTip>
@@ -125,7 +125,7 @@ export function SplitSection({ w, totalRows }: { w: SplitControls; totalRows: nu
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor="split-val" className="flex items-center gap-1.5 text-xs">
-                      <span className="inline-block w-2 h-2 rounded-full bg-chart-3" />
+                      <span className="inline-block w-2 h-2 bg-chart-3" />
                       <HelpTip text={tip("data.split.val")}>
                         {msg("submit.split.label_val")}
                       </HelpTip>
@@ -150,7 +150,7 @@ export function SplitSection({ w, totalRows }: { w: SplitControls; totalRows: nu
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor="split-test" className="flex items-center gap-1.5 text-xs">
-                      <span className="inline-block w-2 h-2 rounded-full bg-muted-foreground" />
+                      <span className="inline-block w-2 h-2 bg-muted-foreground" />
                       <HelpTip text={tip("data.split.test")}>
                         {msg("submit.split.label_test")}
                       </HelpTip>

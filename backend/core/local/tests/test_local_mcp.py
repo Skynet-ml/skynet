@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -698,6 +699,58 @@ def test_http_headers_bearer_env_and_header_helper(tmp_path: Path, security: Fak
     assert request.headers["x-helper"] == "from-helper"
     assert request.headers["authorization"] == "Bearer env-token"
     assert "env-token" not in (tmp_path / local_mcp.CONFIG_FILE).read_text()
+
+
+def test_a_secret_of_the_backend_reaches_no_server(
+    tmp_path: Path, security: FakeSecurity, fake_script: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's own manager gives a helper, a stdio server, a bearer header and ``${VAR}`` no key of Skynet."""
+    monkeypatch.setenv("SKYNET_FAKE_SECRET", "backend-secret")
+    monkeypatch.setenv("PICKED", "backend-secret")
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    entry = {"type": "http", "url": MCP_URL, "headers": {"X-Team": "${SKYNET_FAKE_SECRET:-none}"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"imported": entry}}))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    manager = local_mcp.LocalMcpManager(
+        tmp_path / "state",
+        secrets=keychain.SecretStore(tmp_path / "state", runner=security),
+        transport=httpx.MockTransport(lambda request: httpx.Response(500)),
+        open_browser=lambda url: None,
+        site_url=SITE,
+        cli_home=home,
+    )
+    dump = "import json, os; print(json.dumps(dict(os.environ)))"
+    helper = local_mcp.ServerConfig(
+        name="docs", type="http", url=MCP_URL, headers_helper=f"{shlex.quote(sys.executable)} -c {shlex.quote(dump)}"
+    )
+    bearer = local_mcp.ServerConfig(name="b", type="http", url=MCP_URL, bearer_token_env_var="SKYNET_FAKE_SECRET")
+    stdio = local_mcp.ServerConfig(
+        name="fake", type="stdio", command=sys.executable, args=[str(fake_script)], env=["PICKED"]
+    )
+
+    seen = manager._helper_headers(helper)
+    assert "backend-secret" not in seen.values()
+    assert (seen["LANG"], seen["SKYNET_MCP_SERVER_NAME"]) == ("en_US.UTF-8", "docs")
+    with contextlib.suppress(McpOAuthError):
+        assert "backend-secret" not in str(manager._headers(bearer))
+    assert "backend-secret" not in str(local_mcp._stdio_parameters(stdio, manager.environ, None))
+    manager.list_servers(probe=False)
+    assert manager._imported_values(manager._get("imported")) == {"X-Team": "none"}
+
+
+def test_the_browser_gets_no_secret_of_the_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sign-in page opens with the environment of the CLIs."""
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", False)
+    monkeypatch.setenv("SKYNET_FAKE_SECRET", "backend-secret")
+    seen: list[dict[str, str]] = []
+    monkeypatch.setattr(local_mcp.subprocess, "run", lambda *args, env, **rest: seen.append(env))
+
+    local_mcp._open_in_browser("https://auth.test/")
+
+    assert "SKYNET_FAKE_SECRET" not in seen[0]
 
 
 def test_a_missing_bearer_env_var_fails_without_oauth(tmp_path: Path, security: FakeSecurity) -> None:

@@ -231,7 +231,7 @@ function buttonLook(props: Record<string, UiValue>) {
   const className = cn(
     BUTTON_CLASS,
     flag(props.block) && "w-full",
-    flag(props.pill) && "rounded-full",
+    flag(props.pill) && "rounded-none",
   );
   return { variant, size, className };
 }
@@ -261,7 +261,7 @@ export function UiButton({ node }: { node: UiElement }) {
   const loading = flag(props.loading);
   // A loading button waits for work that a static block never does, so it stays off.
   const off = flag(props.disabled) || loading;
-  const spinner = loading ? <Spinner size="xs" /> : null;
+  const spinner = loading ? <Spinner now size="xs" /> : null;
   if (isCopyButton(props)) {
     return (
       <Button

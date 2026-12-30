@@ -27,6 +27,9 @@ const MAX_VIEWPORT = 4000;
 const STOPPED = "The user stopped your use of the browser. Do not use the browser tools again in this turn. Tell the user what you did so far.";
 // Each tab is a live page with its own renderer process, so the number stays small.
 const MAX_TABS = 12;
+// At the limit, an agent's new tab takes the place of an agent tab that nobody used for this long (T3 Code's
+// `AGENT_TAB_IDLE_MS`, MIT, Copyright (c) 2026 T3 Tools Inc.).
+const AGENT_TAB_IDLE_MS = 30 * 60_000;
 // The most of a page's own title and address that the agent gets in a list of tabs.
 const MAX_TITLE = 80;
 const MAX_ADDRESS = 200;
@@ -504,6 +507,8 @@ export class AgentBrowser {
   private readonly addressed = new Set<string>();
   /** The chat that opened each agent tab. A tab that is not here is the user's. */
   private readonly owner = new Map<string, string>();
+  /** When an agent or the user last used each tab. */
+  private readonly usedAt = new Map<string, number>();
   /** The tab that each chat used last. */
   private readonly used = new Map<string, string>();
   /** The tab that each chat works in during its turn: the one for a call that names none. */
@@ -633,6 +638,14 @@ export class AgentBrowser {
     if (this.driver === chat) this.driver = null;
   }
 
+  /** The user deleted a chat, so its tabs close, as in T3 Code. A tab that the user took over stays. */
+  chatDeleted(chat: string): void {
+    this.turnEnded(chat);
+    for (const id of [...this.order]) if (this.owner.get(id) === chat) this.closeTab(id, false);
+    this.used.delete(chat);
+    this.told.delete(chat);
+  }
+
   /** Mark a tab as the agent's: it joins the group and shows the "using" bar. */
   private drive(tab: PageTab, chat: string): void {
     this.driver = chat;
@@ -695,6 +708,7 @@ export class AgentBrowser {
     }
     const tab = this.host.create();
     this.tabs.set(tab.id, tab);
+    this.usedAt.set(tab.id, Date.now());
     if (at.owner !== undefined) this.owner.set(tab.id, at.owner);
     if (at.addressed) this.addressed.add(tab.id);
     this.order.splice(at.index ?? this.order.length, 0, tab.id);
@@ -708,7 +722,9 @@ export class AgentBrowser {
   /** Select a tab and show it. */
   select(id: string): void {
     const tab = this.get(id);
+    if (this.active) this.usedAt.set(this.active, Date.now());
     this.active = id;
+    this.usedAt.set(id, Date.now());
     this.typeIn = null;
     this.host.show(tab);
     this.changed();
@@ -744,6 +760,7 @@ export class AgentBrowser {
     this.held.delete(id);
     this.addressed.delete(id);
     this.owner.delete(id);
+    this.usedAt.delete(id);
     this.popupRoot.delete(id);
     if (this.active === id) {
       const next = this.order[index] ?? this.order.at(-1) ?? null;
@@ -988,7 +1005,7 @@ export class AgentBrowser {
       if (this.order.some((id) => !this.isForeign(id, chat))) throw closed;
     }
     const front = this.current();
-    if (!front) return this.newTab(true, { owner: chat });
+    if (!front) return this.agentTab({ owner: chat });
     if (!this.isForeign(front.id, chat)) return front;
     const last = this.tabs.get(this.used.get(chat) ?? "");
     return last && !this.isForeign(last.id, chat) ? last : this.openBehind(chat);
@@ -996,7 +1013,19 @@ export class AgentBrowser {
 
   /** Open an agent tab and leave the front tab in front. */
   private openBehind(chat: string): PageTab {
-    return this.newTab(true, { owner: chat, behind: true });
+    return this.agentTab({ owner: chat, behind: true });
+  }
+
+  /** Open a tab for an agent's call. At the limit, the agent tab that is idle the longest closes first; the user can reopen it. */
+  private agentTab(at: { owner: string; behind?: boolean; addressed?: boolean }): PageTab {
+    if (this.tabs.size >= MAX_TABS) {
+      const cutoff = Date.now() - AGENT_TAB_IDLE_MS;
+      const since = (id: string) => this.usedAt.get(id) ?? 0;
+      const inUse = (id: string) => id === this.active || [...this.calls].some((call) => call.tabs.has(id));
+      const [idle] = this.order.filter((id) => this.owner.has(id) && !inUse(id) && since(id) < cutoff).sort((a, b) => since(a) - since(b));
+      if (idle !== undefined) this.closeTab(idle);
+    }
+    return this.newTab(true, at);
   }
 
   private target(call: Call, input: Input): PageTab {
@@ -1016,6 +1045,7 @@ export class AgentBrowser {
   private use(call: Call, tab: PageTab): PageTab {
     call.tabs.add(tab.id);
     this.used.set(call.chat, tab.id);
+    this.usedAt.set(tab.id, Date.now());
     this.working.set(call.chat, tab.id);
     this.drive(tab, call.chat);
     return tab;
@@ -1138,7 +1168,7 @@ export class AgentBrowser {
         // A refused address must leave no blank tab.
         const url = raw === undefined ? undefined : this.allowedUrl(raw);
         const at = { owner: call.chat, addressed: url !== undefined };
-        const tab = this.use(call, this.newTab(true, { ...at, behind: input.foreground !== true }));
+        const tab = this.use(call, this.agentTab({ ...at, behind: input.foreground !== true }));
         if (url !== undefined) await this.load(call, tab, url);
         this.tell(call.chat, tab);
         return ok(text(url === undefined ? `Opened a new blank tab: ${tab.id}` : `Opened a new tab: ${tab.id}\nURL: ${maskUrl(tab.url(), SECRET_PARAM)}\nTitle: ${brief(pageTitle(tab.title(), tab.url()), MAX_TITLE)}`));

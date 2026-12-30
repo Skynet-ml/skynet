@@ -6,42 +6,36 @@
  */
 
 import * as React from "react";
-import { cancelSetup, loadLoginFolders } from "@/features/local-usage";
-import { useWait } from "@/shared/hooks/use-wait";
 import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
-import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
+  ArrowsClockwise,
   BracketsCurly,
+  Check,
   Folder,
   FolderOpen,
   FolderPlus,
   Gauge,
-  Globe,
   GoogleChromeLogo,
-  Hash,
   Key,
   LinkSimple,
   PencilSimple,
   Plus,
-  SignIn,
   Terminal,
   TerminalWindow,
   Trash,
+  X,
   type Icon,
 } from "@/shared/ui/icons";
-import { FieldMessage } from "@/shared/ui/field-error";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
-import { LoadingArea } from "@/shared/ui/loading-area";
 import { NumberInput } from "@/shared/ui/number-input";
 import { usePathPicker, type PathKind } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import {
   SETTINGS_DESCRIPTION_CLASS,
   SETTINGS_ICON_CLASS,
@@ -52,10 +46,7 @@ import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { useCliSettings, type SaveSettings, type SettingsFailure } from "../hooks/use-cli-settings";
-import type { HostCliProvider } from "../lib/add-provider";
-import { tellAccountsChanged } from "../lib/cli-accounts";
-import { SignInMethodSelect } from "./SignInMethodSelect";
+import type { SaveSettings, SettingsFailure } from "../hooks/use-cli-settings";
 
 /** The width of a text control, so all controls of the tab end on one line. */
 const CONTROL = "flex w-full min-w-0 flex-col gap-1 sm:w-64";
@@ -65,6 +56,11 @@ const FIELDS: Record<
   string,
   { icon: Icon; title: MessageKey; hint?: MessageKey; stored?: MessageKey }
 > = {
+  autoSwitchAccount: {
+    icon: ArrowsClockwise,
+    title: "cli_settings.autoSwitchAccount.title",
+    hint: "cli_settings.autoSwitchAccount.hint",
+  },
   chrome: {
     icon: GoogleChromeLogo,
     title: "cli_settings.chrome.title",
@@ -100,17 +96,9 @@ const FIELDS: Record<
     title: "cli_settings.serverPassword.title",
     stored: "cli_settings.serverPassword.stored",
   },
-  apiKey: { icon: Key, title: "cli_settings.apiKey.title", stored: "cli_settings.apiKey.stored" },
-  gcpProject: { icon: Hash, title: "cli_settings.gcpProject.title" },
-  gcpLocation: { icon: Globe, title: "cli_settings.gcpLocation.title" },
-  signInMethod: {
-    icon: SignIn,
-    title: "cli_settings.signInMethod.title",
-    hint: "cli_settings.signInMethod.hint",
-  },
 };
 
-function FieldError({ id, children }: { id: string; children: React.ReactNode }) {
+export function FieldError({ id, children }: { id: string; children: React.ReactNode }) {
   if (!children) return null;
   return (
     <p id={id} role="alert" className="text-xs text-destructive" dir="auto">
@@ -558,16 +546,16 @@ function PathsControl({
       <Button
         ref={addRef}
         type="button"
-        variant="outline"
-        size="sm"
-        className="self-start sm:self-end"
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground hover:text-foreground self-start sm:self-end"
+        aria-label={msg("cli_settings.extraFolders.add")}
         onClick={async () => {
           const path = pick ? await pick("folder") : "";
           if (path !== null) add(path);
         }}
       >
         <FolderPlus className="size-4" aria-hidden />
-        {msg("cli_settings.extraFolders.add")}
       </Button>
     </div>
   );
@@ -578,23 +566,27 @@ function WideSetting({
   icon: Glyph,
   label,
   description,
+  action,
   children,
 }: {
   icon: Icon | typeof IconBone;
   label: React.ReactNode;
   description?: React.ReactNode;
+  /** A button at the end of the title row. */
+  action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-3 border-b border-border/40 py-3 last:border-b-0">
       <div className="flex min-w-0 items-start gap-3">
         <Glyph className={cn(SETTINGS_ICON_CLASS, "mt-0.5")} aria-hidden />
-        <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className={SETTINGS_TITLE_CLASS}>{label}</span>
           {description && (
             <span className={cn(SETTINGS_DESCRIPTION_CLASS, "text-pretty")}>{description}</span>
           )}
         </div>
+        {action}
       </div>
       {children}
     </div>
@@ -703,7 +695,11 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
       control = (
         <div className={CONTROL}>
           {field.kind === "path" ? (
-            <PathField {...shared} kind="folder" />
+            <PathField
+              {...shared}
+              found={typeof field.default === "string" ? field.default : undefined}
+              kind="folder"
+            />
           ) : (
             <CommitInput {...shared} />
           )}
@@ -767,7 +763,7 @@ export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
             <IconButtonBone />
           </div>
         ))}
-        <Bone className="h-8 w-28 self-start any-pointer-coarse:h-[44px] sm:self-end" />
+        <Bone className="size-8 self-start sm:self-end" />
       </div>
     );
   } else {
@@ -787,42 +783,10 @@ export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
   );
 }
 
-/** The bones of a `SignInMethodSelect`. */
-export function SignInMethodSkeleton() {
+/** The bones of the sign-in terminal: one line in its padding and border; on touch a 44px button. */
+export function SignInTerminalSkeleton() {
   return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-sm font-medium">
-        <TextBone>{msg("cli_settings.signInMethod.title")}</TextBone>
-      </span>
-      <Bone className={cn(TOUCH_FIELD_SM, "w-full rounded-xl")} />
-    </div>
-  );
-}
-
-const signInFieldsKey = (id: string) => `cli-sign-in-fields:${id}`;
-
-/** The bones of `SignInFields`, with the fields that its method last had. */
-export function SignInFieldsSkeleton({
-  id,
-  children,
-}: {
-  id: string;
-  /** The bone of the browser sign-in; a method with a key shows none. */
-  children?: React.ReactNode;
-}) {
-  const shapes = useLayoutHint<FieldShape[]>(signInFieldsKey(id)) ?? [];
-  return (
-    <div className="flex flex-col gap-3">
-      <SignInMethodSkeleton />
-      {shapes.length > 0 && (
-        <div className="flex flex-col">
-          {shapes.map((shape) => (
-            <FieldRowSkeleton key={shape.key} shape={shape} />
-          ))}
-        </div>
-      )}
-      {!shapes.some((shape) => shape.key === "apiKey") && children}
-    </div>
+    <Bone className="h-[calc(2.75rem+2px)] w-full rounded-xl any-pointer-coarse:h-[calc(1.5rem+46px)]" />
   );
 }
 
@@ -878,19 +842,22 @@ function EnvForm({
   return (
     <form
       ref={formRef}
-      className="flex flex-col gap-2 rounded-lg border border-border/50 p-3 animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
+      className="flex min-w-0 flex-1 flex-col gap-1.5 animate-in fade-in-0 duration-200 motion-reduce:animate-none"
       onSubmit={(event) => {
         event.preventDefault();
         event.stopPropagation();
         if (!busy && name.trim()) void submit();
       }}
     >
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-1">
-          <Label htmlFor={`${id}-name`}>{msg("cli_settings.env.name")}</Label>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="min-w-32 flex-[2]">
+          <Label htmlFor={`${id}-name`} className="sr-only">
+            {msg("cli_settings.env.name")}
+          </Label>
           <Input
             {...field}
             id={`${id}-name`}
+            placeholder={msg("cli_settings.env.name")}
             autoFocus={!editing}
             value={name}
             onChange={(event) => {
@@ -899,11 +866,14 @@ function EnvForm({
             }}
           />
         </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <Label htmlFor={`${id}-value`}>{msg("cli_settings.env.value")}</Label>
+        <div className="min-w-32 flex-[3]">
+          <Label htmlFor={`${id}-value`} className="sr-only">
+            {msg("cli_settings.env.value")}
+          </Label>
           <Input
             {...field}
             id={`${id}-value`}
+            placeholder={msg("cli_settings.env.value")}
             autoFocus={editing !== null}
             value={value}
             onChange={(event) => {
@@ -912,15 +882,36 @@ function EnvForm({
             }}
           />
         </div>
+        <div className="flex shrink-0 items-center">
+          <Button
+            type="submit"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={msg("local_providers.wizard.save")}
+            disabled={busy || !name.trim()}
+            aria-busy={busy}
+          >
+            {busy ? (
+              <Spinner name="cli-env-save" idle={<Check className="size-4" aria-hidden />} />
+            ) : (
+              <Check className="size-4" aria-hidden />
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={msg(editing ? "settings.secrets.cancel_edit" : "settings.secrets.cancel")}
+            disabled={busy}
+            onClick={onClose}
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+        </div>
       </div>
-      <FieldMessage id={`${id}-error`} message={error} />
-      <Button type="submit" className="w-full" disabled={busy || !name.trim()} aria-busy={busy}>
-        {busy && <Spinner />}
-        {msg("local_providers.wizard.save")}
-      </Button>
-      <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={onClose}>
-        {msg(editing ? "settings.secrets.cancel_edit" : "settings.secrets.cancel")}
-      </Button>
+      {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
     </form>
   );
 }
@@ -965,11 +956,39 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
       formRef.current?.querySelector("input")?.focus();
   };
 
+  const form = (
+    <EnvForm
+      key={open}
+      env={env}
+      editing={editing}
+      busy={busy}
+      save={saveEnv}
+      onClose={close}
+      formRef={formRef}
+    />
+  );
+
   return (
     <WideSetting
       icon={BracketsCurly}
       label={msg("cli_settings.env.title")}
       description={msg("cli_settings.env.hint")}
+      action={
+        open === null && (
+          <Button
+            ref={addRef}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            autoFocus={returned}
+            aria-label={msg("cli_settings.env.add")}
+            onClick={() => setOpen("")}
+          >
+            <Plus className="size-4" aria-hidden />
+          </Button>
+        )
+      }
     >
       {env.length > 0 && (
         <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
@@ -977,39 +996,47 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
             <RemovableRow
               key={name}
               className={cn(
-                "flex items-center justify-between gap-3 px-3 py-2 transition-colors duration-200 motion-reduce:transition-none",
-                open === name && "bg-muted/60",
+                "flex justify-between gap-1.5 py-1 pe-1",
+                open === name ? "items-start ps-1" : "items-center ps-3",
               )}
             >
-              <div className="flex min-w-0 flex-col items-start">
-                <code dir="ltr" className="max-w-full truncate font-mono text-sm">
-                  {name}
-                </code>
-                <bdi dir="ltr" className="max-w-full truncate text-xs text-muted-foreground">
-                  {value}
-                </bdi>
-              </div>
-              <div className="flex shrink-0 items-center">
-                <TooltipButton
-                  tooltip={formatMsg("settings.secrets.edit_aria", { name })}
-                  side="top"
-                >
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="text-muted-foreground hover:text-foreground"
-                    aria-label={formatMsg("settings.secrets.edit_aria", { name })}
-                    aria-pressed={open === name}
-                    disabled={busy}
-                    onClick={() => {
-                      setReturned(false);
-                      setOpen(open === name ? null : name);
-                    }}
+              {open === name ? (
+                form
+              ) : (
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <code dir="ltr" className="max-w-[50%] shrink-0 truncate font-mono text-sm">
+                    {name}
+                  </code>
+                  <bdi
+                    dir="ltr"
+                    className="min-w-0 truncate font-mono text-xs text-muted-foreground"
                   >
-                    <PencilSimple className="size-4" aria-hidden />
-                  </Button>
-                </TooltipButton>
+                    {value}
+                  </bdi>
+                </div>
+              )}
+              <div className={cn("flex shrink-0 items-center", open === name && "min-h-9")}>
+                {open !== name && (
+                  <TooltipButton
+                    tooltip={formatMsg("settings.secrets.edit_aria", { name })}
+                    side="top"
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="text-muted-foreground hover:text-foreground"
+                      aria-label={formatMsg("settings.secrets.edit_aria", { name })}
+                      disabled={busy}
+                      onClick={() => {
+                        setReturned(false);
+                        setOpen(name);
+                      }}
+                    >
+                      <PencilSimple className="size-4 group-hover/btn:-rotate-12" aria-hidden />
+                    </Button>
+                  </TooltipButton>
+                )}
                 <TooltipButton tooltip={msg("cli_settings.env.remove")} side="top">
                   <Button
                     type="button"
@@ -1033,29 +1060,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
           {error}
         </p>
       )}
-      {open === null ? (
-        <Button
-          ref={addRef}
-          type="button"
-          variant="outline"
-          className="w-full"
-          autoFocus={returned}
-          onClick={() => setOpen("")}
-        >
-          <Plus aria-hidden="true" />
-          {msg("cli_settings.env.add")}
-        </Button>
-      ) : (
-        <EnvForm
-          key={open}
-          env={env}
-          editing={editing}
-          busy={busy}
-          save={saveEnv}
-          onClose={close}
-          formRef={formRef}
-        />
-      )}
+      {open !== null && !editing && form}
     </WideSetting>
   );
 }
@@ -1097,100 +1102,5 @@ export function SettingsLoadError({ onRetry }: { onRetry: () => void }) {
         </Button>
       }
     />
-  );
-}
-
-const TYPE_FIELDS: Record<string, readonly string[]> = {
-  "oauth-business": ["gcpProject", "gcpLocation"],
-  "gemini-api-key": ["apiKey"],
-  "agent-platform": ["apiKey", "gcpProject", "gcpLocation"],
-};
-
-/**
- * Antigravity's sign-in: the method is a saved setting with its own fields, over
- * the terminal that signs in with a browser. A saved key needs no terminal.
- */
-export function SignInFields({
-  provider,
-  onReady,
-  children,
-}: {
-  provider: HostCliProvider;
-  /** A saved key, or project, signs in on its own. */
-  onReady?: () => void;
-  /** The browser sign-in. */
-  children?: React.ReactNode;
-}) {
-  const { settings, failed, reload, save } = useCliSettings(provider.id);
-  const [error, setError] = React.useState<string | null>(null);
-  const field = (key: string) => settings?.fields.find((each) => each.key === key);
-  const picked = field("signInType");
-  const type = String(picked?.value ?? picked?.default ?? "oauth-personal");
-  const browser = type.startsWith("oauth-");
-  const ready =
-    type === "gemini-api-key"
-      ? field("apiKey")?.stored === true
-      : type === "agent-platform" &&
-        (field("apiKey")?.stored === true ||
-          Boolean(field("gcpProject")?.value && field("gcpLocation")?.value));
-  const tell = React.useRef(onReady);
-  React.useEffect(() => {
-    tell.current = onReady;
-  });
-  React.useEffect(() => {
-    if (ready) tell.current?.();
-  }, [ready]);
-  React.useEffect(() => {
-    if (!settings) return;
-    const own = settings.fields.filter((each) => TYPE_FIELDS[type]?.includes(each.key));
-    rememberLayout(signInFieldsKey(provider.id), own.map(fieldShape));
-  }, [settings, type, provider.id]);
-  const wait = useWait({
-    key: "cli-settings",
-    active: !settings && !failed,
-    subject: provider.id,
-    failed,
-  });
-  if (failed && !settings) return <SettingsLoadError onRetry={reload} />;
-  if (!settings)
-    return (
-      <LoadingArea wait={wait}>
-        <SkeletonStatus>
-          <SignInFieldsSkeleton id={provider.id} />
-        </SkeletonStatus>
-      </LoadingArea>
-    );
-  const saveSignIn: SaveSettings = async (change, changed) => {
-    const failure = await save(change, changed);
-    if (!failure) {
-      void loadLoginFolders(true);
-      tellAccountsChanged(provider.id);
-    }
-    return failure;
-  };
-  const shown = TYPE_FIELDS[type] ?? [];
-  return (
-    <div className="flex flex-col gap-3">
-      <SignInMethodSelect
-        value={type}
-        methods={(picked?.options ?? []).map((id) => ({ id }))}
-        error={error}
-        onChange={async (next) => {
-          // A browser sign-in that still runs belongs to the method the user left.
-          await cancelSetup("antigravity");
-          setError((await saveSignIn({ values: { signInType: next } }, picked))?.text ?? null);
-        }}
-      />
-      {shown.length > 0 && (
-        <div className="flex flex-col">
-          {settings.fields
-            .filter((each) => shown.includes(each.key))
-            .map((each) => (
-              <FieldRow key={each.key} field={each} save={saveSignIn} />
-            ))}
-        </div>
-      )}
-      {(browser || !provider.installed) && children}
-    </div>
   );
 }

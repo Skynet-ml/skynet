@@ -168,8 +168,8 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 # environment through KERN_PROCARGS2, and no sandbox profile blocks that (SKY-1182).
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
-# app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
-SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
+# app's AUTH_SECRET, which the backend does not read.
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET")
 
 
 def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:

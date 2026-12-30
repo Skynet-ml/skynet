@@ -353,11 +353,11 @@ function TextChange({ before, after }: { before: string; after: string }) {
                 {part.text}
               </span>
             ) : part.type === "add" ? (
-              <ins key={i} className={cn("rounded-[3px] no-underline", ADDED_FILL, ADDED_TONE)}>
+              <ins key={i} className={cn("no-underline", ADDED_FILL, ADDED_TONE)}>
                 {part.text}
               </ins>
             ) : (
-              <del key={i} className={cn("rounded-[3px] text-destructive", REMOVED_FILL)}>
+              <del key={i} className={cn("text-destructive", REMOVED_FILL)}>
                 {part.text}
               </del>
             ),

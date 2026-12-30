@@ -220,6 +220,7 @@ def ensure(
     draft_owner: str | None = None,
     chat_folder: Path | None = None,
     accounts: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> AppTerminal:
     """Return the chat's running shell, and start one when there is none.
 
@@ -231,6 +232,7 @@ def ensure(
         chat_folder: The folder that keeps the chat's CLI accounts, or ``None`` for a draft. A shell
             that already runs keeps the accounts it started with.
         accounts: The CLI accounts that the user picked and did not send yet, by provider id.
+        cwd: The folder that a new shell starts in; ``None`` is the home folder.
 
     Returns:
         The running shell.
@@ -262,7 +264,7 @@ def ensure(
         argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
         if nonce is not None:
             terminal.marks = MarkReader(nonce)
-        terminal.start(env, argv=argv)
+        terminal.start(env, cwd=cwd, argv=argv)
         _TERMINALS[chat_id] = terminal
         if draft_owner is not None and draft not in _DRAFTS:
             _DRAFTS[draft] = _Draft(draft_owner, time.monotonic())

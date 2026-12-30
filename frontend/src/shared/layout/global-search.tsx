@@ -6,15 +6,21 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import { ChatsCircle, MagnifyingGlass, AgentRobot, SignOut, Sparkle } from "@/shared/ui/icons";
+import { ChatsCircle, MagnifyingGlass, AgentRobot, Plug, SignOut, Sparkle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 
 import {
+  isArchivedChat,
   listConversations,
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
-import { SETTINGS_TABS, settingsSearchEntries, useSettingsModal } from "@/features/settings";
+import {
+  SETTINGS_TABS,
+  settingsSearchEntries,
+  useOpenMcpSetup,
+  useSettingsModal,
+} from "@/features/settings";
 import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { useWait } from "@/shared/hooks/use-wait";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
@@ -35,6 +41,7 @@ import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { Bone, IconBone, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { waitText } from "@/shared/ui/wait-progress";
 import { SlidingRow } from "@/shared/ui/sliding-row";
@@ -100,6 +107,7 @@ export function GlobalSearch() {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === "admin";
   const { open: settingsOpen, setOpen: setSettingsOpen, openTo, guided } = useSettingsModal();
+  const openMcpSetup = useOpenMcpSetup();
   const hostedAvailable = useHostedFeaturesAvailable();
   const agentPanel = useGeneralistPanelStateOptional();
   const [open, setOpen] = React.useState(false);
@@ -148,6 +156,14 @@ export function GlobalSearch() {
             },
           ]
         : []),
+      {
+        id: "action-mcp",
+        group: "actions",
+        label: msg("settings.mcp.palette"),
+        keywords: splitKeywords(msg("settings.mcp.palette_keywords")),
+        icon: Plug,
+        run: openMcpSetup,
+      },
       // The Mac app keeps its local session: Log out unlinks the hosted account.
       ...(!isLocalMode() || linkState === true
         ? [
@@ -195,6 +211,7 @@ export function GlobalSearch() {
     isAdmin,
     hostedAvailable,
     openTo,
+    openMcpSetup,
     router,
     locale,
     linkState,
@@ -283,7 +300,7 @@ export function GlobalSearch() {
     void listConversations(undefined, controller.signal)
       .then((rows) => {
         if (controller.signal.aborted) return;
-        if (rows) setChats(rows);
+        if (rows) setChats(rows.filter((row) => !isArchivedChat(row)));
         setListFailed(!rows);
       })
       .finally(() => {
@@ -329,6 +346,7 @@ export function GlobalSearch() {
     active: listLoading,
     failed: !open || listFailed,
     typicalMs: 2000,
+    skeletonFirst: true,
   });
   const searchWait = useWait({
     key: "chat-search",
@@ -336,11 +354,17 @@ export function GlobalSearch() {
     subject: chatQuery,
     failed: !open || searchFailed,
     typicalMs: 2000,
+    skeletonFirst: true,
   });
   // The text search also covers the titles in the list, so with a text only its answer counts.
   const chatsFailed = chatQuery ? searchFailed : listFailed;
   const chatsWait = searchWait ?? listWait;
   const chatsProgress = chatsWait && waitText(chatsWait);
+  // While other rows show, the ring's place tells of the chats, so no row moves under the pointer.
+  const chatBones =
+    chatsLoading &&
+    searchesChats &&
+    (filteredItems.length === 0 || (!query.trim() && chats.length === 0));
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -490,13 +514,21 @@ export function GlobalSearch() {
                 {chatsProgress.percent} {chatsProgress.time}
               </span>
             )}
-            {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
+            {chatsLoading && (
+              <Spinner
+                size="xs"
+                className="shrink-0 text-muted-foreground"
+                name="global-search-chats"
+                idle={<Bone className="size-3" />}
+              />
+            )}
           </div>
 
           <div
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
+            aria-busy={chatsLoading || undefined}
             className="relative isolate h-[min(22rem,55vh)] overflow-y-auto edge-fade-y [--edge-fade-start:0px] border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
             {filteredItems.length > 0 && <SlidingHighlight />}
@@ -560,21 +592,32 @@ export function GlobalSearch() {
                   </section>
                 );
               })
-            ) : (
+            ) : !chatBones ? (
               <p className="flex h-full items-center justify-center text-[0.8125rem] text-muted-foreground">
-                {!searchesChats || !(chatsLoading || chatsFailed)
-                  ? msg("app.shell.search.no_matches")
-                  : chatsLoading
-                    ? ""
-                    : msg("sidebar.chats.load_failed")}
+                {searchesChats && chatsFailed
+                  ? msg("sidebar.chats.load_failed")
+                  : msg("app.shell.search.no_matches")}
               </p>
+            ) : null}
+            {chatBones && (
+              <div aria-hidden="true">
+                <p className="px-2 pb-1 pt-2.5 text-xs">
+                  <TextBone>{groupLabels.chats}</TextBone>
+                </p>
+                {["w-1/2", "w-2/3", "w-2/5", "w-3/5"].map((width) => (
+                  <div key={width} className="flex h-8 items-center gap-2.5 px-2">
+                    <IconBone />
+                    <Bone className={cn("h-3", width)} />
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 
           <div className="flex min-w-0 shrink-0 select-none items-center gap-2 overflow-x-auto border-t border-border/60 px-2 py-1">
             <SlidingRow
               activeKey={scope}
-              pillClassName="rounded-md bg-accent"
+              pillClassName="rounded-soft bg-accent"
               role="radiogroup"
               aria-label={msg("app.shell.search.scope_aria")}
               className="flex min-w-0 flex-1 items-center gap-0.5"
@@ -591,7 +634,7 @@ export function GlobalSearch() {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setScope(value)}
                   className={cn(
-                    "h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-2 text-xs transition-colors duration-100",
+                    "h-6 min-w-0 flex-1 cursor-pointer truncate rounded-soft px-2 text-xs transition-colors duration-100",
                     scope === value
                       ? "font-medium text-foreground"
                       : "text-muted-foreground hover:text-foreground",

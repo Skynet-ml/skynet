@@ -429,6 +429,41 @@ async def test_the_model_list_follows_the_account(home: Path, asked: list[str | 
         assert set(asked) == {expected}
 
 
+async def test_only_opencode_lists_its_models_in_the_projects_folder(
+    home: Path, asked: list[str | None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """OpenCode starts in the chat's folder, whose config can add models; a listing without one keeps its default.
+
+    Args:
+        home: The fake home.
+        asked: The fake CLI starts.
+        monkeypatch: The patcher.
+        tmp_path: The project folder.
+    """
+    folders: list[Path] = []
+
+    async def start(self: opencode.OpenCodeSession, cwd: Path, extra_env: dict[str, str]) -> None:
+        """Note the working folder.
+
+        Args:
+            self: The session.
+            cwd: The working folder.
+            extra_env: The account's variables.
+
+        Raises:
+            OSError: Always.
+        """
+        folders.append(cwd)
+        raise OSError
+
+    monkeypatch.setattr(opencode.OpenCodeSession, "_start", start)
+    await registry.host_cli_listing(project=tmp_path)
+    await registry.host_cli_listing()
+    assert folders[0] == tmp_path
+    assert len(folders) == 2
+    assert folders[1] != tmp_path
+
+
 @pytest.mark.parametrize("provider", ["pi", "opencode"])
 async def test_the_command_list_follows_the_account(home: Path, asked: list[str | None], provider: str) -> None:
     """The composer's menu shows the commands of the chat's account."""
@@ -464,9 +499,29 @@ def test_a_run_uses_the_first_opencode_account(home: Path) -> None:
         assert cli_turn_runner._account_id(provider) == (FIRST if provider == "opencode" else work)
 
 
-@pytest.mark.parametrize("provider", ["copilot", "antigravity", "muse", "kiro"])
+@pytest.mark.parametrize("provider", ["copilot", "muse", "kiro"])
 def test_a_cli_without_a_proven_second_sign_in_takes_no_second_account(home: Path, provider: str) -> None:
     """The comment above ``VENDORS`` has the reason for each one."""
     with pytest.raises(AccountError) as error:
         cli_accounts.add(provider)
     assert error.value.reason == "unknown_provider"
+
+
+@pytest.mark.parametrize(
+    "provider", ["claude-code", "codex-cli", "antigravity", "pi", "opencode", "fx", "acp:factory-droid"]
+)
+def test_a_chat_switches_accounts_until_the_user_turns_it_off(home: Path, provider: str) -> None:
+    """The switch is on by default, and a removed value turns it on again."""
+    [field] = [row for row in cli_settings.fields_for(provider) if row["key"] == "autoSwitchAccount"]
+    assert (field["kind"], field["default"]) == ("toggle", True)
+    assert cli_settings.switches_accounts(provider)
+    for value, switches in ((False, False), (True, True), (False, False), (None, True)):
+        cli_settings.save_settings(provider, {"values": {"autoSwitchAccount": value}})
+        assert cli_settings.switches_accounts(provider) is switches
+
+
+@pytest.mark.parametrize("provider", ["copilot", "muse", "unknown"])
+def test_a_cli_with_one_account_has_no_switch(home: Path, provider: str) -> None:
+    """There is no other account to go to, so the settings must not offer it."""
+    assert "autoSwitchAccount" not in {row["key"] for row in cli_settings.fields_for(provider)}
+    assert not cli_settings.switches_accounts(provider)

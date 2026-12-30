@@ -452,6 +452,47 @@ describe("tab group, take over and stop", () => {
   });
 });
 
+describe("a deleted chat", () => {
+  it("closes its own tabs, and leaves the user's, a taken-over one and another chat's", async () => {
+    const { browser } = makeBrowser();
+    const ids = () => browser.state().tabs.map((tab) => tab.tabId);
+    const user = browser.newTab().id;
+    await browser.run(CHAT, "tabs_create", {});
+    await browser.run(CHAT, "tabs_create", {});
+    await browser.run("chat-2", "tabs_create", {});
+    const [, taken, , other] = ids();
+    browser.takeOver(taken as string);
+    browser.chatDeleted(CHAT);
+    // The taken-over tab left the agent group, so it comes last.
+    expect(ids()).toEqual([user, other, taken]);
+  });
+});
+
+describe("the tab limit", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("gives an agent the slot of the longest idle agent tab, never one of the user's", async () => {
+    vi.useFakeTimers();
+    const { browser } = makeBrowser();
+    const ids = () => browser.state().tabs.map((tab) => tab.tabId);
+    const user = browser.newTab().id;
+    for (let i = 0; i < 11; i += 1) await browser.run("old-chat", "tabs_create", {});
+    const before = ids();
+    vi.advanceTimersByTime(29 * 60_000);
+    expect(textOf(await browser.run(CHAT, "tabs_create", {}))).toContain("The browser has 12 tabs");
+    const [, oldest, next] = before;
+    await browser.run("old-chat", "tabs_select", { tabId: oldest });
+    browser.select(user);
+    vi.advanceTimersByTime(2 * 60_000);
+    expect((await browser.run(CHAT, "tabs_create", {})).isError).toBeUndefined();
+    expect(ids()).toHaveLength(12);
+    expect(ids()).toEqual(expect.arrayContaining([user, oldest]));
+    expect(ids()).not.toContain(next);
+    // The user's own new tab closes nothing.
+    expect(() => browser.newTab()).toThrow("The browser has 12 tabs");
+  });
+});
+
 describe("the agent's cursor", () => {
   afterEach(() => vi.useRealTimers());
 

@@ -7,7 +7,7 @@ import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { chatToMarkdown, downloadChatMarkdown } from "@/shared/lib/chat-export";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -29,23 +29,29 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
  *
  * Args:
  *   title: The chat's title; empty before the chat has one.
+ *   forkedFrom: The chat that this one is a fork of; its `onOpen` is null when the source is gone.
  *   messages: The chat's messages, for Copy chat and Export chat.
  *   onRename: Saves a new title; null when the chat is not saved yet.
  *   conversationId: The saved chat's key, for Share link; null before the chat is saved.
  *   workspace: The workspace pane's state and toggle.
+ *   actions: More controls, before the Share menu.
  */
 export function ChatHeader({
   title,
+  forkedFrom = null,
   messages,
   onRename,
   conversationId,
   workspace,
+  actions,
 }: {
   title: string | undefined;
+  forkedFrom?: { title: string; onOpen: (() => void) | null } | null;
   messages: readonly AgentMessage[];
   onRename: ((title: string) => void) | null;
   conversationId: string | null;
   workspace: { open: boolean; toggle: () => void };
+  actions?: React.ReactNode;
 }) {
   const [renaming, setRenaming] = React.useState(false);
   // The title shows only once the chat has messages, so an untitled one reads as the sidebar row does.
@@ -55,6 +61,14 @@ export function ChatHeader({
   const workspaceLabel = msg(
     workspace.open ? "submit.agentic_ide.hide_workspace" : "submit.agentic_ide.show_workspace",
   );
+
+  const origin =
+    forkedFrom &&
+    formatMsg("shared.agent.forked_from", {
+      title:
+        forkedFrom.title.trim() ||
+        msg("auto.features.agent.panel.components.conversationdrawer.untitled"),
+    });
 
   return (
     // An empty chat shows only its greeting: no title and no rule under the header.
@@ -96,32 +110,56 @@ export function ChatHeader({
           </ClippedTitle>
         </span>
       )}
-      {/* Always in place, so the header does not change; an empty chat has nothing to share yet. */}
-      <ShareMenu
-        messages={messages}
-        title={title}
-        conversationId={conversationId}
-        disabled={!hasMessages}
-      />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
+      {hasMessages &&
+        origin &&
+        (forkedFrom?.onOpen ? (
+          <button
             type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-pressed={workspace.open}
-            onClick={workspace.toggle}
-            className={cn(
-              "text-muted-foreground hover:text-foreground",
-              workspace.open && "text-foreground",
-            )}
-            aria-label={workspaceLabel}
+            onClick={forkedFrom.onOpen}
+            title={origin}
+            className="min-w-0 truncate rounded-md px-1.5 py-1 text-start text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:bg-accent/60 focus-visible:outline-none"
+            dir="auto"
           >
-            <SidebarSimple className="size-3.5 ltr:-scale-x-100" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{workspaceLabel}</TooltipContent>
-      </Tooltip>
+            {origin}
+          </button>
+        ) : (
+          <span
+            title={origin}
+            className="min-w-0 truncate px-1.5 py-1 text-xs text-muted-foreground"
+            dir="auto"
+          >
+            {origin}
+          </span>
+        ))}
+      <div className="ms-auto flex shrink-0 items-center gap-2">
+        {actions}
+        {/* Always in place, so the header does not change; an empty chat has nothing to share yet. */}
+        <ShareMenu
+          messages={messages}
+          title={title}
+          conversationId={conversationId}
+          disabled={!hasMessages}
+        />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-pressed={workspace.open}
+              onClick={workspace.toggle}
+              className={cn(
+                "text-muted-foreground hover:text-foreground",
+                workspace.open && "text-foreground",
+              )}
+              aria-label={workspaceLabel}
+            >
+              <SidebarSimple className="size-3.5 ltr:-scale-x-100" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{workspaceLabel}</TooltipContent>
+        </Tooltip>
+      </div>
     </div>
   );
 }
@@ -174,7 +212,7 @@ function ShareMenu({
                 size="icon-xs"
                 disabled={disabled}
                 aria-label={label}
-                className="ms-auto text-muted-foreground hover:text-foreground data-[state=open]:bg-accent/60 data-[state=open]:text-foreground"
+                className="text-muted-foreground hover:text-foreground data-[state=open]:bg-accent/60 data-[state=open]:text-foreground"
               >
                 <Export className="size-3.5" />
               </Button>

@@ -2972,8 +2972,8 @@ void it("a long app build shows one progress line in place of its caption", asyn
   try {
     await flush();
     assert.ok(!view.host.querySelector('[role="progressbar"]'));
-    now += 3000;
-    await act(async () => mock.timers.tick(3000));
+    now += 6000;
+    await act(async () => mock.timers.tick(6000));
     assert.equal(view.host.querySelectorAll('[role="progressbar"]').length, 1);
     assert.equal(view.host.querySelectorAll('[role="status"]').length, 1);
   } finally {
@@ -3005,8 +3005,15 @@ function waitClock() {
 }
 
 const { expectedWait } = await import("@/shared/lib/wait-estimate");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+/** Drop the times that the tests before taught. */
+function forgetWaits() {
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+}
 
 void it("a failed edit of a saved artifact teaches no write time", async () => {
+  forgetWaits();
   const clock = waitClock();
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   try {
@@ -3025,6 +3032,7 @@ void it("a failed edit of a saved artifact teaches no write time", async () => {
 });
 
 void it("a write that the user comes back to keeps its true start", async () => {
+  forgetWaits();
   const clock = waitClock();
   const draft = { callId: "c-long", artifactId: null, title: "Plan", kind: null, content: null };
   const first = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
@@ -3046,7 +3054,8 @@ void it("a write that the user comes back to keeps its true start", async () => 
   }
 });
 
-void it("a pane that joins a running build shows its whole time and teaches nothing", async () => {
+void it("a pane that joins a running build shows its progress after 5 seen seconds and teaches nothing", async () => {
+  forgetWaits();
   const realTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((f: () => void, ms?: number) =>
     realTimeout(f, (ms ?? 0) >= 2000 ? 1 : ms)) as typeof setTimeout;
@@ -3080,7 +3089,9 @@ void it("a pane that joins a running build shows its whole time and teaches noth
   try {
     await settle(building, view.host);
     await clock.pass(500);
-    assert.ok(view.host.querySelector('[role="progressbar"]'), "the wait is already long");
+    assert.ok(!view.host.querySelector('[role="progressbar"]'), "the user just came to it");
+    await clock.pass(5000);
+    assert.ok(view.host.querySelector('[role="progressbar"]'));
     built = true;
     await settle((host) => !!host.querySelector("iframe"), view.host);
     assert.ok(view.host.querySelector("iframe"));

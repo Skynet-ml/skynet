@@ -17,7 +17,9 @@ import {
 import { useDarkMode } from "@/shared/hooks/use-dark-mode";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { cn } from "@/shared/lib/utils";
+import { openInDefaultApp } from "./agent/file-actions";
 import { type CommandTracker, fadeIn, trackCommands } from "./xterm-commands";
+import { linkTerminal, webLinkHandler } from "./xterm-links";
 
 /** One read of the shell: the output after an offset, and the offset to ask for next. */
 export interface ShellChunk {
@@ -257,6 +259,7 @@ function terminalTheme(c: TerminalPalette): ITheme {
  *   onChunk: Gets each read.
  *   onLost: A read failed and the view stopped; only without `follow`.
  *   controlRef: Gets the view's focus call.
+ *   folder: The project folder; Cmd+click then opens the files that the output names.
  *   label: The terminal's accessible name.
  *   className: The host element's classes; it must give the view a size.
  */
@@ -267,6 +270,7 @@ export function XtermView({
   onChunk,
   onLost,
   controlRef,
+  folder = null,
   label,
   className,
 }: {
@@ -276,16 +280,17 @@ export function XtermView({
   onChunk?: (chunk: ShellChunk) => void;
   onLost?: () => void;
   controlRef?: React.Ref<XtermControl>;
+  folder?: string | null;
   label: string;
   className?: string;
 }) {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const termRef = React.useRef<XTerm | null>(null);
   const trackerRef = React.useRef<CommandTracker | null>(null);
-  const latest = React.useRef({ io, onChunk, onLost, follow });
+  const latest = React.useRef({ io, onChunk, onLost, follow, folder });
   React.useEffect(() => {
-    latest.current = { io, onChunk, onLost, follow };
-  }, [io, onChunk, onLost, follow]);
+    latest.current = { io, onChunk, onLost, follow, folder };
+  }, [io, onChunk, onLost, follow, folder]);
   React.useImperativeHandle(
     controlRef,
     () => ({
@@ -337,6 +342,7 @@ export function XtermView({
         scrollback: prefs.scrollback,
         // Decorations draw the rail beside a failed command's output.
         allowProposedApi: true,
+        linkHandler: webLinkHandler,
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -344,6 +350,12 @@ export function XtermView({
       if (term.element) fadeIn(term.element);
       termRef.current = term;
       trackerRef.current = trackCommands(term);
+      linkTerminal(term, () => {
+        const { folder } = latest.current;
+        return folder && window.skynetDesktop?.openFile
+          ? (path) => openInDefaultApp(folder, path)
+          : null;
+      });
       let size = "";
       const sync = () => {
         // A hidden pane has no size; fitting it would give the shell one column.

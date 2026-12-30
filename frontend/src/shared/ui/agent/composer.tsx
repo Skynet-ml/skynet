@@ -9,14 +9,18 @@ import {
   CaretLeft,
   CaretRight,
   Check,
+  FolderOpen,
   Microphone,
   Plus,
   Square,
   BookOpenText,
+  ChatText,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
+import { takeSecrets, type PastedSecret } from "@/shared/lib/pasted-secrets";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { sliderStops, stepEffort } from "@/shared/lib/effort-slider";
 import { effortLabel } from "@/shared/lib/model-efforts";
 
@@ -28,14 +32,16 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { RemovableRow, rowKey, RowList, RowPresence } from "@/shared/ui/list-motion";
 import { TextSelection, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
 import { ComposerLoader } from "./composer-loader";
-import { handleComposerEscape } from "./composer-keys";
-import { MAX_ATTACHMENT_MB, describeAttachments, splitClaimed } from "./file-attachments";
-import { isUnsupportedImage, type MediaAttachment, mediaKind, TileRow } from "./media-attachments";
+import { handleComposerEscape, heldKeyActs, isModLetter, reachesControl } from "./composer-keys";
+import { DraftStashMenu, type DraftStash, type StashedDraft } from "./draft-stash";
+import { splitClaimed } from "./file-attachments";
+import { type MediaAttachment, TileRow } from "./media-attachments";
 import {
   NO_PARTS,
   asMessage,
@@ -49,10 +55,10 @@ import {
   type ModelParts,
 } from "./model-parts";
 import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory } from "./input-history";
+import { PastedSecrets } from "./pasted-secrets";
 import { PastedTextCard } from "./pasted-text-card";
 import { DraftAttachments } from "./file-tiles";
 import {
-  attachedFile,
   joinPastes,
   shouldAttachPaste,
   splitPastes,
@@ -60,7 +66,16 @@ import {
 } from "./pasted-text";
 import { PendingMessages } from "./pending-messages";
 import { suggestKeyAction } from "./next-prompt";
-import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queue";
+import type { LineComment } from "./line-comments";
+import { appendSent, sentDraft } from "./sent-draft";
+import { sortAttachments } from "./sort-attachments";
+import {
+  appendToDraft,
+  editableInComposer,
+  midTurnKeyAction,
+  type MidTurnQueue,
+  type PendingMessage,
+} from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
 import { standingTags } from "./tagged-content";
 import {
@@ -83,10 +98,14 @@ import type { AgentMessage, ModelTag } from "./types";
 import { DictationDraft } from "./dictation-draft";
 import { DictationWave } from "./dictation-wave";
 import {
+  chatHref,
+  matchChats,
   matchMentions,
   matchModels,
   matchSkills,
   mentionAt,
+  pathToken,
+  type ChatMention,
   type ModelMention,
   type SkillMention,
 } from "./file-mentions";
@@ -96,7 +115,7 @@ import {
   type KeptDocument,
   type RichEditorHandle,
 } from "./rich-markdown/editor";
-import { tagMarkOf } from "./rich-markdown/markdown";
+import { schema, tagMarkOf } from "./rich-markdown/markdown";
 import { docModelTokens, insertTag, type DocModelToken } from "./rich-markdown/tag-records";
 import { useSkillHover } from "./skill-hover-card";
 import { enterIsEditing } from "./rich-markdown/rules";
@@ -120,7 +139,7 @@ const inTypedText = (change: (typed: string) => Message) => (draft: string) => {
 // rounded square with a 20px icon, no press scale, and only the focus ring animates (60ms).
 // A touch device gets a 44px target.
 const COMPOSER_ACTION =
-  "size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11 shrink-0 rounded-[8px] p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
+  "size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11 shrink-0 rounded-soft p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
 
 const NO_CURSOR: CursorBlock = { text: "", offset: 0, base: 1, inTag: false };
 
@@ -135,6 +154,11 @@ interface ComposerProps {
   chatKey?: string | number;
   /** The editor state of each chat that was on screen, by `chatKey`. The composer fills it. */
   editorDocs?: Map<string | number, KeptDocument>;
+  /**
+   * The pasted keys that wait for the user, by `chatKey`. The composer fills it. They are never in
+   * `value`, so no draft, stash or message holds one before the user puts it there.
+   */
+  pastedSecrets?: Map<string | number, PastedSecret[]>;
   value: string;
   /**
    * The new draft with the models that it tags and the places in it that the user did not write.
@@ -154,7 +178,11 @@ interface ComposerProps {
   onUpdate?: (update: (text: string) => Message) => void;
   /** A take or a queued message's edit will add to this draft. Returns the call that ends the work. */
   onHold?: () => () => void;
+  /** Takes the files and line comments of a queued message that the user edits. Without it, such a message has no edit. */
+  onTakeBack?: (sent: { media: readonly MediaAttachment[]; comments: readonly LineComment[] }) => void;
   onSubmit: () => void;
+  /** Send the first message of a new chat and stay on the new-chat screen: Cmd/Ctrl+Enter. */
+  onSubmitInBackground?: () => void;
   onStop?: () => void;
   placeholder?: string;
   disabled?: boolean;
@@ -188,6 +216,9 @@ interface ComposerProps {
   claimsFile?: (file: File) => boolean;
   /** Receives the one file `claimsFile` claimed. */
   onAttachFile?: (file: File) => void;
+  /** Receives every picked, pasted or dropped file in place of the draft: the
+   *  files belong to the question that the typed text answers. */
+  takesFiles?: (files: File[]) => void;
   /** Receives picked, pasted or dropped image, video and audio files, which
    *  then go with the message as files, not as text. */
   onMediaFiles?: (files: File[]) => void;
@@ -241,8 +272,15 @@ interface ComposerProps {
   sendsEmpty?: boolean;
   /** Repository file paths that "@" lists, as in Codex; a pick puts "@path " in the draft. */
   mentions?: readonly string[];
+  /** The files and folders of the chat's folder for "@", null until the first list is here. A folder
+   *  ends with "/". `refresh` runs each time the menu opens. */
+  folderFiles?: { paths: readonly string[] | null; refresh: () => void };
+  /** The drafts that the user put aside with Cmd/Ctrl+S. */
+  stash?: DraftStash;
   /** Installed skills that "@" lists above the files, as in Codex; a pick puts "$name " in the draft. */
   skills?: readonly SkillMention[];
+  /** The user's other chats for "@"; a pick puts a link with the chat's id in the draft. */
+  chats?: readonly ChatMention[];
   /** Models that "@" lists first; a pick puts "@name " in the draft, or "@name effort " for a model
    *  with effort levels. A full name that the user types is a tag too. `onChange` gives the tags.
    *  Keep one array while the list is the same. */
@@ -293,10 +331,11 @@ function knownDefault({ efforts, defaultEffort }: ModelMention): string | undefi
   return defaultEffort && efforts?.includes(defaultEffort) ? defaultEffort : undefined;
 }
 
-/** One "@" menu row: a model, a skill or a repository file. */
+/** One "@" menu row: a model, a skill, another chat or a repository file. */
 type MentionItem =
   | { kind: "model"; model: ModelMention }
   | { kind: "skill"; skill: SkillMention }
+  | { kind: "chat"; chat: ChatMention }
   | { kind: "file"; path: string };
 
 /** The row of an "@" item for the highlight. A path also counts by its file name. */
@@ -309,13 +348,16 @@ function mentionHighlightRow(item: MentionItem, typed: string): HighlightRow {
     };
   if (item.kind === "skill")
     return { key: `skill:${item.skill.name}`, exact: item.skill.name.toLowerCase() === query };
-  const path = item.path.toLowerCase();
+  if (item.kind === "chat")
+    return { key: `chat:${item.chat.id}`, exact: item.chat.title.toLowerCase() === query };
+  const path = item.path.toLowerCase().replace(/\/$/, "");
   return { key: `file:${item.path}`, exact: path === query || path.endsWith(`/${query}`) };
 }
 
 const MENTION_HEADINGS = {
   model: "agent.mention.models",
   skill: "agent.mention.skills",
+  chat: "agent.mention.chats",
   file: "agent.mention.menu",
 } as const;
 
@@ -436,11 +478,14 @@ function tabIsEditing(view: EditorView): boolean {
 export function Composer({
   chatKey,
   editorDocs,
+  pastedSecrets,
   onUpdate,
   onHold,
+  onTakeBack,
   value,
   onChange,
   onSubmit,
+  onSubmitInBackground,
   onStop,
   placeholder,
   disabled,
@@ -457,6 +502,7 @@ export function Composer({
   acceptsMidTurn,
   claimsFile,
   onAttachFile,
+  takesFiles,
   onMediaFiles,
   onOriginalFiles,
   originals,
@@ -470,7 +516,10 @@ export function Composer({
   media,
   sendsEmpty = false,
   mentions,
+  folderFiles,
+  stash,
   skills,
+  chats,
   models,
   focusKey = 0,
   modelTags = NO_TAGS,
@@ -636,6 +685,26 @@ export function Composer({
   const setFiles = (files: AttachedFile[]) =>
     putDraft(joinPastes({ ...draft, files }), draftTags);
 
+  const [ownSecrets] = React.useState(() => new Map<string | number, PastedSecret[]>());
+  const [, showSecrets] = React.useReducer((count: number) => count + 1, 0);
+  const secretsOf = pastedSecrets ?? ownSecrets;
+  const secretsKey = chatKey ?? "";
+  const secrets = secretsOf.get(secretsKey) ?? [];
+  const changeSecrets = (update: (secrets: PastedSecret[]) => PastedSecret[]) => {
+    const next = update(secretsOf.get(secretsKey) ?? []);
+    if (next.length) secretsOf.set(secretsKey, next);
+    else secretsOf.delete(secretsKey);
+    showSecrets();
+  };
+  /** Whether a pasted key still waits. The message can need it, so the user decides about it first. */
+  const secretWaits = () => {
+    if (!secrets.length) return false;
+    toast.info(msg("agent.pasted_secret.decide"));
+    return true;
+  };
+  // When the user pressed Cmd/Ctrl+Shift+V, which pastes a key as it is.
+  const plainPasteAt = React.useRef(-Infinity);
+
   const [slashHighlight, setSlashHighlight] = React.useState<Highlight | null>(null);
   // Escape hides the menu for this exact draft; typing shows it again.
   const [slashDismissed, setSlashDismissed] = React.useState<string | null>(null);
@@ -644,22 +713,10 @@ export function Composer({
   // open next to the model menu or another popup.
   const [focused, setFocused] = React.useState(false);
   const plainDraft = !draft.pastes.length && !draft.files.length;
-  // The CLI's command that the user picked in the menu. A command of this app can have the same
-  // name, so the pick decides which one runs, until the first word changes.
-  const [cliPick, setCliPick] = React.useState<string | null>(null);
-  const cliPicked =
-    cliPick !== null &&
-    /^\S*/.exec(draft.text)![0] === `/${cliPick}` &&
-    !!slash?.commands.some((c) => c.send && c.name === cliPick);
-  React.useEffect(() => {
-    if (cliPick !== null && !cliPicked) setCliPick(null);
-  }, [cliPick, cliPicked]);
   // A draft that runs as a command marks "/name" as a token.
   const tokenLength =
     slash && ownSlash && !picking && plainDraft && !disabled && !locked
-      ? cliPicked
-        ? cliPick.length + 1
-        : slashTokenLength(draft.text, slash.commands)
+      ? slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
   const ready = models ?? NO_MODELS;
@@ -686,7 +743,7 @@ export function Composer({
     ? null
     : pickingCommand
       ? optionsMenu(pickingCommand, draft.text)
-      : ownSlash && !cliPicked && slashDismissed !== draft.text
+      : ownSlash && slashDismissed !== draft.text
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
@@ -706,7 +763,7 @@ export function Composer({
     ? sliderStops(step.model.efforts ?? [], knownDefault(step.model) === undefined)
     : [];
   const mention =
-    (mentions?.length || skills?.length || models?.length) &&
+    (mentions?.length || folderFiles || skills?.length || chats?.length || models?.length) &&
     canPick &&
     !step &&
     !cursor.inTag &&
@@ -722,11 +779,20 @@ export function Composer({
         ...(skills ? matchSkills(skills, mention.query) : []).map(
           (skill): MentionItem => ({ kind: "skill", skill }),
         ),
-        ...(mentions ? matchMentions(mentions, mention.query) : []).map(
+        ...matchChats(chats ?? [], mention.query).map(
+          (chat): MentionItem => ({ kind: "chat", chat }),
+        ),
+        ...matchMentions(mentions ?? folderFiles?.paths ?? [], mention.query).map(
           (path): MentionItem => ({ kind: "file", path }),
         ),
       ]
     : [];
+  const filesPending = Boolean(mention && !mentions && folderFiles && !folderFiles.paths);
+  const mentionOpen = Boolean(mention);
+  const refreshFiles = folderFiles?.refresh;
+  React.useEffect(() => {
+    if (mentionOpen) refreshFiles?.();
+  }, [mentionOpen, refreshFiles]);
   const mentionLabel = models?.length
     ? "agent.mention.menu_models"
     : skills?.length
@@ -814,7 +880,6 @@ export function Composer({
     // In a picker the draft is only the options' filter, not a message to keep.
     if (picker && onUpdate) updateLeft(() => "");
     setPicker(null);
-    setCliPick(null);
     prefixDraft.current = null;
     setSlashHighlight(null);
     setSlashDismissed(null);
@@ -843,35 +908,42 @@ export function Composer({
 
   // A paste that clears the draft passes "": `valueRef` updates only after the next render.
   const attachFiles = (picked: File[], base = valueRef.current) => {
+    if (takesFiles) {
+      takesFiles(picked);
+      return;
+    }
     const {
       claimed,
       extra,
-      rest: kept,
+      rest,
     } = claimsFile ? splitClaimed(picked, claimsFile) : { claimed: null, extra: [], rest: picked };
-    const rest = kept.filter((file) => !isUnsupportedImage(file));
-    for (const file of kept)
-      if (isUnsupportedImage(file))
-        toast.error(msg("agent.media.unsupported", { name: file.name }));
     if (claimed) onAttachFile?.(claimed);
     for (const file of extra)
       toast.error(msg("agent.composer.attach_one_dataset", { name: file.name }));
-    const media = onMediaFiles ? rest.filter((file) => mediaKind(file)) : [];
+    const { media, cards } = sortAttachments(rest, Boolean(onMediaFiles));
     if (media.length) onMediaFiles?.(media);
-    const files = rest.filter((file) => !media.includes(file));
-    if (!files.length) return;
-    const read = describeAttachments(files);
-    for (const name of read.tooLarge)
-      toast.error(msg("agent.composer.attach_too_large", { name, max_mb: MAX_ATTACHMENT_MB }));
-    if (!read.attached.length) return;
-    const added = read.attached.map((file) => attachedFile(file.name, file.text));
+    if (!cards.length) return;
     const { parts, tags } = latestDraft(base);
-    putDraft(joinPastes({ ...parts, files: [...parts.files, ...added] }), tags);
-    onOriginalFiles?.(read.attached.map((a, i) => ({ file: a.file, card: added[i]!.id })));
+    putDraft(joinPastes({ ...parts, files: [...parts.files, ...cards.map(({ card }) => card)] }), tags);
+    onOriginalFiles?.(cards.map(({ file, card }) => ({ file, card: card.id })));
   };
 
   /** Take a file paste or a long text paste as a card; true when the composer took it. */
-  const handlePaste = (e: ClipboardEvent): boolean => {
+  const handlePaste = (e: ClipboardEvent, view: EditorView): boolean => {
     const pasted = e.clipboardData?.getData("text/plain") ?? "";
+    const pastedAsIs = e.timeStamp - plainPasteAt.current < 1000;
+    plainPasteAt.current = -Infinity;
+    const found =
+      isLocalMode() && !pastedAsIs ? takeSecrets(pasted, secrets.map(({ name }) => name)) : null;
+    if (found) {
+      e.preventDefault();
+      changeSecrets((all) => [...all, ...found.secrets]);
+      if (shouldAttachPaste(found.rest)) {
+        if (picking) setPicking(null);
+        setPastes([...draft.pastes, found.rest], picking ? "" : draft.text);
+      } else if (found.rest) view.pasteText(found.rest);
+      return true;
+    }
     // Office apps put a picture of the copied cells beside the text; only a
     // paste with no text is a file paste.
     const pastedFiles = Array.from(e.clipboardData?.files ?? []);
@@ -888,6 +960,19 @@ export function Composer({
     }
     setPastes([...draft.pastes, pasted], picking ? "" : draft.text);
     return true;
+  };
+
+  /** Add the paths of dropped folders. Only the Mac app knows them. */
+  const mentionFolders = (folders: readonly File[]) => {
+    const paths = folders
+      .map((folder) => window.skynetDesktop?.pathForFile?.(folder))
+      .filter((path): path is string => Boolean(path) && !/["\r\n]/.test(path!));
+    if (!paths.length) return;
+    const added = `${paths.map((path) => pathToken(`${path}/`)).join(" ")} `;
+    updateDraft(
+      inTypedText((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")} ${added}` : added)),
+    );
+    refocus();
   };
 
   const refocus = () => requestAnimationFrame(() => editorRef.current?.focus());
@@ -908,7 +993,7 @@ export function Composer({
   const micRef = React.useRef<HTMLButtonElement>(null);
 
   /** Run the draft as a command, when the user wrote its name. */
-  const runDraft = () => ownSlash && !cliPicked && runSlash(draft.text);
+  const runDraft = () => ownSlash && runSlash(draft.text);
 
   /** Run a command that the user typed or picked. */
   React.useEffect(() => {
@@ -970,8 +1055,6 @@ export function Composer({
       setPicking(menu.items[index].name);
       onChange("");
     } else {
-      const picked = menu.kind === "commands" ? menu.items[index] : undefined;
-      if (picked?.send) setCliPick(picked.name);
       onChange(joinPastes({ ...draft, text: completeSlash(menu, index) }));
     }
     refocus();
@@ -1032,8 +1115,17 @@ export function Composer({
       const { value: model, label } = item.model;
       const token = modelTokenText(item.model, ready);
       view.dispatch(pickTag(view.state.tr, { value: model, label }, token, from, to, true));
+    } else if (item.kind === "chat") {
+      // A model can write a title, so the mark keeps an "@" or "$" name in it from acting.
+      const marks = [
+        schema.marks.link.create({ href: chatHref(item.chat.id) }),
+        schema.marks.model_part.create(),
+      ];
+      const title = schema.text(item.chat.title.replace(/\s+/g, " ").trim(), marks);
+      const tr = view.state.tr.replaceWith(from, to, [title, schema.text(" ")]);
+      view.dispatch(tr.scrollIntoView());
     } else {
-      const token = item.kind === "skill" ? `$${item.skill.name} ` : `@${item.path} `;
+      const token = item.kind === "skill" ? `$${item.skill.name} ` : `${pathToken(item.path)} `;
       view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
     }
     view.focus();
@@ -1044,7 +1136,7 @@ export function Composer({
     // A running reply already shows in the chat, so the refusal needs no words; the draft
     // and its files stay and go with Send once the reply ends.
     if (mediaWaiting) return;
-    if (!hasDraft) return;
+    if (!hasDraft || secretWaits()) return;
     if (value.trim().length > maxLength) {
       setLengthNotice(value);
       return;
@@ -1052,18 +1144,19 @@ export function Composer({
     const message = asMessage({ text: value, modelParts });
     if (acceptsMidTurn && !acceptsMidTurn(message)) return;
     setLengthNotice(null);
-    // Steer interrupts: stop the answer, then send this message as the next turn.
-    if (mode === "steer" && onStop) {
+    // A CLI cannot run a command inside a turn, so a command waits for the turn's end.
+    if (mode === "queue" || (ownSlash && slash && sentCommand(draft.text, slash.commands)))
+      midTurn.queue(message);
+    else if (midTurn.canSteer || !onStop) midTurn.steer(message);
+    // This turn takes no message: stop it, then send this one as the next turn.
+    else {
       midTurn.interruptWith(message);
       onStop();
-    } else if (mode === "steer" && !(ownSlash && slash && sentCommand(draft.text, slash.commands)))
-      midTurn.steer(message);
-    // A CLI cannot run a command inside a turn, so a command waits for the turn's end.
-    else midTurn.queue(message);
+    }
     onChange("");
   };
 
-  const handleSubmit = (e: { preventDefault: () => void }) => {
+  const handleSubmit = (e: { preventDefault: () => void }, inBackground = false) => {
     e.preventDefault();
     // Send during a take ends it and sends once its words are in the draft, so no word is lost.
     if (dictating) {
@@ -1078,14 +1171,15 @@ export function Composer({
       sendMidTurn(readDevicePrefs().followUp);
       return;
     }
-    if (disabled || dictating || !canSend) return;
+    if (disabled || dictating || secretWaits() || !canSend) return;
     if (sendBlocked) {
       toast.info(sendBlocked);
       return;
     }
     // The layout effect on value shrinks the textarea when the host clears the
     // draft; a Send the host refuses keeps the draft and its height.
-    onSubmit();
+    if (inBackground && onSubmitInBackground) onSubmitInBackground();
+    else onSubmit();
   };
 
   const submitPrefixed = React.useEffectEvent(() => {
@@ -1121,17 +1215,48 @@ export function Composer({
     submitAfterTake();
   }, [dictationKind, value]);
 
+  // A message with files or model tags needs a host that takes its files back.
+  const canEditPending = (item: PendingMessage) =>
+    !item.extra || Boolean(onTakeBack && editableInComposer(item));
+
   const editPending = async (id: string) => {
     const update = updateDraft;
+    const takeBack = onTakeBack;
+    const extra = midTurn?.queued.find((item) => item.id === id)?.extra;
     const release = onHold?.();
     try {
       const message = await midTurn?.edit(id);
       if (message == null) return;
+      if (extra) {
+        const { text: content, modelParts: written } = asWritten(message);
+        const { media: files, modelTags: tagged } = extra;
+        const sent = sentDraft({ role: "user", content, modelParts: written, media: files, modelTags: tagged });
+        const next = appendSent({ ...latest(), parts: modelPartsRef.current, tags: modelTagsRef.current }, sent);
+        onChange(next.text, next.tags, next.parts);
+        takeBack?.(sent);
+        refocus();
+        return;
+      }
       update(inTypedText((prev) => appendToDraft(prev, message)));
     } finally {
       release?.();
     }
     refocus();
+  };
+
+  const promotePending = (id: string) => {
+    if (!midTurn) return;
+    const item = midTurn.queued.find((entry) => entry.id === id);
+    const joins =
+      midTurn.canSteer &&
+      !item?.extra &&
+      (item?.mode !== "plan" || midTurn.takesPlans) &&
+      !(item && slash && sentCommand(item.text, slash.commands));
+    // The running turn cannot take this message: stop it, then send the message as the next turn.
+    if (streaming && onStop && !joins) {
+      midTurn.interrupt(id, noPlanMode);
+      onStop();
+    } else midTurn.promote(id, noPlanMode);
   };
 
   // The editor calls this before its own keys. A key it prevents is the
@@ -1141,9 +1266,76 @@ export function Composer({
     return e.defaultPrevented;
   };
 
+  const [stashOpen, setStashOpen] = React.useState(false);
+  const restoreStashed = (entry: StashedDraft) => {
+    // A picker's draft is only its filter.
+    const prior = picking ? "" : valueRef.current;
+    const next = appendSent(
+      { text: prior, tags: modelTagsRef.current, parts: modelPartsRef.current },
+      { ...entry, draft: entry.text },
+    );
+    setPicking(null);
+    onChange(next.text, next.tags, next.parts);
+    stash?.remove(entry.id);
+    setStashOpen(false);
+    refocus();
+  };
+  /** Cmd/Ctrl+S: put the draft aside, or bring one back to an empty composer. */
+  const toggleStash = (drafts: DraftStash) => {
+    if (!hasDraft || picking) {
+      const [first, ...more] = drafts.entries;
+      if (more.length) setStashOpen(true);
+      else if (first) restoreStashed(first);
+      return;
+    }
+    // The bytes of a file and the line comments are not in the text, so the stash cannot hold them.
+    if (sendsEmpty || splitPastes(value).files.length) {
+      toast.info(msg("agent.stash.files"));
+      return;
+    }
+    const result = drafts.save({ text: value, tags: modelTags, parts: modelParts });
+    if (result !== "saved") {
+      toast.error(msg(result === "full" ? "agent.stash.full" : "agent.stash.failed"));
+      return;
+    }
+    onChange("");
+    toast.success(msg("agent.stash.saved"));
+  };
+
+  const formRef = React.useRef<HTMLFormElement>(null);
+  const dictationKey = React.useEffectEvent((e: KeyboardEvent) => {
+    if (isModLetter(e, "d", true)) {
+      if (!showMic || !reachesControl(e, formRef.current)) return;
+      e.preventDefault();
+      if (recording) dictation.finish();
+      else micRef.current?.click();
+      return;
+    }
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+    if (!recording && dictationKind !== "busy" && !dictation.starting) return;
+    const at = e.target;
+    if (at !== document.body && !(at instanceof Node && formRef.current?.contains(at))) return;
+    // The first Escape drops the take; it must not also stop the running reply.
+    e.preventDefault();
+    e.stopPropagation();
+    dropTakeSend();
+    dictation.discard();
+  });
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => dictationKey(e);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   const keyDown = (e: KeyboardEvent, view: EditorView) => {
     // An IME owns its keys; Safari sends keyCode 229 without isComposing.
     if (e.isComposing || e.keyCode === 229) return;
+    if (isModLetter(e, "v", true)) plainPasteAt.current = e.timeStamp;
+    if (stash && isModLetter(e, "s", false)) {
+      e.preventDefault();
+      if (!e.repeat) toggleStash(stash);
+      return;
+    }
     const controlledPopupId = view.dom.getAttribute("aria-controls");
     const controlledPopup = controlledPopupId
       ? view.dom.ownerDocument.getElementById(controlledPopupId)
@@ -1152,6 +1344,10 @@ export function Composer({
       view.dom.getAttribute("aria-expanded") === "true" ||
       controlledPopup?.getAttribute("data-state") === "open";
     const popupOpen = Boolean(suggestion || menuOpen);
+    if (heldKeyActs(e, popupOpen)) {
+      e.preventDefault();
+      return;
+    }
     if (
       handleComposerEscape(
         e,
@@ -1291,15 +1487,33 @@ export function Composer({
     const { sendKey, followUp } = readDevicePrefs();
     // With Cmd/Ctrl+Enter as the send key, plain Enter is the editor's new line.
     if (bareKey && e.key === "Enter" && sendKey === "mod-enter") return;
+    // The rest of the keys send or queue the draft, which a held key must not do after a pick.
+    if (e.repeat && bareKey && (e.key === "Enter" || (e.key === "Tab" && streaming))) {
+      e.preventDefault();
+      return;
+    }
     if (midTurn && !disabled) {
       const action = midTurnKeyAction(e, {
         streaming: Boolean(streaming),
         draft: value,
         queuedCount: midTurn.queued.length,
+        holdsMore: sendsEmpty,
         sendKey,
         followUp,
       });
+      if (action === "send-now") {
+        const oldest = midTurn.queued.find((item) => !item.uncertain);
+        e.preventDefault();
+        if (oldest) promotePending(oldest.id);
+        return;
+      }
       if (action === "recall") {
+        const last = midTurn.queued.at(-1);
+        if (last?.extra && canEditPending(last)) {
+          e.preventDefault();
+          void editPending(last.id);
+          return;
+        }
         const message = midTurn.recallLast();
         if (message !== null) {
           e.preventDefault();
@@ -1330,6 +1544,18 @@ export function Composer({
       }
       return;
     }
+    // With Cmd/Ctrl+Enter as the send key, Shift makes the background start.
+    if (
+      onSubmitInBackground &&
+      e.key === "Enter" &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      e.shiftKey === (sendKey === "mod-enter")
+    ) {
+      e.preventDefault();
+      handleSubmit(e, true);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       handleSubmit(e);
@@ -1338,7 +1564,8 @@ export function Composer({
 
   return (
     <form
-      onSubmit={handleSubmit}
+      ref={formRef}
+      onSubmit={(e) => handleSubmit(e)}
       className={cn(
         "app-own-colors border-t border-border/40 px-3 pt-3 shrink-0",
         hasBar ? "pb-1.5" : "pb-3",
@@ -1362,23 +1589,19 @@ export function Composer({
           noPlanMode={noPlanMode}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}
-          onPromote={(id) => {
-            // Steer interrupts: stop the answer, then send this message as the next turn.
-            if (streaming && onStop) {
-              midTurn.interrupt(id, noPlanMode);
-              onStop();
-            } else midTurn.promote(id, noPlanMode);
-          }}
+          canEdit={canEditPending}
+          onResume={() => midTurn.resume(noPlanMode)}
+          onPromote={promotePending}
           onEdit={(id) => void editPending(id)}
           onRemove={midTurn.remove}
           onReorderQueued={midTurn.reorderQueued}
           onReorderSteering={midTurn.reorderSteering}
         />
       )}
-      <ComposerLoader active={Boolean(streaming)} radius={16} hue={streamingHue}>
+      <ComposerLoader active={Boolean(streaming)} radius={8} hue={streamingHue}>
         <div
           className={cn(
-            "relative rounded-2xl border border-border bg-muted/20 transition-colors duration-300",
+            "relative rounded-soft border border-border bg-muted/20 transition-colors duration-300",
             "focus-within:border-[var(--composer-accent,var(--primary-fill))]",
             // While the agent answers, the surface takes a faint tint of the rim light's
             // color, so the border and the light read as one piece.
@@ -1414,18 +1637,22 @@ export function Composer({
             setDropping(false);
             if (!canDrop || !dragsFiles(e)) return;
             e.preventDefault();
-            // A dropped folder is not a file to read, so it is skipped.
-            const files = Array.from(e.dataTransfer.items)
-              .filter((item) => item.kind === "file" && !item.webkitGetAsEntry?.()?.isDirectory)
-              .map((item) => item.getAsFile())
-              .filter((f): f is File => f !== null);
+            const files: File[] = [];
+            const folders: File[] = [];
+            for (const item of Array.from(e.dataTransfer.items)) {
+              const file = item.kind === "file" ? item.getAsFile() : null;
+              if (file) (item.webkitGetAsEntry?.()?.isDirectory ? folders : files).push(file);
+            }
             if (files.length) attachFiles(files);
+            // A folder is not a file to read. An agent on this computer gets its path; it still asks
+            // before it reads there.
+            if (folderFiles) mentionFolders(folders);
           }}
         >
           {dropping && (
             <div
               aria-hidden
-              className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border border-dashed border-primary-fill bg-background/85 text-sm font-medium text-foreground"
+              className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-soft border border-dashed border-primary-fill bg-background/85 text-sm font-medium text-foreground"
             >
               {msg("agent.composer.drop_files")}
             </div>
@@ -1563,7 +1790,7 @@ export function Composer({
                     tabIndex={-1}
                     aria-label={msg("app.nav.back")}
                     onClick={() => setEffortStep(null)}
-                    className="-ms-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted hover:text-foreground any-pointer-coarse:size-11"
+                    className="-ms-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-soft hover:bg-muted hover:text-foreground any-pointer-coarse:size-11"
                   >
                     <CaretLeft aria-hidden className="size-3.5 rtl:-scale-x-100" />
                   </button>
@@ -1666,8 +1893,27 @@ export function Composer({
                       </React.Fragment>
                     );
                   }
+                  if (item.kind === "chat") {
+                    return (
+                      <React.Fragment key={`chat:${item.chat.id}`}>
+                        {heading}
+                        <SlashRow
+                          id={`${mentionListId}-${i}`}
+                          active={i === mentionRow}
+                          onPick={() => pickMention(i)}
+                          onHover={() => moveMention(i)}
+                          icon={<ChatText className="size-4" />}
+                        >
+                          <span dir="auto" className="min-w-0 flex-1 truncate text-foreground">
+                            {item.chat.title}
+                          </span>
+                        </SlashRow>
+                      </React.Fragment>
+                    );
+                  }
                   const path = item.path;
-                  const cut = path.lastIndexOf("/") + 1;
+                  const isFolder = path.endsWith("/");
+                  const cut = path.replace(/\/$/, "").lastIndexOf("/") + 1;
                   return (
                     <React.Fragment key={`file:${path}`}>
                       {heading}
@@ -1676,7 +1922,13 @@ export function Composer({
                         active={i === mentionRow}
                         onPick={() => pickMention(i)}
                         onHover={() => moveMention(i)}
-                        icon={<FileTypeIcon name={path} className="size-4" />}
+                        icon={
+                          isFolder ? (
+                            <FolderOpen aria-hidden className="size-4" />
+                          ) : (
+                            <FileTypeIcon name={path} className="size-4" />
+                          )
+                        }
                       >
                         {/* A path reads left to right inside a row that follows the page direction. */}
                         <span className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -1696,7 +1948,8 @@ export function Composer({
                     </React.Fragment>
                   );
                 })}
-                {!mentionItems.length && (
+                {filesPending && <Skeleton aria-hidden className="mx-2.5 my-2 h-3.5 w-32" />}
+                {!mentionItems.length && !filesPending && (
                   <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     {msg(mentionNoMatch)}
                   </p>
@@ -1709,7 +1962,7 @@ export function Composer({
           <p role="status" className="sr-only">
             {menu && !menu.items.length
               ? msg("agent.slash.no_option_match")
-              : mention && !mentionItems.length
+              : mention && !mentionItems.length && !filesPending
                 ? msg(mentionNoMatch)
                 : ""}
           </p>
@@ -1798,6 +2051,17 @@ export function Composer({
               </RemovableRow>
             )}
           </RowPresence>
+          {!inline && (
+            <PastedSecrets
+              key={`secrets-${secretsKey}`}
+              secrets={secrets}
+              onChange={changeSecrets}
+              onInsert={(text) => {
+                updateDraft(inTypedText((typed) => appendToDraft(typed, text)));
+                if (shownChat.current.key === chatKey) refocus();
+              }}
+            />
+          )}
           {!inline && media?.progress}
           {!dictating ? (
             // `contents` keeps the layout; the box only catches the pointer on skill and model tokens.
@@ -1955,12 +2219,31 @@ export function Composer({
                 </TooltipButton>
               </>
             )}
-            {(recording || dictation.state.kind === "busy") && (
+            {stash && stash.entries.length > 0 && !dictating && (
+              <DraftStashMenu
+                entries={stash.entries}
+                open={stashOpen}
+                onOpenChange={setStashOpen}
+                onRestore={restoreStashed}
+                onRemove={stash.remove}
+                disabled={disabled || locked}
+                className={cn(COMPOSER_ACTION, "text-muted-foreground hover:text-foreground")}
+              />
+            )}
+            {(recording || dictation.state.kind === "busy" || dictation.downloading) && (
               <div
                 className={cn("flex min-w-0 items-center gap-2", inline ? "w-36" : "flex-1 px-2")}
               >
-                {!recording && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
-                {dictation.wait ? (
+                {/* A short wait shows the wave alone, which fills the place. */}
+                {!recording && dictation.wait && (
+                  <Spinner now className="size-3.5 shrink-0 text-muted-foreground" />
+                )}
+                {dictation.downloading ? (
+                  <WaitProgress
+                    wait={dictation.downloading}
+                    label={msg("agent.composer.offline_downloading")}
+                  />
+                ) : dictation.wait ? (
                   <WaitProgress wait={dictation.wait} label={msg("agent.composer.transcribing")} />
                 ) : (
                   <DictationWave
@@ -1975,7 +2258,7 @@ export function Composer({
               </div>
             )}
             <div className="relative ms-auto flex min-w-0 items-center justify-end gap-1.5">
-              {showMic && !recording && (
+              {showMic && dictation.available && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
                     ref={micRef}

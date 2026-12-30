@@ -265,7 +265,7 @@ export function SetupTour({
             <span
               key={i}
               className={cn(
-                "h-1 flex-1 rounded-full transition-colors duration-300",
+                "h-1 flex-1 transition-colors duration-300",
                 i <= index ? "bg-foreground" : "bg-border",
               )}
             />
@@ -309,9 +309,9 @@ export function SetupTour({
           </Button>
           <div className="ms-auto flex items-center gap-2">
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className={TOUCH_TAP_SQUARE}
+              className={cn(TOUCH_TAP_SQUARE, "text-muted-foreground hover:text-foreground")}
               aria-label={msg("experience.intake.back")}
               onClick={onBack}
             >

@@ -40,7 +40,7 @@ export function ConversationDrawerSkeleton({ shape = COLD_SHAPE }: { shape?: Cha
         >
           {shape.heading === "group" && (
             <div className="mb-1 flex h-8 items-center gap-1.5 ps-2.5 pe-1 text-sm">
-              <Skeleton width={16} height={16} borderRadius={4} />
+              <Skeleton width={16} height={16} borderRadius={0} />
               <Skeleton width={104} height={13} />
             </div>
           )}

@@ -64,6 +64,9 @@ const env = { apiUrl: "https://api.example.test", localMode: false };
 const server = { instructions: "Use short answers.", status: 200, puts: [] as string[] };
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input)).pathname;
+  if (path.endsWith("/local/dictation")) {
+    return Response.json({ available: true, languages: ["en", "he"], model: "unsupported" });
+  }
   if (!path.endsWith("/agent-instructions")) throw new Error(`unexpected request ${path}`);
   if (init?.method === "PUT") {
     const { instructions } = JSON.parse(String(init.body)) as { instructions: string };
@@ -271,4 +274,13 @@ void test("the shortcuts card shows the keys that Settings chose", async () => {
   assert.deepEqual(keys("agent.hotkeys.send"), ["Ctrl", "Enter"]);
   assert.deepEqual(keys("agent.hotkeys.newline"), ["Enter"]);
   assert.equal(keys("agent.hotkeys.steer"), undefined, "no key steers now");
+});
+
+void test("the dictation language shows only where dictation runs offline", async () => {
+  const label = msg("settings.chat.dictation_language" as Parameters<typeof msg>[0]);
+  const web = await mount(<ChatTab />);
+  assert.ok(!web.textContent.includes(label));
+  env.localMode = true;
+  const mac = await mount(<ChatTab />);
+  assert.ok(mac.textContent.includes(label));
 });

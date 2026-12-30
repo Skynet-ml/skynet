@@ -52,9 +52,10 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { LoadingArea } from "@/shared/ui/loading-area";
@@ -174,7 +175,7 @@ export function SyncButton({
       aria-pressed={state !== "off"}
       onClick={() => onToggle(state === "off")}
     >
-      {comparing ? <Spinner size="sm" /> : <CloudArrowUp className="size-4" />}
+      {comparing ? <Spinner name="skill-sync-compare" size="sm" idle={<CloudArrowUp className="size-4" />} /> : <CloudArrowUp className="size-4" />}
     </IconAction>
   );
 }
@@ -209,12 +210,20 @@ function FileIconImage({ path }: { path: string }) {
   );
 }
 
-function FileSpinner({ wait }: { wait: Wait | null }) {
+const LINES = ["w-2/5", "w-11/12", "w-4/5", "w-full", "w-3/5"];
+
+/** The bones of a file's text while it loads; a slow load shows its progress instead. */
+function FileLoading({ wait }: { wait: Wait | null }) {
   return (
-    <div className="flex flex-col items-center gap-3 py-10">
-      <Spinner />
-      <WaitProgress wait={wait} label={msg("share.loading")} />
-    </div>
+    <LoadingArea wait={wait}>
+      <SkeletonStatus>
+        <div className="flex flex-col gap-3">
+          {LINES.map((width) => (
+            <Bone key={width} className={cn("h-3.5", width)} />
+          ))}
+        </div>
+      </SkeletonStatus>
+    </LoadingArea>
   );
 }
 
@@ -240,10 +249,10 @@ function SkillFile({ id, path, raw }: { id: string; path: string; raw: boolean }
         }
       />
     ) : (
-      <FileSpinner wait={wait} />
+      <FileLoading wait={wait} />
     );
   }
-  if (!ready) return null;
+  if (!ready) return <FileLoading wait={null} />;
   if (data === null) {
     return (
       <p role="status" className="py-10 text-center text-sm text-muted-foreground">
@@ -403,7 +412,7 @@ export function SkillView({
           {files || failed ? (
             <SkillFile id={skill.id} path={file} raw={raw} />
           ) : (
-            <FileSpinner wait={wait} />
+            <FileLoading wait={wait} />
           )}
         </div>
       </div>
@@ -457,7 +466,7 @@ function SkillRow({
               <span className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
                 <span
                   aria-hidden
-                  className="size-2 rounded-full"
+                  className="size-2"
                   style={{ backgroundColor: "var(--status-cancelled)" }}
                 />
                 {msg("connectors.mcp.status.disabled")}

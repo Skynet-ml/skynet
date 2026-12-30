@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
+import { handleBadgeIpc } from "./badge";
+import { handleEditorIpc } from "./editors";
+import { keepAwake } from "./keep-awake";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
@@ -36,11 +39,11 @@ import { executableName, installedNames, isWindows } from "./platform";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
+import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
-import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
+import { buildChildEnv, fallbackPath, isLoadedEnvFile, loginShellPath } from "./shell-env";
 import {
   computeOnboardingState,
   httpStatus,
@@ -124,6 +127,9 @@ let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
 let sweptOrphans = false;
 let sweptSandboxes = false;
 let hostedLink: HostedLinkClient | null = null;
+/** The PATH of the login shell, to find the code editors. */
+let userPath = fallbackPath();
+let stopKeepAwake: (() => void) | null = null;
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -347,6 +353,7 @@ async function check(): Promise<void> {
     recheckQueued = false;
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
+    userPath = login.path;
     // Python packages come from Git, and a Windows computer can have none. The user's own Git stays first.
     const loginPath = isWindows() ? `${childPath(login.path)}${path.delimiter}${path.join(resourcesDir, "git", "cmd")}` : childPath(login.path);
     if (isWindows()) {
@@ -469,15 +476,17 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     REMOTE_DB_URL: dbUrl,
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
-    ...(sourceMode ? loadDevSecrets(dataDir) : {}),
   });
   const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
   const sandboxBin = installSandboxLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
+  // Windows has no build of the dictation library, and the web app hides the microphone without it.
+  const dictationLib = path.join(resourcesDir, "tinyasr", "libtinyasr.dylib");
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
+    APP_TINYASR_LIB: fs.existsSync(dictationLib) ? dictationLib : undefined,
     UV_PROJECT_ENVIRONMENT: path.join(runtimeDir, "venv"),
     UV_NO_PROGRESS: "1",
     // The version of the server image and CI. Without it uv takes the newest Python, and some packages have no build for it.
@@ -1150,6 +1159,15 @@ ipcMain.handle("folders:reveal", (event, folder: unknown) => {
   if (!fromAppPage(event)) return false;
   return revealPickedFolder(localStateDir, folder, shell);
 });
+handleEditorIpc({
+  ipcMain,
+  fromAppPage,
+  stateDir: localStateDir,
+  dataDir,
+  places: () => ({ dirs: searchDirs(userPath), home: app.getPath("home"), platform: process.platform }),
+  env: () => buildChildEnv(process.env, { PATH: userPath }),
+});
+handleBadgeIpc({ app, ipcMain, fromAppPage, focused: () => BrowserWindow.getFocusedWindow() !== null });
 
 /**
  * Make this app the handler of its URL scheme (skynet://, or skynet-staging://
@@ -1217,6 +1235,7 @@ if (!app.requestSingleInstanceLock()) {
       setupMicrophone(session.defaultSession, access, log);
     }
     createWindow();
+    stopKeepAwake = keepAwake({ working: async () => (await hostedLink?.agentWorking()) ?? false, blocker: powerSaveBlocker });
     applyTheme();
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
@@ -1230,6 +1249,7 @@ if (!app.requestSingleInstanceLock()) {
     holdQuitUntilStopped(
       () => {
         quitting = true;
+        stopKeepAwake?.();
         setShuttingDown(true);
         void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
         void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));

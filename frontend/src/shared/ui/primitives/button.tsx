@@ -35,19 +35,19 @@ const buttonVariants = cva(
         xs: "h-7 gap-1 rounded-md px-2.5 text-xs has-[>svg]:px-2 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
         lg: "h-10 rounded-md px-5 has-[>svg]:px-4",
-        pill: "h-10 rounded-full px-7 text-sm font-semibold has-[>svg]:px-5",
-        "pill-sm": "h-8 rounded-full px-5 text-xs font-semibold has-[>svg]:px-3.5",
-        "pill-lg": "h-12 rounded-full px-9 text-base font-semibold has-[>svg]:px-6",
-        icon: "size-9 rounded-md",
-        "icon-xs": "size-7 rounded-md [&_svg:not([class*='size-'])]:size-3.5",
-        "icon-sm": "size-8 rounded-md",
-        "icon-lg": "size-10 rounded-md",
+        pill: "h-10 rounded-none px-7 text-sm font-semibold has-[>svg]:px-5",
+        "pill-sm": "h-8 rounded-none px-5 text-xs font-semibold has-[>svg]:px-3.5",
+        "pill-lg": "h-12 rounded-none px-9 text-base font-semibold has-[>svg]:px-6",
+        icon: "size-9 rounded-soft",
+        "icon-xs": "size-7 rounded-soft [&_svg:not([class*='size-'])]:size-3.5",
+        "icon-sm": "size-8 rounded-soft",
+        "icon-lg": "size-10 rounded-soft",
       },
     },
     compoundVariants: [
       // Every icon button shows the hover box, fades it in over 150ms, and plays the icon motion (SKY-1330). An icon with
       // its own group-hover/btn motion, or a scale-x flip for RTL, keeps only its own transform.
-      // X, + and - icons stay still: see data-still-icon in globals.css.
+      // X and - icons stay still: see data-still-icon in globals.css.
       {
         size: ["icon", "icon-xs", "icon-sm", "icon-lg"],
         className:

@@ -1606,18 +1606,20 @@ void test("the commit list shows its wait outside the status, and only a good re
       : plain(input)) as typeof fetch;
   let now = 0;
   const clock = mock.method(performance, "now", () => now);
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   try {
     for (const [status, learned] of [
       [500, null],
-      [200, 3000],
+      [200, 6000],
     ] as const) {
       const { container, unmount } = await mount(repo);
       try {
         await React.act(async () =>
           container.querySelector<HTMLButtonElement>("#v2-repo-commit")!.click(),
         );
-        now += 3000;
+        now += 6000;
         // A tick of the wait shows its line.
         await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
         const list = document.querySelector("#v2-repo-commit-list")!;
@@ -1654,15 +1656,17 @@ void test("the accounts wait shows its line outside the status, and only a good 
     })) as typeof fetch;
   let now = 0;
   const clock = mock.method(performance, "now", () => now);
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   try {
     for (const [status, learned] of [
       [500, null],
-      [200, 3000],
+      [200, 6000],
     ] as const) {
       const { container, unmount } = await mount({ ...repo, repository: "" });
       try {
-        now += 3000;
+        now += 6000;
         // A tick of the wait shows its line.
         await React.act(async () => new Promise((resolve) => setTimeout(resolve, 700)));
         const line = container.querySelector('[role="progressbar"]');

@@ -338,7 +338,7 @@ function LiveFrame({
         inert={!shown || covered}
         onLoad={onLoad}
       />
-      {!uncovered && (!over || late) && <FrameLoading leaving={shown} />}
+      {!uncovered && (!over || late) && <FrameLoading name="artifact-frame" leaving={shown} />}
     </div>
   );
 }
@@ -346,16 +346,27 @@ function LiveFrame({
 /** A loading cover the size of the preview, so the layout does not move. */
 export function FrameLoading({
   label,
-  wait = null,
+  wait,
+  name,
   leaving = false,
 }: {
-  /** What takes the time, such as a build. A plain load shows the ring alone. */
+  /** What takes the time, such as a build. A plain load shows no caption. */
   label?: string;
-  /** The progress of a long wait. It takes the caption's place, with the same words. */
-  wait?: Wait | null;
   /** The page is ready under the cover, so the cover fades out. */
   leaving?: boolean;
-}) {
+} & (
+  | {
+      /** The progress of a long wait. It takes the caption's place, with the same words. */
+      wait: Wait | null;
+      name?: undefined;
+    }
+  | {
+      wait?: undefined;
+      /** What loads, for a cover whose caller follows no wait. */
+      name: string;
+    }
+)) {
+  const srLabel = label ?? msg("artifacts.loading");
   return (
     <div
       className={cn(
@@ -366,12 +377,14 @@ export function FrameLoading({
     >
       {!leaving && (
         <div className="flex h-full flex-col items-center justify-center gap-4 px-4">
-          <LoadingState
-            label={wait ? undefined : label}
-            srLabel={label ?? msg("artifacts.loading")}
-            className="py-0"
-          />
-          <WaitProgress wait={wait} label={label ?? msg("artifacts.loading")} />
+          {name !== undefined ? (
+            <LoadingState name={name} label={label} srLabel={srLabel} className="py-0" />
+          ) : (
+            <>
+              <LoadingState wait={wait} srLabel={srLabel} className="py-0" />
+              <WaitProgress wait={wait} label={srLabel} />
+            </>
+          )}
         </div>
       )}
     </div>
@@ -448,6 +461,12 @@ export function AppFrame({
     startedAt: build?.startedAt,
     // Only a page on screen ends a build; an error or a new open says nothing about its time.
     failed: view.kind !== "frame" || joined,
+  });
+  // The time before the first answer, which is a page or the start of a build.
+  const opening = useWait({
+    key: "artifact-open",
+    active: artifactId !== null && view.kind === "wait" && build === null,
+    failed: view.kind === "error",
   });
   const onErrorRef = React.useRef(onError);
   React.useEffect(() => {
@@ -574,7 +593,7 @@ export function AppFrame({
   if (!artifactId) {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <FrameLoading label={msg("artifacts.writing")} />
+        <FrameLoading name="artifact-write-app" label={msg("artifacts.writing")} />
       </div>
     );
   }
@@ -597,7 +616,7 @@ export function AppFrame({
   if (view.kind === "wait") {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <FrameLoading label={msg(view.label)} wait={wait} />
+        <FrameLoading label={msg(view.label)} wait={build ? wait : opening} />
       </div>
     );
   }

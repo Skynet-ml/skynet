@@ -40,7 +40,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -52,7 +52,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
+from ...api.model_catalog import CLI_EFFORTS, REASONING_EFFORTS, CatalogModel
 from ...billing.credential_safety import credential_fragments, redact_secret_text
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram, history_from_turns
@@ -495,13 +495,24 @@ class HelperThread:
         helper: The subagent's id.
         earlier: Its ended tasks, oldest first; empty for a new subagent.
         on_restart: Called when no session holds the earlier tasks, so the run gets them as text.
+        own_worktree: Whether this task asks for the subagent's own Git worktree.
     """
 
     helper: str
     earlier: tuple[HelperTask, ...] = ()
     on_restart: Callable[[], None] = field(default=lambda: None, compare=False)
+    own_worktree: bool = False
 
 
+_OWN_WORKTREE_PARAMETER = {
+    "type": "boolean",
+    "default": False,
+    "description": (
+        "True gives a new subagent its own Git worktree and branch, so subagents that change files at the same time "
+        "do not collide. It starts from the last commit, so it does not have your uncommitted changes. Its report "
+        "names the folder and the branch. Only for a model that runs on a coding CLI, in a Git repository."
+    ),
+}
 _PLAN_PROMPT = (
     "The chat is in plan mode. You can only read, and you have no tool that runs a command or changes something. "
     "Report your findings or a plan."
@@ -989,11 +1000,12 @@ def _check_before_each_call(lm: Any, check: Callable[[], None]) -> None:
     lm.forward = checked
 
 
-def model_efforts(entry: CatalogModel) -> tuple[str, ...]:
+def model_efforts(entry: CatalogModel, on_cli: bool = False) -> tuple[str, ...]:
     """Return the efforts a catalogue model accepts, in ladder order.
 
     Args:
         entry: The model's catalogue row.
+        on_cli: Whether the model runs on a host CLI, which can also list ``ultra``.
 
     Returns:
         The efforts. A thinking model with an unknown ladder accepts every
@@ -1002,7 +1014,8 @@ def model_efforts(entry: CatalogModel) -> tuple[str, ...]:
     if not entry.supports_thinking:
         return ()
     listed = set(REASONING_EFFORTS if entry.reasoning_efforts is None else entry.reasoning_efforts)
-    return tuple(level for level in REASONING_EFFORTS if level != "none" and level in listed)
+    ladder = CLI_EFFORTS if on_cli else REASONING_EFFORTS
+    return tuple(level for level in ladder if level != "none" and level in listed)
 
 
 def build_catalog(
@@ -1027,14 +1040,15 @@ def build_catalog(
         catalogue does not list it (a server default or a custom endpoint):
         then it accepts only the parent's effort, or none with thinking off.
     """
-    efforts = {entry.value: model_efforts(entry) for entry in entries}
+    on_cli = frozenset(cli_models)
+    efforts = {entry.value: model_efforts(entry, entry.value in on_cli) for entry in entries}
     if parent_model not in efforts:
         efforts[parent_model] = (parent_effort,) if parent_effort and parent_effort not in _THINKING_OFF else ()
     return SubagentCatalog(
         efforts=efforts,
         parent_model=parent_model,
         missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
-        cli_models=frozenset(cli_models),
+        cli_models=on_cli,
     )
 
 
@@ -1076,7 +1090,7 @@ def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, d
         )
     else:
         offered = {level for allowed in catalog.efforts.values() for level in allowed}
-        levels = [level for level in REASONING_EFFORTS if level in offered]
+        levels = [level for level in CLI_EFFORTS if level in offered]
         model_types = [{"type": "string", "enum": sorted(catalog.efforts)}]
         # An empty ``enum`` is valid JSON Schema, but a provider may reject it and fail the whole turn.
         effort_types = [{"type": "string", "enum": levels}] if levels else []
@@ -1652,6 +1666,7 @@ def subagent_tool(
         effort: str | None,
         call_id: str,
         thread: HelperThread,
+        own_worktree: bool = False,
     ) -> str:
         """Run the subagent as a child host CLI turn.
 
@@ -1662,12 +1677,18 @@ def subagent_tool(
             effort: The effort, or ``None`` for the CLI's default.
             call_id: The subagent call's id.
             thread: The subagent and its ended tasks.
+            own_worktree: Whether the subagent gets its own Git worktree.
 
         Returns:
             The CLI's reply, which is the subagent's report.
         """
         return await runner(
-            child_program(call_id, asks=True), task, model, effort, transcript_of(call_id, native_rows=True), thread
+            child_program(call_id, asks=True),
+            task,
+            model,
+            effort,
+            transcript_of(call_id, native_rows=True),
+            replace(thread, own_worktree=own_worktree),
         )
 
     def subagent(
@@ -1678,6 +1699,7 @@ def subagent_tool(
         title: str | None = None,
         wait: bool = False,
         request_id: str | None = None,
+        own_worktree: bool = False,
     ) -> str:
         """Start one subagent, and return its id or its report.
 
@@ -1689,6 +1711,7 @@ def subagent_tool(
             title: The task's short name, or ``None``.
             wait: Whether to wait a short time for the report.
             request_id: The caller's id of this request, or ``None``.
+            own_worktree: Whether a new subagent works in its own Git worktree.
 
         Returns:
             The subagent's id. With ``wait``, its report when it ends in time, or
@@ -1709,6 +1732,10 @@ def subagent_tool(
             )
         if table.closing.is_set():
             raise SubagentPickError("This turn is over, so it starts no subagent.")
+        if own_worktree and helper:
+            raise SubagentPickError("A subagent keeps its folder. Leave own_worktree out, or start a new subagent.")
+        if own_worktree and plan is not None:
+            raise SubagentPickError("This chat is in plan mode, so a subagent cannot get its own worktree.")
         started: concurrent.futures.Future[SubagentRun] = concurrent.futures.Future()
         if request_id:
             with lock:
@@ -1726,7 +1753,7 @@ def subagent_tool(
             try:
                 picked, own_effort = continued(helper, model) if helper else (model, None)
                 picked_effort = _tagged_effort(tags, picked or routing.catalog.parent_model, effort, own_effort)
-                return start_one(task, picked, picked_effort, helper or None, title or "", started)
+                return start_one(task, picked, picked_effort, helper or None, title or "", started, own_worktree)
             except BaseException as error:
                 if not started.done():
                     # A refused request started nothing, so the same id may try again.
@@ -1794,6 +1821,7 @@ def subagent_tool(
         helper: str | None,
         title: str,
         started: concurrent.futures.Future[SubagentRun],
+        own_worktree: bool,
     ) -> str:
         """Check the pick against the current models, then run the subagent.
 
@@ -1804,6 +1832,7 @@ def subagent_tool(
             helper: The subagent to continue, or ``None`` for a new one.
             title: The task's short name, or an empty string.
             started: Gets the run once its row shows.
+            own_worktree: Whether the subagent gets its own Git worktree.
 
         Returns:
             The report for the parent.
@@ -1860,7 +1889,11 @@ def subagent_tool(
                 if run_cli is None:
                     raise SubagentPickError(f"Model {picked!r} runs on a coding CLI, which this chat cannot start.")
                 # A host CLI bills the user's own CLI account, so it holds no wallet headroom.
-                return run_picked(partial(run_on_cli, run_cli, task, picked, picked_effort))
+                return run_picked(partial(run_on_cli, run_cli, task, picked, picked_effort, own_worktree=own_worktree))
+        if own_worktree:
+            raise SubagentPickError(
+                f"{picked!r} does not run on a coding CLI, so it cannot get its own worktree. Pick another model."
+            )
         # Route and hold the headroom before the row: a refused pick or an empty wallet
         # is a result for the model, and a failed call on screen only for a tagged model.
         with starting("start"):
@@ -2099,7 +2132,10 @@ def subagent_tool(
             "A result ends with the subagent's helper id: give it as `helper` to continue that subagent, also "
             "when it failed or was stopped."
         ),
-        args=tool_parameters(routing.catalog, fixed=routing.refresh is None),
+        args={
+            **tool_parameters(routing.catalog, fixed=routing.refresh is None),
+            **({"own_worktree": _OWN_WORKTREE_PARAMETER} if run_cli is not None and plan is None else {}),
+        },
     )
 
 

@@ -8,7 +8,7 @@ import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { Folder, FolderOpen, type Icon } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { exactText, visibleText } from "../lib/exact-value";
@@ -36,7 +36,7 @@ function FolderCardFrame({
   return (
     <div className={cn("rounded-md border border-border/50 bg-white dark:bg-card overflow-hidden", className)}>
       <div className="flex items-start gap-2.5 px-4 py-2.5">
-        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center bg-foreground/10 text-foreground/70">
           <Glyph className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -144,7 +144,6 @@ export function FolderAccessCard({
     }
   };
 
-  const spinner = <Spinner />;
   return (
     <FolderCardFrame
       icon={FolderOpen}
@@ -154,10 +153,14 @@ export function FolderAccessCard({
       actions={
         <>
           <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void resolve(false)}>
-            {busy === "deny" ? spinner : msg("agent.folder_access.deny")}
+            <BusyLabel busy={busy === "deny"} name="folder-access-deny">
+              {msg("agent.folder_access.deny")}
+            </BusyLabel>
           </Button>
           <Button type="button" size="sm" disabled={busy !== null} onClick={() => void resolve(true)}>
-            {busy === "allow" ? spinner : msg("agent.tool.use_folder.confirm")}
+            <BusyLabel busy={busy === "allow"} name="folder-access-allow">
+              {msg("agent.tool.use_folder.confirm")}
+            </BusyLabel>
           </Button>
         </>
       }

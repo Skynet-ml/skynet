@@ -19,7 +19,7 @@ import type { RepoFile } from "./lib";
 import { MENU_ROW, MiniSwitch } from "./menu-look";
 
 const iconButton =
-  "flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground";
+  "flex size-7 items-center justify-center rounded-soft text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground";
 
 /**
  * An icon button with a tooltip. `pressed` is a
@@ -171,17 +171,29 @@ function LoadingNotice({ wait }: { wait: Wait | null }) {
 /** A file the repository cannot give as text, or one still on its way, with its progress. */
 export function FileNotice({ file, wait = null }: { file: RepoFile; wait?: Wait | null }) {
   // An image or a PDF has no code lines: it waits as its own view does.
+  const type = drawnType(file.path);
   if (file.loading)
-    return drawnType(file.path) ? <DrawnLoading wait={wait} /> : <LoadingNotice wait={wait} />;
+    return type ? <DrawnLoading type={type} wait={wait} /> : <LoadingNotice wait={wait} />;
   if (!file.issue) return null;
   return <Notice>{msg(`submit.agentic_ide.review.issue.${file.issue}`)}</Notice>;
 }
 
-function DrawnLoading({ wait }: { wait: Wait | null }) {
+function DrawnLoading({ type, wait }: { type: string; wait: Wait | null }) {
   const label = msg("submit.agentic_ide.loading_file");
   return (
     <div className="flex min-h-full flex-col items-center justify-center px-4">
-      <LoadingState srLabel={label} />
+      <LoadingState
+        wait={wait}
+        srLabel={label}
+        skeleton={
+          <Bone
+            className={cn(
+              "mx-auto my-4 w-full",
+              type === "application/pdf" ? "aspect-[210/297] max-w-xl" : "aspect-[4/3] max-w-lg",
+            )}
+          />
+        }
+      />
       <WaitProgress wait={wait} label={label} />
     </div>
   );
@@ -226,7 +238,7 @@ function DrawnFile({ target, type }: { target: FileTarget; type: string }) {
     };
     // The key stands for the source: a new object for the same place reads nothing again.
   }, [sourceKey, target.path, type]);
-  if (!shown) return <DrawnLoading wait={wait} />;
+  if (!shown) return <DrawnLoading type={type} wait={wait} />;
   if ("issue" in shown) return <Notice>{shown.issue}</Notice>;
   if (type === "application/pdf")
     // Chrome's PDF viewer does not load in a sandboxed frame; the blob is typed as a PDF only.

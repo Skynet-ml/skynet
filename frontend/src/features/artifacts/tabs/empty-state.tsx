@@ -68,7 +68,7 @@ export function EmptyBones({ text }: { text: string }) {
   return (
     <div aria-hidden="true" className="flex flex-1 items-center justify-center p-6">
       <div className="flex max-w-xs flex-col items-center gap-3 text-center text-balance">
-        <Bone className="size-12 rounded-2xl" />
+        <Bone className="size-12 rounded-soft" />
         <p className="text-base font-medium">
           <TextBone>{text}</TextBone>
         </p>
@@ -116,7 +116,7 @@ function RowBones({ variant, short }: { variant: LoadingVariant; short: boolean 
   if (variant === "background")
     return (
       <div className="flex items-center gap-2 text-sm">
-        <Bone className="size-2.5 rounded-full" />
+        <Bone className="size-2.5 rounded-none" />
         <Bone className="size-3.5 rounded-sm" />
         {name}
         <Skeleton width={56} containerClassName="shrink-0 text-xs" />
@@ -125,7 +125,7 @@ function RowBones({ variant, short }: { variant: LoadingVariant; short: boolean 
   return (
     <>
       <div className="flex items-center gap-2 text-sm">
-        <Bone className={variant === "runs" ? "size-2 rounded-full" : "size-4 rounded-full"} />
+        <Bone className={variant === "runs" ? "size-2 rounded-none" : "size-4 rounded-none"} />
         {name}
         <Ghost>
           <Badge variant="secondary" size="sm">
@@ -231,12 +231,12 @@ export function useCodeWait(): Wait | null {
   return useWait({ key: "artifact-tab-code", active: true, typicalMs: 2000 });
 }
 
-/** Show the spinner of a tab whose code loads, where the code itself has the skeleton. */
+/** Show the load of a tab's code: plain bones, because the tab's own skeleton comes with the code. */
 export function CodeLoading({ className }: { className?: string }) {
   const wait = useCodeWait();
   return (
     <div className={cn("flex flex-col items-center justify-center gap-4 px-4 py-10", className)}>
-      <LoadingState srLabel={msg("artifacts.loading")} className="py-0" />
+      <LoadingState wait={wait} srLabel={msg("artifacts.loading")} className="py-0" />
       <WaitProgress wait={wait} label={msg("artifacts.loading")} />
     </div>
   );

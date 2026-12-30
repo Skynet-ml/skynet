@@ -11,9 +11,8 @@ import {
   TooltipTrigger,
 } from "@/shared/ui/primitives/tooltip";
 
-/** The "Fork from here" icon button in a message's action row. */
+/** The "Fork from this response" icon button in a reply's action row. */
 export function ForkButton({ onFork }: { onFork: () => void }) {
-  // Its own provider: the user bubble renders it outside the actions row.
   return (
     <TooltipProvider>
       <Tooltip>

@@ -5122,6 +5122,7 @@ dependencies = [
     { name = "uvicorn" },
     { name = "vercel-sandbox" },
     { name = "webauthn" },
+    { name = "websockets" },
     { name = "xlrd" },
 ]
 
@@ -5280,6 +5281,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.23" },
     { name = "vercel-sandbox", specifier = ">=0.10.0,<0.11" },
     { name = "webauthn", specifier = ">=2.5,<3" },
+    { name = "websockets", specifier = "==16.0" },
     { name = "xlrd", specifier = ">=2" },
 ]
 provides-extras = ["dev", "training", "render", "langsmith", "e2b", "daytona", "modal", "runloop", "kernel", "mosaic", "prime", "sail", "sbx", "ec2", "smol", "gke", "novita", "blaxel", "hyperbrowser", "runta", "superserve", "hf-sandbox"]

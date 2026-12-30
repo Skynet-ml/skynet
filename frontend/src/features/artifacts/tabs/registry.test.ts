@@ -146,12 +146,10 @@ test("a history replay, an error or another tool opens nothing", () => {
   );
 });
 
-test("only the terminal tools that type open the Terminal tab", () => {
+test("no terminal tool opens the Terminal tab", () => {
   const result = { status: "queued", tab: { kind: "terminal" } };
-  const open = { type: "open", tab: { kind: "terminal", ref: null, preview: false } };
-  assert.deepEqual(paneTabAction("terminal_run", "ok", result, true), open);
-  assert.equal(paneTabAction("terminal_read", "ok", result, true), null);
-  assert.equal(paneTabAction("terminal_stop", "ok", result, true), null);
+  for (const tool of ["terminal_run", "terminal_write", "terminal_read", "terminal_stop"])
+    assert.equal(paneTabAction(tool, "ok", result, true), null);
 });
 
 test("a browser tool that changes the page opens the Browser tab", () => {

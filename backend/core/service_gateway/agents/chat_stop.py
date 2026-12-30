@@ -21,6 +21,7 @@ from typing import Literal
 import anyio
 
 from ...local import app_terminal
+from ...local.chat_secrets import get_chat_secrets
 from .attachment_sandbox import stop_chat_runner
 from .cli_turn import end_chat_cli
 from .late_helpers import stop_late_turns
@@ -204,3 +205,4 @@ def stop_deleted_chat(conversation_id: str) -> None:
     stop_late_turns(conversation_id)
     stop_chat_runner(conversation_id)
     app_terminal.close(conversation_id)
+    get_chat_secrets().forget_chat(conversation_id)

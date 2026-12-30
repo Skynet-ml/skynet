@@ -63,7 +63,7 @@ export function SplitBar({
   ] as const;
   return (
     <div className="space-y-2 py-2.5">
-      <div className="flex h-2 overflow-hidden rounded-full">
+      <div className="flex h-2 overflow-hidden">
         {parts.map(([part, color, value]) => (
           <div key={part} className={color} style={{ width: `${value * 100}%` }} />
         ))}
@@ -71,7 +71,7 @@ export function SplitBar({
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {parts.map(([part, color, value]) => (
           <span key={part} className="inline-flex items-center gap-1.5">
-            <span className={`size-2 rounded-full ${color}`} />
+            <span className={`size-2 ${color}`} />
             {msg(`submit.split.label_${part}`)} <bdi>{Math.round(value * 100)}%</bdi>
           </span>
         ))}

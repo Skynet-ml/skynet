@@ -247,6 +247,7 @@ export function PaneHost({
   overviewAsk = 0,
   conversationId = null,
   chatKey = null,
+  folder = null,
   firstPaneChat,
   adoptedChatKey = null,
   onAdopted,
@@ -272,6 +273,8 @@ export function PaneHost({
   conversationId?: string | null;
   /** The chat that owns the tabs; a change closes the opened tabs. */
   chatKey?: string | null;
+  /** The chat's project folder on this Mac; null for a web chat. */
+  folder?: string | null;
   /** The number of the pane's first chat, from `newPaneChat`; a blank chat keeps it over a remount. */
   firstPaneChat?: number;
   /** The chat that a blank chat on screen became; its change from null keeps the opened tabs. */
@@ -695,6 +698,7 @@ export function PaneHost({
     changes,
     conversationId,
     chatKey,
+    folder,
     paneChat,
     background,
     jobDetail,
@@ -949,7 +953,7 @@ export function PaneHost({
           <div
             role="group"
             aria-label={msg("artifacts.tabs")}
-            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto edge-fade-x ps-2"
+            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto no-scrollbar edge-fade-x ps-2"
           >
             {row.map((tab) => {
               const artifact = artifactOf(tab);
@@ -993,7 +997,7 @@ export function PaneHost({
                           aria-label={formatMsg("artifacts.close_tab", { title: name })}
                           className={cn(
                             FOCUS_RING,
-                            "flex size-5 shrink-0 items-center justify-center rounded press duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
+                            "flex size-5 shrink-0 items-center justify-center rounded-soft press duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
                           )}
                           onClick={(e) => {
                             // The last tab closes the pane, and the row then shows an Overview
@@ -1043,7 +1047,7 @@ export function PaneHost({
               aria-label={msg("artifacts.new_tab")}
               className={cn(
                 FOCUS_RING,
-                "ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground press duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none",
+                "ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-soft text-muted-foreground press duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none",
               )}
               onClick={addTab}
             >

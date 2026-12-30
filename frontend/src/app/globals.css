@@ -244,7 +244,7 @@
   --code-punct: #78797c;
   --code-function: #2f5f8a;
 
-  --radius: 0.5rem;
+  --radius: 0px;
   --duration-fast: 120ms;
   --duration-base: 160ms;
   /* The time budget of every panel that answers a click: a menu or popover
@@ -559,11 +559,18 @@
    THEME INLINE — Tailwind v4 theme registration
    ════════════════════════════════════════════ */
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
+  /* Square corners everywhere: every radius step is zero. */
+  --radius: 0px;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+  --radius-4xl: 0px;
+  /* Empty states, the settings menu, the agent composer and the sidebar switcher keep a soft corner. */
+  --radius-soft: 0.5rem;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -777,7 +784,7 @@ h3 {
 }
 .Toastify__toast {
   min-height: 0 !important;
-  border-radius: 12px !important;
+  border-radius: 0 !important;
   width: fit-content !important;
 }
 .Toastify {
@@ -942,7 +949,7 @@ body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="
 }
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border-radius: 10px;
+  border-radius: 0;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
@@ -1094,7 +1101,7 @@ body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="
   }
 }
 
-/* X, + and - icons never move on hover. Shared buttons grow or turn the icon inside
+/* X and - icons never move on hover. Shared buttons grow or turn the icon inside
    them with Tailwind's rotate, scale and translate; this rule is outside every
    layer, so it wins over those utilities. */
 svg[data-still-icon] {
@@ -1115,7 +1122,7 @@ svg[data-still-icon] {
     justify-content: center;
     width: var(--close-btn-size, 26px);
     height: var(--close-btn-size, 26px);
-    border-radius: var(--close-btn-radius, 7px);
+    border-radius: var(--radius-soft);
     color: var(--muted-foreground);
     cursor: pointer;
     transition:
@@ -2114,7 +2121,7 @@ table {
   }
   table.table-stack tr {
     border: 1px solid var(--input);
-    border-radius: 1rem;
+    border-radius: 0;
     padding: 0.75rem 1rem;
     margin-bottom: 0.625rem;
     background: var(--background);
@@ -2149,6 +2156,13 @@ table {
   table.table-stack td:not([data-label])::before {
     content: none;
   }
+}
+
+/* A slow load is one layer: its loader (WaitProgress `floating`) takes the place
+   of the skeleton or the old content beside it. They stay mounted, so they keep
+   their state and come back as they were. */
+.relative:has(> [data-slow-load]) > :not([data-slow-load]) {
+  display: none !important;
 }
 
 /* A real component drawn as a loading bone (Ghost in shared/ui/skeleton): it
@@ -2908,7 +2922,7 @@ table {
     color: var(--foreground);
   }
   .docs-prose :not(pre) > code {
-    border-radius: 0.25rem;
+    border-radius: 0;
     background: var(--muted);
     padding: 0.1em 0.35em;
     font-size: 0.875em;
@@ -3313,7 +3327,7 @@ table {
   background: var(--ide-popup-bg, var(--card));
   color: var(--code-text);
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 16px;
+  border-radius: 0;
   box-shadow: var(--shadow-float);
   overflow: hidden;
 }
@@ -3331,7 +3345,7 @@ table {
   height: 2.4em;
   padding-block: 0;
   padding-inline: 8px 12px;
-  border-radius: 10px;
+  border-radius: 0;
   color: var(--code-text);
 }
 .ide-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
@@ -3368,7 +3382,7 @@ table {
     sans-serif;
 }
 .ide-editor .pc-icon[data-kind] {
-  border-radius: 50%;
+  border-radius: 0;
   color: var(--ide-popup-bg, var(--card));
   background: var(--kind);
 }
@@ -3433,9 +3447,9 @@ html[data-desktop-titlebar="overlay"] .blog-header {
   background: var(--background);
 }
 /* The search gives up width before the header's end group goes under the window
-   buttons. 249px is the rest of the header; shell-nav-layout.test.ts adds it up. */
+   buttons. 273px is the rest of the header; shell-nav-layout.test.ts adds it up. */
 html[data-desktop-titlebar="overlay"] .app-shell-header [aria-controls="global-search-dialog"] {
-  max-width: calc(100vw - var(--window-buttons-left) - var(--window-buttons-right) - var(--app-sidebar-width, 291px) - 249px);
+  max-width: calc(100vw - var(--window-buttons-left) - var(--window-buttons-right) - var(--app-sidebar-width, 291px) - 273px);
 }
 /* The Back and Forward buttons sit at the left end of the header, and in RTL at the right end. */
 html[data-desktop-titlebar="overlay"] {

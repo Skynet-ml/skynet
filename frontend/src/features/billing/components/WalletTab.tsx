@@ -20,7 +20,7 @@ import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone
 // styles and theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
-import { Spinner } from "@/shared/ui/spinner";
+import { BusyLabel, Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { useLayoutHint, useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -64,13 +64,12 @@ import {
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
-import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
+import { timedRead } from "@/shared/hooks/use-first-load-wait";
 import { useWait } from "@/shared/hooks/use-wait";
-import { LoadingArea } from "@/shared/ui/loading-area";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { LinkAccountPrompt } from "./LinkAccountPrompt";
 import { EmbeddedCheckoutDialog, type EmbeddedCheckoutSession } from "./EmbeddedCheckoutDialog";
-import { BALANCE_KEY, LINK_NEEDED_KEY, useBalance } from "../providers/balance-provider";
+import { LINK_NEEDED_KEY, useBalance } from "../providers/balance-provider";
 import {
   TOP_UP_PACKS,
   CUSTOM_CENTS_MAX,
@@ -142,24 +141,13 @@ function AddFundsControls() {
     />
   );
 
-  // Always shown: a help text that comes and goes moves the title and the rows below.
-  const description = formatMsg("billing.plans.topup.custom_range", {
-    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
-    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
-  });
-
   if (!wallet) {
     if (dialog) return dialog;
     if (!shown.loading || wasUnlinked) return null;
     return (
-      <SettingsRow
-        wide
-        icon={Coins}
-        label={msg("billing.action.add_funds")}
-        description={description}
-      >
+      <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")}>
         <Skeleton
-          borderRadius={8}
+          borderRadius={0}
           className="block h-[48px] lg:h-7 any-pointer-coarse:h-[48px]"
           containerClassName="block w-full leading-none sm:w-72"
         />
@@ -207,12 +195,12 @@ function AddFundsControls() {
 
   const customActive = pack === undefined;
   return (
-    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
+    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")}>
       <div
         role="radiogroup"
         aria-label={msg("billing.plans.topup.pack_aria")}
         onKeyDown={moveByArrowKeys}
-        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap [&>[role=radio]]:min-h-[24px] [&>[role=radio]:focus-visible]:ring-ring"
+        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-[calc(var(--radius-soft)+0.125rem)] bg-muted p-0.5 sm:w-auto sm:flex-nowrap [&>[role=radio]]:min-h-[24px] [&>[role=radio]:focus-visible]:ring-ring"
       >
         {TOP_UP_PACKS.map((p, index) => {
           const active = p.id === selection;
@@ -226,7 +214,7 @@ function AddFundsControls() {
               tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
-                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums press duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                "relative rounded-soft px-2.5 py-1 text-xs font-medium tabular-nums press duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                 active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
               )}
             >
@@ -235,7 +223,7 @@ function AddFundsControls() {
               {active && (
                 <motion.span
                   layoutId="credit-pack-pill"
-                  className="absolute inset-0 rounded-md bg-background"
+                  className="absolute inset-0 rounded-soft bg-background"
                   transition={HIGHLIGHT_TRANSITION}
                   aria-hidden="true"
                 />
@@ -252,7 +240,7 @@ function AddFundsControls() {
           {customActive && (
             <motion.span
               layoutId="credit-pack-pill"
-              className="absolute inset-0 rounded-md bg-background"
+              className="absolute inset-0 rounded-soft bg-background"
               transition={HIGHLIGHT_TRANSITION}
               aria-hidden="true"
             />
@@ -270,7 +258,7 @@ function AddFundsControls() {
             placeholder={msg("billing.plans.topup.custom")}
             aria-label={msg("billing.plans.topup.custom_amount_aria")}
             className={cn(
-              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px] focus-visible:ring-2 focus-visible:ring-ring",
+              "relative z-10 h-[44px] w-16 rounded-soft bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px] focus-visible:ring-2 focus-visible:ring-ring",
               customActive ? "text-foreground" : "text-foreground/60",
             )}
           />
@@ -288,7 +276,7 @@ function AddFundsControls() {
           className="h-[44px] rounded-md px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
           {buying ? (
-            <Spinner />
+            <Spinner name="wallet-top-up" idle={<Coins aria-hidden="true" />} />
           ) : (
             <Coins aria-hidden="true" />
           )}
@@ -338,16 +326,20 @@ const LIST_ROW_PX = 62;
 function IconButtonSpace() {
   return (
     <span className="flex size-8 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
-      <Skeleton width={16} height={16} borderRadius={4} containerClassName="leading-none" />
+      <Skeleton width={16} height={16} borderRadius={0} containerClassName="leading-none" />
     </span>
   );
 }
 
-/** The place of a list that was empty last time. Its text stays hidden: this time it can have rows. */
-function EmptyListSpace({ title, className }: { title: string; className: string }) {
+function EmptyIconBone() {
+  return <Skeleton width={24} height={24} borderRadius={0} containerClassName="leading-none" />;
+}
+
+/** The place of a list that was empty last time: bones, not its text, because it can have rows now. */
+function EmptyListSkeleton({ className }: { className: string }) {
   return (
-    <div className={className}>
-      <EmptyState variant="list" icon={CreditCard} title={title} className="invisible" />
+    <div aria-hidden="true" className={className}>
+      <EmptyState variant="list" icon={EmptyIconBone} title={<Skeleton width="10rem" />} />
     </div>
   );
 }
@@ -359,21 +351,18 @@ function TransactionsSkeleton() {
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
       {rows === 0 ? (
-        <EmptyListSpace
-          title={msg("billing.transactions.empty")}
-          className="border-y border-border/40"
-        />
+        <EmptyListSkeleton className="border-y border-border/40" />
       ) : (
         <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40">
           {Array.from({ length: rows }, (_, row) => (
             <li key={row} className="flex flex-wrap items-center gap-3 py-3">
-              <Skeleton width={16} height={16} borderRadius={4} />
+              <Skeleton width={16} height={16} borderRadius={0} />
               <div className="flex min-w-36 flex-1 flex-col gap-0.5">
                 <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
                 <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
               </div>
               <div className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center gap-2 sm:ms-auto sm:w-auto sm:shrink-0">
-                <Skeleton width={56} height={18} borderRadius={9} />
+                <Skeleton width={56} height={18} borderRadius={0} />
                 <Skeleton width={48} height={14} containerClassName="ms-auto" />
                 <IconButtonSpace />
               </div>
@@ -385,15 +374,23 @@ function TransactionsSkeleton() {
   );
 }
 
+type FirstLoad = "loading" | "ready" | "failed";
+
+/** Tell the tab how the first read of one section goes: the tab shows one loader for all. */
+function useReportLoad(onLoad: (state: FirstLoad) => void, hasData: boolean, failed: boolean) {
+  const state = failed ? "failed" : hasData ? "ready" : "loading";
+  React.useEffect(() => onLoad(state), [onLoad, state]);
+}
+
 /** Render Stripe purchase history within the billing settings tab. */
-function TransactionHistory() {
+function TransactionHistory({ onLoad }: { onLoad: (state: FirstLoad) => void }) {
   const { locale } = useLocale();
   const [data, setData] = React.useState<BillingTransactionsResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
   const requestId = React.useRef(0);
   useRememberedCount(TRANSACTIONS_KEY, data && !failed ? data.entries.length : null);
-  const wait = useFirstLoadWait(TRANSACTIONS_KEY, data === null && !failed, failed);
+  useReportLoad(onLoad, data !== null, failed);
 
   const load = React.useCallback(() => {
     const id = ++requestId.current;
@@ -430,7 +427,15 @@ function TransactionHistory() {
         <SettingsHeading id="transaction-history-heading" icon={ClockCounterClockwise}>
           {msg("billing.transactions.title")}
         </SettingsHeading>
-        {loading && data != null && <Spinner size="sm" className="text-muted-foreground" />}
+        {loading && data != null && (
+          // The list stays in view during this refresh, so a short one shows no mark.
+          <Spinner
+            name="billing-transactions-refresh"
+            idle={null}
+            size="sm"
+            className="text-muted-foreground"
+          />
+        )}
       </div>
       {failed ? (
         <div className="flex items-center justify-between gap-3 border-y border-border/40 py-3">
@@ -440,9 +445,7 @@ function TransactionHistory() {
           <RetryIconButton label={msg("billing.wallet.retry")} onClick={load} />
         </div>
       ) : data == null ? (
-        <LoadingArea wait={wait}>
-          <TransactionsSkeleton />
-        </LoadingArea>
+        <TransactionsSkeleton />
       ) : data.entries.length === 0 ? (
         <EmptyState
           variant="list"
@@ -698,10 +701,9 @@ function EditPaymentMethodDialog({
               {msg("billing.payment_methods.cancel")}
             </Button>
             <Button type="submit" disabled={busy || !expiryValid} aria-busy={busy || undefined}>
-              {busy && (
-                <Spinner />
-              )}
-              {msg("billing.payment_methods.save")}
+              <BusyLabel busy={busy} name="payment-method-save">
+                {msg("billing.payment_methods.save")}
+              </BusyLabel>
             </Button>
           </DialogFooter>
         </form>
@@ -763,10 +765,9 @@ function RemovePaymentMethodDialog({
             aria-busy={busy || undefined}
             onClick={() => void remove()}
           >
-            {busy && (
-              <Spinner />
-            )}
-            {msg("billing.payment_methods.remove")}
+            <BusyLabel busy={busy} name="payment-method-remove">
+              {msg("billing.payment_methods.remove")}
+            </BusyLabel>
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -813,15 +814,12 @@ function BillingDetailsSkeleton() {
             <IconButtonSpace />
           </div>
           {methods === 0 ? (
-            <EmptyListSpace
-              title={msg("billing.payment_methods.empty")}
-              className="border-t border-border/40"
-            />
+            <EmptyListSkeleton className="border-t border-border/40" />
           ) : (
             <div className="divide-y divide-border/40 border-t border-border/40">
               {Array.from({ length: methods }, (_, row) => (
                 <div key={row} className="flex items-center gap-3 py-3">
-                  <Skeleton width={16} height={16} borderRadius={4} />
+                  <Skeleton width={16} height={16} borderRadius={0} />
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
                     <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
@@ -841,11 +839,11 @@ function BillingDetailsSkeleton() {
 }
 
 /** Stripe-backed billing identity and masked saved payment methods. */
-function BillingDetails() {
+function BillingDetails({ onLoad }: { onLoad: (state: FirstLoad) => void }) {
   const [profile, setProfile] = React.useState<BillingProfileResponse | null>(null);
   useRememberedCount(PAYMENT_METHODS_KEY, profile ? profile.payment_methods.length : null);
   const [loadError, setLoadError] = React.useState(false);
-  const wait = useFirstLoadWait(PROFILE_KEY, profile === null && !loadError, loadError);
+  useReportLoad(onLoad, profile !== null, loadError);
   const [portalFlow, setPortalFlow] = React.useState<"manage" | "payment_method" | null>(null);
   const [editing, setEditing] = React.useState<PaymentMethod | null>(null);
   const [removing, setRemoving] = React.useState<PaymentMethod | null>(null);
@@ -896,13 +894,7 @@ function BillingDetails() {
     );
   }
 
-  if (profile == null) {
-    return (
-      <LoadingArea wait={wait}>
-        <BillingDetailsSkeleton />
-      </LoadingArea>
-    );
-  }
+  if (profile == null) return <BillingDetailsSkeleton />;
 
   const address = formatAddress(profile.address);
   const unavailable = !profile.available;
@@ -923,7 +915,10 @@ function BillingDetails() {
             aria-label={msg("billing.profile.edit")}
           >
             {portalFlow === "manage" ? (
-              <Spinner />
+              <Spinner
+                name="billing-portal-manage"
+                idle={<PencilSimple className="size-4" aria-hidden="true" />}
+              />
             ) : (
               <PencilSimple className="size-4" aria-hidden="true" />
             )}
@@ -967,7 +962,10 @@ function BillingDetails() {
             aria-label={msg("billing.payment_methods.add")}
           >
             {portalFlow === "payment_method" ? (
-              <Spinner />
+              <Spinner
+                name="billing-portal-payment-method"
+                idle={<Plus className="size-4" aria-hidden="true" />}
+              />
             ) : (
               <Plus className="size-4" aria-hidden="true" />
             )}
@@ -1067,10 +1065,16 @@ export function WalletTab() {
     startedAt: syncStartedAt,
     failed: !syncLanded,
   });
-  const balanceWait = useFirstLoadWait(BALANCE_KEY, shown.loading && !available, !available);
+  const [details, setDetails] = React.useState<FirstLoad>("loading");
+  const [history, setHistory] = React.useState<FirstLoad>("loading");
+  const firstWait = useWait({
+    key: "first-load:billing",
+    active: (shown.loading && !available) || details === "loading" || history === "loading",
+    failed: !available || details === "failed" || history === "failed",
+  });
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className={cn("relative flex flex-col gap-5", firstWait && "min-h-[min(60dvh,36rem)]")}>
       {loadError && (
         <InlineErrorRow
           message={msg("billing.wallet.load_error")}
@@ -1084,51 +1088,51 @@ export function WalletTab() {
           }
         />
       )}
-      <LoadingArea wait={balanceWait}>
-        <section data-setup="wallet" className="flex flex-col gap-5">
-          <div className="flex flex-col gap-2">
-            <div
-              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
-              aria-busy={syncing || shown.loading || undefined}
+      <section data-setup="wallet" className="flex flex-col gap-5">
+        <div className="flex flex-col gap-2">
+          <div
+            className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
+            aria-busy={syncing || shown.loading || undefined}
+          >
+            <span className="flex min-w-0 items-center gap-3">
+              <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
+              <span className={SETTINGS_TITLE_CLASS}>{msg("billing.popover.title")}</span>
+            </span>
+            {/* Keep the prior balance visible until the checkout webhook arrives. */}
+            <span
+              className={cn(
+                "text-sm font-medium text-foreground tabular-nums",
+                syncing && "animate-pulse text-muted-foreground",
+              )}
             >
-              <span className="flex min-w-0 items-center gap-3">
-                <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
-                <span className={SETTINGS_TITLE_CLASS}>{msg("billing.popover.title")}</span>
-              </span>
-              {/* Keep the prior balance visible until the checkout webhook arrives. */}
-              <span
-                className={cn(
-                  "text-sm font-medium text-foreground tabular-nums",
-                  syncing && "animate-pulse text-muted-foreground",
-                )}
-              >
-                {available ? (
-                  <AnimatedNumber
-                    value={totalCents}
-                    format={(value) => formatCentsUsd(value, locale)}
-                  />
-                ) : shown.loading ? (
-                  <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
-                ) : (
-                  "—"
-                )}
-              </span>
-            </div>
-            <WaitProgress wait={wait} label={msg("billing.wallet.syncing")} />
-            {linkNeeded && <LinkAccountPrompt />}
-            {available && status === "low" && (
-              <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
-            )}
+              {available ? (
+                <AnimatedNumber
+                  value={totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              ) : shown.loading ? (
+                <Skeleton width={56} height={14} containerClassName="flex h-5 items-center" />
+              ) : (
+                "—"
+              )}
+            </span>
           </div>
+          <WaitProgress wait={wait} label={msg("billing.wallet.syncing")} />
+          {linkNeeded && <LinkAccountPrompt />}
+          {available && status === "low" && (
+            <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
+          )}
+        </div>
 
-          <div>
-            <AddFundsControls />
-          </div>
-        </section>
-      </LoadingArea>
+        <div>
+          <AddFundsControls />
+        </div>
+      </section>
 
-      <BillingDetails />
-      <TransactionHistory />
+      <BillingDetails onLoad={setDetails} />
+      <TransactionHistory onLoad={setHistory} />
+      {/* One loader in place of every section, so the tab does not show three. */}
+      <WaitProgress wait={firstWait} label={msg("share.loading")} floating />
     </div>
   );
 }

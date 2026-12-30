@@ -8,7 +8,7 @@ export function EmptyStateSkeleton({ title, description }: { title: string; desc
   return (
     <SkeletonStatus>
       <div className="flex flex-col items-center gap-4 px-6 py-12 text-center">
-        <Bone className="size-12 rounded-2xl" />
+        <Bone className="size-12 rounded-soft" />
         <div className="max-w-[260px] space-y-1.5">
           <p className="text-sm font-medium">
             <TextBone>{title}</TextBone>

@@ -2,6 +2,7 @@ import * as React from "react";
 
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { cn } from "@/shared/lib/utils";
+import { Bone } from "@/shared/ui/skeleton";
 
 import { modelTagKey, placedTags } from "./model-tags";
 import type { ModelTag } from "./types";
@@ -22,7 +23,7 @@ export function ModelTagLogo({ value }: { value: string }) {
       aria-hidden
       className="me-0.5 inline-flex size-[1em] align-[-0.125em] [&>span]:size-full! [&_svg]:size-full"
     >
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={<Bone className="rounded-sm" />}>
         <ProviderLogo slug={modelLogoSlug(value)} size={14} />
       </React.Suspense>
     </span>

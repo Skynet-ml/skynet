@@ -140,12 +140,12 @@ const { importProviders } = await import("./providers");
 after(() => dom.window.close());
 
 /**
- * Let a wait look 2 s longer, up to its next real tick. A mocked setInterval would
+ * Let a wait look 5 s longer, up to its next real tick. A mocked setInterval would
  * also catch the frame timer of jsdom, which then never stops, and the file hangs.
  */
-async function skipTwoSeconds() {
+async function skipFiveSeconds() {
   const realNow = performance.now.bind(performance);
-  mock.method(performance, "now", () => realNow() + 2000);
+  mock.method(performance, "now", () => realNow() + 5000);
   await React.act(() => new Promise((done) => setTimeout(done, 600)));
 }
 
@@ -171,7 +171,7 @@ void test("a sign-in finish shows bones, then the list loads the new link", asyn
     assert.ok(!container.querySelector("#mcp-connections-heading"));
     assert.equal(dom.window.location.hash, "");
     assert.ok(!progress(), "a short finish shows no progress line");
-    await skipTwoSeconds();
+    await skipFiveSeconds();
     assert.equal(progress()?.getAttribute("aria-label"), "Signing in…");
 
     connections = [NOTION_ROW];

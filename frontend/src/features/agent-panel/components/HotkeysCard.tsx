@@ -26,8 +26,26 @@ function shortcuts(
     [sendKey === "enter" ? ["Shift", "Enter"] : ["Enter"], "agent.hotkeys.newline"],
     ...(steers ? [[steerKeys, "agent.hotkeys.steer"] as [string[], MessageKey]] : []),
     [["Tab"], "agent.hotkeys.queue"],
+    [[mod, "Shift", "Enter"], "agent.hotkeys.send_now"],
     [["↑", "↓"], "agent.hotkeys.history"],
+    [[mod, "S"], "agent.hotkeys.stash"],
+    [[mod, "Shift", "D"], "agent.hotkeys.dictate"],
+    [[mod, "Shift", "A"], "agent.hotkeys.mode"],
     [["1–9"], "agent.hotkeys.answer"],
+    // A browser opens a window with Cmd+N.
+    [window.skynetDesktop ? [mod, "N"] : [mod, "Shift", "O"], "agent.hotkeys.new_chat"],
+    [[mod, "Shift", "["], "agent.hotkeys.previous_chat"],
+    [[mod, "Shift", "]"], "agent.hotkeys.next_chat"],
+    // A browser owns these keys for its tabs.
+    ...(window.skynetDesktop
+      ? ([
+          [[mod, "1–9"], "agent.hotkeys.jump_chat"],
+          [["Ctrl", "Tab"], "agent.hotkeys.recent_chats"],
+        ] as Array<[string[], MessageKey]>)
+      : []),
+    [[mod, "Shift", "P"], "agent.hotkeys.pin_chat"],
+    [[mod, "Shift", "U"], "agent.hotkeys.unread_chat"],
+    [[mod, "B"], "agent.hotkeys.sidebar"],
     [["Esc"], "agent.hotkeys.close"],
   ];
 }

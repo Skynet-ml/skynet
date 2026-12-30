@@ -5,6 +5,7 @@ import * as React from "react";
 import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 import { originalFormat } from "./file-originals";
@@ -87,6 +88,18 @@ async function xlsxPage(data: ArrayBuffer): Promise<string> {
   );
 }
 
+/** The white page of a file that loads, in the frame's size, with a title and lines of text. */
+function PageBones() {
+  return (
+    <div className="h-full space-y-3 overflow-hidden rounded-sm bg-white p-10">
+      <Bone className="mb-8 h-6 w-2/5 bg-black/10" />
+      {["w-11/12", "w-4/5", "w-full", "w-3/5"].map((width) => (
+        <Bone key={width} className={`h-3.5 bg-black/10 ${width}`} />
+      ))}
+    </div>
+  );
+}
+
 /**
  * The stored original of an attached PDF, DOCX or XLSX (SKY-735), drawn as the
  * file itself. A PDF opens in the browser's own viewer. A file that does not
@@ -138,7 +151,13 @@ export function OriginalFile({
     const label = msg("shared.agent.media_loading_preview", { name });
     return (
       <div className="relative flex h-full w-full items-center justify-center">
-        <LoadingState srLabel={label} className="[&_svg]:text-white" />
+        {/* A slow load shows the progress below, which hides this page. */}
+        <LoadingState
+          wait={null}
+          srLabel={label}
+          className="h-full max-w-5xl [&>div]:h-full"
+          skeleton={<PageBones />}
+        />
         <WaitProgress wait={wait} label={label} floating />
       </div>
     );

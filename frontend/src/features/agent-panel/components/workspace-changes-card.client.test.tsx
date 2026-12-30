@@ -162,7 +162,9 @@ const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done
 async function mount() {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  const render = async (props: { chatId?: string; busy?: boolean; extras?: string[] } | null) => {
+  const render = async (
+    props: { chatId?: string; busy?: boolean; extras?: string[]; local?: boolean } | null,
+  ) => {
     React.act(() =>
       root.render(
         <SessionProvider session={null}>
@@ -177,6 +179,7 @@ async function mount() {
                   branch: null,
                 }))}
                 busy={!!props.busy}
+                local={props.local}
               />
             )}
           </WizardStateProvider>
@@ -936,8 +939,10 @@ void test("the first read shows a loader, and a later one keeps the diff dimmed"
 });
 
 void test("a change of branch during a read teaches only the time of the branch that opened", async (t) => {
-  const { expectedWait } = await import("@/shared/lib/wait-estimate");
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   localStorage.clear();
+  resetLayoutHintsForTests();
+  const { expectedWait } = await import("@/shared/lib/wait-estimate");
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const held = serveHeld((against) => (against ? changesMain() : changes()));
@@ -1281,4 +1286,140 @@ void test("in random edits of equal records, each draft without a mark is on its
   }
   // The rule also finds lines: it does not mark all of them.
   assert.ok(counts.moved > 100 && counts.kept > 1000 && counts.marked > 1000, String(counts));
+});
+
+/** Open the scope list of a local chat's dialog and pick the choice at `index`. */
+async function pickScope(index: number) {
+  const key = async (el: Element | null | undefined) => {
+    assert.ok(el);
+    React.act(() => {
+      (el as HTMLElement).focus();
+      el.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    await settle();
+  };
+  await key(dialog()?.querySelector("[role=combobox]"));
+  await key(document.querySelectorAll("[role=option]")[index]);
+}
+
+/** The queries of the changes route, in order, for a local chat with two turns. */
+async function openLocal(over: Partial<ChatChanges> = {}) {
+  const calls = serve(() => [
+    changes({ repository: "shop", folder: "", turns: [1, 2], ...over }),
+  ]);
+  const view = await mount();
+  await view.render({ local: true });
+  await click(card());
+  return () => calls.map((call) => new URLSearchParams(call.split("?")[1]));
+}
+
+void test("a local chat shows one turn, and the card keeps its own counts", async () => {
+  const queries = await openLocal();
+  assert.equal(queries()[0]?.get("repository"), "");
+  assert.match(dialog()?.textContent ?? "", /shop/);
+  // Uncommitted, against a branch, then the newest turn.
+  await pickScope(2);
+  assert.equal(queries().at(-1)?.get("turn"), "2");
+  await closeDialog();
+  assert.equal(queries().at(-1)?.get("turn"), null);
+});
+
+void test("a local folder with no changes still opens its turns", async () => {
+  const queries = await openLocal({ files: [], file_count: 0, added: 0, removed: 0 });
+  await pickScope(3);
+  assert.equal(queries().at(-1)?.get("turn"), "1");
+});
+
+void test("a local chat compares with its base branch", async () => {
+  serve(() => [changes()]);
+  const plain = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "https://example.test");
+    if (url.pathname.endsWith("/changes")) asked.push(url.searchParams.get("against") ?? "");
+    if (!url.pathname.endsWith("/branches")) return plain(input);
+    return new Response(
+      JSON.stringify({ git: true, current: "dev", base: "main", branches: [], busy_chats: [] }),
+      { headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+  const view = await mount();
+  await view.render({ local: true });
+  await click(card());
+  await pickScope(1);
+  assert.equal(asked.at(-1), "main");
+});
+
+void test("the white space button asks for a diff without it", async () => {
+  const queries = await openLocal();
+  const toggle = dialog()?.querySelector("[aria-pressed]");
+  await click(toggle);
+  assert.equal(queries().at(-1)?.get("ignore_space"), "true");
+  assert.equal(toggle?.getAttribute("aria-pressed"), "true");
+});
+
+void test("a pull over the add buttons comments on all those lines", async () => {
+  await openLocal();
+  const adds = [
+    ...(dialog()?.querySelectorAll<HTMLElement>("[data-changed-file] button[aria-label]") ?? []),
+  ].filter((el) => /\d+$/.test(el.getAttribute("aria-label") ?? ""));
+  const at = (line: number) =>
+    adds.find((el) => el.getAttribute("aria-label")?.endsWith(` ${line}`));
+  const send = (el: Element | undefined, type: string) => {
+    assert.ok(el);
+    React.act(() => {
+      el.dispatchEvent(
+        new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }),
+      );
+    });
+  };
+  send(at(12), "pointerdown");
+  // React makes pointerenter from pointerover.
+  send(at(14), "pointerover");
+  send(at(14), "pointerup");
+  await settle();
+  typeWords("Join these.");
+  await press("Enter");
+  const [comment] = wizard?.lineComments ?? [];
+  assert.deepEqual([comment?.line, comment?.endLine], [12, 14]);
+});
+
+void test("the find bar opens in the dialog, opens a closed file with a match, and takes Escape", async (t) => {
+  // The bar opens only in a view that has a size and scrolls, and jsdom has no layout.
+  t.mock.method(dom.window.Element.prototype, "getClientRects", () => [{}]);
+  dom.window.Range.prototype.getBoundingClientRect = () => new dom.window.DOMRect();
+  await openLocal({ files: [FILE, REVIEW], file_count: 2 });
+  const header = dialog()?.querySelector<HTMLElement>(`[data-changed-file$="${REVIEW.path}"] button`);
+  if (header?.getAttribute("aria-expanded") === "true") await click(header);
+  dialog()!.querySelector<HTMLElement>(".overflow-y-auto")!.style.overflowY = "auto";
+  React.act(() => {
+    dom.window.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, cancelable: true }),
+    );
+  });
+  await settle();
+  const input = dialog()?.querySelector<HTMLInputElement>("[role=search] input");
+  assert.ok(input);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      "pass",
+    );
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  // The pause after typing, the mark on the file, then the bar's next look.
+  for (let n = 0; n < 3; n++)
+    await React.act(() => new Promise<void>((done) => setTimeout(done, 250)));
+  assert.ok(dialog()?.querySelector("[data-find-step]"));
+  assert.equal(header?.getAttribute("aria-expanded"), "true");
+  React.act(() => {
+    input.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  await settle();
+  assert.ok(dialog());
+  assert.equal(dialog()?.querySelector("[role=search]"), null);
 });

@@ -358,8 +358,8 @@ export function PrivacyTab() {
           description={msg("settings.privacy.clear_cache.description")}
         >
           <Button
-            variant="outline"
-            size="icon-sm"
+            variant="ghost"
+            size="icon-sm" className="text-muted-foreground hover:text-foreground"
             onClick={handleClearCache}
             aria-label={msg("settings.privacy.clear_cache.action")}
           >
@@ -422,13 +422,13 @@ export function PrivacyTab() {
           <PopoverPrimitive.Root>
             <PopoverPrimitive.Trigger asChild>
               <Button
-                variant="outline"
-                size="icon-sm"
+                variant="ghost"
+                size="icon-sm" className="text-muted-foreground hover:text-foreground"
                 disabled={signedOut || exporting}
                 aria-label={msg("settings.privacy.export.action")}
               >
                 {exporting ? (
-                  <Spinner className="size-3.5" />
+                  <Spinner name="account-export" className="size-3.5" idle={<DownloadSimple className="size-3.5" aria-hidden="true" />} />
                 ) : (
                   <DownloadSimple className="size-3.5" aria-hidden="true" />
                 )}
@@ -532,7 +532,7 @@ export function PrivacyTab() {
               disabled={deleting || !canDelete}
               className="w-full gap-2"
             >
-              {deleting && <Spinner />}
+              {deleting && <Spinner name="account-delete" idle={null} />}
               {msg("settings.privacy.delete.dialog.confirm")}
             </Button>
           </form>

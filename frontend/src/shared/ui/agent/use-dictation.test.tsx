@@ -10,6 +10,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { asWritten, type Message } from "./model-parts";
 import type { ModelTag } from "./types";
+import type { StashedDraft } from "./draft-stash";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -368,6 +369,9 @@ void it("records with no request, then sends the whole take once and hands back 
 });
 
 void it("a long take waits with an estimate from the length of the takes before it", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   t.mock.method(performance, "now", () => now);
   t.mock.method(globalThis, "setInterval", dom.window.setInterval);
   t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
@@ -382,34 +386,36 @@ void it("a long take waits with an estimate from the length of the takes before 
     await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
     return shown;
   };
-  const first = await transcribe(10, 2000);
+  const first = await transcribe(10, 6000);
   const second = await transcribe(30, 2000);
   const after = view.current!.wait;
   await unmount();
   assert.equal(first?.secondsLeft, null, "nothing says how long the first one takes");
-  // 10 seconds of speech took 2, so 30 seconds take 6.
-  assert.equal(Math.round(second?.secondsLeft ?? 0), 4);
+  // 10 seconds of speech took 6, so 30 seconds take 18, and the line shows before 5 seconds.
+  assert.equal(Math.round(second?.secondsLeft ?? 0), 16);
   assert.equal(after, null);
 });
 
 void it("a live take whose stream fails waits for its clip, and teaches no live time", async (t) => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
   t.mock.method(performance, "now", () => now);
   t.mock.method(globalThis, "setInterval", dom.window.setInterval);
   t.mock.method(globalThis, "clearInterval", dom.window.clearInterval);
   dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
   const { view, unmount } = await mount();
-  /** Fail a live stream 3 seconds after its take ends, then answer its clip 2 seconds later. */
+  /** Fail a live stream 6 seconds after its take ends, then answer its clip 6 seconds later. */
   const failLive = async () => {
     const { socket } = await startLive(view);
     await React.act(async () => socket.onopen!());
     recorders.at(-1)!.speak();
     await tickTo(10_000);
     await React.act(async () => view.current!.finish());
-    await tickTo(3000);
+    await tickTo(6000);
     const live = view.current!.wait;
     await React.act(async () => socket.onclose!());
     await settle();
-    await tickTo(2000);
+    await tickTo(6000);
     const clip = view.current!.wait;
     await React.act(async () => calls.at(-1)!.reply.resolve(ok("words")));
     return { live, clip };
@@ -417,8 +423,8 @@ void it("a live take whose stream fails waits for its clip, and teaches no live 
   const first = await failLive();
   const second = await failLive();
   await unmount();
-  assert.equal(first.live?.elapsedMs, 3000);
-  assert.equal(first.clip?.elapsedMs, 2000, "the clip is a wait of its own");
+  assert.equal(first.live?.elapsedMs, 6000);
+  assert.equal(first.clip?.elapsedMs, 6000, "the clip is a wait of its own");
   assert.equal(second.live?.secondsLeft, null, "the failed stream taught nothing");
   assert.ok(second.clip?.fraction, "the clip before it gives an estimate");
 });
@@ -714,7 +720,7 @@ void it("puts Stop in the Send slot while a take records", async () => {
   // Send sits in a wrapper that slides it in; Stop takes that wrapper's place in the row.
   const slot = named("send")!.parentElement!.parentElement;
   // The settings bar sits outside the box that holds Send.
-  assert.equal(container.querySelector("[data-bar]")!.closest(".rounded-2xl"), null);
+  assert.equal(container.querySelector("[data-bar]")!.closest(".rounded-soft"), null);
   await React.act(async () => named(msg("agent.composer.record"))!.click());
   await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
   recorders[0]!.speak();
@@ -1304,5 +1310,285 @@ void it("records from the microphone that Settings names, and from the system's 
     assert.deepEqual(await ask(), { audio: true });
   } finally {
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
+});
+
+const pressKey = (target: EventTarget, init: KeyboardEventInit) =>
+  React.act(async () => {
+    const { KeyboardEvent } = document.defaultView!;
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  });
+
+void it("Cmd/Ctrl+Shift+D starts and finishes a take, and Escape drops it", async () => {
+  const composer = await mountComposer();
+  const toggle = { key: "D", code: "KeyD", ctrlKey: true, shiftKey: true };
+  const before = calls.length;
+  let pageEscapes = 0;
+  const onPageKey = (e: Event) => {
+    if ((e as KeyboardEvent).key === "Escape") pageEscapes += 1;
+  };
+  document.addEventListener("keydown", onPageKey);
+  try {
+    await pressKey(document.body, toggle);
+    await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
+    assert.ok(composer.button("agent.composer.record_finish"));
+    pageEscapes = 0;
+    await pressKey(document.body, { key: "Escape" });
+    assert.equal(pageEscapes, 0);
+    assert.ok(composer.button("agent.composer.record"));
+    assert.equal(calls.length, before);
+
+    await pressKey(document.body, toggle);
+    await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
+    recorders.at(-1)!.speak();
+    await pressKey(document.body, toggle);
+    assert.equal(calls.length, before + 1);
+    // An Escape with no take goes on to the page.
+    await pressKey(document.body, { key: "Escape" });
+    await pressKey(document.body, { key: "Escape" });
+    assert.equal(pageEscapes, 1);
+  } finally {
+    document.removeEventListener("keydown", onPageKey);
+    await composer.unmount();
+  }
+});
+
+/** A composer whose host keeps the draft, a stash in memory and the chat's folder. */
+async function mountStash(first: string) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const seen = { text: first, saved: [] as string[] };
+  let take: "saved" | "full" = "saved";
+  function Host() {
+    const [text, setText] = React.useState(first);
+    const [entries, setEntries] = React.useState<StashedDraft[]>([]);
+    React.useEffect(() => {
+      seen.text = text;
+      seen.saved = entries.map((entry) => entry.text);
+    });
+    return (
+      <Composer
+        value={text}
+        onChange={(next) => setText(next)}
+        onSubmit={() => {}}
+        folderFiles={{ paths: [], refresh: () => {} }}
+        stash={{
+          entries,
+          save: (draft) => {
+            if (take === "saved") setEntries((all) => [{ id: `${all.length}`, ...draft }, ...all]);
+            return take;
+          },
+          remove: (id) => setEntries((all) => all.filter((entry) => entry.id !== id)),
+        }}
+      />
+    );
+  }
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <Host />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    ),
+  );
+  const settle = () => React.act(() => new Promise<void>((r) => setTimeout(r, 50)));
+  await settle();
+  return {
+    container,
+    seen,
+    refuse: () => (take = "full"),
+    stashKey: async () => {
+      await pressKey(container.querySelector(".ProseMirror")!, { key: "s", code: "KeyS", ctrlKey: true });
+      await settle();
+    },
+    settle,
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void it("Cmd/Ctrl+S puts the draft aside and brings it back", async () => {
+  const view = await mountStash("fix the parser");
+  try {
+    await view.stashKey();
+    assert.deepEqual(view.seen, { text: "", saved: ["fix the parser"] });
+    await view.stashKey();
+    assert.deepEqual(view.seen, { text: "fix the parser", saved: [] });
+    view.refuse();
+    await view.stashKey();
+    assert.deepEqual(view.seen, { text: "fix the parser", saved: [] });
+  } finally {
+    await view.unmount();
+  }
+});
+
+void it("a dropped folder puts its path in the draft", async () => {
+  const view = await mountStash("look at");
+  const desktop = window as unknown as { skynetDesktop?: unknown };
+  desktop.skynetDesktop = { pathForFile: (file: File) => `/work/${file.name}` };
+  try {
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    const item = {
+      kind: "file",
+      getAsFile: () => ({ name: "my app" }),
+      webkitGetAsEntry: () => ({ isDirectory: true }),
+    };
+    Object.assign(drop, { dataTransfer: { types: ["Files"], items: [item] } });
+    await React.act(async () => void view.container.querySelector(".ProseMirror")!.parentElement!.dispatchEvent(drop));
+    await view.settle();
+    assert.equal(view.seen.text.trim(), 'look at @"/work/my app/"');
+  } finally {
+    delete desktop.skynetDesktop;
+    await view.unmount();
+  }
+});
+
+type Offline = { available: boolean; model: string; done?: number; total?: number };
+
+/** Run as the desktop app's local mode. `states` are the answers of the status route, in order. */
+async function offline(
+  states: Offline[],
+  run: (requests: Array<{ path: string; body: unknown }>) => Promise<void>,
+) {
+  const requests: Array<{ path: string; body: unknown }> = [];
+  const hosted = globalThis.fetch;
+  const env = dom.window as unknown as { __APP_ENV__?: object };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", appVersion: "0", localMode: true };
+  globalThis.fetch = async (url, init) => {
+    const { pathname, search } = new URL(String(url));
+    requests.push({
+      path: `${init?.method ?? "GET"} ${pathname}${search}`,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (pathname.endsWith("/start")) {
+      return Response.json({
+        url: "ws://127.0.0.1:8000/local/dictation/stream",
+        protocol: "local-dictation",
+        model: "tinyasr",
+        api_key: "once",
+        max_seconds: 600,
+      });
+    }
+    // The composer asks once with no language, to know if it can show the mic.
+    if (search === "?language=") return Response.json({ available: true, languages: ["en"] });
+    if (pathname.endsWith("/model")) return Response.json({});
+    return Response.json(states.length > 1 ? states.shift() : states[0]);
+  };
+  try {
+    await run(requests);
+    assert.ok(
+      requests.every(({ path }) => path.includes(" /local/dictation")),
+      `only the local routes are called: ${JSON.stringify(requests)}`,
+    );
+    assert.equal(calls.length, 0, "no recording is sent");
+  } finally {
+    globalThis.fetch = hosted;
+    env.__APP_ENV__ = before;
+    dom.window.localStorage.clear();
+  }
+}
+
+const READY = { available: true, model: "ready" };
+const text = (key: string) => msg(key as MessageKey);
+const message = (view: { current: Dictation | null }) => {
+  const { state } = view.current!;
+  return state.kind === "err" ? state.message : null;
+};
+
+void it("local mode streams to this computer and never to the hosted provider", async () => {
+  await offline([READY], async (requests) => {
+    const { view, unmount } = await mount();
+    const { socket } = await startLive(view);
+    await React.act(async () => socket.onopen!());
+    assert.equal(socket.url, "ws://127.0.0.1:8000/local/dictation/stream");
+    assert.deepEqual(socket.protocols, ["local-dictation", "once"]);
+    assert.deepEqual(requests.at(-1), {
+      path: "POST /local/dictation/start",
+      body: { language: "en" },
+    });
+    await socket.words("All local");
+    await React.act(async () => view.current!.finish());
+    await socket.say({ finished: true });
+    assert.deepEqual(view.texts, ["All local"]);
+    await unmount();
+  });
+});
+
+void it("local mode fails the take when the engine fails, and sends the audio nowhere", async () => {
+  await offline([READY], async () => {
+    const { view, unmount } = await mount();
+    const { stream, socket } = await startLive(view);
+    recorders[0]!.speak();
+    await React.act(async () => socket.onopen!());
+    await socket.say({ error_code: 500 });
+    assert.equal(message(view), text("agent.composer.offline_failed"));
+    assert.ok(stream.track.stopped);
+
+    const second = await startLive(view);
+    recorders.at(-1)!.speak();
+    await React.act(async () => second.socket.onopen!());
+    await React.act(async () => view.current!.finish());
+    await React.act(async () => second.socket.onclose!());
+    assert.equal(message(view), text("agent.composer.offline_failed"));
+
+    const third = await startLive(view);
+    await React.act(async () => third.socket.onopen!());
+    await third.socket.words("Half a");
+    await React.act(async () => third.socket.onclose!());
+    assert.deepEqual(view.texts, ["Half a"]);
+    assert.deepEqual(view.notices, [text("agent.composer.offline_stopped")]);
+    await unmount();
+  });
+});
+
+void it("the first take of a language downloads its model, and the mic stays closed", async () => {
+  Object.assign(globalThis, { WebSocket: FakeSocket, AudioWorkletNode: FakeWorkletNode });
+  const states = [
+    { available: true, model: "missing" },
+    { available: true, model: "downloading", done: 10, total: 40 },
+    READY,
+  ];
+  await offline(states, async (requests) => {
+    const { view, unmount } = await mount();
+    await React.act(async () => void view.current!.start());
+    await settle();
+    assert.equal(view.current!.starting, true);
+    await React.act(() => new Promise<void>((r) => setTimeout(r, 600)));
+    assert.deepEqual(requests.find(({ path }) => path.startsWith("POST")), {
+      path: "POST /local/dictation/model",
+      body: { language: "en" },
+    });
+    assert.deepEqual(view.notices, [text("agent.composer.offline_ready")]);
+    assert.equal(view.current!.starting, false);
+    assert.equal(view.current!.state.kind, "idle");
+    assert.equal(micPrompts.length, 0, "the mic does not open by itself");
+    await unmount();
+  });
+});
+
+void it("local mode says why no take can start, and never opens the mic for it", async () => {
+  Object.assign(globalThis, { WebSocket: FakeSocket, AudioWorkletNode: FakeWorkletNode });
+  for (const [state, key] of [
+    [{ available: true, model: "unsupported" }, "agent.composer.offline_language"],
+    [{ available: false, model: "missing" }, "agent.composer.offline_unavailable"],
+    [{ available: true, model: "failed" }, "agent.composer.offline_download_failed"],
+  ] as const) {
+    await offline([state], async () => {
+      const { view, unmount } = await mount();
+      await React.act(async () => void view.current!.start());
+      await settle();
+      const shown = message(view);
+      assert.equal(
+        shown,
+        key.endsWith("language") ? msg(key as MessageKey, { language: "English" }) : text(key),
+      );
+      assert.equal(micPrompts.length, 0);
+      await unmount();
+    });
   }
 });

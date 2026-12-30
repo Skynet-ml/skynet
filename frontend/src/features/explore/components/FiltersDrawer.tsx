@@ -240,7 +240,9 @@ function FiltersPanel({
             {msg("explore.filters.reset")}
           </Button>
           <Button type="button" size="lg" onClick={onClose} className="min-w-[9.5rem]">
-            {resultsLoading && <Spinner className="size-3.5" />}
+            {resultsLoading && (
+              <Spinner name="explore-filter-count" idle={null} className="size-3.5" />
+            )}
             <span className="tabular-nums">
               {resultTotal === 1
                 ? msg("explore.filters.show_results_one")
@@ -424,7 +426,7 @@ function FieldRow({
               type="button"
               onClick={onClear}
               aria-label={msg("explore.filters.picker.clear")}
-              className="close-button [--close-btn-size:20px] [--close-btn-radius:6px] [--close-btn-icon:12px] shrink-0"
+              className="close-button [--close-btn-size:20px] [--close-btn-icon:12px] shrink-0"
             >
               <X aria-hidden="true" />
             </button>
@@ -686,7 +688,9 @@ function FacetField({
                 disabled={loading}
                 className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1 font-medium text-foreground/70 hover:text-foreground disabled:cursor-default disabled:opacity-60 ${FOCUS_RING}`}
               >
-                {loading && options.length > 0 && <Spinner className="size-3" />}
+                {loading && options.length > 0 && (
+                  <Spinner name="explore-facets-more" idle={null} className="size-3" />
+                )}
                 {msg("explore.filters.show_more")}
               </button>
             )}

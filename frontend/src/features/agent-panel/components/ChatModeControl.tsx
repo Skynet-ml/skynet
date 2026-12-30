@@ -8,6 +8,7 @@ import { formatMsg } from "@/shared/lib/messages";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
+import { isModLetter, reachesControl } from "@/shared/ui/agent/composer-keys";
 
 import { CHAT_MODES, CHAT_MODE_DESCRIPTION, CHAT_MODE_HUE, CHAT_MODE_LABEL } from "@/shared/lib/chat-mode";
 import type { ChatMode } from "../lib/types";
@@ -36,12 +37,24 @@ export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className 
   // A focused button's new name is not read reliably, so a tap also writes
   // the new mode to a live region. It stays empty until the first tap.
   const [announce, setAnnounce] = React.useState(false);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+  // Cmd/Ctrl+Shift+A is a tap from anywhere on the page.
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isModLetter(e, "a", true) || !reachesControl(e, buttonRef.current)) return;
+      e.preventDefault();
+      buttonRef.current?.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
+            ref={buttonRef}
             type="button"
             onClick={() => {
               setAnnounce(true);
@@ -50,7 +63,7 @@ export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className 
             aria-label={formatMsg("agent.mode.trigger", { mode: label })}
             className={cn(
               FOCUS_RING,
-              "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 shrink-0 items-center justify-center rounded-lg",
+              "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 shrink-0 items-center justify-center rounded-soft",
               "press duration-150 ease-out motion-reduce:transition-none hover:bg-accent/60 cursor-pointer [@media(hover:none)_and_(pointer:coarse)]:size-11",
               className,
             )}

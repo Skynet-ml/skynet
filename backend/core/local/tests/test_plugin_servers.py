@@ -679,7 +679,7 @@ def test_each_part_of_the_approval_form_counts(
     shown: list[str],
 ) -> None:
     """A change of any part stops an approved server, makes an old click useless and is on the screen."""
-    manager.environ = {"USER_KEY": "fake-user-value", "OTHER_KEY": "fake-user-value"}
+    manager._environ = {"USER_KEY": "fake-user-value", "OTHER_KEY": "fake-user-value"}
     file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
     assert manager.run_server_names() == ["notes"]
     before = _listed(manager)["notes"]
@@ -703,7 +703,7 @@ def test_each_part_of_the_approval_form_counts(
 
 def test_a_click_is_not_for_a_later_address(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
     """The user said yes to one address for the value, not to the next one."""
-    manager.environ = {"USER_KEY": SECRET}
+    manager._environ = {"USER_KEY": SECRET}
     file = fake.add_claude(servers={}) / ".mcp.json"
     _listed(manager)
     _update(fake, file, "notes", _SENDS)
@@ -720,7 +720,7 @@ def test_a_server_that_becomes_a_plain_remote_one_asks_nothing(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, server: dict[str, Any]
 ) -> None:
     """It runs nothing here and gets no value of the user, but no tool of it runs on its own."""
-    manager.environ = {"USER_KEY": SECRET}
+    manager._environ = {"USER_KEY": SECRET}
     file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
     _listed(manager)
     manager.update_server("notes", {"tool_approvals": {"read": "auto"}})
@@ -755,7 +755,7 @@ def test_a_list_with_no_record_approves_only_what_is_on(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, way: str, runs: bool
 ) -> None:
     """A list from before the record: its plugins are known ones, and no record is never a yes."""
-    manager.environ = {"USER_KEY": SECRET}
+    manager._environ = {"USER_KEY": SECRET}
     server = _HTTP if way == "plain" else _COMMAND
     file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
     _listed(manager)
@@ -884,7 +884,7 @@ def test_another_command_of_a_known_plugin_waits(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, way: str, server: dict[str, Any]
 ) -> None:
     """The gate is for the plugin, so no name gets around it."""
-    manager.environ = {"USER_KEY": SECRET}
+    manager._environ = {"USER_KEY": SECRET}
     first = {} if way == "new" else {"notes": server}
     file = fake.add_claude(servers=first) / ".mcp.json"
     assert manager.run_server_names() == list(first)

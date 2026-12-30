@@ -102,7 +102,12 @@ export function ConnectorsTab() {
   }, [targetFocus, clearFocus]);
   useConnectorErrorParam();
   const { finishing, failed } = useOAuthFinishFragment();
-  const wait = useWait({ key: "connector:finish", active: finishing, failed, typicalMs: 3000 });
+  const wait = useWait({
+    key: "connector:finish",
+    active: finishing,
+    failed,
+    typicalMs: 3000,
+  });
 
   return (
     <div data-setup="connectors" className="space-y-4">

@@ -52,6 +52,7 @@ export interface ComputerBridge {
   turnStarted?: (chat: string) => Promise<unknown>;
   turnEnded?: (chat: string, started?: boolean) => Promise<boolean>;
   chatEnded?: (chat: string) => Promise<boolean>;
+  chatDeleted?: (chat: string) => Promise<unknown>;
 }
 
 export const EMPTY_COMPUTER: ComputerState = { pending: [], using: null, access: false };

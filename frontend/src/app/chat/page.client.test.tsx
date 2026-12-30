@@ -842,28 +842,58 @@ async function renderDraft(kind: string | undefined, search = "") {
   };
 }
 
-for (const kind of [undefined, ...Object.keys(DRAFT_CONTENT)]) {
-  void test(`a fork from the first message, into a new chat's draft with ${kind ?? "nothing"}`, async () => {
-    const p = await renderDraft(kind);
-    try {
-      await p.show("chat=a");
-      await wait(100);
-      const fork = p.container.querySelector<HTMLElement>('button[aria-label="Fork from here"]');
-      assert.ok(fork, "the first message has a fork button");
-      await React.act(async () => fork.click());
-      await wait(50);
-      assert.doesNotMatch(p.container.textContent ?? "", /ready a/, "the new chat is open");
-      await p.endWork();
-      if (!kind) assert.match(p.held(), /hello a/, "an empty draft takes the forked message");
-      else {
-        assert.doesNotMatch(p.held(), /hello a/, "the forked text stays out");
-        assert.match(p.held(), DRAFT_CONTENT[kind]!.shows, "the draft keeps what it had");
+void test("a fork opens the copy with its divider, and the source chat keeps its draft", async () => {
+  for (const sourceId of ["a", null]) {
+    const p = await renderDraft("model tags", "chat=a");
+    const forks: string[] = [];
+    const answers = answer;
+    answer = (url, init) => {
+      const { pathname } = new URL(url, "https://example.test");
+      if (pathname.endsWith("/conversations/a/fork")) {
+        forks.push(String(init?.body));
+        return { id: "f", title: "Chat a fork" };
       }
+      if (!pathname.endsWith("/conversations/f")) return answers(url, init);
+      return {
+        ...(answers(url.replace(/\/f(?=$|\?)/, "/a"), init) as object),
+        id: "f",
+        title: "Chat a fork",
+        forked_from: { id: sourceId, title: "Chat a", user_turns: 1 },
+      };
+    };
+    const text = () => p.container.textContent ?? "";
+    const source = () =>
+      [...p.container.querySelectorAll("button")].find(
+        (b) => b.textContent === "Open source conversation",
+      );
+    try {
+      await wait(100);
+      assert.doesNotMatch(text(), /Forked from/);
+      assert.ok(p.container.querySelector('[aria-label="Edit from here"]'));
+      await press("Fork from this response", p.container);
+      await wait(100);
+      assert.deepEqual(forks.map((body) => JSON.parse(body)), [{ user_turns: 1 }]);
+      assert.match(text(), /ready a/);
+      assert.match(text(), /Forked from conversation/);
+      assert.match(text().replace(/[\u2066-\u2069]/g, ""), /Forked from Chat a/);
+      assert.equal(
+        p.container.querySelector('[aria-label="Edit from here"]'),
+        null,
+        "the source's messages have no edit",
+      );
+      assert.equal(editor(p.container).textContent, "", "the fork starts with no draft");
+      assert.equal(Boolean(source()), sourceId !== null);
+      if (!sourceId) continue;
+      await React.act(async () => source()!.click());
+      await wait(100);
+      assert.doesNotMatch(text(), /Forked from/, "the source chat is open");
+      assert.match(p.held(), DRAFT_CONTENT["model tags"]!.shows);
+      assert.equal(p.turns.length, 0);
     } finally {
       await p.close();
     }
-  });
-}
+  }
+});
 
 for (const kind of Object.keys(DRAFT_CONTENT)) {
   // Send waits for a take's words, and the composer's own tests cover that.
@@ -890,15 +920,20 @@ for (const kind of Object.keys(DRAFT_CONTENT)) {
   });
 }
 
-/** Open chat "a" with a tag, a file and a comment in its draft, then rewind it to its message. */
-async function openRewind() {
+/** Open chat "a" with a tag, a file and a comment in its draft, then ask to edit its message. */
+async function openRewind(result: unknown = { files_restored: false }) {
   const p = await renderDraft("model tags", "chat=a");
-  const deleted: string[] = [];
+  const posts: string[] = [];
+  const committed = Promise.withResolvers<unknown>();
   const answers = answer;
   let uploads = 0;
   answer = (url, init) => {
     const { pathname } = new URL(url, "https://example.test");
-    if (init?.method === "DELETE") deleted.push(pathname);
+    if (pathname.endsWith("/conversations/a/rewind")) {
+      if (init?.method !== "POST") return { conversation: true, files: false };
+      posts.push(String(init.body));
+      return committed.promise;
+    }
     if (pathname.endsWith("/agent/media") && init?.method === "POST")
       return { id: `file-${++uploads}`, name: "any.png", kind: "image" };
     return answers(url, init);
@@ -906,60 +941,45 @@ async function openRewind() {
   await pick(p.container, new File([new Uint8Array(3)], "own.png", { type: "image/png" }));
   await DRAFT_CONTENT["a line comment"]!.put(p.container);
   await wait(100);
-  const own = { stored: storedTexts(), comments: JSON.stringify(wizard.lineComments) };
-  assert.match(own.stored, /@Model One/);
-  await press("Rewind to here", p.container);
+  await press("Edit from here", p.container);
   await wait(50);
-  assert.match(editor(p.container).textContent ?? "", /^hello a.*Model One/);
-  assert.match(p.held(), /own\.png/);
-  assert.match(p.held(), /Rename it/);
   return {
     ...p,
-    rewound: () => /Undo rewind/.test(p.container.textContent ?? ""),
-    /** The draft of "a" is on screen and stored as it was before the rewind. */
-    checkOwn: () => {
-      assert.match(editor(p.container).textContent ?? "", /Model One/);
-      assert.match(p.held(), /own\.png/);
-      assert.doesNotMatch(editor(p.container).textContent ?? "", /hello a/);
-      assert.equal(JSON.stringify(wizard.lineComments), own.comments);
-      assert.equal(storedTexts(), own.stored);
-      assert.deepEqual(deleted, [], "the draft's file stays");
-      assert.equal(p.turns.length, 0);
+    posts,
+    commit: async () => {
+      committed.resolve(result);
+      await wait(100);
     },
   };
 }
 
-void test("Undo of a rewind leaves the chat's draft as it was", async () => {
+void test("a rewind adds the message after the draft, and the send is a normal new turn", async () => {
   const p = await openRewind();
   try {
-    assert.ok(p.rewound());
-    const undo = [...p.container.querySelectorAll("button")].find(
-      (b) => b.textContent === "Undo rewind",
-    );
-    await React.act(async () => undo!.click());
-    await wait(100);
-    assert.ok(!p.rewound());
-    p.checkOwn();
-  } finally {
-    await p.close();
-  }
-});
-
-void test("a send after a rewind replaces the message and takes the draft with it", async () => {
-  const p = await openRewind();
-  try {
-    await type(p.container, " edited");
-    await pick(p.container, new File([new Uint8Array(3)], "new.png", { type: "image/png" }));
-    await wait(100);
+    await press("Cancel");
+    await wait(50);
+    assert.deepEqual(p.posts, []);
+    assert.match(p.container.textContent ?? "", /ready a/);
+    await press("Edit from here", p.container);
+    await wait(50);
+    await press("Revert and keep changes");
+    await wait(50);
+    assert.match(p.container.textContent ?? "", /ready a/, "the turns stay until the server answers");
+    assert.match(p.container.textContent ?? "", /Rewinding conversation/);
+    await p.commit();
+    assert.deepEqual(p.posts.map((b) => JSON.parse(b)), [{ user_turns: 0, restore_files: false }]);
+    assert.doesNotMatch(p.container.textContent ?? "", /ready a|Rewinding conversation/);
+    assert.match(editor(p.container).textContent ?? "", /Model One.*hello a$/);
+    assert.match(p.held(), /own\.png/);
+    assert.match(p.held(), /Rename it/);
     await send(p.container);
     await wait(100);
     assert.equal(p.turns.length, 1);
     const turn = JSON.parse(p.turns[0]!) as Record<string, unknown>;
-    assert.equal(turn.edit_user_text, "hello a");
-    assert.match(String(turn.user_message), /^hello a[^]*Model One[^]*edited[^]*Rename it/);
-    assert.match(p.turns[0]!, /openai\/one/);
-    assert.deepEqual(turn.media_ids, ["file-1", "file-2"]);
-    assert.ok(!p.rewound());
+    assert.equal(turn.edit_user_text ?? null, null, "the server already took the turn out");
+    assert.equal(turn.conversation_id, "a");
+    assert.match(String(turn.user_message), /Model One[^]*hello a[^]*Rename it/);
+    assert.deepEqual(turn.media_ids, ["file-1"]);
     assert.equal(editor(p.container).textContent, "");
     assert.deepEqual(storedDrafts(), []);
   } finally {
@@ -967,40 +987,31 @@ void test("a send after a rewind replaces the message and takes the draft with i
   }
 });
 
-for (const changed of [false, true]) {
-  void test(`a chat switch during a rewind mixes no draft, ${changed ? "changed" : "same"} text`, async () => {
-    const p = await openRewind();
-    const open = async (id: string) => {
-      await p.show(`chat=${id}`);
-      await wait(100);
-    };
-    try {
-      if (changed) await type(p.container, " edited");
-      await open("b");
-      assert.ok(!p.rewound(), "b opens with no rewind");
-      assert.equal(editor(p.container).textContent, "");
-      assert.doesNotMatch(p.held(), /edited|hello a|own\.png|Rename it|Model One/);
-      await type(p.container, "only b");
-      await open("a");
-      assert.ok(!p.rewound(), "the switch ended the rewind");
-      if (changed) {
-        assert.match(editor(p.container).textContent ?? "", /^hello a.*Model One.*edited/);
-        assert.match(p.held(), /own\.png/);
-        assert.match(p.held(), /Rename it/);
-      } else {
-        assert.match(editor(p.container).textContent ?? "", /Model One/);
-        assert.doesNotMatch(editor(p.container).textContent ?? "", /hello a/);
-        assert.match(p.held(), /own\.png/);
-        assert.match(p.held(), /Rename it/);
-      }
-      assert.equal(p.turns.length, 0);
-      await open("b");
-      assert.equal(editor(p.container).textContent, "only b");
-    } finally {
-      await p.close();
-    }
-  });
-}
+void test("a chat switch during a rewind mixes no draft", async () => {
+  const p = await openRewind();
+  const open = async (id: string) => {
+    await p.show(`chat=${id}`);
+    await wait(100);
+  };
+  try {
+    await press("Revert and keep changes");
+    await open("b");
+    assert.doesNotMatch(p.container.textContent ?? "", /Rewinding conversation/);
+    await type(p.container, "only b");
+    await p.commit();
+    assert.equal(editor(p.container).textContent, "only b");
+    assert.doesNotMatch(p.held(), /hello a|own\.png|Model One/);
+    assert.match(p.container.textContent ?? "", /ready b/);
+    await open("a");
+    assert.match(editor(p.container).textContent ?? "", /Model One.*hello a$/);
+    assert.match(p.held(), /own\.png/);
+    assert.equal(p.turns.length, 0);
+    await open("b");
+    assert.equal(editor(p.container).textContent, "only b");
+  } finally {
+    await p.close();
+  }
+});
 
 const deleteOwnAccount = async () => {
   await press("Delete account");
@@ -1139,8 +1150,8 @@ for (const [name, extra, signOut] of [
     }
   });
 }
-// The real panel: rewind, undo, and a send that replaces the right one of two equal messages.
-void test("a rewind hides the turns until the send replaces the stored turn", async () => {
+// The real panel: a rewind to the second of two equal messages, which has a file.
+void test("a rewind takes out the turns from its message on and gives back the file", async () => {
   const at = "2026-12-06T10:00:00Z";
   const chat = {
     id: "chat-1",
@@ -1151,10 +1162,15 @@ void test("a rewind hides the turns until the send replaces the stored turn", as
     updated_at: at,
   };
   const turns: Array<Record<string, unknown>> = [];
+  const asked: unknown[] = [];
   answer = (url, init) => {
     const { pathname } = new URL(url);
     if (typeof init?.body === "string" && init.body.includes('"user_message"'))
       turns.push(JSON.parse(init.body) as Record<string, unknown>);
+    if (pathname.endsWith("/conversations/chat-1/rewind")) {
+      asked.push([init?.method ?? "GET", init?.body ? JSON.parse(String(init.body)) : new URL(url).search]);
+      return init?.method === "POST" ? { files_restored: true } : { conversation: true, files: true };
+    }
     if ((init?.method ?? "GET") !== "GET") return undefined;
     if (pathname.endsWith("/agent/conversations/chat-1"))
       return {
@@ -1188,35 +1204,31 @@ void test("a rewind hides the turns until the send replaces the stored turn", as
     await wait(50);
   };
   const rewinds = () => [
-    ...chatPane().querySelectorAll<HTMLElement>('[aria-label="Rewind to here"]'),
+    ...chatPane().querySelectorAll<HTMLElement>('[aria-label="Edit from here"]'),
   ];
   try {
     await wait(800);
     assert.equal(rewinds().length, 2);
     await click(rewinds()[1]);
+    assert.match(text(), /second answer/, "the question changes nothing");
+    await press("Revert files too");
+    await wait(100);
+    assert.deepEqual(asked, [
+      ["GET", "?user_turns=1"],
+      ["POST", { user_turns: 1, restore_files: true }],
+    ]);
     assert.equal(editor().textContent, "fix it");
     assert.match(text(), /first answer/);
     assert.doesNotMatch(text(), /second answer/);
-    assert.equal(chatPane().querySelector('[aria-label="Regenerate"]'), null);
     assert.equal(turns.length, 0, "the rewind itself sends nothing");
 
-    const undo = [...chatPane().querySelectorAll("button")].find(
-      (b) => b.textContent === "Undo rewind",
-    );
-    await click(undo);
-    assert.match(text(), /second answer/);
-    assert.equal(editor().textContent, "");
-
-    await click(rewinds()[1]);
     await click(chatPane().querySelector<HTMLElement>('form button[type="submit"]'));
     await wait(100);
     assert.deepEqual(
-      turns.map((t) => [t.user_message, t.edit_user_text, t.edit_user_occurrence, t.media_ids]),
-      [["fix it", "fix it", 1, ["shot"]]],
-      "the send replaces the second of the two equal messages",
+      turns.map((t) => [t.user_message, t.edit_user_text ?? null, t.media_ids]),
+      [["fix it", null, ["shot"]]],
     );
     assert.equal(editor().textContent, "");
-    assert.doesNotMatch(text(), /second answer|Undo rewind/);
   } finally {
     await React.act(async () => root.unmount());
     answer = () => undefined;

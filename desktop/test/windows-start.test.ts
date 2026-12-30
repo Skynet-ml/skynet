@@ -86,6 +86,7 @@ vi.mock("electron", () => {
     ipcMain: over({ handle: (name: string, run: (...args: unknown[]) => unknown) => fake.handlers.set(name, run) }),
     nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system", on: (_event: string, run: () => void) => (fake.themeUpdated = run) }),
     safeStorage: { encryptString: (text: string) => Buffer.from(text), decryptString: (data: Buffer) => data.toString() },
+    powerSaveBlocker: anything,
     screen: anything,
     session: anything,
     shell: anything,

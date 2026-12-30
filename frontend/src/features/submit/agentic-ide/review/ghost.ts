@@ -192,7 +192,7 @@ const ghostTheme = EditorView.theme({
   ".cm-ghost-hint": {
     marginInlineStart: "10px",
     padding: "1px 6px",
-    borderRadius: "5px",
+    borderRadius: "0",
     border: "1px solid var(--border)",
     backgroundColor: "var(--popover)",
     color: "var(--muted-foreground)",

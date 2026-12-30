@@ -33,6 +33,7 @@ from ...local import (
     installed_plugins,
     installed_skills,
     local_mcp,
+    login_env,
     plugin_directory,
     plugin_logos,
     run_clis,
@@ -60,16 +61,22 @@ class HostCliProviderChoice(BaseModel):
     label: str | None = None
 
 
+# The ACP agent that the user runs with their own command. Each argument is one item, and no shell reads them.
+class LocalAgentRequest(BaseModel):
+    name: str = Field(max_length=160)
+    command: str = Field(max_length=4096)
+    args: list[Annotated[str, Field(max_length=4096)]] = Field(default_factory=list, max_length=64)
+
+
+# Settings of the model picker. The CLI and its model list do not read them.
+_PICKER_ONLY_FIELDS = frozenset({"favoriteModels", "hiddenModels", "modelOrder"})
+
+
 # The settings of one CLI that change; a field that is not sent stays as it is.
 class HostCliSettingsChange(BaseModel):
     program: str | None = Field(default=None, max_length=4096)
     env: dict[str, str] | None = None
     values: dict[str, Any] | None = None
-
-
-# How the user signs in: an id from the provider's sign-in methods; no id means the provider's default.
-class HostLoginStart(BaseModel):
-    method: str | None = Field(default=None, max_length=128)
 
 
 # Keys the sign-in terminal sends, as xterm.js gives them.
@@ -152,6 +159,20 @@ def _found_program(provider_id: str) -> str | None:
     return shutil.which(binaries[0], path=search_path()) if binaries else None
 
 
+def _own_folder(provider_id: str) -> str:
+    """Return the config folder that a CLI uses when the user sets none.
+
+    Args:
+        provider_id: ``claude-code`` or ``codex-cli``.
+
+    Returns:
+        The path.
+    """
+    folder = installed_plugins.claude_folder if provider_id == "claude-code" else installed_plugins.codex_folder
+    # The plain environment: the folder that the user saved in Skynet is not the CLI's own.
+    return str(folder(Path.home(), os.environ))
+
+
 def _settings_refused(error: cli_settings.CliSettingsError) -> HTTPException:
     """Build the answer for a change of a CLI's settings that Skynet refuses.
 
@@ -179,6 +200,7 @@ def _cli_settings_view(provider_id: str) -> dict[str, Any]:
     fields = []
     for spec in cli_settings.fields_for(provider_id):
         key, secret, chrome = spec["key"], spec["kind"] == "secret", spec["key"] == "chrome"
+        default = _own_folder(provider_id) if key == "configFolder" else spec.get("default")
         fields.append(
             {
                 "key": key,
@@ -190,7 +212,7 @@ def _cli_settings_view(provider_id: str) -> dict[str, Any]:
                 "min": spec.get("min"),
                 "max": spec.get("max"),
                 "available": extension_installed() if chrome else True,
-                "default": True if chrome else spec.get("default"),
+                "default": True if chrome else default,
             }
         )
     return {
@@ -573,6 +595,9 @@ def create_local_runtime_router() -> APIRouter:
         pi_account: str | None = None,
         opencode_account: str | None = None,
         fx_account: str | None = None,
+        antigravity_account: str | None = None,
+        droid_account: str | None = None,
+        folder: str | None = None,
     ) -> dict[str, Any]:
         """List the models of every host CLI chat provider installed on this computer.
 
@@ -585,6 +610,9 @@ def create_local_runtime_router() -> APIRouter:
             pi_account: The Pi account of the open chat, or ``None`` for the default.
             opencode_account: The OpenCode account of the open chat, or ``None`` for the default.
             fx_account: The fx account of the open chat, or ``None`` for the default.
+            antigravity_account: The Antigravity account of the open chat, or ``None`` for the default.
+            droid_account: The Droid account of the open chat, or ``None`` for the default.
+            folder: The open chat's folder, whose own OpenCode config can add models.
 
         Returns:
             ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}, ...]}``,
@@ -594,15 +622,28 @@ def create_local_runtime_router() -> APIRouter:
             ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
             ``failed`` says that Antigravity, when asked for, did not list its models; the rows are then
             what it answered before.
+
+        Raises:
+            DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
+        # The config of a folder can name code that the CLI runs.
+        if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+            raise DomainError("local.folder_not_picked", status=403)
         models, signed_out = await registry.host_cli_listing(
             codex_account,
             claude_account,
             provider,
             user_asked=provider is not None,
-            accounts={"pi": pi_account, "opencode": opencode_account, "fx": fx_account},
+            accounts={
+                "pi": pi_account,
+                "opencode": opencode_account,
+                "fx": fx_account,
+                "antigravity": antigravity_account,
+                "acp:factory-droid": droid_account,
+            },
+            project=Path(folder) if folder else None,
         )
-        failed = provider == "antigravity" and antigravity_sign_in.SIGN_IN.failed
+        failed = provider == "antigravity" and await registry.antigravity_failed(antigravity_account)
         return {"models": models, "signed_out": signed_out, "failed": failed}
 
     @router.get("/local/host-cli/commands", include_in_schema=False, dependencies=[Depends(require_local_mode)])
@@ -699,7 +740,7 @@ def create_local_runtime_router() -> APIRouter:
         Args:
             user: The signed-in local user.
         """
-        await antigravity_sign_in.SIGN_IN.cancel()
+        await antigravity_sign_in.cancel_all()
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:
@@ -712,6 +753,8 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [{id, name, label, kind, binary, installed, enabled, added, login_command,
             install_url, description}, ...]}``.
         """
+        # The user can have installed a CLI, in a new folder on PATH, since the app started.
+        await asyncio.to_thread(login_env.refresh)
         return {"providers": await registry.provider_list()}
 
     @router.get(
@@ -728,6 +771,31 @@ def create_local_runtime_router() -> APIRouter:
             ``{agents: [{id, name, description, install_url, installed, added}, ...]}``.
         """
         return {"agents": await registry.registry_agents(query)}
+
+    @router.post(
+        "/local/host-cli/providers/local-agents", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def add_host_cli_local_agent(agent: LocalAgentRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Add an ACP agent that the user runs with their own command. Nothing starts here.
+
+        Args:
+            agent: Its name, its program and the program's arguments.
+            user: The signed-in local user.
+
+        Returns:
+            ``{id, providers: [...]}``, the new provider and the list after the change.
+
+        Raises:
+            HTTPException: 404 when the desktop app gave no state folder; 422 with ``{code}``, which is
+                ``local_command`` when the program cannot run and ``local_agent`` for another bad value.
+        """
+        try:
+            provider_id = await registry.add_local_agent(agent.name, agent.command, agent.args)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        except acp_registry.RegistryError as error:
+            raise HTTPException(status_code=422, detail={"code": error.reason}) from error
+        return {"id": provider_id, "providers": await registry.provider_list()}
 
     @router.put(
         "/local/host-cli/providers/{provider_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
@@ -833,15 +901,18 @@ def create_local_runtime_router() -> APIRouter:
                 422 with ``{code, name}`` for a setting that Skynet refuses, and 409 with it when
                 the settings file does not read.
         """
+        saved = change.model_dump(exclude_unset=True)
         try:
             await registry.check_provider(provider_id)
-            await asyncio.to_thread(cli_settings.save_settings, provider_id, change.model_dump(exclude_unset=True))
+            await asyncio.to_thread(cli_settings.save_settings, provider_id, saved)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except cli_settings.CliSettingsError as error:
             raise _settings_refused(error) from error
-        await kept_clis.retire_provider(provider_id)
-        clear_model_cache()
+        # The picker alone reads these fields, so a favorite must not end the CLI of an open chat.
+        if set(saved) != {"values"} or not set(saved["values"] or {}) <= _PICKER_ONLY_FIELDS:
+            await kept_clis.retire_provider(provider_id)
+            clear_model_cache()
         return await asyncio.to_thread(_cli_settings_view, provider_id)
 
     @router.post(
@@ -849,53 +920,44 @@ def create_local_runtime_router() -> APIRouter:
         include_in_schema=False,
         dependencies=[Depends(require_local_mode)],
     )
-    async def start_host_login(
-        provider_id: str, user: AuthenticatedUserDep, body: HostLoginStart | None = None
-    ) -> dict[str, Any]:
+    async def start_host_login(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Start the provider's own sign-in command in a terminal on this computer.
 
         Args:
-            provider_id: The provider, such as ``opencode`` or ``acp:gemini``, or ``<provider id>@<account id>``.
+            provider_id: The provider, such as ``opencode`` or ``acp:kimi-code``, or ``<provider id>@<account id>``.
             user: The signed-in local user.
-            body: The sign-in method; without one the provider's default runs.
 
         Returns:
-            The sign-in state: ``{provider, mode, status, method, url, user_code, exit_code, error}``.
+            The sign-in state: ``{provider, status, method, url, user_code, opens_page, exit_code, error}``.
 
         Raises:
-            HTTPException: 404 for a provider with no sign-in here; 422 for a method it does not offer.
+            HTTPException: 404 for a provider with no sign-in here.
         """
-        method = body.method if body else None
         try:
-            return await host_login.start(provider_id, method=method or None)
+            return await host_login.start(provider_id)
         except host_login.LoginError as error:
-            if error.reason == "unknown_method":
-                raise HTTPException(status_code=422, detail={"code": error.reason, "name": method}) from error
             raise HTTPException(status_code=404, detail=error.reason) from error
 
     @router.get(
-        "/local/host-cli/providers/{provider_id}/login/methods",
+        "/local/host-cli/providers/{provider_id}/login/status",
         include_in_schema=False,
         dependencies=[Depends(require_local_mode)],
     )
-    async def list_host_login_methods(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """List the ways to sign in to the provider; nothing signs in.
+    async def read_host_login_status(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Tell whether the provider is signed in on this computer; nothing signs in.
 
         Args:
-            provider_id: The provider, or ``<provider id>@<account id>`` for one of its accounts.
+            provider_id: The provider.
             user: The signed-in local user.
 
         Returns:
-            ``{methods: [{id, name, description, terminal}], default}``. ``terminal`` is ``vm`` for the Usage
-            tab's terminal, or ``host`` for this one.
-
-        Raises:
-            HTTPException: 404 for an unknown provider.
+            ``{signed_in, ready, sign_out}``. ``signed_in`` is ``None`` when Skynet cannot tell; ``ready`` then says
+            whether the CLI has models.
         """
         try:
-            return await host_login.login_methods(provider_id)
-        except host_login.LoginError as error:
-            raise HTTPException(status_code=404, detail=error.reason) from error
+            return await run_clis.sign_in_state(provider_id)
+        except AccountError:
+            return {"signed_in": None, "ready": False, "sign_out": False}
 
     @router.post(
         "/local/host-cli/providers/{provider_id}/install",
@@ -909,7 +971,7 @@ def create_local_runtime_router() -> APIRouter:
         cancel routes serve it too.
 
         Args:
-            provider_id: The provider, such as ``opencode`` or ``acp:gemini``.
+            provider_id: The provider, such as ``opencode`` or ``acp:kimi-code``.
             user: The signed-in local user.
 
         Returns:

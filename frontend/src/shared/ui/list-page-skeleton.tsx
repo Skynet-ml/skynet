@@ -18,18 +18,14 @@ import { cn } from "@/shared/lib/utils";
 /** One slot of a row's action strip: an icon button, or the divider before delete. */
 export type ListRowActionSlot = "icon" | "divider";
 
-/** The toolbar's outline buttons (import, upload, start new), at their real height. */
+/** The toolbar's icon buttons (import, upload), at their real height. */
 export const LIST_TOOLBAR_BUTTON_CLASS =
-  "!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto sm:grow";
+  "!size-[44px] shrink-0 rounded-2xl text-muted-foreground hover:text-foreground";
 
-/**
- * The toolbar row. Beside the sidebar a tablet has less room than its window says, so the
- * buttons go below the search field when they do not fit. There they fill the line; on one
- * line the search field takes almost all of the free width.
- */
-export const LIST_TOOLBAR_CLASS = "flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center";
-export const LIST_TOOLBAR_SEARCH_CLASS = "sm:min-w-56 sm:flex-1 sm:grow-[999]";
-export const LIST_TOOLBAR_ACTIONS_CLASS = "flex flex-col gap-2.5 sm:grow sm:flex-row";
+/** The toolbar row: the search field takes the width that the icon buttons leave. */
+export const LIST_TOOLBAR_CLASS = "flex items-center gap-2";
+export const LIST_TOOLBAR_SEARCH_CLASS = "min-w-0 flex-1";
+export const LIST_TOOLBAR_ACTIONS_CLASS = "flex shrink-0 items-center gap-2";
 
 interface ListPageSkeletonProps {
   /** The toolbar's buttons after the search field, drawn as real (ghosted) buttons. */
@@ -54,7 +50,7 @@ export function ListPageSkeleton({ toolbar, count, actions, trailing }: ListPage
         <div className={LIST_TOOLBAR_CLASS}>
           <div className={LIST_TOOLBAR_SEARCH_CLASS}>
             <Skeleton
-              borderRadius={10}
+              borderRadius={0}
               className="h-full"
               containerClassName={cn("flex leading-none", TOUCH_FIELD)}
             />
@@ -62,7 +58,7 @@ export function ListPageSkeleton({ toolbar, count, actions, trailing }: ListPage
           <div className={LIST_TOOLBAR_ACTIONS_CLASS}>{toolbar}</div>
         </div>
 
-        <div className="mt-5 rounded-xl border border-dashed border-transparent">
+        <div className="mt-5 rounded-soft border border-dashed border-transparent">
           <div className="flex flex-col gap-2.5 p-0.5">
             {Array.from({ length: count }).map((_, i) => (
               <ListRowBone key={i} index={i} actions={actions} trailing={trailing} />
@@ -120,7 +116,7 @@ function ListRowBone({
               <Skeleton
                 width={16}
                 height={16}
-                borderRadius={4}
+                borderRadius={0}
                 containerClassName="flex leading-none"
               />
             </Button>

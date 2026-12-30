@@ -51,14 +51,14 @@ function declarations(props: string[], matches: (selector: string) => boolean) {
   return found;
 }
 
-void describe("X, + and - icons on hover", () => {
+void describe("X and - icons on hover", () => {
   before(async () => {
     const result = await postcss([tailwind()]).process(readFileSync(GLOBALS, "utf8"), { from: GLOBALS });
     css = result.root as Root;
   });
 
-  void it("marks every X, + and - icon, in any button, and no other icon", () => {
-    for (const Icon of [Minus, Plus, X, XCircle, XSquare]) {
+  void it("marks every X and - icon, in any button, and no other icon", () => {
+    for (const Icon of [Minus, X, XCircle, XSquare]) {
       const html = renderToStaticMarkup(
         <Button size="icon" autoTooltip={false} aria-label="x">
           <Icon />
@@ -66,7 +66,9 @@ void describe("X, + and - icons on hover", () => {
       );
       assert.match(html, /<svg[^>]* data-still-icon=""/, Icon.displayName);
     }
-    assert.doesNotMatch(renderToStaticMarkup(<Bell />), /data-still-icon/);
+    for (const Icon of [Bell, Plus]) {
+      assert.doesNotMatch(renderToStaticMarkup(<Icon />), /data-still-icon/);
+    }
   });
 
   void it("holds the marked icons still over the hover motion of the shared button", () => {

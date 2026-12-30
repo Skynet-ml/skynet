@@ -58,7 +58,7 @@ export function ToolNameToken({ name }: { name: string }) {
       data-tool-name={name}
       title={name}
       // Isolated, so two names in a row keep their order when their language runs against the line.
-      className="whitespace-nowrap rounded-[4px] bg-foreground/[0.07] px-1 py-px [unicode-bidi:isolate]"
+      className="whitespace-nowrap bg-foreground/[0.07] px-1 py-px [unicode-bidi:isolate]"
     >
       <ToolIcon aria-hidden className="me-1 inline size-[1em] align-[-0.125em]" />
       <bdi className="select-none">{look.title}</bdi>

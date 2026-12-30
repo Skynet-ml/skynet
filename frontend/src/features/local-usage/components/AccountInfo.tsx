@@ -36,8 +36,7 @@ export function AccountInfo({ tab, account }: { tab: string; account: CliAccount
   const logo = cli ? (
     <CliLogo cli={cli} size={LOGO_SIZE} />
   ) : (
-    // The local logs call the CLI "grok"; its mark is under the agent's id.
-    <ProviderLogo slug={tab === "grok" ? "acp:grok-build" : tab} size={LOGO_SIZE} />
+    <ProviderLogo slug={updateId(tab)} size={LOGO_SIZE} />
   );
   return (
     <Tooltip>

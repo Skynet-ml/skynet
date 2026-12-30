@@ -189,7 +189,7 @@ function Timeline({
                       className="flex h-full min-w-0 flex-1 items-end justify-center"
                     >
                       <span
-                        className="usage-bar-grow block w-[64%] max-w-6 rounded-t-[3px] transition-[background-color] duration-150 ease-out"
+                        className="usage-bar-grow block w-[64%] max-w-6 transition-[background-color] duration-150 ease-out"
                         style={{
                           height: `${height}%`,
                           minHeight: item.tokens > 0 ? 2 : 0,
@@ -227,7 +227,7 @@ function Timeline({
                 />
                 {line && (
                   <span
-                    className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background"
+                    className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 border-2 border-background"
                     style={{
                       left: `${(centerX(hover.index) / VIEW_WIDTH) * 100}%`,
                       top: top(valueToY(point.cost, scale.max)),
@@ -349,7 +349,7 @@ function ShareBar({
         {shown.map((segment) => (
           <span
             key={segment.key}
-            className="min-w-1 transition-[flex-grow] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] first:rounded-s-full last:rounded-e-full motion-reduce:transition-none"
+            className="min-w-1 transition-[flex-grow] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
             style={{ flex: `${segment.value / total} 1 0`, background: segment.color }}
             title={`${msg(segment.key)} · ${formatValue(segment.value, metric, locale)} · ${formatPercent(segment.value / total, locale)}`}
           />
@@ -446,9 +446,9 @@ function ModelTable({
               <td className="hidden py-2 ps-4 align-middle @lg:table-cell">
                 {share !== null && (
                   <span className="flex items-center gap-2">
-                    <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
+                    <span className="h-1.5 w-16 overflow-hidden bg-muted">
                       <span
-                        className="block h-full rounded-full transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                        className="block h-full transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
                         style={{ width: `${Math.max(share * 100, 2)}%`, background: color }}
                       />
                     </span>
@@ -537,7 +537,7 @@ export function TokenUsageSkeleton({
             <Skeleton width={112} height={14} />
           </div>
           <div className="h-2">
-            <Skeleton height={8} borderRadius={999} containerClassName="flex" />
+            <Skeleton height={8} borderRadius={0} containerClassName="flex" />
           </div>
           <div className="flex h-4 justify-center">
             <Skeleton width={240} height={12} />
@@ -574,7 +574,7 @@ export function TokenUsageSkeleton({
                     <Skeleton width="70%" height={24} />
                   </div>
                   <div className="h-4">
-                    <Skeleton height={4} borderRadius={999} />
+                    <Skeleton height={4} borderRadius={0} />
                   </div>
                 </div>
               </div>
@@ -778,10 +778,10 @@ export function TokenUsageBlocks({
                 <span className="flex items-center gap-2">
                   <span
                     aria-hidden="true"
-                    className="h-1 flex-1 overflow-hidden rounded-full bg-muted"
+                    className="h-1 flex-1 overflow-hidden bg-muted"
                   >
                     <span
-                      className="block h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                      className="block h-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
                       style={{ width: `${Math.min(1, share) * 100}%`, background: color }}
                     />
                   </span>

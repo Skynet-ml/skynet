@@ -12,7 +12,6 @@ import {
   readUpdates,
   subscribeSetups,
   subscribeUpdates,
-  useCliSignOut,
   useCliUpdate,
 } from "@/features/local-usage";
 import { useSettingsModal } from "@/features/settings";
@@ -21,7 +20,7 @@ import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
-import { SignIn, SignOut, Trash } from "@/shared/ui/icons";
+import { Trash } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { LoadingArea } from "@/shared/ui/loading-area";
 import { Button } from "@/shared/ui/primitives/button";
@@ -41,6 +40,7 @@ import {
   type HostCliProvider,
 } from "../lib/add-provider";
 import { CliAccountsSection, CliAccountsSkeleton } from "./CliAccounts";
+import { CliModelSettings } from "./CliModelSettings";
 import { CliPicker, type CliPickerOption } from "./CliPicker";
 import {
   FieldRow,
@@ -49,17 +49,15 @@ import {
   fieldShape,
   SettingsLoadError,
   SharedRows,
-  SignInFields,
-  SignInFieldsSkeleton,
-  SignInMethodSkeleton,
+  SignInTerminalSkeleton,
 } from "./CliSettingsFields";
+import { OwnAgentForm } from "./OwnAgentForm";
 import {
   AddProviderDialog,
   announceChange,
   DocsLink,
   Mark,
   ProviderSignIn,
-  signInMethodsKey,
   TERMINAL_CLIS,
 } from "./ProviderSetup";
 
@@ -73,11 +71,18 @@ const fieldsKey = (id: string) => `cli-settings-fields:${id}`;
 // The fields of a CLI that this device did not show before.
 const FIRST_FIELDS: Record<string, FieldShape[]> = {
   "claude-code": [
+    { key: "autoSwitchAccount", kind: "toggle" },
     { key: "chrome", kind: "toggle" },
     { key: "autoCompactTokens", kind: "number" },
     { key: "extraFolders", kind: "paths" },
   ],
+  "codex-cli": [{ key: "autoSwitchAccount", kind: "toggle" }],
+  pi: [{ key: "autoSwitchAccount", kind: "toggle" }],
+  fx: [{ key: "autoSwitchAccount", kind: "toggle" }],
+  antigravity: [{ key: "autoSwitchAccount", kind: "toggle" }],
+  "acp:factory-droid": [{ key: "autoSwitchAccount", kind: "toggle" }],
   opencode: [
+    { key: "autoSwitchAccount", kind: "toggle" },
     { key: "serverUrl", kind: "text" },
     { key: "serverPassword", kind: "secret" },
   ],
@@ -105,23 +110,6 @@ function CliSettingsRowsSkeleton({ id }: { id: string }) {
 
 const signedOutKey = (id: string) => `cli-signed-out:${id}`;
 
-/** The bones of the sign-in place: the method and the terminal when signed out, else the fields of Antigravity. */
-function SignInSkeleton({ id, signedOut }: { id: string; signedOut: boolean }) {
-  const hadMethods = useLayoutHint<boolean>(signInMethodsKey(id)) === true;
-  // One terminal line in its padding and border; on touch the line is a 44px button.
-  const terminal = signedOut && (
-    <Bone className="h-[calc(2.75rem+2px)] w-full rounded-xl any-pointer-coarse:h-[calc(1.5rem+46px)]" />
-  );
-  if (id === "antigravity") return <SignInFieldsSkeleton id={id}>{terminal}</SignInFieldsSkeleton>;
-  if (!signedOut) return null;
-  return (
-    <div className="flex flex-col gap-3">
-      {hadMethods && <SignInMethodSkeleton />}
-      {terminal}
-    </div>
-  );
-}
-
 /** The bones of the whole page of one CLI: the picker, its actions and its settings. */
 function CliPageSkeleton({ id }: { id: string }) {
   const wasSignedOut = useLayoutHint<boolean>(signedOutKey(id)) === true;
@@ -135,13 +123,12 @@ function CliPageSkeleton({ id }: { id: string }) {
               <TextBone>{msg("localUsage.cliVersion")} 1.0.0</TextBone>
             </span>
             <div className="ms-auto flex shrink-0 items-center gap-1">
-              {/* The docs link and the sign-out. */}
+              {/* The docs link. */}
               <IconButtonBone />
-              {!wasSignedOut && <IconButtonBone />}
             </div>
           </div>
         </div>
-        <SignInSkeleton id={id} signedOut={wasSignedOut} />
+        {wasSignedOut && id !== "antigravity" && <SignInTerminalSkeleton />}
         <CliAccountsSkeleton id={id} />
         <CliSettingsRowsSkeleton id={id} />
       </div>
@@ -263,6 +250,7 @@ export function CliSettingsTab() {
           }
         />
       )}
+      {rows && <OwnAgentForm addOwn={list.addOwn} onAdded={setAdded} />}
       <AddProviderDialog open={adding} onOpenChange={setAdding} onAdded={setAdded} />
     </div>
   );
@@ -275,7 +263,7 @@ function IconAction({
   disabled,
   onClick,
 }: {
-  icon: typeof SignOut;
+  icon: typeof Trash;
   label: string;
   disabled?: boolean;
   onClick: () => void;
@@ -311,16 +299,15 @@ function CliDetails({
 }) {
   const name = providerName(provider);
   const cli = TERMINAL_CLIS[provider.id] ?? null;
-  const missing = providerState(provider) === "install";
+  // An install goes on into its sign-in, so its terminal stays until that ends.
+  const [connecting, setConnecting] = React.useState(false);
+  const missing = connecting || providerState(provider) === "install";
   const signedIn = cli !== null && setups[cli].folder === "signed_in";
-  // Skynet cannot read the sign-in of the other CLIs, so their sign-in opens on a click, or after an install.
-  const [signingIn, setSigningIn] = React.useState(missing);
   const [busy, setBusy] = React.useState(false);
   const row = React.useRef<HTMLDivElement>(null);
   const update = useCliUpdate(provider.id, name, row);
   const updates = React.useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
   const version = updates.updates.find((each) => each.id === provider.id)?.current;
-  const signOut = useCliSignOut(cli);
 
   const change = async (request: () => Promise<void>) => {
     setBusy(true);
@@ -352,11 +339,11 @@ function CliDetails({
   });
   let signIn: React.ReactNode = null;
   if (cli && unchecked === null) {
-    // Signed out shows the sign-in terminal. Signed in, only Antigravity shows fields here.
-    signIn = (wasSignedOut || provider.id === "antigravity") && (
+    // Signed out shows the sign-in terminal; Antigravity shows it in its account row.
+    signIn = provider.id !== "antigravity" && wasSignedOut && (
       <LoadingArea wait={checkWait}>
         <SkeletonStatus>
-          <SignInSkeleton id={provider.id} signedOut={wasSignedOut} />
+          <SignInTerminalSkeleton />
         </SkeletonStatus>
       </LoadingArea>
     );
@@ -371,10 +358,15 @@ function CliDetails({
         }
       />
     );
-  } else if (missing || (cli ? !signedIn : signingIn)) {
-    signIn = <ProviderSignIn id={provider.id} onReady={() => setSigningIn(false)} />;
-  } else if (provider.id === "antigravity") {
-    signIn = <SignInFields provider={provider} />;
+  } else if (missing || (cli && cli !== "antigravity" && !signedIn)) {
+    // Every other sign-in is in the account row, so two sign-in panels never show at once.
+    signIn = (
+      <ProviderSignIn
+        id={provider.id}
+        onInstalled={() => setConnecting(true)}
+        onReady={() => setConnecting(false)}
+      />
+    );
   }
 
   return (
@@ -390,23 +382,6 @@ function CliDetails({
           <div className="ms-auto flex shrink-0 items-center gap-1">
             {provider.install_url && <DocsLink href={provider.install_url} name={name} />}
             {update.button}
-            {!cli && !missing && !signingIn && (
-              <IconAction
-                icon={SignIn}
-                label={msg("local_providers.wizard.step.sign_in")}
-                onClick={() => setSigningIn(true)}
-              />
-            )}
-            {/* The sign-out keeps its place, so the docs link stays. */}
-            {unchecked === null && !wasSignedOut && <IconButtonBone />}
-            {signedIn && (
-              <IconAction
-                icon={SignOut}
-                label={msg("localUsage.signOut")}
-                disabled={signOut.pending}
-                onClick={() => void signOut.signOut()}
-              />
-            )}
             {provider.kind === "acp" && (
               <IconAction
                 icon={Trash}
@@ -423,14 +398,12 @@ function CliDetails({
           </div>
         </div>
         {update.note}
-        <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
-          {signOut.failure}
-        </p>
       </div>
       {signIn && (
         <div className="animate-in fade-in duration-150 motion-reduce:animate-none">{signIn}</div>
       )}
       <CliAccountsSection providerId={provider.id} />
+      {!missing && <CliModelSettings provider={provider} />}
       <CliSettingsRows provider={provider} />
     </>
   );
@@ -447,7 +420,7 @@ function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
     subject: provider.id,
     failed,
   });
-  // An agent names its own sign-in methods, and the Sign-in method dropdown shows them.
+  // The terminal is the only sign-in, so the saved sign-in values have no fields here.
   const fields = settings?.fields.filter((field) => field.group === "settings") ?? [];
   const main = fields.filter((field) => !ADVANCED.has(field.key));
   React.useEffect(() => {

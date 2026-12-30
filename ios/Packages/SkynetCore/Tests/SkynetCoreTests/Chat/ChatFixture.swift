@@ -253,6 +253,7 @@ extension ChatInputRequest {
                     .compact([
                         "id": .string(question.id), "question": .string(question.question),
                         "header": .string(question.header), "multi_select": .bool(question.multiSelect),
+                        "max_selections": .count(question.maxSelections),
                         "optional": .bool(question.optional),
                         "options": .array(
                             question.options.map {

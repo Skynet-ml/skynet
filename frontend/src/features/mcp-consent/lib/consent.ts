@@ -11,7 +11,9 @@
 
 // Same order as MCP_SCOPES in backend/core/api/mcp_oauth.py.
 const MCP_SCOPES = ["runs:read", "runs:write"] as const;
-export type McpScope = (typeof MCP_SCOPES)[number];
+// The scopes of the Mac app's CLI-control server, in backend order.
+const CLI_MCP_SCOPES = ["chats:read", "chats:control"] as const;
+export type McpScope = (typeof MCP_SCOPES)[number] | (typeof CLI_MCP_SCOPES)[number];
 
 const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_FIELD = 512;
@@ -30,8 +32,12 @@ export type ParsedMcpRequest =
   | { ok: true; request: McpRequest }
   | { ok: false; problem: "invalid_request" | "invalid_scope" };
 
-function isMcpScope(value: string): value is McpScope {
-  return (MCP_SCOPES as readonly string[]).includes(value);
+/** The scopes of the server that the request is for. One request never mixes two servers. */
+function serverScopes(requested: string[], resource: string | null): readonly McpScope[] {
+  const cli =
+    requested.some((scope) => scope.startsWith("chats:")) ||
+    (resource !== null && isHttpUrl(resource) && /\/cli-mcp\/?$/.test(new URL(resource).pathname));
+  return cli ? CLI_MCP_SCOPES : MCP_SCOPES;
 }
 
 /** Check the query of a ``/mcp/authorize`` request and return the request. */
@@ -50,8 +56,11 @@ export function parseMcpRequest(params: URLSearchParams): ParsedMcpRequest {
     return { ok: false, problem: "invalid_request" };
   }
   const requested = (params.get("scope") ?? "").split(" ").filter(Boolean);
-  if (requested.some((scope) => !isMcpScope(scope))) return { ok: false, problem: "invalid_scope" };
-  const scopes = MCP_SCOPES.filter((scope) => requested.length === 0 || requested.includes(scope));
+  const resource = params.get("resource");
+  const known = serverScopes(requested, resource);
+  if (requested.some((scope) => !(known as readonly string[]).includes(scope)))
+    return { ok: false, problem: "invalid_scope" };
+  const scopes = known.filter((scope) => requested.length === 0 || requested.includes(scope));
   return {
     ok: true,
     request: {
@@ -60,7 +69,7 @@ export function parseMcpRequest(params: URLSearchParams): ParsedMcpRequest {
       codeChallenge,
       scopes,
       state: params.get("state"),
-      resource: params.get("resource"),
+      resource,
     },
   };
 }
@@ -104,6 +113,8 @@ export function errorMessageKey(code: string | undefined, status?: number): stri
     case "mcp.invalid_client":
     case "mcp.invalid_redirect":
       return "mcp_consent.error.invalid_request";
+    case "mcp.cli_disabled":
+      return "mcp_consent.error.cli_disabled";
     case "mcp.not_configured":
       return "mcp_consent.error.not_configured";
   }

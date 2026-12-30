@@ -21,8 +21,14 @@ export interface CliUpdateProgress {
   reason: string | null;
 }
 
-// The limit readers have their own names for two host providers.
-const PROVIDER_IDS: Record<string, string> = { claude: "claude-code", codex: "codex-cli" };
+// The limit readers and the local logs have their own names for some host providers.
+const PROVIDER_IDS: Record<string, string> = {
+  claude: "claude-code",
+  codex: "codex-cli",
+  droid: "acp:factory-droid",
+  // The Cursor agent is Grok Build.
+  grok: "acp:cursor",
+};
 
 /** The host provider id of a Usage tab. */
 export function updateId(tab: string): string {

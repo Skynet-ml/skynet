@@ -1684,11 +1684,12 @@ void it("a save that stays busy stops after three retries, and the next row stil
     }
     return write(id, writes);
   };
-  // Run the retry waits at once, and keep them to check the back-off.
+  // Run the retry waits at once, and keep them to check the back-off. The 5 second timer is the
+  // save mark's own.
   const realSetTimeout = globalThis.setTimeout;
   const waits: number[] = [];
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms && ms >= 250) {
+    if (ms && ms >= 250 && ms < 5000) {
       waits.push(ms);
       return realSetTimeout(fn, 0);
     }
@@ -1805,7 +1806,7 @@ void it("a long judge test shows how many rows it tested, once, and takes the li
     const label = formatMsg("artifacts.kit.judge.running", { done: 1, total: 2 });
     const bar = () => view.host.querySelector(`[role="progressbar"][aria-label="${label}"]`);
     assert.ok(!bar(), "a short test shows no line");
-    await clock.pass(2000);
+    await clock.pass(6000);
     assert.equal(bar()?.getAttribute("aria-valuenow"), "50", "the real share, not a guess");
     await act(async () => answer({ text: '{"label": "ham"}', spent_cents: 2, cap_cents: 50 }));
     assert.ok(!bar());
@@ -1827,7 +1828,7 @@ void it("a long first read shows the rows it has, and a failed one shows only it
   const clock = waitClock();
   const view = await mount(api);
   try {
-    await clock.pass(2000);
+    await clock.pass(6000);
     const bar = () => view.host.querySelector('[role="progressbar"]');
     assert.equal(bar()?.getAttribute("aria-valuenow"), "25");
     await act(async () => fail({ status: 500, code: "internal" }));
@@ -1839,7 +1840,7 @@ void it("a long first read shows the rows it has, and a failed one shows only it
   }
 });
 
-void it("a return to a row whose AI question still runs shows the question's whole time", async () => {
+void it("a return to a row whose AI question still runs shows bones, then the progress after 5 seen seconds", async () => {
   const api = fakeApi(ROWS);
   api.modelAnswer = () => new Promise(() => {});
   const view = await mount(api);
@@ -1853,7 +1854,13 @@ void it("a return to a row whose AI question still runs shows the question's who
     assert.ok(!bar(), "the other row asked nothing");
     await press(view.host, "k");
     await clock.pass(500);
-    assert.ok(bar(), "the question is already 5 seconds old");
+    assert.ok(!bar(), "the user sees this wait for less than 5 seconds");
+    const load = [...view.host.querySelectorAll('[role="status"]')].find((el) =>
+      el.textContent?.includes(label),
+    );
+    assert.ok(load, "the suggestion's place has its bones");
+    await clock.pass(5000);
+    assert.ok(bar());
   } finally {
     clock.restore();
     view.unmount();

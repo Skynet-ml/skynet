@@ -27,7 +27,7 @@ export function CountBadge({
   return (
     <PulseOnChange
       className={cn(
-        "grid min-w-4 place-items-center rounded-full bg-primary-fill px-1 text-[0.5625rem] font-bold leading-4 text-primary-foreground tabular-nums",
+        "grid min-w-4 place-items-center rounded-none bg-primary-fill px-1 text-[0.5625rem] font-bold leading-4 text-primary-foreground tabular-nums",
         overlay && "absolute -end-0.5 -top-0.5",
         className,
       )}

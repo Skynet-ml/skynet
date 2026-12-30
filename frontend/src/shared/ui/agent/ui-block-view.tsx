@@ -603,7 +603,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
           dir="auto"
           className="flex items-center gap-2 text-sm text-muted-foreground"
         >
-          <Spinner size={size} />
+          <Spinner now size={size} />
           {label ?? <span className="sr-only">{msg("shared.agent.ui_loading")}</span>}
         </div>
       );

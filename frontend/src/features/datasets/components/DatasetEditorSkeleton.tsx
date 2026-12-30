@@ -68,7 +68,7 @@ const noop = () => {};
 function IconBone() {
   return (
     <div className="flex size-8 items-center justify-center any-pointer-coarse:size-[44px]">
-      <Skeleton width={16} height={16} borderRadius={4} containerClassName="flex leading-none" />
+      <Skeleton width={16} height={16} borderRadius={0} containerClassName="flex leading-none" />
     </div>
   );
 }
@@ -227,13 +227,13 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
         {layout?.pager && !layout.viewer && (
           <div className="flex items-center justify-end gap-2">
             <span className="flex size-8 any-pointer-coarse:size-[44px]">
-              <Skeleton containerClassName="flex flex-1" className="h-full" borderRadius={8} />
+              <Skeleton containerClassName="flex flex-1" className="h-full" borderRadius={0} />
             </span>
             <span className="text-xs">
               <Skeleton width={96} />
             </span>
             <span className="flex size-8 any-pointer-coarse:size-[44px]">
-              <Skeleton containerClassName="flex flex-1" className="h-full" borderRadius={8} />
+              <Skeleton containerClassName="flex flex-1" className="h-full" borderRadius={0} />
             </span>
           </div>
         )}

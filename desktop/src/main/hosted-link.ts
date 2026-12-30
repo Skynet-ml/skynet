@@ -80,6 +80,13 @@ export class HostedLinkClient {
     return body.linked === true;
   }
 
+  /** Whether an agent works now. A turn that waits for the user is not work. */
+  async agentWorking(): Promise<boolean> {
+    const res = await this.call("GET", "/local/agent-activity");
+    if (!res.ok) throw new Error(`Agent activity check failed (HTTP ${res.status})`);
+    return ((await res.json()) as { working?: boolean }).working === true;
+  }
+
   /**
    * Check the link with hosted. The local link row can outlive a link that
    * hosted revoked or let expire; hosted whoami then answers 401 (the local

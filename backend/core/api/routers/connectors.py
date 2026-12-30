@@ -75,6 +75,10 @@ from .mcp_connections import end_sign_in
 
 SEARCH_LIMIT_MAX = 100
 GITHUB_FILE_MAX_BYTES = 1024 * 1024
+# A content search reads the disk on each query, so it stops at a count and at a time.
+FOLDER_SEARCH_MATCHES = 200
+FOLDER_SEARCH_SECONDS = 5.0
+FOLDER_SEARCH_TEXT_MAX = 300
 # A download or a file copy from a chat. FILE_BYTES_MAX in file-source.ts and COPY_FILE_MAX_BYTES in copy-file.ts match it.
 RAW_FILE_MAX_BYTES = 25 * 1024 * 1024
 # GitHub's own rule for a repository name: letters, digits, ``.``, ``-`` and ``_``, at most 100.
@@ -312,6 +316,17 @@ class GithubTreeResponse(BaseModel):
 
     entries: list[GithubTreeEntry]
     truncated: bool = Field(default=False, description="GitHub listed only part of a very large tree.")
+
+
+class FolderMatch(BaseModel):
+    path: str
+    line: int
+    text: str
+
+
+class FolderSearchResponse(BaseModel):
+    matches: list[FolderMatch]
+    truncated: bool = Field(default=False, description="The search stopped early, so more matches can exist.")
 
 
 class GithubFileResponse(BaseModel):
@@ -1620,6 +1635,59 @@ def create_connectors_router(*, job_store) -> APIRouter:
         except UnicodeDecodeError:
             return GithubFileResponse(path=file, binary=True)
         return GithubFileResponse(path=file, text=text)
+
+    @router.get(
+        "/connectors/local/search",
+        response_model=FolderSearchResponse,
+        summary="Find text in the files of a local folder (desktop app only)",
+    )
+    def local_folder_search(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        path: str = Query(min_length=1, max_length=LOCAL_FOLDER_PATH_MAX),
+        q: str = Query(min_length=2, max_length=200),
+    ) -> FolderSearchResponse:
+        """Find the lines that hold a text, in the files that the tree route lists.
+
+        Args:
+            user: Authenticated caller.
+            path: The folder's absolute path.
+            q: The text to find, in any letter case.
+
+        Returns:
+            The matching lines in tree order, and whether the search stopped early.
+
+        Raises:
+            DomainError: See :func:`local_folder`.
+        """
+        base = _readable_folder(path)
+        try:
+            entries, truncated = folder_entries(base)
+        except (FolderTreeError, OSError):
+            raise DomainError("connectors.invalid_ref", status=400) from None
+        files = {str(entry["path"]) for entry in entries if entry["type"] == "file"}
+        wanted = q.casefold()
+        matches: list[FolderMatch] = []
+        deadline = time.monotonic() + FOLDER_SEARCH_SECONDS
+        for entry in entries:
+            if entry["type"] != "file" or entry["size"] > GITHUB_FILE_MAX_BYTES:
+                continue
+            if time.monotonic() > deadline:
+                return FolderSearchResponse(matches=matches, truncated=True)
+            file = str(entry["path"])
+            try:
+                content, _ = read_folder_bytes(base, file, GITHUB_FILE_MAX_BYTES, files)
+            except (DomainError, FolderTreeError, OSError):
+                # The file changed or went away since the listing.
+                continue
+            if b"\x00" in content:
+                continue
+            for number, line in enumerate(content.decode("utf-8", errors="replace").split("\n"), 1):
+                if wanted not in line.casefold():
+                    continue
+                if len(matches) == FOLDER_SEARCH_MATCHES:
+                    return FolderSearchResponse(matches=matches, truncated=True)
+                matches.append(FolderMatch(path=file, line=number, text=line.strip()[:FOLDER_SEARCH_TEXT_MAX]))
+        return FolderSearchResponse(matches=matches, truncated=truncated)
 
     @router.get(
         "/connectors/local/raw",

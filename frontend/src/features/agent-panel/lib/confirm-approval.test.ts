@@ -108,6 +108,16 @@ void test("an answer whose response got lost asks the server again before it cou
   delete g.confirmTestSteps;
 });
 
+void test("an answer names its stored files only when it has some", async () => {
+  bodies.length = 0;
+  await submitUserInput("q1", { a: [] }, "local", { a: ["m1"] });
+  await submitUserInput("q1", { a: ["yes"] }, "local", {});
+  assert.deepEqual(bodies, [
+    { call_id: "q1", answers: { a: [] }, attachments: { a: ["m1"] } },
+    { call_id: "q1", answers: { a: ["yes"] } },
+  ]);
+});
+
 void test("an answer outlives a closed tab, unless its body is too big for that", async () => {
   const g = globalThis as { confirmTestKeepalive?: boolean };
   await submitUserInput("q1", { a: ["yes"] });

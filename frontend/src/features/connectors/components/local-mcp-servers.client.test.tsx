@@ -190,7 +190,7 @@ function byLabel(label: string): HTMLElement {
 
 function buttonByText(text: string, scope: ParentNode = document): HTMLElement {
   const el = [...scope.querySelectorAll<HTMLElement>("button")].find(
-    (b) => b.textContent?.trim() === text,
+    (b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === text,
   );
   assert.ok(el, `no button ${text}`);
   return el;
@@ -237,6 +237,8 @@ async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    // A spinner's own clock is not a retry, and its 5 s equals a retry delay.
+    if (new Error().stack?.includes("use-visible-for")) return realSetTimeout(fn, ms);
     if (ms && ms !== MODAL_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;

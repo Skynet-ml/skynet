@@ -133,7 +133,7 @@ void test("the open file and the file list each show their own long wait", async
   const said = [...container.querySelectorAll("[role=status]")].map((s) => s.textContent).join();
   assert.match(said, /Loading the file…/);
   assert.match(said, /Reading the repository…/);
-  await pass(3000);
+  await pass(6000);
   assert.deepEqual(bars().sort(), ["Loading the file…", "Reading the repository…"]);
   await fail("tree");
   assert.deepEqual(bars(), ["Loading the file…"], "a list that failed waits no more");
@@ -149,7 +149,7 @@ void test("a long download shows its progress until it ends", async () => {
   )!;
   await React.act(async () => button.click());
   await settle();
-  await pass(3000);
+  await pass(6000);
   const label = button.getAttribute("aria-label");
   assert.deepEqual(bars(), [label]);
   await React.act(async () =>
@@ -165,12 +165,12 @@ void test("a long download shows its progress until it ends", async () => {
 });
 
 void test("the file list learns its time apart from the repository tree of a new run", async () => {
-  await pass(3000);
+  await pass(6000);
   const list = held.find((r) => r.path.includes("tree"))!;
   held = held.filter((r) => r !== list);
   list.answer(Response.json({ entries: [], truncated: false }));
   await settle();
-  assert.equal(expectedWait("run-repo-tree"), 3000);
+  assert.equal(expectedWait("run-repo-tree"), 6000);
   assert.equal(expectedWait("repo-tree"), null);
   await fail("file");
   assert.equal(expectedWait("repo-file"), null);

@@ -97,6 +97,8 @@ class _State:
 
     # The variable that moves the first folder, if the CLI has one.
     variable: str | None = None
+    # Where the first folder is inside the folder that the variable names, for a variable that moves the whole home.
+    inside: str = ""
     folders: tuple[str, ...] = ()
     # Files beside the folders, read only; a name also covers the files that start with it.
     files: tuple[str, ...] = ()
@@ -267,17 +269,24 @@ _ANTIGRAVITY_PROFILE = _State(
 )
 
 
-def _agent(*folders: str, variable: str | None = None) -> _State:
+def _agent(*folders: str, variable: str | None = None, inside: str = "") -> _State:
     """Return the state of an ACP agent for which Skynet knows only the folders.
 
     Args:
         *folders: The folders.
         variable: The variable that moves the first folder.
+        inside: Where the first folder is inside the variable's folder.
 
     Returns:
         The state: a turn writes the sign-in and logs. Chats in ``sessions`` are closed.
     """
-    return _State(variable=variable, folders=folders, writes=(*_TOKENS, "log/", "logs/"), private=("sessions",))
+    return _State(
+        variable=variable,
+        inside=inside,
+        folders=folders,
+        writes=(*_TOKENS, "log/", "logs/"),
+        private=("sessions",),
+    )
 
 
 def _xdg(name: str) -> _State:
@@ -299,7 +308,6 @@ _ACP_STATES: dict[str, _State] = {
     "claude-code-acp": _STATES["claude-code"],
     "codex-acp": _STATES["codex-cli"],
     "antigravity-acp": _STATES["antigravity"],
-    "gemini": _State(folders=(".gemini",), writes=("oauth_creds.json", "google_accounts.json"), private=_GEMINI_CHATS),
     "github-copilot-cli": _STATES["copilot"],
     "opencode": _STATES["opencode"],
     "kiro": _STATES["kiro"],
@@ -311,9 +319,8 @@ _ACP_STATES: dict[str, _State] = {
     "codebuddy-code": _agent(".codebuddy"),
     "cursor": _agent(".cursor", ".config/cursor"),
     "devin": _xdg("devin"),
-    "factory-droid": _agent(".factory"),
+    "factory-droid": _agent(".factory", variable="FACTORY_HOME_OVERRIDE", inside=".factory"),
     "goose": _xdg("goose"),
-    "grok-build": _agent(".grok", variable="GROK_HOME"),
     "junie": _agent(".junie"),
     "kilo": _xdg("kilo"),
     "kimi": _agent(".kimi-code", variable="KIMI_CODE_HOME"),
@@ -367,7 +374,7 @@ def state_folder(provider_id: str, env: Mapping[str, str]) -> Path | None:
     state = _state(provider_id)
     chosen = env.get(state.variable) if state.variable else None
     if chosen:
-        return Path(chosen).expanduser()
+        return Path(chosen).expanduser() / state.inside
     return Path.home() / state.folders[0] if state.folders else None
 
 
@@ -702,6 +709,7 @@ def turn_profile(
     caches: Sequence[Path] = (),
     marker: str | None = None,
     hooks: bool = False,
+    sign_in_folder: Path | None = None,
 ) -> str:
     """Write the ``sandbox-exec`` profile of one CLI turn. Later rules win.
 
@@ -721,6 +729,7 @@ def turn_profile(
         caches: More private folders of the turn.
         marker: The service name by which ``cli_reaper`` finds the turn's processes.
         hooks: Whether the CLI runs the user's own hooks, so it may read and start their scripts.
+        sign_in_folder: The data folder of an added account, for a CLI whose variable names the turn's own folder.
 
     Returns:
         The profile. Its parameter ``PRIVATE`` is the folder with the provider's own files for this turn.
@@ -770,7 +779,16 @@ def turn_profile(
         root = Path(settings.local_state_dir).absolute()
         skynet.append(root)
         account = _inside([main], [root / "cli-accounts"]) if main else []
-        profile = [root / "chat-providers/antigravity"] if provider_id == "antigravity" else []
+        if sign_in_folder:
+            account = _inside([sign_in_folder], [root / "cli-accounts"])
+            # The usual sign-in then belongs to another account.
+            usual = _filters(
+                "prefix", [home / f".local/share/opencode/{name}" for name in ("auth.json", "mcp-auth.json")]
+            )
+        if provider_id == "antigravity":
+            added = env.get("GEMINI_HOME")
+            profile = _inside([Path(added)], [root / "cli-accounts"]) if added else []
+            profile = profile or [root / "chat-providers/antigravity"]
         acp_tools = [root / "chat-providers/acp-tools"] if provider_id.startswith(_ACP_PREFIX) else []
     own = [workspace, temp, *caches]
     never = [*(home / name for name in _ALWAYS_DENIED if name == ".ssh"), *closed]

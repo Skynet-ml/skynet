@@ -259,12 +259,12 @@ function IconCell({
         disabled={disabled || locked}
         onClick={() => onChange(!checked)}
         className={cn(
-          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-11 items-center justify-center rounded-lg border transition-colors duration-150 ease-out cursor-pointer motion-reduce:transition-none",
+          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-11 items-center justify-center rounded-soft transition-colors duration-150 ease-out cursor-pointer motion-reduce:transition-none",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
           "disabled:cursor-not-allowed disabled:opacity-45",
           checked
             ? "on-primary"
-            : "border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground",
+            : "text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
         <ChannelIcon className="size-4" weight={checked ? "fill" : "bold"} aria-hidden="true" />

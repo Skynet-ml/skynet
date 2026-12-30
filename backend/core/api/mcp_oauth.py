@@ -1,4 +1,4 @@
-"""OAuth 2.1 pieces of the hosted remote MCP server (SKY-229).
+"""OAuth 2.1 pieces of the remote MCP servers (SKY-229).
 
 An MCP client (Claude Code, Cursor, Codex, claude.ai) gets an opaque
 ``skym_at_`` access token and a rotating ``skym_rt_`` refresh token through the
@@ -7,6 +7,11 @@ authorization code flow with PKCE. Hosted stores only their SHA-256 hashes.
 Every token is bound to the configured MCP resource URL
 (:attr:`core.config.Settings.mcp_resource_url`). The issuer is the origin of
 that URL. A token of another resource, or of an older resource URL, is refused.
+
+The Mac app serves a second resource, the CLI-control server at ``/cli-mcp``
+(:func:`cli_resource`), with its own scopes. It can also have a public address
+through the hosted tunnel, which is one more resource. A token works only on
+the exact resource that the user approved it for.
 
 A client is either registered with dynamic client registration (RFC 7591), or
 names an ``https`` URL as its ``client_id``: a client ID metadata document
@@ -30,7 +35,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
 import httpx
@@ -39,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..storage.models import McpGrantModel, McpOAuthClientModel, McpTokenModel, UserModel
+from . import cli_mcp_tunnel
 from .auth import hash_api_token
 from .desktop_auth import as_utc
 from .errors import DomainError
@@ -48,6 +54,15 @@ MCP_SCOPES: tuple[str, ...] = ("runs:read", "runs:write")
 SCOPE_READ = "runs:read"
 SCOPE_WRITE = "runs:write"
 
+CLI_MCP_PATH = "/cli-mcp"
+CLI_SCOPES: tuple[str, ...] = ("chats:read", "chats:control")
+SCOPE_CHATS_READ = "chats:read"
+SCOPE_CHATS_CONTROL = "chats:control"
+# Strict to loose; the same order as core.worker.chat_schedules.wider_mode.
+PERMISSION_MODES: tuple[str, ...] = ("supervised", "auto_accept_edits", "auto", "full_access")
+# The granted mode is stored as one more item of the scopes text, so it needs no new column.
+_MODE_PREFIX = "mode:"
+
 ACCESS_TOKEN_PREFIX = "skym_at_"
 REFRESH_TOKEN_PREFIX = "skym_rt_"
 TOKEN_KIND_ACCESS = "access"
@@ -56,6 +71,7 @@ TOKEN_KIND_REFRESH = "refresh"
 ACCESS_TOKEN_TTL = timedelta(hours=1)
 REFRESH_TOKEN_IDLE_TTL = timedelta(days=30)
 GRANT_ABSOLUTE_TTL = timedelta(days=90)
+CLI_GRANT_TTL = timedelta(days=30)
 AUTH_CODE_TTL = timedelta(minutes=5)
 
 MAX_REDIRECT_URIS = 10
@@ -95,6 +111,19 @@ class McpPrincipal:
     username: str
     grant_id: str
     scopes: frozenset[str]
+    # The loosest mode a chat may run in for this client; only the CLI-control server grants one.
+    permission_mode: str | None = None
+
+
+@dataclass(frozen=True)
+class McpResource:
+    """One protected MCP server address that tokens are bound to."""
+
+    url: str
+    issuer: str
+    server: str
+    scopes: tuple[str, ...]
+    name: str
 
 
 class McpTokenError(Exception):
@@ -127,16 +156,140 @@ def issuer_url() -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def resource_metadata_url() -> str:
-    """Return the RFC 9728 protected resource metadata URL of the MCP server."""
-    parts = urlsplit(require_resource_url())
+def public_base_of(scope: Any) -> str | None:
+    """Return the public address that a request came through.
+
+    Args:
+        scope: The ASGI scope. Only the tunnel, which runs in this process, can set the key.
+
+    Returns:
+        The tunnel's base URL, or ``None`` for a request to this Mac itself.
+    """
+    return scope.get(cli_mcp_tunnel.PUBLIC_BASE_KEY)
+
+
+def current_public_base() -> str | None:
+    """Return the tunnel's base URL while it is connected, or ``None``."""
+    return cli_mcp_tunnel.public_base()
+
+
+def cli_resource(base: str | None = None) -> McpResource:
+    """Return the CLI-control server as a protected resource.
+
+    Args:
+        base: The public base URL, or ``None`` for this Mac's own address.
+
+    Returns:
+        The resource.
+
+    Raises:
+        DomainError: 404 ``mcp.not_configured`` outside the Mac app.
+    """
+    if not settings.local_mode:
+        raise DomainError("mcp.not_configured", status=404)
+    issuer = base or issuer_url()
+    return McpResource(
+        url=f"{issuer}{CLI_MCP_PATH}", issuer=issuer, server="cli", scopes=CLI_SCOPES, name="Skynet chats"
+    )
+
+
+def served_resources(public_base: str | None) -> list[McpResource]:
+    """List the resources that a request may name.
+
+    Args:
+        public_base: The public address the request came through, or ``None``.
+
+    Returns:
+        Through the tunnel, only the public CLI-control server. Else the
+        optimization server first, then the CLI-control server on a Mac.
+
+    Raises:
+        DomainError: 404 ``mcp.not_configured`` when no MCP server is on.
+    """
+    if public_base:
+        return [cli_resource(public_base)]
+    resources = [
+        McpResource(
+            url=require_resource_url(), issuer=issuer_url(), server="optimization", scopes=MCP_SCOPES, name="Skynet"
+        )
+    ]
+    if settings.local_mode:
+        resources.append(cli_resource())
+    return resources
+
+
+def find_resource(resources: list[McpResource], resource: str | None) -> McpResource | None:
+    """Return the resource that an RFC 8707 ``resource`` parameter names.
+
+    Args:
+        resources: The resources that the request may name.
+        resource: The parameter, or ``None`` when the client sent none.
+
+    Returns:
+        The named resource, the first one when none is named, or ``None`` for an unknown one.
+    """
+    if resource is None:
+        return resources[0]
+    wanted = resource.rstrip("/")
+    return next((item for item in resources if item.url.rstrip("/") == wanted), None)
+
+
+def split_scopes(stored: str) -> tuple[list[str], str | None]:
+    """Split a grant's stored scopes text into its scopes and its permission mode.
+
+    Args:
+        stored: The ``scopes`` column of a grant or code.
+
+    Returns:
+        The OAuth scopes, and the granted permission mode or ``None``.
+    """
+    items = stored.split()
+    mode = next((item[len(_MODE_PREFIX) :] for item in items if item.startswith(_MODE_PREFIX)), None)
+    return [item for item in items if not item.startswith(_MODE_PREFIX)], mode
+
+
+def join_scopes(scopes: str, permission_mode: str | None) -> str:
+    """Build the stored scopes text of a grant.
+
+    Args:
+        scopes: Space-separated OAuth scopes.
+        permission_mode: The granted permission mode, or ``None``.
+
+    Returns:
+        The text that :func:`split_scopes` reads.
+    """
+    return f"{scopes} {_MODE_PREFIX}{permission_mode}" if permission_mode else scopes
+
+
+def resource_metadata_url(resource: str | None = None) -> str:
+    """Return the RFC 9728 protected resource metadata URL of an MCP server.
+
+    Args:
+        resource: The server's resource URL; the optimization server's when omitted.
+
+    Returns:
+        The metadata URL.
+    """
+    parts = urlsplit(resource or require_resource_url())
     path = parts.path.rstrip("/")
     return f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{path}"
 
 
-def challenge_headers() -> dict[str, str]:
-    """Return the ``WWW-Authenticate`` header of a 401 from the MCP server."""
-    return {"WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata_url()}"'}
+def challenge_headers(resource: McpResource | None = None) -> dict[str, str]:
+    """Return the ``WWW-Authenticate`` header of a 401 from an MCP server.
+
+    Args:
+        resource: The CLI-control server; the optimization server when omitted.
+
+    Returns:
+        The header.
+    """
+    if resource is None:
+        return {"WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata_url()}"'}
+    return {
+        "WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata_url(resource.url)}", '
+        f'scope="{" ".join(resource.scopes)}"'
+    }
 
 
 def s256(verifier: str) -> str:
@@ -158,21 +311,24 @@ def generate_token(kind: str) -> str:
     return f"{prefix}{secrets.token_urlsafe(32)}"
 
 
-def canonical_scopes(raw: str | None) -> str | None:
+def canonical_scopes(raw: str | None, allowed: tuple[str, ...] = MCP_SCOPES) -> str | None:
     """Validate a space-separated scope string and return it in canonical order.
 
     Args:
         raw: The ``scope`` parameter; empty or missing asks for every scope.
+        allowed: The scopes of the server that the client asks for.
 
     Returns:
-        The scopes in :data:`MCP_SCOPES` order, or ``None`` for an unknown scope.
+        The scopes in the order of ``allowed``, or ``None`` for an unknown scope.
     """
     requested = (raw or "").split()
     if not requested:
-        return " ".join(MCP_SCOPES)
-    if any(scope not in MCP_SCOPES for scope in requested):
+        return " ".join(allowed)
+    if any(scope not in allowed for scope in requested):
         return None
-    return " ".join(scope for scope in MCP_SCOPES if scope in requested)
+    if SCOPE_CHATS_CONTROL in requested:
+        requested.append(SCOPE_CHATS_READ)
+    return " ".join(scope for scope in allowed if scope in requested)
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -562,7 +718,7 @@ def resolve_client(session: Session, client_id: str | None) -> McpClient | None:
     )
 
 
-def grant_is_live(grant: McpGrantModel | None, now: datetime) -> bool:
+def grant_is_live(grant: McpGrantModel | None, now: datetime) -> TypeGuard[McpGrantModel]:
     """Return whether ``grant`` exists, is not revoked, and is not expired."""
     return grant is not None and grant.revoked_at is None and as_utc(grant.absolute_expires_at) > now
 
@@ -582,7 +738,7 @@ def revoke_grant(session: Session, grant_id: str, now: datetime) -> None:
     )
 
 
-def resolve_principal(job_store: Any, token: str) -> McpPrincipal:
+def resolve_principal(job_store: Any, token: str, audience: str | None = None) -> McpPrincipal:
     """Check an MCP access token and return its principal.
 
     The token must be a live access token of a live grant, and the grant must
@@ -591,6 +747,7 @@ def resolve_principal(job_store: Any, token: str) -> McpPrincipal:
     Args:
         job_store: Store whose ORM engine holds the grants and tokens.
         token: Raw bearer token.
+        audience: The resource URL the token must be bound to; the optimization server's when omitted.
 
     Returns:
         The principal behind the token.
@@ -599,7 +756,8 @@ def resolve_principal(job_store: Any, token: str) -> McpPrincipal:
         McpTokenError: For any token the server refuses.
         DomainError: 503 from the monthly active user cap.
     """
-    audience = resource_url()
+    if audience is None:
+        audience = resource_url()
     if not audience or not token.startswith(ACCESS_TOKEN_PREFIX):
         raise McpTokenError
     now = datetime.now(UTC)
@@ -612,7 +770,10 @@ def resolve_principal(job_store: Any, token: str) -> McpPrincipal:
             raise McpTokenError
         if session.get(UserModel, grant.username) is None:
             raise McpTokenError
-        principal = McpPrincipal(username=grant.username, grant_id=grant.id, scopes=frozenset(grant.scopes.split()))
+        scopes, mode = split_scopes(grant.scopes)
+        principal = McpPrincipal(
+            username=grant.username, grant_id=grant.id, scopes=frozenset(scopes), permission_mode=mode
+        )
         # A Core UPDATE, because account deletion can delete the grant while
         # this call runs; the ORM would raise StaleDataError.
         recorded = session.execute(

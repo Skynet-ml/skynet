@@ -432,7 +432,7 @@ export function HardenTree({
                     </span>
                     <span data-status={status} className={cn("inline-flex items-center gap-1.5", STATUS_TONE[status])}>
                       {(status === "thinking" || status === "scoring") && (
-                        <span aria-hidden className="size-1.5 rounded-full bg-primary/70 motion-safe:animate-pulse" />
+                        <span aria-hidden className="size-1.5 bg-primary/70 motion-safe:animate-pulse" />
                       )}
                       {t(`submit.v2.harden.node.${status}`)}
                     </span>

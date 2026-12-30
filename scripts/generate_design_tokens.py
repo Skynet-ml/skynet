@@ -5,11 +5,11 @@ repeats the part that the iOS app needs, so every run first compares the two and
 fails when they differ:
 
 * ``colors`` — the custom property of the same name, for light and dark.
-* ``radius`` — ``--radius-<name>``, in points (1 CSS pixel is 1 point).
 * ``fonts`` — the self-hosted faces at the start of ``--font-<name>``.
 
-``type`` and ``spacing`` have no counterpart to compare: the web sizes text with
-fluid ``clamp()`` rules and Tailwind's own scale. The token file owns them.
+``type``, ``spacing`` and ``radius`` have no counterpart to compare: the web sizes
+text with fluid ``clamp()`` rules and Tailwind's own scale, and it has square
+corners where the iPhone app has round ones. The token file owns them.
 
 Git ignores the Swift output. Pass ``--check`` to compare only, without a write.
 """
@@ -29,8 +29,6 @@ CSS_PATH = ROOT / "frontend" / "src" / "app" / "globals.css"
 SWIFT_OUT = (
     ROOT / "ios" / "Packages" / "SkynetUI" / "Sources" / "SkynetUI" / "Generated" / "DesignTokens.swift"
 )
-# The web's root font size before the browser scales it.
-REM_PIXELS = 16
 # Swift's Font.Weight and Font.TextStyle names that a type token may use.
 WEIGHTS = {"regular", "medium", "semibold", "bold"}
 TEXT_STYLES = {
@@ -146,45 +144,6 @@ def _parse_color(value: str) -> tuple[int, int, int, float]:
     raise ValueError(f"{value!r} is not #rrggbb or rgba(r, g, b, a)")
 
 
-def _parse_length(value: str) -> float:
-    """Convert a CSS length to pixels.
-
-    Args:
-        value: Length in ``px`` or ``rem``.
-
-    Returns:
-        The length in pixels.
-
-    Raises:
-        ValueError: When the value is not a plain length.
-    """
-    match = re.fullmatch(r"(\d*\.?\d+)(px|rem)", value)
-    if not match:
-        raise ValueError(f"{value!r} is not a px or rem length")
-    return float(match[1]) * (REM_PIXELS if match[2] == "rem" else 1)
-
-
-def _parse_radius(value: str, base: float) -> float:
-    """Convert a ``--radius-*`` value to pixels.
-
-    Args:
-        value: ``var(--radius)`` or ``calc(var(--radius) ± Npx)``.
-        base: Pixels of ``--radius``.
-
-    Returns:
-        The radius in pixels.
-
-    Raises:
-        ValueError: When the value has another form.
-    """
-    if value == "var(--radius)":
-        return base
-    match = re.fullmatch(r"calc\(var\(--radius\) ([+-]) (\w+)\)", value)
-    if not match:
-        raise ValueError(f"{value!r} is not derived from --radius")
-    return base + _parse_length(match[2]) * (1 if match[1] == "+" else -1)
-
-
 def _hosted_faces(stack: str) -> list[str]:
     """Return the self-hosted faces at the start of a CSS font stack.
 
@@ -216,7 +175,6 @@ def _differences(tokens: dict[str, Any], css: str) -> list[str]:
     rules = _top_level_rules(css)
     light = _custom_properties(rules, ":root")
     themes = {"light": light, "dark": light | _custom_properties(rules, ".dark")}
-    registered = _custom_properties(rules, "@theme inline")
     found: list[str] = []
 
     def compare(label: str, expected: object, read: Any) -> None:
@@ -243,14 +201,6 @@ def _differences(tokens: dict[str, Any], css: str) -> list[str]:
                 _parse_color(color[theme]),
                 lambda name=name, properties=properties: _parse_color(_resolve(name, properties)),
             )
-    for name, points in tokens["radius"].items():
-        compare(
-            f"radius.{name}",
-            points,
-            lambda name=name: _parse_radius(
-                registered.get(f"radius-{name}", ""), _parse_length(_resolve("radius", light))
-            ),
-        )
     for name, faces in tokens["fonts"].items():
         compare(f"fonts.{name}", faces, lambda name=name: _hosted_faces(_resolve(f"font-{name}", light)))
     return found

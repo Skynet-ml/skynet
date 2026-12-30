@@ -194,11 +194,11 @@ export function UpdateButton({ tooltipSide = "top" }: { tooltipSide?: "top" | "r
             {/* Not `disabled`: a disabled button gets no hover, so its tooltip would not open. */}
             <Button
               size="icon-sm"
-              variant="outline"
+              variant="ghost"
               aria-label={label}
               aria-disabled={!ready || undefined}
               onClick={ready ? () => void bridge.installUpdate() : undefined}
-              className={cn("shrink-0", !ready && "cursor-default")}
+              className={cn("shrink-0 text-muted-foreground hover:text-foreground", !ready && "cursor-default")}
             >
               <IconSwap id={ready ? "ready" : "busy"}>
                 {ready ? (

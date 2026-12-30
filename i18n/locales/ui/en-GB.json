@@ -5,7 +5,7 @@
   "app.shell.search.kw.about": "about version API URL feedback reset preferences",
   "app.shell.search.kw.account": "account username role language interface advanced options",
   "app.shell.search.kw.admin": "admin storage quota budgets users",
-  "app.shell.search.kw.api": "API token developer integration generate revoke documentation",
+  "app.shell.search.kw.api": "API token developer integration generate revoke documentation MCP agent server connect app",
   "app.shell.search.kw.billing": "billing balance add funds top up {term.appName} Pro subscription plan payment methods card invoices receipts transactions",
   "app.shell.search.kw.dashboard": "dashboard home optimizations runs jobs",
   "app.shell.search.kw.data": "data datasets library upload import CSV Hugging Face share",

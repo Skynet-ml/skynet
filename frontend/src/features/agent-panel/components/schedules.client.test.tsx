@@ -14,6 +14,7 @@ import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ScheduleRule } from "@/shared/types/continuous";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import type { ChatSchedule } from "../lib/chat-schedules";
+import type { CliSchedule } from "../lib/cli-schedules-api";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -91,6 +92,7 @@ const { repeatText } = await import("./ScheduleItem");
 const { msg } = await import("@/shared/lib/messages");
 const { browserTimeZone } = await import("@/shared/lib/schedule-rule");
 const { toast } = await import("react-toastify");
+const { rememberWait } = await import("@/shared/lib/wait-estimate");
 
 const mounted = new Set<{ unmount: () => void }>();
 
@@ -137,9 +139,12 @@ let reads = 0;
 let gate: Promise<void> | null = null;
 let refuse = 0;
 let unreadable = false;
+/** The prompts that Claude Code scheduled for itself; null while a turn runs. */
+let cliPrompts: CliSchedule[] | null = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input), "https://example.test");
   const method = init?.method ?? "GET";
+  if (method === "GET" && pathname.endsWith("/cli-schedules")) return Response.json({ prompts: cliPrompts });
   if (method === "GET") {
     reads += 1;
     if (unreadable) await gate;
@@ -165,6 +170,7 @@ beforeEach(async () => {
   gate = null;
   refuse = 0;
   unreadable = false;
+  cliPrompts = [];
   await refreshSchedules("local");
   reads = 0;
 });
@@ -244,6 +250,8 @@ const call = (result: unknown): AgentToolCall =>
 void test("a list that did not load offers to try again", async (t) => {
   // This test is the first one: the store of the hosted side has no list yet.
   unreadable = true;
+  // A read that usually takes a minute has 40 s left, so its progress shows at once.
+  rememberWait("schedules:hosted", 60_000);
   const release = closeGate();
   // Another view started the read 20 s before the dialog opens.
   void refreshSchedules("hosted");
@@ -255,7 +263,11 @@ void test("a list that did not load offers to try again", async (t) => {
   );
   const dialog = document.querySelector("[role=dialog]")!;
   await React.act(() => new Promise((r) => setTimeout(r, 600)));
-  assert.match(dialog.textContent ?? "", /0:20/, "the time counts from the start of the read");
+  assert.match(
+    dialog.textContent ?? "",
+    /about (39|40) sec left/,
+    "the time counts from the start of the read",
+  );
   const bones = dialog.querySelector("[role=status]");
   assert.equal(bones?.querySelectorAll("dl").length, 2, "bones of two schedules");
   assert.ok(!bones?.querySelector("button"), "nothing to press in the bones");
@@ -355,12 +367,63 @@ void test("the strip shows this chat's schedules only, and Stop while one runs",
   await empty.unmount();
 });
 
+void test("the strip of a local chat shows Claude Code's own prompts and stops all of them", async () => {
+  const path = "/optimizations/generalist-agent/cli-schedules";
+  const strip = (id: string, streaming = false) => (
+    <ScheduleStrip conversationId={id} streaming={streaming} onOpenChat={() => {}} />
+  );
+  cliPrompts = [
+    { id: "p1", prompt: "Look at the deploy", fires_at: null, recurring: true, schedule: "Every 5 minutes" },
+    { id: "p2", prompt: "Read the logs", fires_at: 1_798_000_000, recurring: false, schedule: "" },
+  ];
+  const env = dom.window as unknown as { __APP_ENV__?: unknown };
+  const hosted = await mount(strip("c3"));
+  assert.equal(hosted.container.textContent, "", "a hosted app has no CLI to ask");
+  await hosted.unmount();
+  env.__APP_ENV__ = { apiUrl: "https://example.test", appVersion: "0", localMode: true };
+  try {
+    const { container, show, unmount } = await mount(strip("c3"));
+    const text = () => container.textContent ?? "";
+    assert.match(text(), /Look at the deploy.*Every 5 minutes.*Read the logs.*Next run/);
+
+    // A turn holds the CLI: the server gives no list, and the last one stays.
+    cliPrompts = null;
+    await show(strip("c3", true));
+    assert.equal(button(container, msg("chat_schedule.cli.stop"))?.disabled, true);
+    await show(strip("c3"));
+    assert.match(text(), /Look at the deploy/);
+
+    await click(button(container, msg("chat_schedule.cli.stop")));
+    assert.ok(text().includes(msg("chat_schedule.cli.stop_note")));
+    assert.deepEqual(sent, []);
+    refuse = 409;
+    await click(button(container, msg("chat_schedule.cli.stop_confirm")));
+    assert.match(text(), /Look at the deploy/, "a turn that runs keeps them");
+    refuse = 0;
+    if (!button(container, msg("chat_schedule.cli.stop_confirm")))
+      await click(button(container, msg("chat_schedule.cli.stop")));
+    await click(button(container, msg("chat_schedule.cli.stop_confirm")));
+    assert.deepEqual(sent.map(({ method, path: to }) => [method, to]), [["DELETE", path], ["DELETE", path]]);
+    assert.doesNotMatch(text(), /Look at the deploy/);
+
+    // The end of a turn reads the list again.
+    cliPrompts = [{ id: "p3", prompt: "New one", fires_at: null, recurring: true, schedule: "Hourly" }];
+    await show(strip("c3", true));
+    assert.doesNotMatch(text(), /New one/);
+    await show(strip("c3"));
+    assert.match(text(), /New one/);
+    await unmount();
+  } finally {
+    delete env.__APP_ENV__;
+  }
+});
+
 void test("a turn that a schedule started is labelled and is not the user's message", async () => {
   const { container, unmount } = await mount(
     <UserBubble content="Check the build" scheduled={{ title: "Build check" }} onRewind={() => {}} />,
   );
   assert.ok(container.textContent?.includes("Scheduled: Build check"));
-  assert.equal(container.querySelector('[aria-label="Rewind to here"]'), null);
+  assert.equal(container.querySelector('[aria-label="Edit from here"]'), null);
   await unmount();
 });
 

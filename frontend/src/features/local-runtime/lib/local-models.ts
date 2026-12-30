@@ -13,6 +13,7 @@ import {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
+import { hasServiceTier } from "@/shared/lib/model-options";
 import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
@@ -20,6 +21,7 @@ import type {
   BlackboxProposer,
   CatalogModel,
   ModelCatalogResponse,
+  ModelOption,
 } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 import type { ModelMention } from "@/shared/ui/agent/file-mentions";
@@ -305,6 +307,8 @@ export interface HostCliModel {
   capabilities?: string[];
   /** The chat modes the CLI can run, strict to free; absent from an older backend. */
   modes?: string[];
+  /** The model's own options besides effort; absent from an older backend. */
+  options?: ModelOption[];
 }
 
 /**
@@ -364,7 +368,8 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
       provider: row.provider,
       supports_thinking: efforts.length > 0,
       reasoning_efforts: efforts,
-      ...(caps ? { supports_fast: caps.includes("fast_mode") } : {}),
+      ...(caps ? { supports_fast: caps.includes("fast_mode") && !hasServiceTier(row.options) } : {}),
+      ...(row.options?.length ? { options: row.options } : {}),
       supports_vision: false,
       available: true,
       featured: true,

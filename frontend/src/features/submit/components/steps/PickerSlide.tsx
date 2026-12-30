@@ -44,7 +44,6 @@ export function GBox({
       y={y}
       width={w}
       height={h}
-      rx={6}
       fill={accent ? "var(--primary)" : "var(--card)"}
       fillOpacity={accent ? 0.3 : 0.9}
       stroke="var(--foreground)"
@@ -78,7 +77,6 @@ export function GBar({ x, y, w, accent = false }: { x: number; y: number; w: num
       y={y}
       width={w}
       height={2.5}
-      rx={1.25}
       fill={accent ? "var(--primary)" : "var(--foreground)"}
       fillOpacity={accent ? 0.85 : 0.3}
     />
@@ -134,7 +132,6 @@ export function GFrame({ x, y, w, h }: { x: number; y: number; w: number; h: num
       y={y}
       width={w}
       height={h}
-      rx={8}
       fill="var(--foreground)"
       fillOpacity={0.03}
       stroke="var(--foreground)"
@@ -212,7 +209,6 @@ export function GChart({
           y={y - h}
           width={4}
           height={h}
-          rx={1}
           fill={accentLast && i === heights.length - 1 ? "var(--primary)" : "var(--foreground)"}
           fillOpacity={accentLast && i === heights.length - 1 ? 0.8 : 0.28}
         />

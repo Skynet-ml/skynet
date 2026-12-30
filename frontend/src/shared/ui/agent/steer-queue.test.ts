@@ -5,6 +5,7 @@ import test, { beforeEach, type MockTimers } from "node:test";
 
 import {
   appendToDraft,
+  editableInComposer,
   midTurnKeyAction,
   SteerQueue,
   type SteerChannel,
@@ -971,4 +972,69 @@ test("a follow-up with no stored mode goes in the chat's mode, as before", async
   queue.setBusy(false);
   await flush();
   assert.deepEqual(sent, [["go", undefined]]);
+});
+
+test("Cmd+Shift+Enter, or Cmd+Enter with nothing to send, sends the oldest queued message now", () => {
+  const ctx = { streaming: true, draft: "", queuedCount: 2 };
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), ctx), "send-now");
+  assert.equal(midTurnKeyAction(key("Enter", { ctrlKey: true }), { ...ctx, streaming: false }), "send-now");
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true, shiftKey: true }), { ...ctx, draft: "hi" }), "send-now");
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), { ...ctx, draft: "hi" }), "steer");
+  assert.equal(midTurnKeyAction(key("Enter", { metaKey: true }), { ...ctx, holdsMore: true }), null);
+});
+
+test("Resume sends the first held message, and the rest follow", async () => {
+  const { queue, sent } = setup();
+  queue.setBusy(true);
+  queue.enqueue("one");
+  queue.enqueue("two");
+  queue.pause();
+  queue.setBusy(false);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  queue.resume();
+  assert.deepEqual(sent, ["one"]);
+  queue.setBusy(false);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["one", "two"]);
+});
+
+test("Resume during a turn sends nothing until the turn ends", async () => {
+  const { queue, sent } = setup();
+  queue.setBusy(true);
+  queue.enqueue("one");
+  queue.pause();
+  queue.resume();
+  assert.deepEqual([sent, queue.getSnapshot().paused], [[], false]);
+  queue.setBusy(false);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["one"]);
+});
+
+test("a queue comes back from its record held, and the record follows what is left", async () => {
+  const sent: string[] = [];
+  const writes: string[][] = [];
+  const queue = new SteerQueue((text) => sent.push(text as string));
+  queue.enqueue("hidden", { hidden: true });
+  const record = {
+    key: "chat",
+    read: () => [{ text: "one" }, { text: "two" }],
+    write: (items: readonly { text: string }[]) => writes.push(items.map((item) => item.text)),
+  };
+  queue.keepIn(record);
+  queue.keepIn(record);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["one", "two"]);
+  assert.equal(queue.getSnapshot().paused, true);
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  assert.deepEqual(sent, ["one"]);
+  assert.deepEqual(writes, [["one", "two"], ["two"]]);
+});
+
+test("a message with files goes back to the composer; one that changes the chat does not", () => {
+  const item = { id: "1", text: "look" };
+  assert.equal(editableInComposer({ ...item, extra: { media: [], modelTags: [] } }), true);
+  assert.equal(editableInComposer({ ...item, extra: { wizardState: {} } }), false);
+  assert.equal(editableInComposer({ ...item, extra: { hidden: true } }), false);
 });

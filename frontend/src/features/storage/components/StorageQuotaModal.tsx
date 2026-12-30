@@ -84,7 +84,7 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
                 <div className="flex flex-col gap-2">
                   {Array.from({ length: boneRows }, (_, row) => (
                     <div key={row} className="flex items-center gap-2 text-sm">
-                      <span className="size-2 shrink-0 rounded-full bg-border" />
+                      <span className="size-2 shrink-0 bg-border" />
                       <Skeleton width="45%" containerClassName="min-w-0 flex-1" />
                       <Skeleton width={48} containerClassName="shrink-0" />
                     </div>
@@ -97,7 +97,7 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
                   <li key={key} className="flex items-center gap-2 text-sm">
                     <span
                       className={cn(
-                        "size-2 shrink-0 rounded-full",
+                        "size-2 shrink-0",
                         categoryMeta(key)?.swatch ?? "bg-border",
                       )}
                       aria-hidden="true"

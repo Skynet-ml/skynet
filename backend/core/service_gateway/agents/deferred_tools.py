@@ -6,6 +6,7 @@ follows the rule Claude Code uses: a small core is always loaded, and the model
 finds the rest by name through a tool search.
 
 * A host CLI with its own tool search gets the full list, and the core is marked.
+  Kiro is one: it shows the model only the names, so a search tool would hide them.
 * Another host CLI gets the core, :data:`SEARCH_TOOL` and :data:`CALL_TOOL`.
 * Skynet's own loop gets the core and :data:`SEARCH_TOOL`; a found tool joins
   the next model call.

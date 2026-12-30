@@ -14,6 +14,7 @@ import {
   X,
   XCircle,
 } from "@/shared/ui/icons";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
@@ -168,7 +169,7 @@ function fractionAt(e: React.PointerEvent<Element>): number {
  * the surface tone separate the card, not a shadow; the border firms up on hover.
  */
 export const CARD = cn(
-  "relative shrink-0 overflow-hidden rounded-xl border border-border bg-muted",
+  "relative shrink-0 overflow-hidden rounded-[12px] border border-border bg-muted",
   "transition-colors duration-150 hover:border-input",
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 );
@@ -335,7 +336,7 @@ function VideoPoster({
         onError={onError}
       />
       <span className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t from-black/55 to-transparent" />
-      <span className="pointer-events-none absolute bottom-2 start-2 z-[1] flex h-5 items-center gap-1 rounded-full bg-black/55 ps-1.5 pe-2 text-[11px] font-medium leading-none tabular-nums text-white transition-colors duration-150 group-hover/video:bg-black/75">
+      <span className="pointer-events-none absolute bottom-2 start-2 z-[1] flex h-5 items-center gap-1 bg-black/55 ps-1.5 pe-2 text-[11px] font-medium leading-none tabular-nums text-white transition-colors duration-150 group-hover/video:bg-black/75">
         <PlayIcon className="size-3" aria-hidden />
         {time}
       </span>
@@ -419,7 +420,7 @@ function AudioButton({
 }) {
   const icons = React.useContext(MediaIconsContext);
   const box = cn(
-    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 cursor-pointer items-center justify-center rounded-full press duration-75 focus-visible:outline-none focus-visible:ring-2",
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 cursor-pointer items-center justify-center rounded-none press duration-75 focus-visible:outline-none focus-visible:ring-2",
     className,
   );
   if (audio.broken) {
@@ -500,7 +501,7 @@ function Waveform({
       aria-valuenow={Math.round(audio.time)}
       aria-valuetext={clock(audio.time)}
       className={cn(
-        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex cursor-pointer items-center rounded-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       onKeyDown={(e) => {
@@ -630,7 +631,7 @@ export function FailedTile({
   );
 }
 
-/** A sent file whose URL is still on its way: a spinner tile in the same place and size. */
+/** A sent file whose URL is still on its way: a tile in the same place and size, a bone until the wait is long. */
 export function PendingTile({ media }: { media: MediaAttachment }) {
   return (
     <span
@@ -639,7 +640,7 @@ export function PendingTile({ media }: { media: MediaAttachment }) {
       title={media.name}
       className={cn(CARD, TILE, "flex items-center justify-center text-muted-foreground")}
     >
-      <Spinner size="md" />
+      <Spinner name="chat-file-url" size="md" idle={<Bone className="size-full rounded-none" />} />
     </span>
   );
 }
@@ -745,7 +746,12 @@ export function ChatImage({
       className={cn(CARD, large ? "inline-block max-w-full align-bottom" : cn(TILE, "block"))}
       style={large ? largeFrame(natural ?? media) : undefined}
     >
-      {creating || (reveal && !revealed) ? (
+      {large && wait ? (
+        // Not beside the image in one `relative` box: the loader would hide it and stop its load.
+        <span className="absolute inset-0 block bg-muted [&>*>*]:min-h-0!">
+          <WaitProgress floating wait={wait} label={waitLabel} />
+        </span>
+      ) : creating || (reveal && !revealed) ? (
         <CreatingField label={loading && !wait ? waitLabel : undefined} />
       ) : (
         loading && (
@@ -754,11 +760,19 @@ export function ChatImage({
             aria-label={wait ? undefined : waitLabel}
             className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"
           >
-            <Spinner size="md" />
+            {/* A slow large image shows its progress above, so only a tile needs the ring. */}
+            {large ? (
+              <Bone className="size-full rounded-none" />
+            ) : (
+              <Spinner
+                name="chat-image-tile"
+                size="md"
+                idle={<Bone className="size-full rounded-none" />}
+              />
+            )}
           </span>
         )
       )}
-      {large && <WaitProgress floating wait={wait} label={waitLabel} />}
       {/* A plain img: object URLs and stored files skip the image optimizer. */}
       {media.url && !creating && (
         <img
@@ -829,13 +843,13 @@ export function DraftTile({
       )}
       {media.kind === "audio" && <AudioTile media={media} />}
       {media.status === "uploading" && (
-        <span className="pointer-events-none absolute start-1.5 top-1.5 z-[1] rounded-full bg-background/90 p-1 text-foreground">
-          <Spinner size="xs" />
+        <span className="pointer-events-none absolute start-1.5 top-1.5 z-[1] bg-background/90 p-1 text-foreground">
+          <Spinner now size="xs" />
         </span>
       )}
       {/* No retry path exists yet, so a failed upload offers only the remove X. */}
       {failed && (
-        <span className="pointer-events-none absolute inset-x-px bottom-px z-[1] rounded-b-[calc(var(--radius-xl)-1px)] border-t border-destructive/30 bg-background/95 px-2 py-1 text-center text-[11px] font-medium leading-tight text-destructive">
+        <span className="pointer-events-none absolute inset-x-px bottom-px z-[1] rounded-b-[11px] border-t border-destructive/30 bg-background/95 px-2 py-1 text-center text-[11px] font-medium leading-tight text-destructive">
           {msg("shared.agent.media_upload_failed")}
         </span>
       )}
@@ -905,7 +919,7 @@ function ZoomImage({
     <div
       ref={ref}
       className={cn(
-        "flex size-full touch-none items-center justify-center overflow-hidden",
+        "relative flex size-full touch-none items-center justify-center overflow-hidden",
         zoom > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in",
       )}
       onPointerDown={(e) => {
@@ -953,6 +967,14 @@ function ZoomImage({
         setPanning(false);
       }}
     >
+      {!loaded && (
+        <Spinner
+          name="viewer-image"
+          size="page"
+          className="absolute text-white"
+          idle={<Bone className="absolute inset-0 bg-white/10" />}
+        />
+      )}
       <img
         src={src}
         alt={alt}
@@ -1152,7 +1174,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
   const Center = ended ? ArrowCounterClockwise : icons.play;
   const centerLabel = ended ? msg("shared.agent.media_replay", { name }) : playLabel;
   const tool =
-    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 press hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-soft text-white/85 press hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const label =
     "w-10 shrink-0 text-center text-xs tabular-nums text-white/80 opacity-0 transition-opacity duration-150 group-hover/bar:opacity-100 group-focus-within/bar:opacity-100";
   const hidden = playing && (idle || holding);
@@ -1212,9 +1234,10 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
         <span
           role="status"
           aria-label={msg("shared.agent.media_buffering", { name })}
-          className="pointer-events-none absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards"
+          className="pointer-events-none absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center text-white has-[svg]:bg-black/55"
         >
-          <Spinner className="size-7" />
+          {/* A short stall keeps the still frame, with no empty disc over it. */}
+          <Spinner name="video-buffer" className="size-7" idle={null} />
         </span>
       )}
       {!playing && (
@@ -1223,7 +1246,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
             type="button"
             onClick={toggle}
             aria-label={centerLabel}
-            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white press duration-150 ease-out hover:bg-black/70 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center bg-black/55 text-white press duration-150 ease-out hover:bg-black/70 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
           >
             <Center className={cn("size-7", !ended && "translate-x-px")} aria-hidden />
           </button>
@@ -1231,7 +1254,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
       )}
       <div
         className={cn(
-          "group/bar absolute inset-x-3 bottom-3 mx-auto flex max-w-xl items-center gap-0.5 rounded-full bg-neutral-800/70 p-1 text-white shadow-[var(--shadow-float)] ring-1 ring-white/10 backdrop-blur-md transition-opacity duration-200",
+          "group/bar absolute inset-x-3 bottom-3 mx-auto flex max-w-xl items-center gap-0.5 bg-neutral-800/70 p-1 text-white shadow-[var(--shadow-float)] ring-1 ring-white/10 backdrop-blur-md transition-opacity duration-200",
           hidden && "pointer-events-none opacity-0",
         )}
       >
@@ -1319,7 +1342,7 @@ function AudioSlide({ media }: { media: MediaAttachment }) {
   return (
     <div className="flex h-full w-full max-w-xl flex-col items-center justify-center gap-8 text-white">
       {audio.element}
-      <span className="flex size-28 items-center justify-center rounded-full bg-white/10 text-white/80">
+      <span className="flex size-28 items-center justify-center bg-white/10 text-white/80">
         <Headphones className="size-12" aria-hidden />
       </span>
       <div className="flex w-full flex-col gap-2">
@@ -1424,7 +1447,7 @@ function Thumb({ item, className }: { item: ViewerItem; className: string }) {
         {waveBars(item.name, 7).map((h, i) => (
           <span
             key={i}
-            className="w-0.5 rounded-full bg-current"
+            className="w-0.5 bg-current"
             style={{ height: `${h * 50}%` }}
           />
         ))}
@@ -1551,10 +1574,10 @@ export function MediaViewer({
   const Download = icons.download;
   const Close = icons.close;
   const tool =
-    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 press duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-soft text-white/70 press duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const arrow = (enabled: boolean) =>
     cn(
-      "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 press duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
+      "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-soft bg-white/10 press duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
       enabled
         ? "cursor-pointer text-white hover:bg-white/20"
         : "cursor-default text-white/30 opacity-0 focus-visible:opacity-100",

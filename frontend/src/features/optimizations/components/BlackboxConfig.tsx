@@ -35,6 +35,7 @@ import { runCliId, runCliLabel } from "@/shared/lib/cli-providers";
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { SandboxProviderIcon, sandboxProviderLabel } from "@/shared/lib/sandbox-provider";
 import { HelpTip } from "@/shared/ui/help-tip";
+import { CliModelName } from "@/shared/ui/cli-model-name";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
@@ -271,8 +272,16 @@ export function BlackboxConfigCard({
   if (proposer && cli) {
     cliModelRows.push({
       label: msg("subscription.proposer.model_label"),
-      value: proposer.subscription_model ?? msg("subscription.proposer.model_default"),
-      icon: <CliLogo cli={cli} />,
+      value: (
+        <CliModelName
+          cli={cli}
+          model={
+            proposer.subscription_model && `${runCliId(cli)}/${proposer.subscription_model}`
+          }
+          name={proposer.subscription_model ?? msg("subscription.proposer.model_default")}
+        />
+      ),
+      icon: <Cpu />,
     });
     if (proposer.subscription_effort) {
       cliModelRows.push({
@@ -284,8 +293,14 @@ export function BlackboxConfigCard({
     if (metricCli) {
       cliModelRows.push({
         label: msg("submit.v2.run_cli.metric.label"),
-        value: [runCliLabel(metricCli.cli), metricCli.model].filter(Boolean).join(" · "),
-        icon: <CliLogo cli={metricCli.cli} />,
+        value: (
+          <CliModelName
+            cli={metricCli.cli}
+            model={metricCli.model && `${runCliId(metricCli.cli)}/${metricCli.model}`}
+            name={metricCli.model}
+          />
+        ),
+        icon: <Cpu />,
       });
     } else if (!scorerModelCard && /\bllm\s*\(/.test(scorer.metric_code ?? "")) {
       cliModelRows.push({

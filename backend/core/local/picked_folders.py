@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path, PureWindowsPath
 
 from ..platform_compat import IS_WINDOWS
 from ..safe_paths import check_links, replace_file
 
 PICKED_FOLDERS_FILE = "picked-folders.json"
+# The Git worktrees of picked projects that a chat works in: ``{worktree: project folder}``.
+WORKTREE_FOLDERS_FILE = "worktree-folders.json"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.
 MAX_PICKED_FOLDERS = 200
 # A grant of one of these would open every folder of the user's, or the system, to the chat.
@@ -49,6 +52,7 @@ _WINDOWS_CLOSED_VARIABLES = (
 )
 # The usual places, for a process that starts without the variables.
 _WINDOWS_CLOSED_NAMES = ("Windows", "Program Files", "Program Files (x86)", "ProgramData")
+_worktrees_lock = threading.Lock()
 
 
 def _canonical(path: str | Path) -> str:
@@ -205,7 +209,66 @@ def _picked_roots(state_dir: str) -> list[Path]:
             roots.append(Path(entry).resolve())
         except (OSError, ValueError, RuntimeError):
             continue
+    return [*roots, *_worktree_roots(state_dir, roots)]
+
+
+def _worktrees(state_dir: str) -> dict[str, str]:
+    """Read the worktrees that chats work in.
+
+    Args:
+        state_dir: The desktop app's local state folder.
+
+    Returns:
+        The project folder of each worktree. A missing or damaged file gives none.
+    """
+    try:
+        data = json.loads((Path(state_dir) / WORKTREE_FOLDERS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {path: project for path, project in data.items() if isinstance(project, str)}
+
+
+def _worktree_roots(state_dir: str, picked: list[Path]) -> list[Path]:
+    """List the worktrees whose project the user picked.
+
+    Args:
+        state_dir: The desktop app's local state folder.
+        picked: The resolved picked folders.
+
+    Returns:
+        The worktrees. When the project leaves the picked list, its worktrees close too.
+    """
+    roots = []
+    for path, project in _worktrees(state_dir).items():
+        try:
+            check_links(path)
+            real, home = Path(path).resolve(), Path(project)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        # The file holds real paths, so a worktree that became a link leads somewhere else now.
+        if str(real) == path and any(home.is_relative_to(root) for root in picked):
+            roots.append(real)
     return roots
+
+
+def record_worktree(path: str | Path, project: str | Path, state_dir: str) -> None:
+    """Open a project's worktree to the chats, for as long as the project itself is picked.
+
+    Args:
+        path: The worktree, which the caller checked against Git's list.
+        project: The project folder.
+        state_dir: The desktop app's local state folder.
+    """
+    file = Path(state_dir) / WORKTREE_FOLDERS_FILE
+    with _worktrees_lock:
+        entries = {known: home for known, home in _worktrees(state_dir).items() if Path(known).is_dir()}
+        entries[str(Path(path).resolve())] = str(Path(project).resolve())
+        file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(entries), encoding="utf-8")
+        replace_file(tmp, file)
 
 
 def is_picked(path: str | Path, state_dir: str) -> bool:

@@ -11,17 +11,22 @@ import {
   type ChatListShape,
   forkConversation,
   groupConversationsByRecency,
+  inWorktree,
+  isArchivedChat,
   isHostedConversation,
   listSharedChats,
   newChatHref,
+  projectOf,
   SchedulesDialog,
   type SharedChatItem,
   useConversationStore,
   useGeneralistPanelStateOptional,
+  useWorktreeQuestion,
   workspaceKey,
   workspaceShortName,
 } from "@/features/agent-panel";
 import {
+  Archive,
   ArrowCounterClockwise,
   ArrowDown,
   ArrowsInSimple,
@@ -77,8 +82,10 @@ import {
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
 import { webPicked } from "@/shared/lib/api";
+import { showWaitingChats } from "@/shared/lib/desktop-badge";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { useChatShortcuts, useStatusTitle } from "../hooks/use-chat-shortcuts";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
   CHAT_GROUPS_COLLAPSED_KEY,
@@ -123,6 +130,8 @@ import {
   type GroupFilter,
   type MenuParts,
 } from "./WorkspaceGroupHeader";
+import { ArchivedChatsDialog, toastArchived } from "./ArchivedChatsDialog";
+import { RecentChatSwitcher } from "./RecentChatSwitcher";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -275,7 +284,7 @@ export function SidebarModeToggle({
       aria-label={msg("sidebar.mode.aria")}
       onKeyDown={moveByArrowKeys}
       className={cn(
-        "flex gap-1 rounded-xl border border-sidebar-border/50 bg-muted/70 p-1",
+        "flex gap-1 rounded-[calc(var(--radius-soft)+0.25rem)] border border-sidebar-border/50 bg-muted/70 p-1",
         className,
       )}
     >
@@ -294,7 +303,7 @@ export function SidebarModeToggle({
             data-setup={key === "chats" ? "agent" : undefined}
             onClick={() => onChange(key)}
             className={cn(
-              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[calc(var(--radius-xl)-1px-0.25rem)] px-2 transition-colors duration-200 lg:min-h-8",
+              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-soft px-2 transition-colors duration-200 lg:min-h-8",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               selected ? "text-primary-foreground" : "text-foreground/60 hover:text-foreground",
               FOCUS_RING_OFFSET,
@@ -355,7 +364,11 @@ export async function deleteChat(
  *   onNavigate: Called after a pick or a new chat, so a sheet can close.
  */
 export function SidebarChats({ active, onNavigate }: { active: boolean; onNavigate?: () => void }) {
-  const store = useConversationStore({ enabled: active, poll: true });
+  // The sheet of a phone has the same list, and the window has one badge, title and set of keys.
+  const main = !onNavigate;
+  // The Dock badge and the keys of the desktop app need the chats while the list is hidden too.
+  const inDesktop = typeof window !== "undefined" && Boolean(window.skynetDesktop);
+  const store = useConversationStore({ enabled: active || (main && inDesktop), poll: true });
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -369,6 +382,20 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   // The chat on view is the one the URL opens; off /chat no row is on view.
   const activeId =
     pathname === "/chat" ? (searchParams.get("chat") ?? panel?.activeChatId ?? null) : null;
+
+  const waitingCount = chatActivity.waiting.size;
+  React.useEffect(() => {
+    if (main) showWaitingChats(waitingCount);
+  }, [main, waitingCount]);
+  useStatusTitle(
+    !main || !activeId
+      ? null
+      : chatActivity.waiting.has(activeId)
+        ? msg("sidebar.chats.status_waiting")
+        : chatActivity.busy.has(activeId)
+          ? msg("sidebar.chats.status_working")
+          : null,
+  );
 
   const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
   // The stored view loads after the first paint, so server and client markup match.
@@ -391,7 +418,14 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     });
   }, []);
 
-  const { conversations, unreadIds, markSeen } = store;
+  const { unreadIds, markSeen } = store;
+  const [conversations, archivedChats] = React.useMemo(
+    () => [
+      store.conversations.filter((chat) => !isArchivedChat(chat)),
+      store.conversations.filter(isArchivedChat),
+    ],
+    [store.conversations],
+  );
   // The poll gives a new list often, so the "Last activity" window moves with it.
   const [now, setNow] = React.useState(0);
   React.useEffect(() => setNow(Date.now()), [conversations, view.activity]);
@@ -457,6 +491,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     }
     return applyGroupOrder(natural, groupOrder);
   }, [view.groupBy, rows, chatActivity, unreadIds, groupOrder]);
+  // Only "Group by date" with a date sort shows the date labels.
+  const showsDates = view.groupBy === "date" && view.sort !== "name";
+  const listSort = view.sort === "createdAt" ? "createdAt" : "updatedAt";
   // The stored closed groups load after the first paint, as the view does.
   const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(NO_IDS);
   const [unreadGroups, setUnreadGroups] = React.useState<ReadonlySet<string>>(NO_IDS);
@@ -520,20 +557,55 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   );
 
   const startChat = (workspace: ChatRow["workspace"] | null) => {
-    router.push(newChatHref(workspace ?? null));
+    // The project's button starts a chat with the default worktree choice, not another chat's one.
+    router.push(newChatHref(workspace ? projectOf(workspace) : null));
     onNavigate?.();
   };
+  const startOnBranch = (workspace: NonNullable<ChatRow["workspace"]>) => {
+    const { worktreePath, worktreeBranch } = workspace;
+    if (!worktreePath) return;
+    router.push(
+      newChatHref(inWorktree(workspace, { path: worktreePath, branch: worktreeBranch ?? null })),
+    );
+    onNavigate?.();
+  };
+  const { removeChat, question: worktreeQuestion } = useWorktreeQuestion();
 
   const remove = React.useCallback(
     async (id: string) => {
-      if (await deleteChat(id, store.remove))
+      if (await removeChat(id, (gone) => deleteChat(gone, store.remove)))
         toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
       else toast.error(msg("sidebar.chats.delete_failed"));
     },
-    [store],
+    [store, removeChat],
   );
 
+  const archive = async (id: string) => {
+    if (await store.setArchived(id, true)) toastArchived(() => void store.setArchived(id, false));
+  };
+
+  // As the list shows them: pinned chats first in each group, and no chat of a closed group.
+  const shownIds = (groups ?? [{ key: "", items: rows }]).flatMap(({ key, items }) => {
+    if (groups && collapsed.has(key)) return [];
+    const shown =
+      groups && unreadGroups.has(key) ? items.filter((row) => unreadIds.has(row.id)) : items;
+    const byDate = groupConversationsByRecency([...shown], listSort, !showsDates);
+    return byDate.flatMap((group) => group.rows.map((row) => row.id));
+  });
+  useChatShortcuts(main, {
+    ids: shownIds,
+    activeId,
+    onNew: () => startChat(null),
+    onPick: pick,
+    onTogglePin: (id) => {
+      const chat = store.conversations.find((row) => row.id === id);
+      if (chat) void store.togglePin(id, !chat.pinned);
+    },
+    onMarkUnread: store.markUnread,
+  });
+
   const [listing, setListing] = React.useState(false);
+  const [listingArchived, setListingArchived] = React.useState(false);
 
   // The chats of the group whose "Delete all chats" waits for the user's confirm.
   // The ids stay after the dialog closes, so its count does not change while it fades out.
@@ -541,7 +613,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const [confirmingDelete, setConfirmingDelete] = React.useState(false);
   const removeAll = async (ids: readonly string[]) => {
     let deleted = 0;
-    for (const id of ids) if (await deleteChat(id, store.remove)) deleted += 1;
+    // One after the other: a shared worktree gets its question at the last chat that uses it.
+    for (const id of ids)
+      if (await removeChat(id, (gone) => deleteChat(gone, store.remove))) deleted += 1;
     const failed = ids.length - deleted;
     if (deleted > 0) toast.success(formatMsg("sidebar.chats.deleted_count", { count: deleted }));
     if (failed > 0) toast.error(formatMsg("sidebar.chats.delete_failed_count", { count: failed }));
@@ -722,6 +796,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       )}
       <P.Separator />
       {menuAction(P, "schedules", Repeat, msg("chat_schedule.all"), () => setListing(true))}
+      {menuAction(P, "archived", Archive, msg("sidebar.chats.archived_title"), () =>
+        setListingArchived(true),
+      )}
       {menuAction(
         P,
         "mark-all-read",
@@ -748,9 +825,6 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     </>
   );
 
-  // Only "Group by date" with a date sort shows the date labels.
-  const showsDates = view.groupBy === "date" && view.sort !== "name";
-  const listSort = view.sort === "createdAt" ? "createdAt" : "updatedAt";
   const shapeHint = useLayoutHint<ChatListShape>(CHATS_LAYOUT_KEY);
   // The store is idle before its first read, so an empty list counts only after a read.
   const sawLoading = React.useRef(false);
@@ -799,6 +873,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     subject: side,
     active: store.swapping || (store.loading && rows.length === 0),
     failed: store.loadFailed,
+    skeletonFirst: true,
   });
 
   const list = (items: ChatRow[], flat: boolean) => (
@@ -820,7 +895,10 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       onRename={store.rename}
       onToggleRead={(id, read) => (read ? store.markSeen(id) : store.markUnread(id))}
       onFork={fork}
+      onNewOnBranch={startOnBranch}
       onTogglePin={store.togglePin}
+      onRegenerateTitle={(id) => void store.regenerateTitle(id)}
+      onArchive={(id) => void archive(id)}
       onDelete={remove}
     />
   );
@@ -999,6 +1077,13 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         source={side}
         onOpenChat={pick}
       />
+      <ArchivedChatsDialog
+        open={listingArchived}
+        onOpenChange={setListingArchived}
+        chats={archivedChats}
+        onOpenChat={pick}
+        onUnarchive={(id) => void store.setArchived(id, false)}
+      />
       <ConfirmDialog
         open={confirmingDelete}
         onOpenChange={setConfirmingDelete}
@@ -1013,6 +1098,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           setConfirmingDelete(false);
         }}
       />
+      {worktreeQuestion}
+      {main && <RecentChatSwitcher chats={conversations} activeId={activeId} onPick={pick} />}
     </>
   );
 }

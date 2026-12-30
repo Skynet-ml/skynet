@@ -2173,6 +2173,48 @@ class ChatWorkspaceModel(Base):
     __table_args__ = (UniqueConstraint("conversation_id", "repository", "ref", name="uq_chat_workspaces_source"),)
 
 
+class ChatForkModel(Base):
+    """The source of a chat that is a fork.
+
+    ``source_id`` has no foreign key: the source can be deleted, and the fork
+    then still shows ``title``, the source's title at the time of the fork.
+    ``user_turns`` counts the user messages that the fork took over.
+    """
+
+    __tablename__ = "chat_forks"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    user_turns: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ChatWorktreeModel(Base):
+    """The Git worktree of a local chat, on the user's own computer.
+
+    A chat with no row works in its project folder. ``worktree_path`` is null until
+    the first message makes the worktree. ``conversation_id`` has no foreign key: the
+    app deletes the worktree after the chat, so the row stays until then.
+    ``setup_pending`` is true until the project's setup command ran in the worktree.
+    """
+
+    __tablename__ = "chat_worktrees"
+
+    conversation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_path: Mapped[str] = mapped_column(Text, nullable=False)
+    worktree_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    branch: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_origin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    setup_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
 class ChatPullRequestModel(Base):
     """A pull request that a web chat opened, and whether the agent follows it up (SKY-1409).
 

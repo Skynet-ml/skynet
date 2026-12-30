@@ -74,12 +74,14 @@ export function PrefSwitch({
   label,
   description,
   checked,
+  disabled,
   onChange,
 }: {
   icon: Icon;
   label: string;
-  description: string;
+  description: React.ReactNode;
   checked: boolean;
+  disabled?: boolean;
   onChange: (next: boolean) => void;
 }) {
   const id = React.useId();
@@ -93,6 +95,7 @@ export function PrefSwitch({
       <Switch
         checked={checked}
         onCheckedChange={onChange}
+        disabled={disabled}
         aria-labelledby={id}
         aria-describedby={`${id}-hint`}
       />

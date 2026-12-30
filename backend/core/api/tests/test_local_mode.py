@@ -20,8 +20,8 @@ from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...exceptions import ServiceError
-from ...local import cli_accounts, git_access
-from ...local.chat_providers import registry
+from ...local import cli_accounts, git_access, run_clis
+from ...local.chat_providers import kept_clis, registry
 from ...local.cli_commands import CliHook
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
@@ -1007,6 +1007,21 @@ def test_local_git_access_lists_repositories_and_branches_with_the_detected_meth
     assert local_client.get("/local/git-access/branches", params={"repo": "not a repo"}).status_code == 422
 
 
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_the_login_status_tells_what_the_cli_says(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, answer: bool | None
+) -> None:
+    """The setup screen asks the CLI itself, and learns when nobody can tell."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(run_clis, "sign_in_status", lambda _provider: answer)
+    monkeypatch.setattr(run_clis, "_with_models", {"kiro"})
+    status = local_client.get("/local/host-cli/providers/kiro/login/status")
+    assert (status.status_code, status.json()) == (
+        200,
+        {"signed_in": answer, "ready": answer is not False, "sign_out": True},
+    )
+
+
 def test_the_settings_tell_the_default_of_a_number(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1016,3 +1031,60 @@ def test_the_settings_tell_the_default_of_a_number(
     fields = local_client.get("/local/host-cli/providers/claude-code/settings").json()["fields"]
     [compact] = [field for field in fields if field["key"] == "autoCompactTokens"]
     assert (compact["value"], compact["default"]) == (None, 400_000)
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "variable", "own"),
+    [("claude-code", "CLAUDE_CONFIG_DIR", ".claude"), ("codex-cli", "CODEX_HOME", ".codex")],
+)
+def test_the_settings_tell_the_config_folder_of_the_cli(
+    local_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provider_id: str,
+    variable: str,
+    own: str,
+) -> None:
+    """The screen shows the CLI's own folder, or the one its variable names, while the user sets none."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    def folder() -> tuple[Any, Any]:
+        """Return the value and the default of the config folder field."""
+        fields = local_client.get(f"/local/host-cli/providers/{provider_id}/settings").json()["fields"]
+        [found] = [field for field in fields if field["key"] == "configFolder"]
+        return found["value"], found["default"]
+
+    monkeypatch.delenv(variable, raising=False)
+    assert folder() == (None, str(tmp_path / own))
+    monkeypatch.setenv(variable, "/moved")
+    assert folder() == (None, "/moved")
+
+
+@pytest.mark.parametrize(
+    ("values", "retired"),
+    [
+        ({"favoriteModels": ["opus"]}, []),
+        ({"favoriteModels": ["opus"], "autoCompactTokens": 300_000}, ["claude-code"]),
+    ],
+)
+def test_a_change_of_the_model_picker_alone_keeps_the_cli_running(
+    local_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    values: dict[str, Any],
+    retired: list[str],
+) -> None:
+    """A favorite model does not end the CLI of an open chat; a setting that the CLI reads does."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    ended: list[str] = []
+
+    async def retire(provider_id: str) -> None:
+        """Record the provider whose CLI ends."""
+        ended.append(provider_id)
+
+    monkeypatch.setattr(kept_clis, "retire_provider", retire)
+    answer = local_client.put("/local/host-cli/providers/claude-code/settings", json={"values": values})
+    assert (answer.status_code, ended) == (200, retired)

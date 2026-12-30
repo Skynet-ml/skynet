@@ -252,7 +252,7 @@ export function Carousel<T>({
               // Tone paints status; width (1.5 → 2.5 → 4) carries the active and
               // flagged cues so the strip never leans on colour alone.
               className={cn(
-                "group/dot relative inline-flex size-[44px] items-center justify-center rounded-full cursor-pointer md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
+                "group/dot relative inline-flex size-[44px] items-center justify-center cursor-pointer md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
               )}
             >
@@ -260,7 +260,7 @@ export function Carousel<T>({
                 aria-hidden="true"
                 style={tone ? { backgroundColor: tone } : undefined}
                 className={cn(
-                  "h-1.5 rounded-full transition-all duration-200",
+                  "h-1.5 transition-all duration-200",
                   isActive
                     ? cn("w-4", !tone && "bg-primary-fill/70")
                     : tone
@@ -318,7 +318,7 @@ export function CarouselNav({
       disabled={disabled}
       aria-label={label}
       className={cn(
-        "inline-flex size-[44px] items-center justify-center rounded-full md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
+        "inline-flex size-[44px] items-center justify-center rounded-soft md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
         "border border-border/50 bg-background/85",
         "press duration-150 ease-out motion-reduce:transition-none cursor-pointer",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",

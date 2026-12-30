@@ -2,7 +2,7 @@
 
 import { Suspense } from "react";
 import { useSession } from "next-auth/react";
-import { DashboardView } from "@/features/dashboard";
+import { DashboardSkeleton, DashboardView } from "@/features/dashboard";
 import { LandingPage } from "@/features/landing";
 
 export default function Page() {
@@ -11,7 +11,7 @@ export default function Page() {
   const { status } = useSession();
   if (status === "unauthenticated") return <LandingPage />;
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<DashboardSkeleton />}>
       <DashboardView />
     </Suspense>
   );

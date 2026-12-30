@@ -1,5 +1,6 @@
 export { UserPrefsProvider, useUserPrefs } from "./hooks/use-user-prefs";
 export { SettingsModalProvider, useSettingsActions, useSettingsModal } from "./hooks/use-settings-modal";
+export { useOpenMcpSetup } from "./hooks/use-open-mcp-setup";
 export { SettingsModal } from "./components/SettingsModal.lazy";
 export {
   composerSeed,

@@ -37,7 +37,7 @@ export type ProviderCategory = "hubs" | "docs" | "traces";
 export interface ProviderMeta {
   id: ConnectorProvider;
   name: string;
-  /** Round brand mark for dialog headers. */
+  /** Square brand mark for dialog headers. */
   Avatar: React.ComponentType<{ size: number }>;
   /** Flat brand mark for menu rows. */
   Mark: React.ComponentType<{ size: number }>;
@@ -95,12 +95,15 @@ export function categoryLabel(category: ProviderCategory): string {
   return msg(`connectors.category.${category}`);
 }
 
-// Langfuse paints a near-black disc that melts into the dark theme, so it
+// The icon package draws its avatars as circles.
+const SQUARE = { borderRadius: 0 };
+
+// Langfuse paints a near-black tile that melts into the dark theme, so it
 // gets the same faint ring the black brand-marks avatars use.
 const DARK_DISC_RING = "dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]";
 
 function LangfuseAvatar({ size }: { size: number }) {
-  return <Langfuse.Avatar size={size} className={DARK_DISC_RING} />;
+  return <Langfuse.Avatar size={size} className={DARK_DISC_RING} style={SQUARE} />;
 }
 
 const generic = (id: Exclude<ConnectorProvider, "huggingface">, name: string) => ({
@@ -129,7 +132,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       return {
         id,
         name: msg("connectors.hf.name"),
-        Avatar: HuggingFace.Avatar,
+        Avatar: (props) => <HuggingFace.Avatar {...props} style={SQUARE} />,
         Mark: HuggingFace.Color,
         oauthButton: msg("connectors.hf.oauth_button"),
         credentialsHelp: msg("connectors.hf.token_help"),
@@ -151,7 +154,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
     case "github":
       return {
         ...generic(id, msg("connectors.github.name")),
-        Avatar: Github.Avatar,
+        Avatar: (props) => <Github.Avatar {...props} style={SQUARE} />,
         Mark: Github,
         oauthButton: msg("connectors.github.oauth_button"),
         credentialsHelp: msg("connectors.github.credentials_help"),
@@ -189,7 +192,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
     case "notion":
       return {
         ...generic(id, msg("connectors.notion.name")),
-        Avatar: Notion.Avatar,
+        Avatar: (props) => <Notion.Avatar {...props} style={SQUARE} />,
         Mark: Notion,
         oauthButton: msg("connectors.notion.oauth_button"),
         credentialsHelp: msg("connectors.notion.credentials_help"),

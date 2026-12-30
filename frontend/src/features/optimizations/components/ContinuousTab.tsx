@@ -23,9 +23,8 @@ import {
   X,
   XCircle,
 } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
-import { IconBone, IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
+import { Bone, IconBone, IconButtonBone, Skeleton, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
@@ -300,13 +299,18 @@ function ContinuousPanel({
   if (!state) {
     return (
       <div className="relative">
-        {shapeHint === "message" ? (
-          <LoadingState />
-        ) : (
-          <SkeletonStatus>
+        <SkeletonStatus>
+          {shapeHint === "message" ? (
+            <EmptyState
+              icon={IconBone}
+              title={<TextBone>{msg("continuous_tab.not_eligible.title")}</TextBone>}
+            >
+              <Bone className="h-3.5 w-64 max-w-full" />
+            </EmptyState>
+          ) : (
             <PlanBone on={shapeHint === "plan"} />
-          </SkeletonStatus>
-        )}
+          )}
+        </SkeletonStatus>
         <WaitProgress floating wait={wait} label={msg("share.loading")} />
       </div>
     );
@@ -795,8 +799,8 @@ function ReviewCard({
         </span>
         <span className="flex gap-2 ps-2">
           <Button
-            size="icon-sm"
-            variant="outline"
+            size="icon-sm" className="text-muted-foreground hover:text-foreground"
+            variant="ghost"
             aria-label={msg("continuous_tab.reject")}
             disabled={busy}
             onClick={() =>
@@ -843,11 +847,11 @@ function CycleRow({
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-5 py-2.5 sm:grid-cols-[8.5rem_9rem_minmax(0,1fr)_auto] sm:px-6">
       <span
         className={cn(
-          "flex w-fit items-center gap-1 rounded-full border py-0.5 ps-1.5 pe-2 text-xs font-medium",
+          "flex w-fit items-center gap-1 border py-0.5 ps-1.5 pe-2 text-xs font-medium",
           TONE_CLASS[cycleTone(cycle.status)],
         )}
       >
-        {StatusIcon ? <StatusIcon className="size-3.5" aria-hidden /> : <Spinner className="size-3.5" />}
+        {StatusIcon ? <StatusIcon className="size-3.5" aria-hidden /> : <Spinner now className="size-3.5" />}
         {msg(STATUS_KEYS[cycle.status] ?? "continuous_tab.cycle.checking")}
       </span>
       <span className="col-start-1 text-xs text-muted-foreground tabular-nums sm:col-start-auto">

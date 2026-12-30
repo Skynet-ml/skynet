@@ -1599,14 +1599,23 @@ export function getPluginLogo(id: string, dark: boolean, directory: boolean) {
   return load;
 }
 
+/** This page's name in its focus reports. A reload gets a new one, and the server forgets the old one. */
+let windowId: string | null = null;
+
 /**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.
+ * The request also tells whether this window has the focus: an open chat
+ * notifies its owner only while no window has it.
  */
 export function claimNativeNotifications() {
   return request<{ items: NativeNotification[] }>("/local/notifications/native/claim", {
     method: "POST",
-    body: JSON.stringify({ locale: getActiveLocale() }),
+    body: JSON.stringify({
+      locale: getActiveLocale(),
+      window: (windowId ??= crypto.randomUUID()),
+      focused: document.hasFocus(),
+    }),
   });
 }
 
@@ -2817,7 +2826,7 @@ export interface ChatChangedFile {
   added: number | null;
   removed: number | null;
   /** Why there are no lines to show. */
-  note: "too_large" | "binary" | "link" | "mode" | null;
+  note: "too_large" | "binary" | "link" | "mode" | "private" | null;
   /** Some changed lines are left out. */
   cut: boolean;
   /** Neighboring lines; the first character of a line is " ", "+" or "-", as in git's patch. */
@@ -2841,20 +2850,60 @@ export interface ChatChanges {
   max_files: number;
   max_lines: number;
   files: ChatChangedFile[];
+  /** The turns of a local chat that have their own diff, oldest first. */
+  turns?: number[];
 }
 
-/** Compare the chat's copy of `repository` with its own branch, or with the branch `against`. */
+/**
+ * Compare the chat's copy of `repository` with its own branch, or with the branch `against`.
+ * An empty `repository` is the folder of a local chat. `turn` shows only what that turn changed.
+ */
 export function getChatChanges(
   chatId: string,
   repository: string,
   against: string,
   source: ApiSource,
   signal?: AbortSignal,
+  { turn = null, ignoreSpace = false }: { turn?: number | null; ignoreSpace?: boolean } = {},
 ) {
-  const query = new URLSearchParams({ repository, ...(against ? { against } : {}) });
+  const query = new URLSearchParams({
+    repository,
+    ...(against ? { against } : {}),
+    ...(turn === null ? {} : { turn: String(turn) }),
+    ...(ignoreSpace ? { ignore_space: "true" } : {}),
+  });
   return request<ChatChanges>(
     `/agent/conversations/${encodeURIComponent(chatId)}/changes?${query}`,
     { signal },
+    source,
+  );
+}
+
+/** The branches of a local chat's folder. */
+export interface ChatBranches {
+  git: boolean;
+  current: string | null;
+  /** The branch that the changes compare with first. */
+  base: string | null;
+  branches: WorktreeBranch[];
+  /** The titles of the chats that work in this folder now; the branch must not change under them. */
+  busy_chats: string[];
+}
+
+/** Read the branches of a local chat's folder (desktop app only). */
+export function getChatBranches(chatId: string, source: ApiSource) {
+  return request<ChatBranches>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/branches`,
+    {},
+    source,
+  );
+}
+
+/** Switch a local chat's folder to a branch, or make the branch first. */
+export function switchChatBranch(chatId: string, branch: string, create: boolean, source: ApiSource) {
+  return request<ChatBranches>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/branch`,
+    { method: "POST", body: JSON.stringify({ branch, create }) },
     source,
   );
 }
@@ -2877,6 +2926,8 @@ export interface FollowUpOptions {
   model?: string;
   reasoning_effort?: string;
   locale: string;
+  /** The permission mode of a local chat's turns; the web server ignores it. */
+  trust_mode?: "supervised" | "auto_accept_edits" | "auto" | "full_access";
 }
 
 /** List the pull requests that the chat opened, the newest first. */
@@ -2953,6 +3004,146 @@ export function localFolderTree(folder: string) {
 export function localFolderFile(folder: string, path: string) {
   const params = new URLSearchParams({ path: folder, file: path });
   return request<GithubFileResponse>(`/connectors/local/file?${params}`);
+}
+
+/** One line of a file that holds the text. */
+export interface FolderMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** Find text in the files that a local folder's tree lists (desktop app only). */
+export function searchLocalFolder(folder: string, text: string, signal?: AbortSignal) {
+  const params = new URLSearchParams({ path: folder, q: text });
+  return request<{ matches: FolderMatch[]; truncated: boolean }>(
+    `/connectors/local/search?${params}`,
+    { signal },
+  );
+}
+
+/** One branch that a new worktree can start from. */
+export interface WorktreeBranch {
+  name: string;
+  remote: boolean;
+  current: boolean;
+  default: boolean;
+  worktree_path: string | null;
+}
+
+/** What Git says about a local folder, for the worktree choice of a new chat. */
+export interface WorktreeOptions {
+  git: boolean;
+  current_branch: string | null;
+  default_base: string | null;
+  branches: WorktreeBranch[];
+}
+
+/** The worktree settings for all local projects. An empty directory is the default folder. */
+export interface WorktreeSettings {
+  default_env_mode: "local" | "worktree";
+  start_from_origin: boolean;
+  worktrees_directory: string;
+}
+
+/** The worktree settings of one project; null follows the general setting. */
+export interface ProjectWorktreeSettings {
+  default_env_mode: "local" | "worktree" | null;
+  setup_command: string | null;
+}
+
+/** The worktree of one chat. */
+export interface ConversationWorktree {
+  worktree_path: string;
+  branch: string | null;
+  /** No other chat uses this worktree. */
+  only_chat: boolean;
+  /** The worktree has changes that no commit holds. */
+  dirty: boolean;
+}
+
+const inFolder = (path: string) => `?${new URLSearchParams({ path })}`;
+
+/** A folder's branches and Git state (desktop app only). */
+export function worktreeOptions(path: string) {
+  return request<WorktreeOptions>(`/local/worktrees/options${inFolder(path)}`);
+}
+
+export function getWorktreeSettings() {
+  return request<WorktreeSettings>("/local/worktrees/settings");
+}
+
+export function putWorktreeSettings(settings: WorktreeSettings) {
+  return request<WorktreeSettings>("/local/worktrees/settings", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+export function getProjectWorktreeSettings(path: string) {
+  return request<ProjectWorktreeSettings>(`/local/worktrees/project${inFolder(path)}`);
+}
+
+export function putProjectWorktreeSettings(path: string, settings: ProjectWorktreeSettings) {
+  return request<ProjectWorktreeSettings>(`/local/worktrees/project${inFolder(path)}`, {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+/** The worktree of a chat, or null when the chat works in the project folder. */
+export function conversationWorktree(id: string) {
+  return request<ConversationWorktree | null>(
+    `/local/worktrees/conversations/${encodeURIComponent(id)}`,
+  );
+}
+
+/** Remove a chat's worktree; it works after the chat is gone. `force` also drops unsaved changes. */
+export function deleteConversationWorktree(id: string, force: boolean) {
+  return request<unknown>(`/local/worktrees/conversations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ force }),
+  });
+}
+
+/** What one storage cleanup removed, and the worktrees it had to keep. */
+export interface StorageCleanupReport {
+  worktrees: string[];
+  kept: Array<{ path: string; reason: string }>;
+}
+
+/** The desktop app's own upkeep: the storage cleanup, and the turns that a restart cut. */
+export type UpkeepSwitch = "storage-cleanup" | "chat-restart";
+
+export function getUpkeepSwitch(name: UpkeepSwitch) {
+  return request<{ enabled: boolean }>(`/local/upkeep/${name}`);
+}
+
+export function putUpkeepSwitch(name: UpkeepSwitch, enabled: boolean) {
+  return request<{ enabled: boolean }>(`/local/upkeep/${name}`, {
+    method: "PUT",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function runStorageCleanup() {
+  return request<StorageCleanupReport>("/local/upkeep/storage-cleanup/run", { method: "POST" });
+}
+
+/** Save a pasted API key in a private file on this computer; the answer names the file. */
+export function storePastedSecret(value: string) {
+  return request<{ file: string }>("/local/pasted-secrets", {
+    method: "POST",
+    body: JSON.stringify({ value }),
+  });
+}
+
+/** Give the values of a CLI chat's `request_secret` card to this Mac's backend. The route returns 204. */
+export function answerChatSecret(callId: string, values: Record<string, string>) {
+  return request<void>("/local/chat-secrets/answer", {
+    method: "POST",
+    body: JSON.stringify({ call_id: callId, values }),
+  });
 }
 
 /** Decode the first rows of one browse entry. */
@@ -4098,6 +4289,39 @@ export interface LiveTranscriptionSession {
   model: string;
   api_key: string;
   max_seconds: number;
+  /** The WebSocket protocol that carries the key; the hosted provider's own when absent. */
+  protocol?: string;
+}
+
+/** What offline dictation can do on this computer, and the state of one language's model. */
+export interface LocalDictation {
+  available: boolean;
+  languages: string[];
+  model: "ready" | "missing" | "downloading" | "failed" | "unsupported";
+  done?: number;
+  total?: number;
+}
+
+/** Read the state of offline dictation. Local mode only, as are the two calls below. */
+export async function getLocalDictation(language = ""): Promise<LocalDictation> {
+  return request<LocalDictation>(`/local/dictation?language=${encodeURIComponent(language)}`);
+}
+
+/** Start the download of a language's offline model. */
+export async function downloadLocalDictationModel(language: string): Promise<void> {
+  await request("/local/dictation/model", { method: "POST", body: JSON.stringify({ language }) });
+}
+
+/** Ask this computer's own backend for one dictation stream. */
+export async function startLocalDictation(
+  language: string,
+  signal?: AbortSignal,
+): Promise<LiveTranscriptionSession> {
+  return request<LiveTranscriptionSession>("/local/dictation/start", {
+    method: "POST",
+    body: JSON.stringify({ language }),
+    signal,
+  });
 }
 
 /** Ask for one live dictation stream; it fails where live dictation is not set up. */
@@ -4324,6 +4548,8 @@ export interface McpConnection {
   tool_approvals: Record<string, McpToolApproval>;
   /** True when the connection uses an access key that the user gave, so it has no sign-in. */
   uses_key?: boolean;
+  /** True when the connection holds an OAuth sign-in that the user can end. */
+  signed_in?: boolean;
   /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
   legacy?: boolean;
 }
@@ -4434,6 +4660,15 @@ export function listMcpTools(id: string, source?: ApiSource) {
 }
 
 /** Revoke the tokens when the server allows it, and delete the connection. */
+/** End the OAuth sign-in of a connection; the connection and its settings stay. */
+export function signOutMcpConnection(id: string, source?: ApiSource) {
+  return request<McpConnection>(
+    `/mcp/connections/${encodeURIComponent(id)}/logout`,
+    { method: "POST" },
+    source,
+  );
+}
+
 export function deleteMcpConnection(id: string, source?: ApiSource) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }
@@ -4728,6 +4963,8 @@ export async function fetchNextPromptSuggestion(
     actions: string[];
     locale: string;
     model?: string | null;
+    /** The stored chat, so a CLI writes the suggestion on the account of that chat. */
+    conversation_id?: string | null;
   },
   signal?: AbortSignal,
 ): Promise<string> {

@@ -557,7 +557,15 @@ def test_describe_shows_the_client_and_redirect_host(harness: Any) -> None:
     body = client.post(
         "/oauth/consent/describe", json={"client_id": client_id, "redirect_uri": REDIRECT, "scope": "runs:read"}
     ).json()
-    assert body == {"client_name": "Claude", "client_host": None, "redirect_host": "claude.ai", "scopes": ["runs:read"]}
+    assert body == {
+        "client_name": "Claude",
+        "client_host": None,
+        "redirect_host": "claude.ai",
+        "scopes": ["runs:read"],
+        "server": "optimization",
+        "permission_modes": [],
+        "default_permission_mode": None,
+    }
 
 
 def test_refresh_rotates_and_reuse_revokes(harness: Any) -> None:

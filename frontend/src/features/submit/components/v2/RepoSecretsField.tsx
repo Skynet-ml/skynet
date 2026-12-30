@@ -82,7 +82,7 @@ export function RepoSecretsField({
         >
           {t("submit.v2.repo.secrets_label")}
           {secrets.length > 0 && (
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+            <span className="bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
               {secrets.length}
             </span>
           )}
@@ -99,35 +99,33 @@ export function RepoSecretsField({
       {expanded && (
         <div
           id="v2-repo-secrets-panel"
-          className="flex flex-col gap-4 border-t border-border/60 px-4 pt-3 pb-4"
+          className="flex flex-col gap-2 border-t border-border/60 px-4 pt-2 pb-4"
         >
-          {secret && (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                {secrets.length > 1 ? (
-                  <div className="flex items-center gap-1.5">
-                    <CarouselNav
-                      direction="prev"
-                      disabled={shown === 0}
-                      onClick={() => go(shown - 1)}
-                    />
-                    {/* Kept LTR: the slash is bidi-neutral, so RTL would read "1 / 3" as "3 / 1". */}
-                    <span
-                      dir="ltr"
-                      aria-live="polite"
-                      className="min-w-10 text-center font-mono text-xs tabular-nums text-muted-foreground"
-                    >
-                      {shown + 1} / {secrets.length}
-                    </span>
-                    <CarouselNav
-                      direction="next"
-                      disabled={shown >= secrets.length - 1}
-                      onClick={() => go(shown + 1)}
-                    />
-                  </div>
-                ) : (
-                  <span aria-hidden="true" />
-                )}
+          <div className="flex items-center gap-2">
+            {secrets.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                <CarouselNav
+                  direction="prev"
+                  disabled={shown === 0}
+                  onClick={() => go(shown - 1)}
+                />
+                {/* Kept LTR: the slash is bidi-neutral, so RTL would read "1 / 3" as "3 / 1". */}
+                <span
+                  dir="ltr"
+                  aria-live="polite"
+                  className="min-w-10 text-center font-mono text-xs tabular-nums text-muted-foreground"
+                >
+                  {shown + 1} / {secrets.length}
+                </span>
+                <CarouselNav
+                  direction="next"
+                  disabled={shown >= secrets.length - 1}
+                  onClick={() => go(shown + 1)}
+                />
+              </div>
+            )}
+            <div className="ms-auto flex items-center gap-1">
+              {secret && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
@@ -143,98 +141,101 @@ export function RepoSecretsField({
                   </TooltipTrigger>
                   <TooltipContent>{t("submit.v2.repo.secret.remove")}</TooltipContent>
                 </Tooltip>
-              </div>
-              <AnimatePresence mode="wait" initial={false} custom={step}>
-                <motion.div
-                  key={shown}
-                  custom={step}
-                  variants={{
-                    enter: (s: 1 | -1) => ({ x: s * slideX, opacity: 0 }),
-                    center: { x: 0, opacity: 1 },
-                    exit: (s: 1 | -1) => ({ x: s * -slideX, opacity: 0 }),
-                  }}
-                  initial="enter"
-                  animate="center"
-                  exit="exit"
-                  transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-                  className="flex flex-col gap-3"
-                >
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="flex flex-col gap-1.5">
-                      <Label htmlFor={`v2-repo-secret-name-${shown}`}>
-                        {t("submit.v2.repo.secret.name_label")}
-                      </Label>
-                      <Input
-                        id={`v2-repo-secret-name-${shown}`}
-                        value={secret.name}
-                        onChange={(e) => patch(shown, { name: e.target.value })}
-                        placeholder="API_KEY"
-                        autoComplete="off"
-                        spellCheck={false}
-                        dir="ltr"
-                        className={`${TOUCH_FIELD} font-mono`}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <Label htmlFor={`v2-repo-secret-value-${shown}`}>
-                        {t("submit.v2.repo.secret.value_label")}
-                      </Label>
-                      <Input
-                        id={`v2-repo-secret-value-${shown}`}
-                        type="password"
-                        value={secret.value}
-                        onChange={(e) => patch(shown, { value: e.target.value })}
-                        autoComplete="new-password"
-                        spellCheck={false}
-                        dir="ltr"
-                        className={`${TOUCH_FIELD} font-mono`}
-                      />
-                    </div>
-                  </div>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={add}
+                aria-label={t("submit.v2.repo.secret.add")}
+                className="size-11 text-muted-foreground hover:text-foreground md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11"
+              >
+                <Plus className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+          {secret && (
+            <AnimatePresence mode="wait" initial={false} custom={step}>
+              <motion.div
+                key={shown}
+                custom={step}
+                variants={{
+                  enter: (s: 1 | -1) => ({ x: s * slideX, opacity: 0 }),
+                  center: { x: 0, opacity: 1 },
+                  exit: (s: 1 | -1) => ({ x: s * -slideX, opacity: 0 }),
+                }}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
+                className="flex flex-col gap-3"
+              >
+                <div className="grid gap-2 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center gap-1">
-                      <Label htmlFor={`v2-repo-secret-hosts-${shown}`}>
-                        {t("submit.v2.repo.secret.hosts_label")}
-                      </Label>
-                      <InfoTip text={t("submit.v2.repo.secret.hosts_hint")} />
-                    </div>
+                    <Label htmlFor={`v2-repo-secret-name-${shown}`}>
+                      {t("submit.v2.repo.secret.name_label")}
+                    </Label>
                     <Input
-                      id={`v2-repo-secret-hosts-${shown}`}
-                      value={secret.allowedHosts}
-                      onChange={(e) => patch(shown, { allowedHosts: e.target.value })}
-                      placeholder="api.example.com, *.example.com"
+                      id={`v2-repo-secret-name-${shown}`}
+                      value={secret.name}
+                      onChange={(e) => patch(shown, { name: e.target.value })}
+                      placeholder="API_KEY"
                       autoComplete="off"
                       spellCheck={false}
                       dir="ltr"
-                      aria-invalid={Boolean(secret.hostIssue)}
-                      aria-describedby={
-                        secret.hostIssue ? `v2-repo-secret-hosts-issue-${shown}` : undefined
-                      }
                       className={`${TOUCH_FIELD} font-mono`}
                     />
-                    {secret.hostIssue && (
-                      <p
-                        id={`v2-repo-secret-hosts-issue-${shown}`}
-                        role="alert"
-                        className="select-text text-xs text-destructive"
-                      >
-                        {secret.hostIssue}
-                      </p>
-                    )}
                   </div>
-                </motion.div>
-              </AnimatePresence>
-            </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor={`v2-repo-secret-value-${shown}`}>
+                      {t("submit.v2.repo.secret.value_label")}
+                    </Label>
+                    <Input
+                      id={`v2-repo-secret-value-${shown}`}
+                      type="password"
+                      value={secret.value}
+                      onChange={(e) => patch(shown, { value: e.target.value })}
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      dir="ltr"
+                      className={`${TOUCH_FIELD} font-mono`}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor={`v2-repo-secret-hosts-${shown}`}>
+                      {t("submit.v2.repo.secret.hosts_label")}
+                    </Label>
+                    <InfoTip text={t("submit.v2.repo.secret.hosts_hint")} />
+                  </div>
+                  <Input
+                    id={`v2-repo-secret-hosts-${shown}`}
+                    value={secret.allowedHosts}
+                    onChange={(e) => patch(shown, { allowedHosts: e.target.value })}
+                    placeholder="api.example.com, *.example.com"
+                    autoComplete="off"
+                    spellCheck={false}
+                    dir="ltr"
+                    aria-invalid={Boolean(secret.hostIssue)}
+                    aria-describedby={
+                      secret.hostIssue ? `v2-repo-secret-hosts-issue-${shown}` : undefined
+                    }
+                    className={`${TOUCH_FIELD} font-mono`}
+                  />
+                  {secret.hostIssue && (
+                    <p
+                      id={`v2-repo-secret-hosts-issue-${shown}`}
+                      role="alert"
+                      className="select-text text-xs text-destructive"
+                    >
+                      {secret.hostIssue}
+                    </p>
+                  )}
+                </div>
+              </motion.div>
+            </AnimatePresence>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={add}
-            className="min-h-11 w-full gap-2 border-dashed text-muted-foreground hover:text-foreground"
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            {t("submit.v2.repo.secret.add")}
-          </Button>
         </div>
       )}
     </div>
@@ -249,7 +250,7 @@ export function InfoTip({ text }: { text: string }) {
         <button
           type="button"
           aria-label={text}
-          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative z-10 -my-1 inline-flex size-[24px] cursor-default items-center justify-center rounded-full text-muted-foreground/70 outline-none transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative z-10 -my-1 inline-flex size-[24px] cursor-default items-center justify-center rounded-soft text-muted-foreground/70 outline-none transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
         >
           <Info className="size-3.5" aria-hidden="true" />
         </button>

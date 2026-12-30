@@ -36,8 +36,8 @@ export function supportsEffortSlider(model: EffortSource & { supports_thinking?:
   );
 }
 
-/** Each effort level that the server accepts, weakest first. */
-export const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** Each effort level that the server accepts, weakest first. Only a local CLI's model lists "ultra" and "persistent". */
+export const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 interface UnpickedEffortSource {
   reasoning_efforts?: string[] | null;
@@ -70,9 +70,12 @@ export function effortLabel(level: string): string {
       return msg("agent.model_menu.effort_high");
     case "xhigh":
       return msg("agent.model_menu.effort_xhigh");
+    case "persistent":
+      return msg("agent.model_menu.effort_persistent");
+    case "ultra":
+      return msg("agent.model_menu.effort_ultra");
     // A saved retired level runs at the top level, so it reads as Max.
     case "max":
-    case "ultra":
     case "ultracode":
       return msg("agent.model_menu.effort_max");
     default:

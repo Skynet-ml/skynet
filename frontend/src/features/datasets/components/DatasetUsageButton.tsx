@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { ArrowSquareOut, ChartLineUp } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -28,15 +29,17 @@ export function DatasetUsageButton({
   const count = optimizations?.length ?? 0;
   const boneRows = useSkeletonRows("dataset-usage", 40, 3);
   useRememberedCount("dataset-usage", count > 0 ? count : null);
-  // The read begins before this button shows, so its time here teaches nothing.
+  const [open, setOpen] = useState(false);
+  // The user sees the wait only while the list is open. The read begins before that, so its time
+  // here teaches nothing.
   const wait = useWait({
     key: "dataset-usage",
-    active: optimizations === null,
+    active: open && optimizations === null,
     failed: true,
     typicalMs: 2000,
   });
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground">
           <ChartLineUp className="size-4" aria-hidden="true" />

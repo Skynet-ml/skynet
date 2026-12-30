@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from core.local import cli_accounts
 from core.local.cli_run_options import RunOptions, run_options
 from core.models.blackbox import CliSetup
 
@@ -79,6 +80,27 @@ def test_an_opencode_turn_shares_only_the_sign_in(home: Path) -> None:
         real.with_name(name).write_text("{}")
         assert (data / name).read_text() == "{}"
     assert sorted(path.name for path in data.iterdir()) == ["auth.json", "mcp-auth.json"]
+
+
+def test_an_opencode_turn_uses_the_sign_in_of_its_account(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn on an added account links that account's files, and never those of the first account.
+
+    Args:
+        home: The home folder.
+        monkeypatch: Moves Skynet's own folder.
+    """
+    monkeypatch.setattr(cli_accounts.settings, "local_state_dir", str(home / "skynet"))
+    work = cli_accounts.add("opencode").id
+    real = Path(cli_accounts.folder_env("opencode", work)["XDG_DATA_HOME"]) / "opencode"
+    options = run_options("opencode", setup=None, tools=False, workdir=home / "work", temp=home / "temp", account=work)
+    data = Path(options.env["XDG_DATA_HOME"]) / "opencode"
+    assert data == home / "temp/data/opencode"
+    assert [(data / name).readlink() for name in ("auth.json", "mcp-auth.json")] == [
+        real / "auth.json",
+        real / "mcp-auth.json",
+    ]
+    assert options.sign_in == real
+    assert options.env["XDG_STATE_HOME"] == str(home / "temp/state")
 
 
 def test_an_opencode_turn_gets_the_sign_ins_of_the_database(home: Path) -> None:
@@ -202,6 +224,26 @@ def test_no_mcp_servers_also_means_no_account_connectors(home: Path, setup: CliS
     """
     chosen = json.loads(_options("claude-code", home, setup, tools=tools).args[-1])
     assert chosen["disableClaudeAiConnectors"] is True
+
+
+def test_a_turn_reads_the_folder_of_its_own_account(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn of a chat on an added account reads that account's setup, not the default account's.
+
+    Args:
+        home: The home folder.
+        monkeypatch: Gives each account a folder.
+    """
+    for name in ("work", "default"):
+        (home / name).mkdir()
+        (home / name / "config.toml").write_text(f'[mcp_servers.{name}]\ncommand = "a"\n')
+    monkeypatch.setattr(cli_accounts, "account_env", lambda _cli: {"CODEX_HOME": str(home / "default")})
+    monkeypatch.setattr(cli_accounts, "folder_env", lambda _cli, account: {"CODEX_HOME": str(home / account)})
+    setup = CliSetup(mcp_servers=False)
+    args = run_options(
+        "codex-cli", setup=setup, tools=False, workdir=home / "work", temp=home / "temp", account="work"
+    ).args
+    assert '"work"={enabled=false}' in " ".join(args)
+    assert "default" not in " ".join(args)
 
 
 def test_mcp_servers_can_be_left_out_one_by_one(home: Path) -> None:

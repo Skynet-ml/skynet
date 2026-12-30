@@ -103,7 +103,7 @@ export function visualizationStyle(theme: VisualizationTheme): string {
   return (
     `:root{color-scheme:${theme.dark ? "dark" : "light"};${series}` +
     `--background:${theme.background};--foreground:${theme.foreground};` +
-    "--font-size:14px;--radius:8px;" +
+    "--font-size:14px;--radius:0px;" +
     "--font-sans:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}" +
     "html,body{margin:0;background:transparent;color:var(--foreground);font:var(--font-size)/1.5 var(--font-sans)}" +
     // flow-root keeps the fragment's margins inside the body, so the measured height includes them.

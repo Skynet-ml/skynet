@@ -73,7 +73,7 @@ function LegendRow({
       className="flex w-full items-center gap-2 rounded-md py-0.5 text-sm transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span
-        className="size-2.5 shrink-0 rounded-full ring-1 ring-black/5"
+        className="size-2.5 shrink-0 ring-1 ring-black/5"
         style={{ backgroundColor: color }}
         aria-hidden
       />
@@ -174,7 +174,7 @@ function AccessSegments({
   return (
     <div>
       <PanelHeading className="mb-4">{msg("dashboard.analytics.by_access")}</PanelHeading>
-      <div className="flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full">
+      <div className="flex h-3.5 w-full gap-0.5 overflow-hidden">
         {access.map((a) => {
           const pct = total > 0 ? (a.count / total) * 100 : 0;
           return (

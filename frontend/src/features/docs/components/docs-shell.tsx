@@ -127,7 +127,7 @@ export function DocsShell({
             <DocsSearch locale={locale} dir={dir} labels={t} />
           </div>
           {/* Language, theme and the app link share one bordered control, like a segmented toggle. */}
-          <div className="hidden min-h-8 shrink-0 items-center rounded-md border border-border p-0.5 md:flex">
+          <div className="hidden min-h-8 shrink-0 items-center rounded-[calc(var(--radius-soft)+0.125rem)] border border-border p-0.5 md:flex">
             <DocsLanguagePicker slug={page.slug} locale={locale} chrome={t} inline />
             <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
             <DocsThemeToggle labels={t} inline />
@@ -139,7 +139,7 @@ export function DocsShell({
                 <a
                   href="/"
                   aria-label={t.openApp}
-                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground ${FOCUS_RING}`}
+                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-soft text-muted-foreground transition-colors hover:bg-muted hover:text-foreground ${FOCUS_RING}`}
                 >
                   <LinkSimple className="size-3.5" aria-hidden="true" />
                 </a>

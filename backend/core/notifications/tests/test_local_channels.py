@@ -5,16 +5,17 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from core.config import settings
 from core.notifications import channels as channels_module
+from core.notifications import window_focus
 from core.notifications.catalog import CHANNELS, DEFAULT_GRID, MACOS
 from core.notifications.channels import Delivery, EmailChannel, MacOSChannel, get_channel
-from core.notifications.dispatch import notify, release_held
+from core.notifications.dispatch import notify, notify_chat, release_held
 from core.notifications.native import CLAIM_BATCH, CLAIM_LEASE, EXPIRE_BATCH, claim_native, confirm_native
 from core.notifications.preferences import (
     clean_held_channels,
@@ -23,7 +24,7 @@ from core.notifications.preferences import (
     merge_grid,
 )
 
-from ...storage.models import Base, NotificationModel, NotificationPreferenceModel
+from ...storage.models import AgentConversationModel, Base, NotificationModel, NotificationPreferenceModel
 
 _USER = "local@skynet.local"
 _T0 = datetime(2026, 10, 21, 12, 0, tzinfo=UTC)
@@ -37,7 +38,8 @@ def engine():
         The engine.
     """
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine, tables=[NotificationModel.__table__, NotificationPreferenceModel.__table__])
+    tables = {model.__tablename__ for model in (NotificationModel, NotificationPreferenceModel, AgentConversationModel)}
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in tables])
     configure_notification_preferences(engine)
     yield engine
     configure_notification_preferences(None)
@@ -231,6 +233,43 @@ def test_claim_native_hands_each_queued_item_out_once(engine, local_mode: None) 
     assert confirm_native(engine, _USER, [first, second], now=_T0) == 2
     assert _macos_state(engine, first)["state"] == "sent"
     assert claim_native(engine, _USER, now=_T0 + CLAIM_LEASE * 2) == []
+
+
+@pytest.mark.parametrize(("owner", "shown"), [(_USER, True), ("someone@else.test", False)])
+def test_the_mac_banner_names_the_users_own_chat(engine, local_mode: None, owner: str, shown: bool) -> None:
+    """The banner has the chat's name above the event; the stored row and the other channels keep the fixed text."""
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-1", username=owner, title="Fix the login"))
+        session.commit()
+    notify_chat(_USER, "approval_needed", "chat-1", "call-1")
+
+    with Session(engine) as session:
+        row = session.scalars(select(NotificationModel)).one()
+        assert "Fix the login" not in f"{row.title} {row.facts}"
+    items = claim_native(engine, _USER, "en")
+    assert len(items) == 1
+    assert (items[0].title == "Fix the login") is shown
+    assert items[0].url == "/chat?chat=chat-1"
+    assert "Fix the login" not in items[0].body
+    assert not shown or items[0].body
+
+
+def test_the_app_is_away_only_while_no_fresh_window_has_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user with no window that speaks is not away: the hosted app has none."""
+    clock = [1000.0]
+    monkeypatch.setattr(window_focus, "_WINDOWS", {})
+    monkeypatch.setattr(window_focus.time, "monotonic", lambda: clock[0])
+    assert not window_focus.is_away(_USER)
+    window_focus.note_focus(_USER, "a", False)
+    assert window_focus.is_away(_USER)
+    window_focus.note_focus(_USER, "b", True)
+    assert not window_focus.is_away(_USER)
+    clock[0] += 80
+    window_focus.note_focus(_USER, "a", False)
+    clock[0] += 20
+    assert window_focus.is_away(_USER)
+    clock[0] += 100
+    assert not window_focus.is_away(_USER)
 
 
 def test_claim_native_hands_out_again_when_the_app_never_confirms(engine, local_mode: None) -> None:

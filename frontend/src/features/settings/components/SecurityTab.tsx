@@ -21,6 +21,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
 import { timedRead, useFirstLoadWait } from "@/shared/hooks/use-first-load-wait";
 import { CardRowsSkeleton } from "./CardRowsSkeleton";
+import { CopyLine } from "./CopyLine";
 import { QRCodeSVG } from "qrcode.react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -398,7 +399,7 @@ export function SecurityTab() {
                       className="text-muted-foreground hover:text-foreground"
                     >
                       {renaming === passkey.credential_id ? (
-                        <Spinner />
+                        <Spinner name="passkey-rename" idle={<Check className="size-4" />} />
                       ) : (
                         <Check className="size-4" />
                       )}
@@ -459,7 +460,7 @@ export function SecurityTab() {
                   onClick={() => void removePasskey(passkey.credential_id)}
                   className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
-                  {deleting === passkey.credential_id ? <Spinner /> : <Trash className="size-4" />}
+                  {deleting === passkey.credential_id ? <Spinner name="passkey-delete" idle={<Trash className="size-4" />} /> : <Trash className="size-4" />}
                 </Button>
               </div>
             </RemovableRow>
@@ -511,24 +512,19 @@ export function SecurityTab() {
                   <div className="rounded-lg bg-white p-3">
                     <QRCodeSVG value={totpSetup.otpauth_url} size={168} />
                   </div>
-                  <div
-                    dir="ltr"
-                    className="flex items-center gap-2 rounded-lg bg-muted/40 py-1 ps-3 pe-1"
+                  <CopyLine
+                    text={totpSetup.secret}
+                    ariaLabel={msg("settings.security.copy_secret_aria")}
                   >
                     {/* Groups of four are easy to type by hand. The gaps are margins, so a copy has no spaces. */}
-                    <code className="-me-1.5 min-w-0 flex-1 font-mono text-xs text-balance text-foreground">
+                    <span className="-me-1.5 block text-balance">
                       {totpSetup.secret.match(/.{1,4}/g)?.map((group, index) => (
                         <span key={index} className="me-1.5 inline-block">
                           {group}
                         </span>
                       ))}
-                    </code>
-                    <CopyButton
-                      text={totpSetup.secret}
-                      ariaLabel={msg("settings.security.copy_secret_aria")}
-                      className="shrink-0"
-                    />
-                  </div>
+                    </span>
+                  </CopyLine>
                 </div>
                 <form onSubmit={confirmTotp} className="space-y-1">
                   <div>
@@ -564,7 +560,7 @@ export function SecurityTab() {
                     disabled={busy || !totpCode.trim()}
                     className="w-full gap-2"
                   >
-                    {busy && <Spinner />}
+                    {busy && <Spinner name="totp-verify" idle={null} />}
                     {msg("settings.security.totp_dialog.verify")}
                   </Button>
                 </form>
@@ -605,7 +601,7 @@ export function SecurityTab() {
               disabled={busy || !disableCode.trim()}
               className="w-full gap-2"
             >
-              {busy && <Spinner />}
+              {busy && <Spinner name="totp-disable" idle={null} />}
               {msg("settings.security.disable")}
             </Button>
           </form>
@@ -640,7 +636,7 @@ export function SecurityTab() {
               />
             </div>
             <Button type="submit" disabled={busy} className="w-full gap-2">
-              {busy && <Spinner />}
+              {busy && <Spinner name="passkey-create" idle={null} />}
               {msg("settings.security.passkeys.create")}
             </Button>
           </form>

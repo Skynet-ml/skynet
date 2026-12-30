@@ -7,6 +7,7 @@ import { cn } from "@/shared/lib/utils";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
+import { ChatFindContext, holdsQuery } from "./chat-find";
 import { MessageMarkdown, RawText } from "./lazy-message-markdown";
 import { RevealText } from "./reveal-text";
 import { ThinkingSection } from "./thinking-section";
@@ -26,6 +27,8 @@ interface AgentBubbleProps {
    * history they show inside it, before ``msg``, under one header.
    */
   earlier?: readonly AgentMessage[];
+  /** Places in ``earlier`` of the replies whose text stays on view when the history folds. */
+  kept?: readonly number[];
   thinking?: AgentThinking;
   /** This turn is still running; defaults to the live thinking's flag. */
   streaming?: boolean;
@@ -93,6 +96,7 @@ function visibleCalls(
 export function AgentBubble({
   msg,
   earlier,
+  kept,
   thinking: liveThinking,
   streaming,
   renderToolCall,
@@ -107,6 +111,7 @@ export function AgentBubble({
   className,
 }: AgentBubbleProps) {
   const reduce = useReducedMotion();
+  const query = React.useContext(ChatFindContext);
   const visibleToolCalls = React.useMemo(
     () => visibleCalls(msg.toolCalls, showTodoCalls),
     [msg.toolCalls, showTodoCalls],
@@ -171,7 +176,7 @@ export function AgentBubble({
   // takes back prose written before a tool (message_reset), so the
   // message's text is the turn's final answer.
   if (withHistory && renderToolCall) {
-    const earlierTurns: EarlierTurn[] = (earlier ?? []).map((m) => ({
+    const earlierTurns: EarlierTurn[] = (earlier ?? []).map((m, i) => ({
       thinking: withoutRepeatedReply(
         (m.thinkingSegments ?? []).map((s) => ({ ...s, streaming: false })),
         m.content,
@@ -183,6 +188,8 @@ export function AgentBubble({
       plan: m.plan?.trim() || undefined,
       narration: m.narration,
       answer: m.content.trim() ? renderAnswer(m.content) : null,
+      text: m.content,
+      keepAnswer: kept?.includes(i),
       durationMs: m.stats?.durationMs,
     }));
     const hasTurn =
@@ -253,7 +260,13 @@ export function AgentBubble({
         )}
       </AnimatePresence>
       {thinking.map((t, i) => (
-        <ThinkingSection key={i} thinking={t} compact />
+        <ThinkingSection
+          key={i}
+          thinking={t}
+          compact
+          // The section keeps its own state, except while the find bar's text is in it.
+          {...(holdsQuery(query, t.reasoning) && { open: true, onOpenChange: () => {} })}
+        />
       ))}
       {toolCallsBeforeContent && toolCalls}
       {beforeAnswer}

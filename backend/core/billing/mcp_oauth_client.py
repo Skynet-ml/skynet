@@ -2296,6 +2296,71 @@ def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -
         return True
 
 
+def _revoke(blob: str | None) -> None:
+    """Ask the server to revoke the stored tokens, when it has an address for that.
+
+    Best effort: the caller already removed the tokens from the row.
+
+    Args:
+        blob: The encrypted credentials that the row held, if any.
+    """
+    if blob is None:
+        return
+    try:
+        credentials = _decrypt(blob)
+    except McpOAuthError:
+        return
+    endpoint = credentials.get("revocation_endpoint")
+    if not endpoint:
+        return
+    for kind in ("refresh_token", "access_token"):
+        token = credentials.get(kind)
+        if not token:
+            continue
+        form = {"token": token, "token_type_hint": kind}
+        headers = _client_auth(credentials, form)
+        try:
+            _fetch(
+                "POST",
+                endpoint,
+                code="mcp_connection.exchange_failed",
+                label="revocation endpoint",
+                data=form,
+                headers=headers,
+            )
+        except McpOAuthError:
+            continue
+
+
+def sign_out(username: str, connection_id: str) -> bool:
+    """Drop and revoke the tokens of a connection, and keep the connection and its settings.
+
+    A sign-in that is still open ends too, so its callback cannot sign in again.
+
+    Args:
+        username: The caller.
+        connection_id: Connection id.
+
+    Returns:
+        ``True`` when the caller owns the connection.
+    """
+    with Session(_db()) as session:
+        row = _owned(session, username, connection_id)
+        if row is None:
+            return False
+        blob = row.credentials_encrypted
+        row.credentials_encrypted = None
+        row.pending_state_hash = None
+        row.pending_encrypted = None
+        row.pending_expires_at = None
+        row.status = STATUS_NEEDS_AUTH
+        row.last_error = None
+        row.updated_at = datetime.now(UTC)
+        session.commit()
+    _revoke(blob)
+    return True
+
+
 def disconnect(username: str, name: str) -> bool:
     """Revoke the tokens when the server allows it, then delete the connection.
 
@@ -2316,30 +2381,5 @@ def disconnect(username: str, name: str) -> bool:
         blob = row.credentials_encrypted
         session.delete(row)
         session.commit()
-    if blob is None:
-        return True
-    try:
-        credentials = _decrypt(blob)
-    except McpOAuthError:
-        return True
-    endpoint = credentials.get("revocation_endpoint")
-    if not endpoint:
-        return True
-    for kind in ("refresh_token", "access_token"):
-        token = credentials.get(kind)
-        if not token:
-            continue
-        form = {"token": token, "token_type_hint": kind}
-        headers = _client_auth(credentials, form)
-        try:
-            _fetch(
-                "POST",
-                endpoint,
-                code="mcp_connection.exchange_failed",
-                label="revocation endpoint",
-                data=form,
-                headers=headers,
-            )
-        except McpOAuthError:
-            continue
+    _revoke(blob)
     return True

@@ -202,7 +202,7 @@ test("the setup chat takes the server's id from its first saved turn", () => {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {}, adoptEnvironment: () => {},
-    shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
+    shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id), backgroundStartsRef: { current: new Map() },
     draftOpsRef: { current: { adoptChat: (key: string, id: string) => drafts.push([key, id]) } },
   });
   meta("c1", "Title", { isActive: true, conversationId: "c1", sessionKey: "k1" });
@@ -216,6 +216,34 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   shownChatRef.current = "c1";
   meta("c1", "Title", { isActive: true, conversationId: "c1" });
   assert.deepEqual(adopted, ["c1"]);
+});
+
+test("a chat that started in the background gets its row with its own folder, and the new-chat screen stays", () => {
+  const folder = { provider: "local", repository: null, path: "/p/app" };
+  for (const workspace of [null, folder, { ...folder, envMode: "worktree" }]) {
+    const backgroundStartsRef = { current: new Map() };
+    const calls: unknown[][] = [];
+    const start = expression(panel, "startedInBackground", {
+      backgroundStartsRef, newChatWorkspace: workspace, environment: { draft: "env" },
+      agent: { newSession: () => calls.push(["newSession"]) },
+    });
+    const meta = expression(panel, "handleConversationMeta", {
+      store: {
+        upsertFromMeta: (id: string) => calls.push(["row", id]),
+        noteWorkspace: (id: string, own: unknown) => calls.push(["workspace", id, own]),
+        setActiveId: () => assert.fail("the new-chat screen must stay"),
+      },
+      setupChatRef: { current: null }, adoptedSetupChatId, keepSetupChat: () => {},
+      rememberEnvironment: (id: string, own: unknown) => calls.push(["environment", id, own]),
+      backgroundStartsRef, draftOpsRef: { current: { adoptChat: () => {} } },
+    });
+    start("k1");
+    meta("c1", "Title", { isActive: false, conversationId: "c1", sessionKey: "k1" });
+    assert.deepEqual(calls, [
+      ["newSession"], ["row", "c1"], ["workspace", "c1", workspace], ["environment", "c1", "env"],
+    ]);
+    assert.equal(backgroundStartsRef.current.size, 0);
+  }
 });
 
 test("only a setup chat with a server id counts as saved", () => {
@@ -440,7 +468,7 @@ test("the agent's Back request stays hidden in the chat history", async () => {
     loadConversation: async () => ({ detail: { messages: stored }, missing: false }),
     agent: { activateConversation: () => false, openConversation: (id: string, m: unknown[]) => opened.push([id, m]) },
     store: { setActiveId: () => {}, markSeen: () => {} },
-    setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
+    setWorkspaceOverride: () => {}, rememberEnvironment: () => {}, noteForkSource: () => {},
   });
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];
@@ -1162,7 +1190,6 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     modelParts: [],
     asMessage,
     compacting: false,
-    rewoundTo: null,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
@@ -1229,7 +1256,6 @@ function datasetSubmit(options: {
   refused?: "ready" | "failed";
   late?: UserInputRequestPayload[];
   states?: Record<string, unknown>;
-  rewoundTo?: number;
 }) {
   const calls: unknown[][] = [];
   const shown = (message: unknown) => show(message as Message);
@@ -1270,12 +1296,8 @@ function datasetSubmit(options: {
     msg: (key: string) => key,
     commentsReady: () => true,
     compacting: options.compacting ?? false,
-    rewoundTo: options.rewoundTo ?? null,
-    editAndResend: (...args: unknown[]) => (calls.push(["editAndResend", args[0], shown(args[1]), ...args.slice(2)]), !options.sendFails),
-    finishRewind: () => calls.push(["finishRewind"]),
     datasetDraft: {
       staging: () => options.staging ?? false,
-      uploadOverride: () => (options.noCard ? null : { staged_dataset_id: "s1" }),
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
     sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", shown(args[0]), ...args.slice(1)]),
@@ -1424,32 +1446,6 @@ test("Send with a CLI model that the chat's account does not have keeps the draf
   assert.deepEqual(datasetSubmit({ refused: "ready" }), [["error", "no such model"]]);
   // The list did not load, so Send also loads it again.
   assert.deepEqual(datasetSubmit({ refused: "failed" }), [["error", "no such model"], ["reload"]]);
-});
-
-test("Send in a rewound chat replaces the turn, and only then takes the dataset card", () => {
-  const media = [{ kind: "image" }];
-  const edit = [
-    "editAndResend",
-    2,
-    "use it <card>",
-    [],
-    { media, override: { staged_dataset_id: "s1" } },
-  ];
-  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media }), [
-    edit,
-    ["take"],
-    ["finishRewind"],
-    ["setDraft", ""],
-    ["clear media"],
-  ]);
-  // The replaced turn answers a late question too (LA-c-2).
-  assert.equal(
-    datasetSubmit({ noCard: true, rewoundTo: 2, late: [late], states: lateStates })[0]![2],
-    `${PICKED}use it <card>`,
-  );
-  // A CLI that cannot take back turns refuses: the draft, its files and the rewind stay.
-  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media, sendFails: true }), [edit]);
-  assert.match(source(panel), /onRewind=\{!rollbackBlocked && !uiBusy \? rewind : undefined\}/);
 });
 
 test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", () => {
@@ -2038,14 +2034,12 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
-  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound \|\| openingChat;/);
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewinding \|\| openingChat;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 
-void test("the panel gives the limit card its accounts and shows a list that failed", () => {
-  const text = source(panel);
-  assert.match(text, /<CliTurnParts\n(?:(?!\/>)[\s\S])*?\baccounts=\{cliAccountRows\}/);
-  assert.match(text, /cliProvider && \(cliAccount \|\| cliAccountsFailed\)/);
+void test("the panel shows an account list that failed", () => {
+  assert.match(source(panel), /cliProvider && \(cliAccount \|\| cliAccountsFailed\)/);
 });
 
 test("a tagged model holds a message during a reply, but not the answer to a CLI's question", () => {

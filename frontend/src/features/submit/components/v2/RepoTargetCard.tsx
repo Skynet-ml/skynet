@@ -16,7 +16,8 @@ import {
   Plus,
 } from "@/shared/ui/icons";
 import { useWait } from "@/shared/hooks/use-wait";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
@@ -49,7 +50,7 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { isLocalRepo, withLocalFolder, type RepoDraft } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { ChoiceIconTile, type ChoiceIconGesture } from "./ChoiceIconTile";
-import { HostMark, RepoPicker } from "./RepoPicker";
+import { HostMark, RepoPicker, RepoRowBones } from "./RepoPicker";
 import { InfoTip, RepoSecretsField } from "./RepoSecretsField";
 import { SearchInput } from "@/shared/ui/search-input";
 
@@ -58,6 +59,9 @@ const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
 // Session key that carries the "Create new" host pick across a sign-in redirect.
 const NEW_HOST_KEY = "skynet.submit.repo-new-host.v1";
+
+// The bones of the rows that still load in a {@link SearchPick} list.
+const OPTION_WIDTHS = ["w-3/5", "w-2/5", "w-1/2"];
 
 /** One row of a {@link SearchPick} list. */
 type PickOption = { value: string; label: ReactNode; search: string };
@@ -191,7 +195,9 @@ function SearchPick({
           className={cn(selectTriggerClass, TOUCH_FIELD, "w-full")}
         >
           <span className="min-w-0 flex-1 truncate text-start">{display}</span>
-          {loading !== null && <Spinner size="sm" />}
+          {loading !== null && (
+            <Spinner name={id} size="sm" idle={<Bone className="size-4" />} />
+          )}
           <CaretDown
             className={cn(
               "size-4 shrink-0 opacity-50 transition-transform duration-150",
@@ -294,17 +300,51 @@ function SearchPick({
         <div
           role="status"
           className={cn(
-            wait
+            loading !== null
               ? "sr-only"
-              : (loading !== null || shown.length === 0) &&
+              : shown.length === 0 &&
                   "px-3 py-6 text-center text-xs text-muted-foreground",
           )}
         >
           {live && (loading ?? (shown.length === 0 && msg("submit.v2.repo.no_match")))}
         </div>
+        {loading !== null && wait === null && (
+          <div aria-hidden="true" className="p-1">
+            {OPTION_WIDTHS.map((width) => (
+              <div key={width} className="flex min-h-[44px] items-center px-3 py-1.5 lg:min-h-0">
+                <Bone className={cn("my-0.5 h-4", width)} />
+              </div>
+            ))}
+          </div>
+        )}
         {loading !== null && <WaitProgress className="px-3 py-4" wait={wait} label={loading} />}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The form of a new repository: its name, who can see it, and the button. */
+function NewRepoBones() {
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border border-border p-4">
+      <div className="flex flex-col gap-1.5">
+        <Bone className="h-3.5 w-28" />
+        <Bone className="h-11 w-full lg:h-9" />
+      </div>
+      <Bone className="h-11 w-full lg:h-9" />
+      <Bone className="h-11 w-full" />
+    </div>
+  );
+}
+
+/** The list of the account's repositories: its label, the search field and rows. */
+function ExistingRepoBones() {
+  return (
+    <div className="flex flex-col gap-2">
+      <Bone className="h-3.5 w-24" />
+      <Bone className="h-11 w-full lg:h-9" />
+      <RepoRowBones rows={3} />
+    </div>
   );
 }
 
@@ -337,6 +377,25 @@ declare global {
       copyReceivedFile?: (name: string, bytes: Uint8Array) => Promise<boolean>;
       /** Show a picked folder in Finder. False when refused. */
       revealFolder?: (folder: string) => Promise<boolean>;
+      /** The code editors on this computer, and the one that a plain "Open in editor" uses. */
+      listEditors?: () => Promise<{
+        editors: Array<{ id: string; label: string }>;
+        chosen: string | null;
+      }>;
+      /**
+       * Open a picked folder (`file` null) or a file inside it, at a line from 1. An editor id becomes
+       * the user's choice; null uses that choice. False when refused.
+       */
+      openInEditor?: (
+        folder: string,
+        file: string | null,
+        line: number | null,
+        editor: string | null,
+      ) => Promise<boolean>;
+      /** Show how many chats wait for the user on the Dock icon. It shows none while the app has the focus. */
+      setBadgeCount?: (count: number) => Promise<void>;
+      /** The path of a file or folder that the user dropped; null for a file with no path. */
+      pathForFile?: (file: File) => string | null;
     };
   }
 }
@@ -815,26 +874,31 @@ export function RepoTargetCard({
               <span className="text-sm font-medium text-foreground">
                 {t("submit.v2.repo.folder.label")}
               </span>
-              <div id="v2-repo-folder-path" aria-live="polite">
-                {repo.localPath?.trim() ? (
-                  <p dir="ltr" className="break-all text-start font-mono text-sm text-foreground">
-                    {repo.localPath}
-                  </p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">{t("submit.v2.repo.folder.none")}</p>
-                )}
+              <div className="flex items-center gap-3">
+                <div id="v2-repo-folder-path" aria-live="polite" className="min-w-0">
+                  {repo.localPath?.trim() ? (
+                    <p dir="ltr" className="break-all text-start font-mono text-sm text-foreground">
+                      {repo.localPath}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      {t("submit.v2.repo.folder.none")}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => void pickFolder()}
+                  disabled={folderBusy}
+                  aria-label={t("submit.v2.repo.folder.choose")}
+                  aria-describedby="v2-repo-folder-path"
+                  className="text-muted-foreground hover:text-foreground size-11 md:size-8"
+                >
+                  <FolderOpen className="size-4" aria-hidden="true" />
+                </Button>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void pickFolder()}
-                disabled={folderBusy}
-                aria-describedby="v2-repo-folder-path"
-                className="min-h-11 w-full gap-2"
-              >
-                <FolderOpen className="size-4" aria-hidden="true" />
-                {t("submit.v2.repo.folder.choose")}
-              </Button>
             </div>
           )}
           {shown === "new-folder" && (
@@ -934,9 +998,11 @@ export function RepoTargetCard({
 
           {/* Until the accounts load, nothing says whether this host is linked. */}
           {hostPicked !== null && loading && !(source === "new" ? linked : listed) && (
-            <div className="flex flex-col items-center">
-              <LoadingState />
-              <WaitProgress wait={accountsWait} label={msg("share.loading")} />
+            <div className="relative">
+              <SkeletonStatus>
+                {source === "new" ? <NewRepoBones /> : <ExistingRepoBones />}
+              </SkeletonStatus>
+              <WaitProgress floating wait={accountsWait} label={msg("share.loading")} />
             </div>
           )}
           {source === "new"
@@ -993,7 +1059,7 @@ export function RepoTargetCard({
                     className="min-h-11 w-full gap-2"
                   >
                     {creating ? (
-                      <Spinner className="size-4" />
+                      <Spinner name="submit-repo-create" className="size-4" idle={<HostMark host={host} size={16} className="size-4" />} />
                     ) : (
                       <HostMark host={host} size={16} className="size-4" />
                     )}
@@ -1203,7 +1269,7 @@ function EnvSecrets({
           <p className="text-xs text-muted-foreground">{t("submit.v2.repo.env.clash_intro")}</p>
           <ul className="flex flex-col gap-2">
             {clashes.map((name) => (
-              <li key={name} className="flex flex-wrap items-center justify-between gap-2">
+              <li key={name} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span dir="ltr" className="font-mono text-sm text-foreground">
                   {name}
                 </span>

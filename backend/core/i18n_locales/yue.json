@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "每個儲存庫只可以加入一次。{repository} 已經喺呢個對話入面。",
     "agent.follow_up.busy": "呢個對話有另一輪正在執行。",
     "agent.follow_up.message": "{repository} 嘅 pull request #{number} 有新情況。請睇吓，有需要就修正程式碼。",
-    "agent.follow_up.shared": "其他人可以或者以前可以喺呢個對話寫嘢，所以跟進會保持關閉。"
+    "agent.follow_up.shared": "其他人可以或者以前可以喺呢個對話寫嘢，所以跟進會保持關閉。",
+    "mcp.cli_disabled": "CLI 控制伺服器熄咗。請先喺 Skynet 嘅設定度開返。",
+    "mcp.client_not_found": "呢個連線已經唔存在。",
+    "agent.branch.busy": "傾偈「{chat}」而家喺呢個資料夾度做緊嘢。等佢完咗先轉分支。",
+    "agent.branch.failed": "Git 冇轉到分支：{reason}"
   }
 }

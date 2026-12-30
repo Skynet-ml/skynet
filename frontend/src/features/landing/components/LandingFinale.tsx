@@ -66,7 +66,7 @@ export function LandingFinale() {
   return (
     <section
       data-landing-ink
-      className={cn("dark relative overflow-clip rounded-t-[28px] text-foreground max-[860px]:rounded-t-[20px]", INK_BG)}
+      className={cn("dark relative overflow-clip text-foreground", INK_BG)}
     >
       <SceneCanvas scene="tunnel" progress={progress} />
       <div ref={stageRef} className="relative h-[180vh] max-[860px]:h-[150vh]">

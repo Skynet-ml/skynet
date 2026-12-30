@@ -30,8 +30,12 @@ export interface DevicePrefs {
   /** What a message does while the agent works. */
   followUp: "queue" | "steer";
   suggestions: boolean;
+  /** Offer to compact a large Claude Code chat before the first message after a long break. */
+  compactIdle: boolean;
   /** The microphone's label, not its id: a browser makes a new id for each port. Empty is the system's. */
   microphone: string;
+  /** The language of offline dictation in the desktop app. Empty is the app's language. */
+  dictationLanguage: string;
   /** The text size of chat messages, in px. */
   chatSize: number;
   keepStepsOpen: boolean;
@@ -58,7 +62,9 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   sendKey: "enter",
   followUp: "queue",
   suggestions: true,
+  compactIdle: true,
   microphone: "",
+  dictationLanguage: "",
   chatSize: DEFAULT_CHAT_SIZE,
   keepStepsOpen: false,
   showThinking: false,
@@ -111,7 +117,9 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   sendKey: oneOf("enter", "mod-enter"),
   followUp: oneOf("queue", "steer"),
   suggestions: isFlag,
+  compactIdle: isFlag,
   microphone: (v) => typeof v === "string" && v.length <= TEXT_MAX,
+  dictationLanguage: (v) => typeof v === "string" && /^([a-z]{2,3})?$/.test(v),
   chatSize: (v) => typeof v === "number" && v >= CHAT_SIZE_MIN && v <= CHAT_SIZE_MAX,
   keepStepsOpen: isFlag,
   showThinking: isFlag,

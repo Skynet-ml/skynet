@@ -54,8 +54,8 @@ _FIELD_TYPES: tuple[tuple[tuple[type, ...], tuple[str, ...]], ...] = (
     ((dict,), ("env", "environment", "headers", "http_headers", "env_http_headers")),
     ((int, float), ("startup_timeout_sec", "tool_timeout_sec")),
 )
-_ALLOWED_TOOLS = ("enabled_tools", "enabledTools", "includeTools", "tools")
-_DENIED_TOOLS = ("disabled_tools", "disabledTools", "excludeTools")
+_ALLOWED_TOOLS = ("enabled_tools", "enabledTools", "tools")
+_DENIED_TOOLS = ("disabled_tools", "disabledTools")
 # A flag whose next word is a key, such as ``--api-key``.
 _KEY_FLAG = re.compile(r"-.*(?:key|token|secret|password|passwd)|--?(?:.*[-_])?(?:pat|auth|pwd|bearer)", re.IGNORECASE)
 # ``name=key``, ``name: key``, ``Bearer key``, and the password of a URL.
@@ -153,7 +153,6 @@ def config_files(home: Path, environ: Mapping[str, str]) -> list[tuple[str, Path
         ("Codex", codex / "config.toml", "mcp_servers", None),
         ("Copilot", home / ".copilot" / "mcp-config.json", "mcpServers", None),
         ("Kiro", home / ".kiro" / "settings" / "mcp.json", "mcpServers", None),
-        ("Gemini", gemini / "settings.json", "mcpServers", gemini / "mcp-server-enablement.json"),
         ("Antigravity", gemini / "config" / "mcp_config.json", "mcpServers", None),
         ("Antigravity", gemini / "antigravity" / "mcp_config.json", "mcpServers", None),
         ("OpenCode", opencode / "opencode.jsonc", "mcp", opencode / "opencode.json"),
@@ -226,15 +225,14 @@ def _tool_names(value: object) -> list[str] | None:
     """Read one tool list as exact names, which is all that the list's own filter knows.
 
     Args:
-        value: The list in the CLI's config. Gemini can add arguments, as in ``run(ls)``.
+        value: The list in the CLI's config.
 
     Returns:
         The names, or ``None`` when the value is something else or holds a pattern.
     """
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return None
-    names = [item.partition("(")[0] for item in value]
-    return None if any(re.search(r"[*?\[]", name) for name in names) else names
+    return None if any(re.search(r"[*?\[]", name) for name in value) else value
 
 
 def _tool_filter(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -324,13 +322,6 @@ def _limited_elsewhere(source: str, name: str, raw: dict[str, Any], data: dict[s
             rule.get("serverName") == name or fnmatchcase(str(raw.get("url")), str(rule.get("serverUrl")))
             for rule in (denied if isinstance(denied, list) else [])
             if isinstance(rule, dict)
-        )
-    if source == "Gemini":
-        lists = _table(data.get("mcp"))
-        return (
-            (lists.get("allowed") is not None and name not in _strings(lists["allowed"]))
-            or name in _strings(lists.get("excluded"))
-            or _table(_table(second).get(name.lower().strip())).get("enabled") is False
         )
     if source == "OpenCode":
         # OpenCode merges its two files.
@@ -445,12 +436,9 @@ def _load(source: str, path: Path) -> object:
     """
     try:
         text = path.read_text(encoding="utf-8")
-        if source == "Gemini":
-            # Gemini also takes ``$NAME``.
-            text = re.sub(r"\$([A-Za-z_]\w*)", r"${\1}", text)
         if path.suffix == ".toml":
             return tomllib.loads(text)
-        # Gemini and OpenCode allow comments and a comma after the last item. A text can hold both, and stays.
+        # OpenCode allows comments and a comma after the last item. A text can hold both, and stays.
         text = _COMMENT.sub(lambda match: match[1] or " ", text)
         return json.loads(_LAST_COMMA.sub(lambda match: match[1] or "", text))
     except FileNotFoundError:
@@ -501,6 +489,30 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
                 server = replace(server, off=True)
             found.setdefault(server.identity, server)
     return CliServers(list(found.values()), names, unread)
+
+
+def own_servers(source: str, path: Path, environ: Mapping[str, str]) -> list[FoundServer]:
+    """Read the servers of one CLI file, also of a CLI whose servers the import does not take.
+
+    Args:
+        source: The CLI name.
+        path: The file, with its servers under ``mcpServers``.
+        environ: The app's environment.
+
+    Returns:
+        The servers that Skynet can read.
+    """
+    servers = []
+    for name, raw in _table(_table(_load(source, path)).get("mcpServers")).items():
+        try:
+            server = _read_server(source, name, raw, environ) if isinstance(raw, dict) else None
+        except Exception as error:
+            # The message can hold a value, so only the type goes out.
+            logger.info("An MCP server of %s cannot be read and is skipped: %s", source, type(error).__name__)
+            continue
+        if server is not None:
+            servers.append(server)
+    return servers
 
 
 def _expand(text: str, environ: Mapping[str, str], *, widen: bool) -> str | None:

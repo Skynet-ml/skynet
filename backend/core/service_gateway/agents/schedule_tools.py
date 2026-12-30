@@ -46,6 +46,7 @@ from ...worker.chat_schedules import (
     owned_schedule,
     pause_schedule,
     resume_schedule,
+    run_now,
     set_next_run,
     stop_schedule,
     wider_mode,
@@ -61,6 +62,8 @@ PAUSE_SCHEDULE_TOOL = "pause_schedule"
 RESUME_SCHEDULE_TOOL = "resume_schedule"
 DELETE_SCHEDULE_TOOL = "delete_schedule"
 SET_NEXT_RUN_TOOL = "set_next_run"
+RUN_SCHEDULE_NOW_TOOL = "run_schedule_now"
+START_CHAT_TOOL = "start_chat"
 SCHEDULE_CALL_PREFIX = "schedule-"
 SCHEDULE_TOOLS = frozenset(
     {
@@ -71,13 +74,15 @@ SCHEDULE_TOOLS = frozenset(
         RESUME_SCHEDULE_TOOL,
         DELETE_SCHEDULE_TOOL,
         SET_NEXT_RUN_TOOL,
+        RUN_SCHEDULE_NOW_TOOL,
+        START_CHAT_TOOL,
     }
 )
 
 RepeatKind = Literal["every_minutes", "self_paced", "hourly", "daily", "weekly", "monthly", "once"]
 _CALENDAR_REPEATS = frozenset({"hourly", "daily", "weekly", "monthly"})
 # The calls that decide what runs, and what their approval card shows of the result.
-_PREVIEWED_TOOLS = frozenset({CREATE_SCHEDULE_TOOL, UPDATE_SCHEDULE_TOOL, RESUME_SCHEDULE_TOOL})
+_PREVIEWED_TOOLS = frozenset({CREATE_SCHEDULE_TOOL, UPDATE_SCHEDULE_TOOL, RESUME_SCHEDULE_TOOL, START_CHAT_TOOL})
 _PREVIEWED_FIELDS = ("kind", "interval_seconds", "rule", "timezone", "next_at", "target", "prompt")
 
 _AUTHORITY = (
@@ -627,6 +632,56 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             raise ScheduleRefusedError("finished", "This schedule ended. The user can start it again on its card.")
         resume_schedule(session, row, now)
 
+    def start_now(session: Session, row: ChatScheduleModel, now: datetime) -> None:
+        """Start one extra run of a schedule.
+
+        Args:
+            session: The open session.
+            row: The schedule.
+            now: The current time.
+        """
+        _changeable(session, target, row.id)
+        run_now(session, row, now)
+
+    async def start_chat(title: str, prompt: str) -> dict[str, Any]:
+        """Start a new chat with a first message.
+
+        Args:
+            title: A short name.
+            prompt: The first message.
+
+        Returns:
+            The single run that opens the chat, or an error.
+        """
+
+        def work(session: Session, now: datetime) -> dict[str, Any]:
+            """Store a single run that opens the chat at once.
+
+            Args:
+                session: The open session.
+                now: The current time.
+
+            Returns:
+                The result.
+            """
+            new = NewSchedule(
+                title=title,
+                prompt=prompt,
+                kind=KIND_ONCE,
+                target=TARGET_NEW_CHAT,
+                trust_mode=target.trust_mode,
+                timezone=target.timezone,
+                model=target.model,
+                reasoning_effort=target.reasoning_effort,
+                locale=target.locale,
+                # A first run must be in the future; the runner looks for due runs every few seconds.
+                first_at=now + timedelta(seconds=1),
+            )
+            row = create_schedule(session, target.username, target.conversation_id, new, now)
+            return _answer(target, row, now)
+
+        return await _change(target, work)
+
     def delete(session: Session, row: ChatScheduleModel, now: datetime) -> None:
         """Delete a schedule; its running turn, if any, stops at its next lease check.
 
@@ -698,6 +753,26 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             name=RESUME_SCHEDULE_TOOL,
             desc=f"Resume a paused schedule. {_AUTHORITY}",
             arg_desc=schedule_id,
+        ),
+        dspy.Tool(
+            one(start_now),
+            name=RUN_SCHEDULE_NOW_TOOL,
+            desc=f"Start one run of a schedule now. Its set times stay as they are, and the run costs money. {_AUTHORITY}",
+            arg_desc=schedule_id,
+        ),
+        dspy.Tool(
+            start_chat,
+            name=START_CHAT_TOOL,
+            desc=(
+                "Start a separate new chat on a task, in the same project and with this chat's model and permission "
+                f"mode. {_AUTHORITY} It starts within seconds and works by itself: it cannot see this chat, its result "
+                "does not come back here, and nobody approves an action in its first turn. For work whose result you "
+                "need, use a subagent."
+            ),
+            arg_desc={
+                "title": "A short name in the user's language.",
+                "prompt": "The full first message, clear without this chat.",
+            },
         ),
         dspy.Tool(
             one(delete),

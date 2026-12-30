@@ -30,13 +30,6 @@ export const EVENT_TYPES: readonly GridEventType[] = [
   "product_news",
 ];
 
-/** Only the server sends these, for its own chats. */
-const CHAT_EVENTS: ReadonlySet<NotificationEventType> = new Set([
-  "approval_needed",
-  "question",
-  "answer_ready",
-]);
-
 /** The server's stop causes for a sandbox that its network traffic stopped. */
 const TRAFFIC_CAUSES: ReadonlySet<string> = new Set([
   "sandbox_traffic",
@@ -162,10 +155,9 @@ export function maybeLocalHost(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
 }
 
-/** Whether a grid cell exists at all: product news only ever lands in the inbox, and no chat reaches macOS. */
+/** Whether a grid cell exists at all: product news only ever lands in the inbox. */
 export function cellExists(event: NotificationEventType, channel: GridChannel): boolean {
-  if (event === "product_news") return channel === "inbox";
-  return channel !== "macos" || !CHAT_EVENTS.has(event);
+  return event !== "product_news" || channel === "inbox";
 }
 
 /** Whether the user may flip a grid cell now. */

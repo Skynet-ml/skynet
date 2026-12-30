@@ -30,7 +30,7 @@ export function StackedUsageBar({
   return (
     <div
       className={cn(
-        "flex h-2.5 w-full gap-px overflow-hidden rounded-full",
+        "flex h-2.5 w-full gap-px overflow-hidden rounded-none",
         over ? "bg-destructive/25 ring-1 ring-destructive/60" : "bg-border-subtle",
         className,
       )}

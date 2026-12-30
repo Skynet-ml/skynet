@@ -264,6 +264,21 @@ describe("buildChildEnv", () => {
         "TZ",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
+        "SSH_AUTH_SOCK",
+        "JAVA_HOME",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "PNPM_HOME",
+        "HOMEBREW_PREFIX",
+        "HOMEBREW_CELLAR",
+        "HOMEBREW_REPOSITORY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "AZURE_CONFIG_DIR",
+        "GH_CONFIG_DIR",
+        "GLAB_CONFIG_DIR",
+        "DO_NOT_TRACK",
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",
@@ -365,4 +380,9 @@ describe("buildChildEnv on Windows", () => {
     const listed = [...ALLOWED_ENV_KEYS, ...WINDOWS_ENV_KEYS, "LOGONSERVER"].map((key) => key.toUpperCase());
     expect(seen.filter((key) => !listed.includes(key) && !ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)))).toEqual([]);
   });
+});
+
+it("passes the login shell's tool folders and SSH agent, but not mise's copy of other values", () => {
+  const tools = { SSH_AUTH_SOCK: "/s", JAVA_HOME: "/j", ANDROID_HOME: "/a", ANDROID_SDK_ROOT: "/a" };
+  expect(buildChildEnv({ ...tools, __MISE_DIFF: "x", ANTHROPIC_API_KEY: "x" }, {}, "darwin")).toEqual(tools);
 });

@@ -160,10 +160,9 @@ def test_every_web_locale_ships_in_the_app() -> None:
 
 
 CSS = """
-.app-own-colors, :root { --radius: 0.5rem; --ink: #1D1B1B; --text: var(--ink); --dim: rgba(1, 2, 3, 0.5); }
+.app-own-colors, :root { --ink: #1D1B1B; --text: var(--ink); --dim: rgba(1, 2, 3, 0.5); }
 @media print { :root { --ink: #ffffff; } }
 .dark .app-own-colors, .dark { --ink: #f5ecea; /* --ink: #000000; */ }
-@theme inline { --radius-sm: calc(var(--radius) - 4px); }
 :root { --font-ui: "Onest Variable", "Heebo Variable", system-ui; }
 """
 TOKENS = {
@@ -171,7 +170,6 @@ TOKENS = {
         "text": {"light": "#1d1b1b", "dark": "#f5ecea"},
         "dim": {"light": "rgba(1, 2, 3, 0.5)", "dark": "rgba(1, 2, 3, 0.5)"},
     },
-    "radius": {"sm": 4},
     "fonts": {"ui": ["Onest", "Heebo"]},
 }
 
@@ -186,7 +184,6 @@ def test_tokens_that_match_the_css_have_no_difference() -> None:
     [
         ("#f5ecea", "#f5eceb", "colors.text.dark"),
         ("0.5)", "0.4)", "colors.dim.light"),
-        ("- 4px", "- 5px", "radius.sm"),
         ('"Heebo Variable"', '"Other Variable"', "fonts.ui"),
         ("--dim:", "--gone:", "colors.dim.light: globals.css has no --dim"),
     ],

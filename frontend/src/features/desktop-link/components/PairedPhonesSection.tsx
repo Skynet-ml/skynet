@@ -88,6 +88,7 @@ export function PairedPhonesList({
           </div>
           {!phone.removed && (
             <RemoveButton
+              wait="paired-phone-remove"
               name={phone.name}
               pending={removing === phone.id}
               disabled={removing !== null}
@@ -149,6 +150,7 @@ export function PhoneControlComputersList({
           </div>
           {!computer.removed && (
             <RemoveButton
+              wait="phone-computer-remove"
               name={computer.name}
               pending={removing === computer.removal_id}
               disabled={removing !== null}
@@ -162,11 +164,14 @@ export function PhoneControlComputersList({
 }
 
 function RemoveButton({
+  wait,
   name,
   pending,
   disabled,
   onClick,
 }: {
+  /** The name of the wait for the forecast. */
+  wait: string;
   name: string;
   pending: boolean;
   disabled: boolean;
@@ -181,7 +186,7 @@ function RemoveButton({
       onClick={onClick}
       className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
     >
-      {pending ? <Spinner /> : <Trash className="size-4" />}
+      {pending ? <Spinner name={wait} idle={<Trash className="size-4" />} /> : <Trash className="size-4" />}
     </Button>
   );
 }

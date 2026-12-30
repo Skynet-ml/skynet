@@ -242,6 +242,20 @@ void test("a list from before a turn does not replace the newer list", async () 
   view.unmount();
 });
 
+void test("a local chat reads its own texts, without the web's copy and connection", async () => {
+  const env = window as unknown as { __APP_ENV__?: unknown };
+  env.__APP_ENV__ = { localMode: true };
+  serve([pull({ stopped: "disconnected" })]);
+  const view = await mount();
+  assert.match(view.host.textContent ?? "", /agent\.follow_up\.explanation\.local|merge conflict/);
+  assert.match(
+    view.host.querySelector("[role=status]")?.textContent ?? "",
+    /agent\.follow_up\.stopped\.disconnected\.local|gh auth login/,
+  );
+  view.unmount();
+  delete env.__APP_ENV__;
+});
+
 void test("a second click during a save sends no second change", async () => {
   const calls = serve([pull()]);
   const releases = hold("PUT");

@@ -786,8 +786,17 @@ test("the @ menu of a chat on the server lists credit rows only, and none for a 
   assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
 });
 
+test("a CLI row with a service tier lists its options and has no Fast toggle", () => {
+  const row = { value: "codex-cli/a", label: "A", provider: "codex-cli", reasoning_efforts: [], capabilities: ["fast_mode"] };
+  const choices = [{ id: "default", label: "Standard", description: "" }];
+  const tier = { id: "service_tier", label: "Speed", description: "", type: "select" as const, choices, default: null };
+  const [withTier, without] = hostCliCatalog([{ ...row, options: [tier] }, { ...row, value: "codex-cli/b", options: [] }]);
+  assert.deepEqual([withTier!.supports_fast, withTier!.options], [false, [tier]]);
+  assert.deepEqual([without!.supports_fast, without!.options], [true, undefined]);
+});
+
 test("the @ menu gives a CLI or a key no guessed default, and only levels that a request accepts", () => {
-  const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "unknown"];
   const cli = hostCliCatalog([
     { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: levels },
   ]);
@@ -797,7 +806,7 @@ test("the @ menu gives a CLI or a key no guessed default, and only levels that a
   assert.deepEqual(
     modelMentions(rows, null, false, "Credits").map((m) => [m.efforts, m.defaultEffort]),
     [
-      [["low", "medium", "high", "xhigh", "max"], null],
+      [["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], null],
       [["low", "high"], null],
       [["low", "high"], "high"],
     ],

@@ -190,13 +190,11 @@ void test("a chunk draws no turn with a hidden follow-up or a compaction", async
 void test("a finished turn that did not draw again calls the newest handlers", async () => {
   const chat = await mount();
   assert.deepEqual(await chat.drawn(() => chat.render()), []);
-  await chat.press(0, "Rewind to here");
-  await chat.press(0, "Fork from here", 0);
-  await chat.press(0, "Fork from here", 1);
+  await chat.press(0, "Edit from here");
+  await chat.press(0, "Fork from this response", 0);
   await chat.press(1, "Try again");
   assert.deepEqual(chat.log, [
     ["rewind", 2, 0],
-    ["fork", 2, 0],
     ["fork", 2, 1],
     ["edit", 2, 2, "two", undefined],
   ]);
@@ -218,17 +216,19 @@ void test("the buttons go while a turn streams and come back when it ends or dro
   const chat = await mount();
   const buttons = (label: string) =>
     chat.container.querySelectorAll(`[aria-label="${label}"]`).length;
-  await chat.render({ messages: [...CHAT, user("three"), reply("par")], streaming: true });
-  assert.deepEqual([buttons("Rewind to here"), buttons("Try again")], [0, 2]);
+  const working = { streaming: true, rewindDisabled: true };
+  await chat.render({ messages: [...CHAT, user("three"), reply("par")], ...working });
+  assert.deepEqual([buttons("Edit from here"), buttons("Try again")], [3, 2]);
+  await chat.press(0, "Edit from here");
   await chat.press(0, "Try again");
-  assert.deepEqual(chat.log, [], "a regenerate waits for the turn");
+  assert.deepEqual(chat.log, [], "a rewind and a regenerate wait for the turn");
   // The connection drops: the partial reply stays.
-  await chat.render({ streaming: false });
-  assert.deepEqual([buttons("Rewind to here"), buttons("Try again")], [3, 3]);
+  await chat.render({ streaming: false, rewindDisabled: false });
+  assert.deepEqual([buttons("Edit from here"), buttons("Try again")], [3, 3]);
   // The stream starts again, with the whole reply so far.
-  await chat.render({ messages: [...CHAT, user("three"), reply("partial")], streaming: true });
+  await chat.render({ messages: [...CHAT, user("three"), reply("partial")], ...working });
   assert.match(chat.turns()[2]!.textContent ?? "", /partial/);
-  assert.deepEqual([buttons("Rewind to here"), buttons("Try again")], [0, 2]);
+  assert.deepEqual([buttons("Edit from here"), buttons("Try again")], [3, 2]);
 });
 
 void test("a tool call's new status draws its own turn only", async () => {

@@ -36,6 +36,8 @@ interface EmptyStateProps {
     /** Present simple recovery actions as the shared icon-and-tooltip control. */
     iconOnly?: boolean;
     loading?: boolean;
+    /** Names the retried work for its time forecast. */
+    loadingName?: string;
   };
   /** Extra content rendered after the action (e.g. demo cards). */
   children?: React.ReactNode;
@@ -84,6 +86,7 @@ export function EmptyState({
               label={action.label}
               onClick={action.onClick}
               loading={action.loading}
+              loadingName={action.loadingName}
               icon={ActionIcon}
             />
           </div>
@@ -134,12 +137,12 @@ export function EmptyState({
         <Icon className="size-12 text-muted-foreground/30" />
       )}
       {Icon && iconWrap === "tile" && (
-        <div className="size-12 rounded-2xl on-primary flex items-center justify-center">
+        <div className="size-12 rounded-soft on-primary flex items-center justify-center">
           <Icon className="size-5 text-primary/40" />
         </div>
       )}
       {Icon && iconWrap === "circle" && (
-        <span className="inline-flex size-10 items-center justify-center rounded-full bg-primary-fill text-primary-foreground">
+        <span className="inline-flex size-10 items-center justify-center rounded-soft bg-primary-fill text-primary-foreground">
           <Icon className="size-5" />
         </span>
       )}
@@ -181,6 +184,7 @@ export function EmptyState({
             label={action.label}
             onClick={action.onClick}
             loading={action.loading}
+            loadingName={action.loadingName}
             icon={ActionIcon}
           />
         )}

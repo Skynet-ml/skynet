@@ -21,7 +21,7 @@ from .steering import get_steer_store
 
 logger = logging.getLogger(__name__)
 
-ApprovalScope = Literal["once", "conversation", "cancel"]
+ApprovalScope = Literal["once", "conversation", "always", "cancel"]
 
 # The note reaches the agent as user text, so a long paste must not fill its context.
 DECLINE_NOTE_MAX_CHARS = 500
@@ -75,6 +75,7 @@ def post_approval_choice(owner: str, call_id: str, scope: ApprovalScope, note: s
         owner: Username of the caller, the same owner the approval key uses.
         call_id: The short id from the ``pending_approval`` event.
         scope: ``"conversation"`` asks to allow the tool for the rest of the chat;
+            ``"always"`` lets a host CLI that offered it keep the permission;
             ``"cancel"`` declines a host CLI's request and stops its turn.
         note: The decline note, or ``None``.
     """
@@ -121,7 +122,7 @@ def take_approval_choice(owner: str | None, call_id: str) -> ApprovalChoice:
     if not isinstance(value, dict):
         return ApprovalChoice()
     raw = value.get("scope")
-    scope: ApprovalScope = "conversation" if raw == "conversation" else "cancel" if raw == "cancel" else "once"
+    scope: ApprovalScope = raw if raw in ("conversation", "always", "cancel") else "once"
     note = value.get("note")
     return ApprovalChoice(scope=scope, note=clean_note(note if isinstance(note, str) else None))
 

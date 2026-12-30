@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from ...config import Settings, settings
+from ...config import settings
 from ...local import cli_quota, cli_session, cli_update
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -61,12 +61,25 @@ def test_codex_reset_gives_codex_outcome(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls == ["codex"]
 
 
-@pytest.mark.parametrize("cli", ["claude", "antigravity"])
-def test_other_cli_reset_is_unsupported(cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude and Antigravity have no reset that Skynet can use, so nothing runs."""
+def test_claude_reset_names_the_account_and_the_picked_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route passes both on, and gives the reason of a reset that Claude did not confirm."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        cli_quota,
+        "_use_claude_reset",
+        lambda _s, account, credit: calls.append((account, credit)) or {"outcome": "error", "reason": "rateLimited"},
+    )
+    response = _client().post("/local/cli-usage/claude/reset", json={"account": "work", "credit": "weekly_a"})
+    assert response.json() == {"outcome": "error", "reason": "rateLimited"}
+    assert calls == [("work", "weekly_a")]
+
+
+def test_antigravity_reset_is_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Antigravity has no reset, so nothing runs."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: pytest.fail("codex ran"))
-    response = _client().post(f"/local/cli-usage/{cli}/reset")
+    response = _client().post("/local/cli-usage/antigravity/reset")
     assert response.status_code == 200
     assert response.json() == {"outcome": "unsupported"}
 
@@ -75,11 +88,6 @@ def test_unknown_cli_reset_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A CLI the app does not know gets a validation error."""
     monkeypatch.setattr(settings, "local_mode", True)
     assert _client().post("/local/cli-usage/gemini/reset").status_code == 422
-
-
-def test_use_cli_reset_is_unsupported_for_claude() -> None:
-    """``use_cli_reset("claude")`` answers ``unsupported`` without any CLI call."""
-    assert cli_quota.use_cli_reset("claude", Settings()) == "unsupported"
 
 
 @pytest.mark.parametrize(

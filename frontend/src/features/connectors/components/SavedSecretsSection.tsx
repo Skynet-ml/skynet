@@ -267,7 +267,22 @@ export function SavedSecretsSection() {
 
   return (
     <section ref={sectionRef} data-setup="saved-secrets" className="flex flex-col gap-2.5">
-      <SettingsHeading icon={Key}>{msg("settings.secrets.title")}</SettingsHeading>
+      <div className="flex min-h-8 items-center justify-between gap-2">
+        <SettingsHeading icon={Key}>{msg("settings.secrets.title")}</SettingsHeading>
+        {/* The empty state has its own Add button, but the error text replaces it. */}
+        {!formOpen && (loadFailed || (secrets ? secrets.length : bones) !== 0) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={add}
+            aria-label={msg("settings.secrets.add")}
+          >
+            <Plus aria-hidden="true" />
+          </Button>
+        )}
+      </div>
 
       {loadFailed ? (
         <InlineErrorRow
@@ -324,7 +339,7 @@ export function SavedSecretsSection() {
                   aria-label={formatMsg("settings.secrets.edit_aria", { name: secret.name })}
                   aria-pressed={editing?.id === secret.id}
                 >
-                  <PencilSimple aria-hidden="true" />
+                  <PencilSimple aria-hidden="true" className="group-hover/btn:-rotate-12" />
                 </Button>
                 <Button
                   type="button"
@@ -346,14 +361,6 @@ export function SavedSecretsSection() {
         <p role="status" className="text-xs text-destructive">
           {notice}
         </p>
-      )}
-
-      {/* The empty state has its own Add button, but the error text replaces it. */}
-      {!formOpen && (loadFailed || (secrets ? secrets.length : bones) !== 0) && (
-        <Button type="button" variant="outline" onClick={add} className="w-full">
-          <Plus aria-hidden="true" />
-          {msg("settings.secrets.add")}
-        </Button>
       )}
 
       {formOpen && (
@@ -430,7 +437,7 @@ export function SavedSecretsSection() {
                       hostInfoPinned.current = pin;
                       setHostInfoOpen(pin);
                     }}
-                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[5px] inline-flex size-[24px] items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[5px] inline-flex size-[24px] items-center justify-center rounded-soft text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Info className="size-3.5" aria-hidden="true" />
                   </button>
@@ -492,18 +499,20 @@ export function SavedSecretsSection() {
               {msg("settings.secrets.header_hint")}
             </p>
           </div>
-          <Button
-            type="submit"
-            disabled={busy || !validName || !value || !validHost}
-            aria-busy={busy || undefined}
-            className="w-full"
-          >
-            {busy && <Spinner />}
-            {msg("settings.secrets.save")}
-          </Button>
-          <Button type="button" variant="ghost" onClick={clearForm} className="w-full">
-            {msg(editing ? "settings.secrets.cancel_edit" : "settings.secrets.cancel")}
-          </Button>
+          <div className="flex items-center justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={clearForm}>
+              {msg(editing ? "settings.secrets.cancel_edit" : "settings.secrets.cancel")}
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy || !validName || !value || !validHost}
+              aria-busy={busy || undefined}
+            >
+              {busy && <Spinner name="secret-save" idle={null} />}
+              {msg("settings.secrets.save")}
+            </Button>
+          </div>
         </form>
       )}
     </section>

@@ -42,11 +42,11 @@ export function SidebarMoreSkeleton({ rows = ROW_WIDTHS.length }: { rows?: numbe
         <li key={i} className="flex min-h-[44px] items-center rounded-lg lg:mb-0.5 lg:min-h-8">
           <span className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 py-1.5 ps-2.5 pe-3.5 lg:min-h-8 any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12">
             <span className="hidden any-pointer-coarse:inline-flex">
-              <Skeleton circle width={8} height={8} containerClassName="leading-none" />
+              <Skeleton borderRadius={0} width={8} height={8} containerClassName="leading-none" />
             </span>
             <Skeleton height={13} width={width} containerClassName="flex-1 leading-none" />
             <span className="inline-flex any-pointer-coarse:hidden">
-              <Skeleton circle width={8} height={8} containerClassName="leading-none" />
+              <Skeleton borderRadius={0} width={8} height={8} containerClassName="leading-none" />
             </span>
           </span>
         </li>
@@ -58,7 +58,7 @@ export function SidebarMoreSkeleton({ rows = ROW_WIDTHS.length }: { rows?: numbe
 /**
  * The run list while its first page loads: the date or project groups and row counts it
  * last showed (see `sidebarRunGroups`), or one generic group on a cold visit.
- * An empty list that is remembered draws nothing.
+ * A remembered empty list gets the generic group too: the wait must never look blank.
  */
 export function SidebarRunsSkeleton({
   groups,
@@ -67,7 +67,8 @@ export function SidebarRunsSkeleton({
   groups?: number[];
   byProject?: boolean;
 }) {
-  const sizes = Array.isArray(groups) ? sidebarRunGroups(groups, byProject) : [3];
+  const known = Array.isArray(groups) ? sidebarRunGroups(groups, byProject) : [];
+  const sizes = known.length > 0 ? known : [3];
   if (byProject)
     return (
       <div aria-hidden="true" className="pt-1">
@@ -75,7 +76,7 @@ export function SidebarRunsSkeleton({
           <div key={i} className={cn("-mt-1 flow-root", rows > 0 && "pb-0.5")}>
             {/* WorkspaceGroupHeader's box. */}
             <div className="mt-5 mb-1 flex h-8 items-center gap-1.5 ps-2.5 pe-1">
-              <Skeleton width={16} height={16} borderRadius={4} />
+              <Skeleton width={16} height={16} borderRadius={0} />
               <Skeleton width={104} height={13} />
             </div>
             {rows > 0 && <SidebarMoreSkeleton rows={rows} />}

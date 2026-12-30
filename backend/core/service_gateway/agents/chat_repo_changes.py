@@ -182,7 +182,14 @@ def _hunks(patch: bytes) -> dict[int, tuple[list[dict[str, Any]], bool]]:
     return parts
 
 
-def _diff(before: Files, after: Files, old: Mapping[str, bytes], new: Mapping[str, bytes]) -> list[dict[str, Any]]:
+def _diff(
+    before: Files,
+    after: Files,
+    old: Mapping[str, bytes],
+    new: Mapping[str, bytes],
+    *,
+    ignore_space: bool = False,
+) -> list[dict[str, Any]]:
     """Compare two sets of files, and find the renames.
 
     Args:
@@ -190,6 +197,7 @@ def _diff(before: Files, after: Files, old: Mapping[str, bytes], new: Mapping[st
         after: The changed files of the edited copy.
         old: The bytes of the base files that are not too large.
         new: The bytes of the edited files that are not too large.
+        ignore_space: Leave out changes that only touch white space.
 
     Returns:
         One entry for each changed file, in the order of the paths.
@@ -213,6 +221,8 @@ def _diff(before: Files, after: Files, old: Mapping[str, bytes], new: Mapping[st
             _write(root, data, {name for name in data if files[paths[int(name[2:])]][1] == "exec"})
         # A higher number of possible pairs would take minutes; then git finds only exact renames.
         command = ("diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-l400")
+        if ignore_space:
+            command = (*command, "--ignore-all-space")
         summary = _git(root, *command, "--raw", "--numstat", "-z", "a", "b", accept=(0, 1))
         patch = _git(root, *command, "--unified=3", "a", "b", accept=(0, 1), cut=True)
     hunks = _hunks(patch)
@@ -250,6 +260,9 @@ def _diff(before: Files, after: Files, old: Mapping[str, bytes], new: Mapping[st
         hidden = number in unread or renamed.get(number) in unread
         shown, short = hunks.get(number, ([], stopped))
         modes = {item[1] for item in (was, now) if item}
+        # Git has no line of such a file to show, so the file is not a change here.
+        if ignore_space and was and now and source == path and len(modes) == 1 and not (shown or binary or hidden):
+            continue
         entries.append(
             {
                 "path": _visible(path),
@@ -274,7 +287,7 @@ def _diff(before: Files, after: Files, old: Mapping[str, bytes], new: Mapping[st
 
 
 def _read(
-    store: WorkspaceStore, username: str, token: str, saved: SavedWorkspace, against: str
+    store: WorkspaceStore, username: str, token: str, saved: SavedWorkspace, against: str, ignore_space: bool
 ) -> tuple[str, int, list[dict[str, Any]]]:
     """Download the commits and compare the saved files with them.
 
@@ -284,6 +297,7 @@ def _read(
         token: The owner's GitHub token.
         saved: The saved workspace.
         against: Another branch, or empty.
+        ignore_space: Leave out changes that only touch white space.
 
     Returns:
         The commit of the base, the number of changed files, and the compared ones.
@@ -320,7 +334,7 @@ def _read(
         old = _archive_contents(base_archive, set(before))
         new = _archive_contents(archive, set(after) - set(overlay))
         new |= _overlay_contents(store, saved, {path: overlay[path] for path in after if path in overlay})
-        entries = _diff(before, after, old, new)
+        entries = _diff(before, after, old, new, ignore_space=ignore_space)
     return base_commit, len(entries) + len(changed) - len(compared), entries
 
 
@@ -360,7 +374,13 @@ def may_still_read(engine: Any, username: str, saved: SavedWorkspace) -> bool:
 
 
 def read_changes(
-    engine: Any, username: str, conversation_id: str, repository: str, ref: str, against: str = ""
+    engine: Any,
+    username: str,
+    conversation_id: str,
+    repository: str,
+    ref: str,
+    against: str = "",
+    ignore_space: bool = False,
 ) -> dict[str, Any]:
     """Compare the chat's saved copy of a repository with the point where it left a branch.
 
@@ -371,6 +391,7 @@ def read_changes(
         repository: ``owner/name``.
         ref: The branch that the chat selects; empty for the default branch.
         against: Another branch to compare with, or empty for the chat's own one.
+        ignore_space: Leave out changes that only touch white space.
 
     Returns:
         The totals, the first files with their changed lines, and the commit of the base. ``saved`` is the state that
@@ -405,7 +426,9 @@ def read_changes(
             if not edited and not against:
                 return result | {"commit": saved.commit}
             try:
-                commit, count, entries = _read(store, username, github_token(engine, username), saved, against)
+                commit, count, entries = _read(
+                    store, username, github_token(engine, username), saved, against, ignore_space
+                )
                 break
             except WorkspaceError as error:
                 if last:

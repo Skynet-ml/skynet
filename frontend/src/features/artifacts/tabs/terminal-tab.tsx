@@ -12,11 +12,17 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { useWait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import { cn } from "@/shared/lib/utils";
 import { Terminal } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { Bone } from "@/shared/ui/skeleton";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import {
+  TerminalFrame,
   XtermView,
   type ShellChunk,
   type ShellIo,
@@ -222,18 +228,34 @@ export function useMovedShells(
 }
 
 /**
- * One tab's shell, edge to edge. A new shell starts when it ends.
+ * One tab's shell, in the frame of the CLI sign-in terminal. A new shell starts when it ends.
  *
  * Args:
  *   chat: The chat, or its draft key.
  *   tab: The shell's tab number.
  *   active: Whether the tab is on show.
+ *   folder: The chat's project folder; file links in the output open from it.
  */
-function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active: boolean }) {
+function ChatTerminal({
+  chat,
+  tab,
+  active,
+  folder,
+}: {
+  chat: string;
+  tab: number;
+  active: boolean;
+  folder: string | null;
+}) {
   const [state, setState] = React.useState<TerminalState | null>(null);
   const [failed, setFailed] = React.useState<
     "agent.terminal.start_failed" | "cli_accounts.terminal_refused" | null
   >(null);
+  const wait = useWait({
+    key: "terminal-start",
+    active: active && !state && !failed,
+    failed: failed !== null || !state,
+  });
   const control = React.useRef<XtermControl>(null);
   // A shell whose start-up files make it exit would start again without end.
   const quickEnds = React.useRef(0);
@@ -307,19 +329,47 @@ function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active
         onAction={() => void open()}
       />
     );
-  if (!state) return <div className="flex-1" />;
+  if (!state)
+    return (
+      <TerminalFrame className="m-3 flex min-h-0 flex-1 flex-col">
+        <div
+          dir="ltr"
+          className={cn(
+            "flex min-h-0 flex-1 flex-col gap-4 px-3.5 py-3",
+            wait && "items-center justify-center",
+          )}
+        >
+          <LoadingState
+            wait={wait}
+            srLabel={msg("artifacts.loading")}
+            // The terminal has its own colors, so its bones take the text color.
+            skeleton={
+              <div className="space-y-2 py-0.5">
+                <Bone className="h-3.5 w-2/5 bg-current opacity-15" />
+                <Bone className="h-3.5 w-1/4 bg-current opacity-15" />
+              </div>
+            }
+            className="py-0"
+          />
+          <WaitProgress wait={wait} label={msg("artifacts.loading")} />
+        </div>
+      </TerminalFrame>
+    );
   return (
-    <div dir="ltr" className="flex min-h-0 flex-1 flex-col">
-      <XtermView
-        io={io}
-        running={state.status === "running"}
-        follow
-        onChunk={onChunk}
-        controlRef={control}
-        label={tabName(tab)}
-        className="min-h-0 flex-1 [&_.xterm]:h-full [&_.xterm]:py-4 [&_.xterm]:pr-2 [&_.xterm]:pl-5"
-      />
-    </div>
+    <TerminalFrame className="m-3 flex min-h-0 flex-1 flex-col">
+      <div dir="ltr" className="flex min-h-0 flex-1 flex-col px-3.5 py-3 text-start leading-5">
+        <XtermView
+          io={io}
+          running={state.status === "running"}
+          follow
+          onChunk={onChunk}
+          controlRef={control}
+          label={tabName(tab)}
+          folder={folder}
+          className="min-h-0 flex-1"
+        />
+      </div>
+    </TerminalFrame>
   );
 }
 
@@ -332,24 +382,27 @@ function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active
  *   paneChat: The number of the pane's chat, which keys the draft.
  *   tab: The shell's tab number.
  *   active: Whether the tab is on show.
+ *   folder: The chat's project folder; file links in the output open from it.
  */
 function PaneTerminal({
   chat,
   paneChat,
   tab,
   active,
+  folder,
 }: {
   chat: string | null;
   paneChat: number;
   tab: number;
   active: boolean;
+  folder: string | null;
 }) {
   const [blank] = React.useState(chat === null);
   const ownerOf = () =>
     chat === null ? draftOf(paneChat) : (blank && drafts.get(paneChat)) || chat;
   const owner = React.useSyncExternalStore(onDrafts, ownerOf, ownerOf);
 
-  return <ChatTerminal key={owner} chat={owner} tab={tab} active={active} />;
+  return <ChatTerminal key={owner} chat={owner} tab={tab} active={active} folder={folder} />;
 }
 
 /** The tab's body: the pane's shell, or a note outside the Mac app. */
@@ -364,6 +417,7 @@ function TerminalBody({ ctx, tab, active }: TabProps) {
       paneChat={ctx.paneChat}
       tab={shellOf(tab)}
       active={active}
+      folder={ctx.folder ?? null}
     />
   );
 }

@@ -322,7 +322,7 @@ function Omnibox({
       dir="ltr"
       onSubmit={go}
       className={cn(
-        "flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-full ps-1 pe-1.5 text-foreground",
+        "flex h-[34px] min-w-0 flex-1 items-center gap-2 ps-1 pe-1.5 text-foreground",
         STRIP,
       )}
     >
@@ -372,7 +372,7 @@ function Omnibox({
           text={url}
           ariaLabel={msg("agent.browser.copy_url")}
           copiedAriaLabel={msg("agent.browser.copied")}
-          className="rounded-full"
+          className="rounded-none"
         />
       )}
     </form>
@@ -496,7 +496,6 @@ function BrowserPane({
     event.stopPropagation();
     run(command);
   };
-  const iconButton = "rounded-full";
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
@@ -505,7 +504,6 @@ function BrowserPane({
           type="button"
           size="icon-xs"
           variant="ghost"
-          className={iconButton}
           aria-label={msg("agent.browser.back")}
           disabled={!state.canGoBack}
           onClick={() => run({ type: "back" })}
@@ -516,7 +514,6 @@ function BrowserPane({
           type="button"
           size="icon-xs"
           variant="ghost"
-          className={iconButton}
           aria-label={msg("agent.browser.forward")}
           disabled={!state.canGoForward}
           onClick={() => run({ type: "forward" })}
@@ -528,7 +525,6 @@ function BrowserPane({
             type="button"
             size="icon-xs"
             variant="ghost"
-            className={iconButton}
             aria-label={msg("agent.browser.stop_loading")}
             onClick={() => run({ type: "stop" })}
           >
@@ -539,7 +535,6 @@ function BrowserPane({
             type="button"
             size="icon-xs"
             variant="ghost"
-            className={iconButton}
             aria-label={msg("agent.browser.reload")}
             disabled={!page}
             onClick={() => run({ type: "reload" })}
@@ -559,7 +554,6 @@ function BrowserPane({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                className={iconButton}
                 aria-label={msg("agent.browser.more")}
               >
                 <DotsThree aria-hidden />
@@ -595,20 +589,20 @@ function BrowserPane({
             TOOLBAR,
           )}
         >
-          <span className="grid size-[18px] shrink-0 place-items-center rounded-[5px] bg-primary-fill text-white">
+          <span className="grid size-[18px] shrink-0 place-items-center bg-primary-fill text-white">
             <Sparkle aria-hidden className="size-3" />
           </span>
           <span className="min-w-0 flex-1 truncate">{msg("agent.browser.using_tab")}</span>
           <button
             type="button"
-            className="rounded-full border border-border px-3 py-1 text-[12.5px] text-foreground hover:bg-accent"
+            className="border border-border px-3 py-1 text-[12.5px] text-foreground hover:bg-accent"
             onClick={() => run({ type: "takeover", tabId: page.tabId })}
           >
             {msg("agent.browser.take_over")}
           </button>
           <button
             type="button"
-            className="rounded-full border border-primary-fill bg-primary-fill px-3 py-1 text-[12.5px] text-white hover:opacity-90"
+            className="border border-primary-fill bg-primary-fill px-3 py-1 text-[12.5px] text-white hover:opacity-90"
             onClick={() => run({ type: "stop-agent" })}
           >
             {msg("agent.browser.stop_agent")}
@@ -669,7 +663,7 @@ function SiteIcon({ icon }: { icon: string | null }) {
       draggable={false}
       onError={() => setBroken(icon)}
       // Many site icons are dark on a clear background, so the dark theme puts a light tile behind them.
-      className="size-3.5 shrink-0 rounded-[3px] object-contain dark:bg-foreground/85"
+      className="size-3.5 shrink-0 object-contain dark:bg-foreground/85"
     />
   );
 }

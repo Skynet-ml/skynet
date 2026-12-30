@@ -127,9 +127,9 @@ REMOVED_CLI_MODELS: dict[CliProvider, frozenset[str]] = {
     "antigravity": frozenset(),
 }
 
-# Retired levels: Codex's ``ultra`` and Claude Code's ``ultracode``. The request
-# still accepts them, so an old stored pick does not fail. The model router runs
-# one at the model's top level; a local CLI gets only a level that it offers.
+# Codex's ``ultra`` and Claude Code's ``ultracode``, which no hosted model takes.
+# The model router runs one at the model's top level, so an old stored pick does
+# not fail. A local CLI gets only a level that it offers.
 RetiredEffort = Literal["ultra", "ultracode"]
 # The slugs that take fast mode when the CLI does not say so itself. Every
 # Codex model lists the ``priority`` ("Fast") service tier. The Claude rows are

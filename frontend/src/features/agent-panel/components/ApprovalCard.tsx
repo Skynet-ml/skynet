@@ -17,6 +17,7 @@ import { CommandAccess } from "./CommandAccess";
 import { FolderAccessCard } from "./FolderRequestCard";
 import { PullRequestDetails } from "./PullRequestDetails";
 import { nextText, repeatText } from "./ScheduleItem";
+import { ChatSecretCard } from "./ChatSecretCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { visibleText } from "../lib/exact-value";
@@ -45,7 +46,9 @@ interface ApprovalCardProps {
  */
 export function ApprovalCard({ payload, onResolve, onCancel, className }: ApprovalCardProps) {
   if (payload.tool === "request_secret") {
-    return <SecretRequestCard payload={payload} onResolve={onResolve} className={className} />;
+    // Only a call that names an account secret saves on the account; a CLI chat's own request has a label.
+    const Card = !payload.arguments?.name && payload.arguments?.label ? ChatSecretCard : SecretRequestCard;
+    return <Card payload={payload} onResolve={onResolve} className={className} />;
   }
   // A switch to a folder through set_environment opens a folder of the user's too, so it asks the same way.
   const folderSwitch =
@@ -133,6 +136,7 @@ function ScheduleSummary({ schedule }: { schedule: ScheduleApproval }) {
 const OFFER_ROWS: Record<ApprovalOffer, Option> = {
   accept: "once",
   accept_for_session: "conversation",
+  accept_always: "always",
   decline: "decline",
   cancel: "cancel",
 };

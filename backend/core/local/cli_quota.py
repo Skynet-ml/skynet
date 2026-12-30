@@ -3,24 +3,31 @@
 Claude Code and Codex both report a used percent for their 5-hour and weekly
 windows, and Antigravity for each of its model groups. This is the whole account's use, not only Skynet's.
 
-The reads of :func:`read_cli_quotas` run the CLI from its login folder in a helper VM (see
-:func:`.cli_login_folders.read_with_login`). Two reads run on the host, with the user's own
-CLI and its own sign-in: Codex when only the Mac's ``codex`` is signed in, and every account
-that the user added (:func:`read_account_quotas`), because its login exists only in its own
-folder on this Mac.
+The bars of the first account follow the sign-in that its chats use. In the Mac app that is the
+Mac's own sign-in when it has one, which can be another account than the one signed in to Skynet.
+So these reads run on the host, with the user's own CLI: Claude Code and Codex when the Mac's CLI
+is signed in, and every account that the user added (:func:`read_account_quotas`), because its
+login exists only in its own folder on this Mac. Antigravity also runs on the host, on a private copy
+of the sign-in that its chats use (see :mod:`.antigravity_usage`). All other reads of
+:func:`read_cli_quotas` run the CLI from its login folder in a helper VM
+(see :func:`.cli_login_folders.read_with_login`).
 
-- Claude: a one-word Haiku call reports the used percent of each window in
-  its ``rate_limit_event`` (see :func:`parse_claude_usage`), because the
-  setup-token's ``/usage`` has no plan numbers. The VM gets the setup-token
-  only as an environment variable; Skynet never logs it and never calls an
-  Anthropic endpoint itself (SKY-1209). Claude has no limit reset here.
+- Claude: a short session of the user's own ``claude`` answers ``get_usage``, as in T3 Code
+  (see :func:`_ask_claude`). A running chat also reports each window that it uses
+  (see :func:`note_claude_limit`). With only Skynet's setup-token, a one-word Haiku call
+  reports the used percent of each window in its ``rate_limit_event`` (see
+  :func:`parse_claude_usage`), because that token cannot read the plan. The VM gets the setup-token
+  only as an environment variable, and Skynet never logs it. The limit resets come from
+  Claude's own service, with the sign-in of the account's folder (see :mod:`.claude_reset_credits`).
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
-- Antigravity: ``agy usage`` prints one tab-separated row for each model
-  group and window: group, window label, percent remaining, reset time. The
-  first group gives the windows; each other group shows as a model limit
-  with its tightest window, like Codex's per-model limits.
+- Antigravity: ``agy usage --json`` gives the buckets of each model group.
+  The Gemini buckets are the windows; each bucket of another group is a model
+  limit of its own. The rules follow T3 Code (``antigravityUsageLimits.ts``),
+  MIT License, Copyright (c) 2026 T3 Tools Inc.
+- Factory Droid: a request to Factory's own service with the account's sign-in (see :mod:`.droid_usage`).
+  It starts no CLI, and it never renews the sign-in.
 
 Only the Claude read in the helper VM starts a model turn, the smallest one. Each answer
 also names the signed-in account (email and plan) when the CLI gives it, so
@@ -32,26 +39,27 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import re
 import subprocess
 import tempfile
 import threading
 import time
-import uuid
 import weakref
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, wait
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from ..config import Settings
 from ..platform_compat import kill_tree, new_group_kwargs
-from . import cli_accounts, cli_settings
-from .claude_code import cli_argv, search_path, windows_env
+from . import antigravity_usage, claude_reset_credits, cli_accounts, cli_settings, droid_credentials, droid_usage
+from .claude_chrome import mac_signed_in, sign_in_unanswered
+from .claude_code import claude_env, cli_argv
 from .cli_accounts import AccountError, CliAccount
+from .cli_catalog import CLAUDE_INITIALIZE, CLAUDE_LIST_ARGS
 from .cli_login_folders import (
     LoginFolderError,
     login_change_listeners,
@@ -59,33 +67,22 @@ from .cli_login_folders import (
     read_with_login,
     uses_login_folder,
 )
-from .cli_probe import CLI_IDS, antigravity_signed_out, cli_env, cli_folder_env
+from .cli_probe import CLI_IDS, cli_folder_env
 from .codex_cli import codex_env, find_codex
 
 logger = logging.getLogger(__name__)
 
-_CLAUDE_USAGE_LINE = re.compile(
-    r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
-)
-_CLAUDE_RESET = re.compile(
-    r"(?:([A-Za-z]{3,9})\s+(\d{1,2})(?:,\s*(\d{4}))?(?:,?\s*at)?\s+)?"
-    r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([^)]+)\))?",
-    re.IGNORECASE,
-)
 _CLAUDE_SIGNED_OUT = re.compile(r"not logged in|please run /login|invalid api key|log in to|/login\b", re.IGNORECASE)
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_CODEX_WINDOWS = {300: "5h", 10080: "7d"}
-_ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaining": "7d"}
-_ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
-# agy prints the Unix epoch when a window has no reset time, for example an unused window.
-_ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
-# agy has no command that prints the account; only its log names it, so the
-# read keeps that one line of this run's own log.
-_ANTIGRAVITY_READ = (
-    'd=$(mktemp -d) && cd "$d" && { agy --log-file "$d/agy.log" usage </dev/null; rc=$?; '
-    "grep -ahoE 'authenticated successfully as [^ ]+' \"$d/agy.log\"; (exit $rc); }"
-)
-_ANTIGRAVITY_ACCOUNT = re.compile(r"^authenticated successfully as (\S+@\S+)$", re.MULTILINE)
+_WINDOW_ORDER = ("5h", "7d", "month")
+_WEEK_MINUTES = 7 * 24 * 60
+_MONTH_MINUTES = 30 * 24 * 60
+# Codex leaves the length out for some plans. These two plans have one monthly window.
+_CODEX_MONTHLY_PLANS = frozenset({"free", "go"})
+_CODEX_LIMITS = ("primary", "secondary", "individualLimit")
+_ANTIGRAVITY_WINDOWS = {"5h": ("5h", "session"), "weekly": ("7d", "weekly")}
+_ANTIGRAVITY_FAMILY = re.compile(r"^(gemini|claude and gpt)\s+models$", re.IGNORECASE)
+# Google gives a managed account this text in place of its quota.
+_ANTIGRAVITY_MANAGED = re.compile(r"contact your administrator for usage details", re.IGNORECASE)
 _TIMEOUT_SECONDS = 10.0
 # Claude Code 2.1 can take about 10 s of CPU to start on a busy Mac.
 _CLAUDE_USAGE_TIMEOUT_SECONDS = 75.0
@@ -99,21 +96,25 @@ _CLAUDE_READ = (
     f"claude -p ok --model haiku --output-format stream-json --verbose {_CLAUDE_FLAGS}"
     ' --tools "" --system-prompt "Reply ok" </dev/null 2>&1'
 )
-# An added account has its own full sign-in, so ``/usage`` prints its plan windows with no model call.
-_CLAUDE_ACCOUNT_READ = ("-p", "/usage", *_CLAUDE_FLAGS.split())
+# ``skip_behaviors`` leaves out the scan of the local transcripts, which can take longer than the time limit.
+_CLAUDE_GET_USAGE = json.dumps(
+    {"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": True}}
+)
+# The usage answer has its own limit, which starts when Claude Code is ready.
+_CLAUDE_ANSWER_SECONDS = 15.0
 # The providers that can have added accounts, by the CLI id of this module.
-_ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli"}
+_ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli", "droid": cli_accounts.DROID}
+# The name of the limit row for the money that the account spends after its plan limits.
+MONTHLY_SPEND = "Monthly spend"
+MONTHLY_CREDITS = "Monthly credit limit"
 _CLAUDE_WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
+# Factory's name of each window, with this module's name and the word in the row of the Droid Core pool.
+_DROID_WINDOWS = (("fiveHour", "5h", "session"), ("weekly", "7d", "weekly"), ("monthly", "month", "monthly"))
 # Each read boots a helper VM, so the polled usage tab must not boot one
 # every 30 s. A weekly bar moves slowly.
 _CACHE_SECONDS = 180.0
 # A fresh folder, so ``--setting-sources project`` loads no settings file.
 _IN_TEMP_DIR = 'cd "$(mktemp -d)" && '
-# An ``unavailable`` read shows the last good quota only this long after
-# that good read, so a Mac that was offline overnight does not show old
-# numbers as current.
-_GOOD_QUOTA_SECONDS = 15 * 60.0
-
 # The keys of the dicts below are a CLI id for the CLI's first account, and
 # ``<provider id>@<account id>`` for an added account (see :func:`_account_key`).
 _cache_lock = threading.Lock()
@@ -126,6 +127,9 @@ _cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {}
+# The newest limit of each window that a running chat reported, with its monotonic time. A read
+# that started before the report does not replace it.
+_chat_limits: dict[str, dict[tuple[str, str], tuple[float, dict[str, Any]]]] = {}
 # How long a usage request waits for the reads. A cached quota answers in
 # well under this; a helper VM read takes seconds and goes on in the background.
 _WAIT_SECONDS = 0.2
@@ -155,7 +159,8 @@ def _quota(
         account: ``{email, plan}`` of the signed-in account, or ``None``.
         models: ``{name, used_percent, resets_at}`` for each limit that covers
             only some models.
-        credits: Codex's credit balance and limit resets (see :func:`_credits`), or ``None``.
+        credits: The account's limit resets (see :func:`_credits` and
+            :func:`.claude_reset_credits.parse_credits`), or ``None``.
 
     Returns:
         ``{status, windows, account, models, credits}``.
@@ -190,19 +195,19 @@ def _number(value: Any) -> float | None:
     return None
 
 
-def _credits(*, balance: Any, resets_available: Any, resets_expire_at: str | None) -> dict[str, Any] | None:
+def _credits(*, resets_available: Any, resets_expire_at: str | None) -> dict[str, Any] | None:
     """Build a Codex credits entry, or ``None`` when no field has a value.
 
     Args:
-        balance: The credits left, which Codex uses after a plan limit.
         resets_available: How many limit resets the account has.
         resets_expire_at: The ISO UTC time the first of them expires.
 
     Returns:
-        ``{balance, resets_available, resets_expire_at}`` or ``None``.
+        ``{resets_available, resets_expire_at}`` or ``None``.
     """
-    count = resets_available if isinstance(resets_available, int) and not isinstance(resets_available, bool) else None
-    entry = {"balance": _number(balance), "resets_available": count, "resets_expire_at": resets_expire_at}
+    is_count = isinstance(resets_available, int) and not isinstance(resets_available, bool)
+    count = max(0, resets_available) if is_count else None
+    entry = {"resets_available": count, "resets_expire_at": resets_expire_at}
     return entry if any(value is not None for value in entry.values()) else None
 
 
@@ -213,11 +218,14 @@ def _iso(seconds: Any) -> str | None:
         seconds: The epoch seconds.
 
     Returns:
-        The ISO time, or ``None`` when it is not a number.
+        The ISO time, or ``None`` when it is not a time after the epoch; a CLI sends 0 for "no reset".
     """
-    if not isinstance(seconds, int | float) or isinstance(seconds, bool):
+    if not isinstance(seconds, int | float) or isinstance(seconds, bool) or not seconds > 0:
         return None
-    return datetime.fromtimestamp(seconds, UTC).isoformat()
+    try:
+        return datetime.fromtimestamp(seconds, UTC).isoformat()
+    except (OverflowError, ValueError, OSError):
+        return None
 
 
 def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
@@ -270,6 +278,15 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
     account = _parse_claude_account(read_login_file("claude", settings, ".claude.json"))
     if account is not None or not settings.local_mode or uses_login_folder("claude", settings):
         return account
+    return _mac_claude_account()
+
+
+def _mac_claude_account() -> dict[str, str | None] | None:
+    """Read the account that the Mac's own Claude Code config file names.
+
+    Returns:
+        ``{email, plan}``, or ``None`` when the file names none.
+    """
     try:
         # Claude Code keeps the file in CLAUDE_CONFIG_DIR when the user set it.
         folder = Path(cli_folder_env("CLAUDE_CONFIG_DIR").get("CLAUDE_CONFIG_DIR") or Path.home())
@@ -282,60 +299,16 @@ def _window(window: str, used: Any, resets_at: str | None) -> dict[str, Any] | N
     """Build one window entry, or ``None`` when the percent is not a number.
 
     Args:
-        window: ``5h`` or ``7d``.
+        window: ``5h``, ``7d`` or ``month``.
         used: The used percent, 0 to 100.
         resets_at: The ISO UTC reset time, or ``None``.
 
     Returns:
         ``{window, used_percent, resets_at}`` or ``None``.
     """
-    if not isinstance(used, int | float) or isinstance(used, bool):
+    if not isinstance(used, int | float) or isinstance(used, bool) or not math.isfinite(used):
         return None
     return {"window": window, "used_percent": max(0.0, min(100.0, float(used))), "resets_at": resets_at}
-
-
-def _claude_reset_at(text: str, now: datetime) -> str | None:
-    """Read a ``/usage`` reset time, such as ``Dec 17 at 10am (America/New_York)``.
-
-    Args:
-        text: The text after ``resets``.
-        now: The current time, for a reset with no date or no year.
-
-    Returns:
-        The ISO UTC reset time, or ``None`` when the text has another shape.
-    """
-    match = _CLAUDE_RESET.fullmatch(text.strip())
-    if match is None:
-        return None
-    month, day, year, hour, minute, meridiem, zone = match.groups()
-    try:
-        tz = ZoneInfo(zone) if zone else now.astimezone().tzinfo
-        local_now = now.astimezone(tz)
-        clock_hour = int(hour) % 12 + (12 if meridiem.lower() == "pm" else 0)
-        clock_minute = int(minute or 0)
-        if month is None:
-            reset = local_now.replace(hour=clock_hour, minute=clock_minute, second=0, microsecond=0)
-            if reset <= local_now:
-                reset += timedelta(days=1)
-        else:
-            number = datetime.strptime(month[:3].title(), "%b").month
-            reset = local_now.replace(
-                year=int(year or local_now.year),
-                month=number,
-                day=int(day),
-                hour=clock_hour,
-                minute=clock_minute,
-                second=0,
-                microsecond=0,
-            )
-            # ``/usage`` prints no year; a date well in the past is next year's.
-            if year is None and reset < local_now - timedelta(days=1):
-                reset = reset.replace(year=reset.year + 1)
-        return reset.astimezone(UTC).isoformat()
-    except (ValueError, KeyError, OverflowError):
-        # KeyError covers ZoneInfoNotFoundError for a zone name this machine
-        # does not know. OverflowError covers a year at the datetime limits.
-        return None
 
 
 def _parse_claude_rate_limits(text: str) -> dict[str, Any] | None:
@@ -359,6 +332,9 @@ def _parse_claude_rate_limits(text: str) -> dict[str, Any] | None:
         unified = info.get("unifiedWindows") if isinstance(info, dict) else None
         if isinstance(unified, dict):
             found.update(unified)
+        elif isinstance(info, dict) and isinstance(info.get("rateLimitType"), str):
+            # An event without the full list names the one window that it is about.
+            found[info["rateLimitType"]] = info
     windows: list[dict[str, Any]] = []
     models: list[dict[str, Any]] = []
     for key, value in found.items():
@@ -380,57 +356,149 @@ def _parse_claude_rate_limits(text: str) -> dict[str, Any] | None:
     return {"status": "ok", "windows": windows, "models": models}
 
 
-def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, Any]:
-    """Read the used percent of each window from ``claude -p /usage`` output.
-
-    Claude Code 2.1 prints lines such as
-    ``Current week (all models): 73% used · day 4 of 7 · resets Dec 17 at 10am (America/New_York)``.
-    ``Current session`` is the 5-hour window and ``Current week (all models)``
-    the weekly one. Each other ``Current week (<name>)`` line is a model limit.
+def parse_claude_usage(text: str) -> dict[str, Any]:
+    """Read the used percent of each window from the ``rate_limit_event`` of a model call.
 
     Args:
         text: Claude Code's stdout and stderr.
-        now: The current time, for reset times with no year; tests pass it.
 
     Returns:
-        ``{status, windows, models}``. ``status`` is ``ok`` when at least one
-        line matched, ``reconnect`` when Claude Code asks for a sign-in, and
-        ``unknown`` for any other output. It never raises.
+        ``{status, windows, models}``. ``status`` is ``ok`` when an event names a window,
+        ``reconnect`` when Claude Code asks for a sign-in, and ``unknown`` for any other
+        output. It never raises.
     """
     limits = _parse_claude_rate_limits(text)
     if limits is not None:
         return limits
-    current = now or datetime.now(UTC)
-    windows: list[dict[str, Any]] = []
-    models: list[dict[str, Any]] = []
-    for line in _ANSI.sub("", text).splitlines():
-        match = _CLAUDE_USAGE_LINE.match(line.strip())
-        if match is None:
-            continue
-        kind, name, used, rest = match.groups()
-        parts = re.split(r"resets", rest, maxsplit=1, flags=re.IGNORECASE)
-        reset_text = parts[1] if len(parts) > 1 else ""
-        resets_at = _claude_reset_at(reset_text, current) if reset_text else None
-        session = kind.lower() == "session"
-        if session or name is None or name.strip().lower() == "all models":
-            entry = _window("5h" if session else "7d", float(used), resets_at)
-            if entry is not None:
-                windows.append(entry)
-        else:
-            percent = max(0.0, min(100.0, float(used)))
-            models.append({"name": name.strip(), "used_percent": percent, "resets_at": resets_at})
-    if windows or models:
-        windows.sort(key=lambda item: item["window"] != "5h")
-        return {"status": "ok", "windows": windows, "models": models}
     status = "reconnect" if _CLAUDE_SIGNED_OUT.search(text) else "unknown"
     return {"status": status, "windows": [], "models": []}
 
 
-def read_claude_quota(settings: Settings) -> dict[str, Any]:
-    """Read Claude Code's used percent for each window from a one-word Haiku call.
+def _iso_time(value: Any) -> str | None:
+    """Read an ISO time.
 
-    With a setup-token ``/usage`` has no plan numbers, so the call's
-    rate-limit event gives them.
+    Args:
+        value: The JSON value.
+
+    Returns:
+        The ISO UTC time, or ``None`` when it is not a time.
+    """
+    try:
+        return datetime.fromisoformat(value).astimezone(UTC).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _finite(value: Any) -> float | None:
+    """Read a finite JSON number.
+
+    Args:
+        value: The JSON value.
+
+    Returns:
+        The number, or ``None``.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _limit(name: str, used: float, resets_at: str | None) -> dict[str, Any]:
+    """Build the entry of a limit that has its own name.
+
+    Args:
+        name: The name to show.
+        used: The used percent.
+        resets_at: The ISO UTC reset time, or ``None``.
+
+    Returns:
+        ``{name, used_percent, resets_at}``.
+    """
+    return {"name": name, "used_percent": max(0.0, min(100.0, used)), "resets_at": resets_at}
+
+
+def _claude_spend(limits: dict[str, Any]) -> float | None:
+    """Read how much of the monthly spend limit is used.
+
+    Args:
+        limits: The ``rate_limits`` of a ``get_usage`` answer.
+
+    Returns:
+        The used percent, or ``None`` when the account has no spend limit.
+    """
+    spend = limits.get("spend")
+    if isinstance(spend, dict) and spend.get("enabled") is True:
+        used, cap = spend.get("used"), spend.get("limit")
+        if isinstance(used, dict) and isinstance(cap, dict):
+            currency = used.get("currency")
+            amount, most = _finite(used.get("amount_minor")), _finite(cap.get("amount_minor"))
+            same_unit = (
+                isinstance(currency, str)
+                and currency.strip()
+                and isinstance(cap.get("currency"), str)
+                and currency.strip() == cap["currency"].strip()
+                and used.get("exponent") == cap.get("exponent")
+            )
+            if same_unit and amount is not None and amount >= 0 and most is not None and most > 0:
+                return amount / most * 100
+    extra = limits.get("extra_usage")
+    if not isinstance(extra, dict) or extra.get("is_enabled") is not True:
+        return None
+    used_credits, monthly_limit = _finite(extra.get("used_credits")), _finite(extra.get("monthly_limit"))
+    if used_credits is not None and used_credits >= 0 and monthly_limit is not None and monthly_limit > 0:
+        return used_credits / monthly_limit * 100
+    utilization = _finite(extra.get("utilization"))
+    return utilization if utilization is not None and utilization >= 0 else None
+
+
+def parse_claude_limits(usage: Any) -> dict[str, Any]:
+    """Read the limits from a ``get_usage`` answer (T3 ``claudeUsageResponseToLimits``).
+
+    Args:
+        usage: The answer's ``response``, or ``None`` when Claude Code gave none.
+
+    Returns:
+        The quota document with no account: ``unavailable`` when the read of the plan failed, and
+        ``ok`` with no windows when the sign-in has no plan limits, for example an API key.
+    """
+    if not isinstance(usage, dict):
+        return _quota("unavailable")
+    limits = usage.get("rate_limits")
+    if not usage.get("rate_limits_available"):
+        return _quota("ok")
+    if not isinstance(limits, dict):
+        return _quota("unavailable")
+    windows: list[dict[str, Any]] = []
+    for key, window in _CLAUDE_WINDOWS.items():
+        value = limits.get(key)
+        used = _finite(value.get("utilization")) if isinstance(value, dict) else None
+        if used is not None:
+            windows.append(
+                {
+                    "window": window,
+                    "used_percent": max(0.0, min(100.0, used)),
+                    "resets_at": _iso_time(value.get("resets_at")),
+                }
+            )
+    models: list[dict[str, Any]] = []
+    scoped = limits.get("model_scoped")
+    for value in scoped if isinstance(scoped, list) else []:
+        used = _finite(value.get("utilization")) if isinstance(value, dict) else None
+        if used is not None and isinstance(value.get("display_name"), str):
+            models.append(_limit(value["display_name"], used, _iso_time(value.get("resets_at"))))
+    spent = _claude_spend(limits)
+    if spent is not None:
+        models.append(_limit(MONTHLY_SPEND, spent, None))
+    return _quota("ok", windows, models=models)
+
+
+def read_claude_quota(settings: Settings) -> dict[str, Any]:
+    """Read Claude Code's used percent for each window, for the sign-in that chats use.
+
+    Chats in the Mac app use the Mac's own sign-in first, so that ``claude`` gives the numbers. A
+    failed read never falls back to Skynet's token, which can belong to another account.
+    A setup-token cannot read the plan, so the rate-limit event of a one-word Haiku call
+    gives its numbers.
 
     Args:
         settings: Settings with the image and state folder.
@@ -440,6 +508,14 @@ def read_claude_quota(settings: Settings) -> dict[str, Any]:
         signed out, ``unavailable`` when it cannot run, and ``unknown`` when it
         prints output this module cannot read.
     """
+    if settings.local_mode:
+        if mac_signed_in():
+            return _read_claude_host()
+        if sign_in_unanswered():
+            # Claude Code did not say whether the Mac has its own sign-in, so the read itself finds out.
+            quota = _read_claude_host()
+            if quota["status"] != "reconnect":
+                return quota
     command = f"{_IN_TEMP_DIR}{_CLAUDE_READ}"
     try:
         result = read_with_login("claude", settings, command, seconds=_CLAUDE_USAGE_TIMEOUT_SECONDS)
@@ -675,13 +751,31 @@ def _codex_rate_limits(
 
 
 _CODEX_RESET_OUTCOMES = frozenset({"reset", "nothingToReset", "noCredit", "alreadyRedeemed"})
+_VERSION = re.compile(r"\d+\.\d+\.\d+[\w.-]*")
+# The seconds before each new read of the limits, when Claude does not give them after a reset.
+_REFRESH_DELAYS = (1.0, 2.0, 4.0)
+_reset_requests = claude_reset_credits.ResetRequests()
+
+
+def _forget_quota(key: str) -> None:
+    """Forget one account's cached quota, because a reset changed its limits.
+
+    Args:
+        key: The account from :func:`_account_key`.
+    """
+    global _cache_generation
+    with _cache_lock:
+        _cache_generation += 1
+        for kept in (_cache, _last_good, _reads):
+            kept.pop(key, None)
 
 
 def use_codex_reset(settings: Settings) -> str:
     """Use one of the Codex account's limit resets.
 
     Codex picks the next available reset. The next quota read asks Codex
-    again, so the panel shows the refilled limits.
+    again, so the panel shows the refilled limits. After no clear answer, the
+    next try has the same idempotency key, so it cannot use a second reset.
 
     Args:
         settings: Settings with the image and state folder.
@@ -691,71 +785,179 @@ def use_codex_reset(settings: Settings) -> str:
         kept), ``noCredit``, ``alreadyRedeemed``, or ``error`` when Codex
         gave no clear answer.
     """
-    global _cache_generation
-    answers = _codex_requests(
-        settings,
-        [
-            {
-                "id": 2,
-                "method": "account/rateLimitResetCredit/consume",
-                "params": {"idempotencyKey": str(uuid.uuid4())},
-            }
-        ],
-    )
-    with _cache_lock:
-        _cache_generation += 1
-        _cache.pop("codex", None)
-        _last_good.pop("codex", None)
-        _reads.pop("codex", None)
-    result = answers.get(2, {}).get("result")
-    outcome = result.get("outcome") if isinstance(result, dict) else None
-    return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
+
+    def claim(request_id: str) -> str:
+        """Send one consume request and read its outcome."""
+        params = {"idempotencyKey": request_id}
+        answers = _codex_requests(
+            settings, [{"id": 2, "method": "account/rateLimitResetCredit/consume", "params": params}]
+        )
+        result = answers.get(2, {}).get("result")
+        outcome = result.get("outcome") if isinstance(result, dict) else None
+        return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
+
+    outcome = _reset_requests.redeem("codex", claim, lambda answer: answer != "error")
+    _forget_quota("codex")
+    return outcome
 
 
-def use_cli_reset(cli: str, settings: Settings) -> str:
+def _claude_version(binary: str) -> str | None:
+    """Read the version of the installed Claude Code, which its service wants in each request.
+
+    Args:
+        binary: The ``claude`` binary.
+
+    Returns:
+        The version, or ``None`` when it cannot be read.
+    """
+    try:
+        result = subprocess.run(
+            [*cli_argv(binary), "--version"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_TIMEOUT_SECONDS,
+            env=claude_env(),
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = _VERSION.search(result.stdout) if result.returncode == 0 else None
+    return found.group() if found else None
+
+
+def _claude_account_env(account_id: str) -> dict[str, str]:
+    """Return the environment that the ``claude`` of one account gets.
+
+    Args:
+        account_id: The account.
+
+    Returns:
+        The environment.
+
+    Raises:
+        AccountError: ``removed`` when the folder of an added account is gone.
+    """
+    return {**claude_env(), **cli_accounts.folder_env("claude-code", account_id)}
+
+
+def _use_claude_reset(settings: Settings, account_id: str, credit_id: str | None) -> dict[str, str]:
+    """Use one of a Claude account's limit resets, then read its limits again.
+
+    Args:
+        settings: Settings with the image and state folder.
+        account_id: The account.
+        credit_id: The reset that the user picked, or ``None`` for the next one.
+
+    Returns:
+        ``{outcome}``, with a ``reason`` when Claude did not confirm the reset or the new limits.
+    """
+    key = _account_key("claude-code", account_id)
+    try:
+        account = None if account_id == cli_accounts.FIRST else cli_accounts.find("claude-code", account_id)
+        env = _claude_account_env(account_id)
+    except AccountError:
+        return {"outcome": "noCredit"}
+
+    def read() -> dict[str, Any]:
+        """Read the account's quota, or take it from the cache."""
+        return _cached_quota(key, lambda: _read_account("claude", account) if account else read_claude_quota(settings))
+
+    credits = read()["credits"] or {}
+    # Only a reset that this account shows now, because the page can be older than its sign-in.
+    shown = [credits.get("next_id"), *(option["id"] for option in credits.get("options", []))]
+    grant_id = credit_id or credits.get("next_id")
+    binary = cli_accounts.find_cli("claude")
+    version = _claude_version(binary) if binary and grant_id in shown else None
+    if not grant_id or not version:
+        return {"outcome": "noCredit"}
+    try:
+        outcome = _reset_requests.redeem(
+            str(claude_reset_credits.config_dir(env)),
+            lambda request_id: claude_reset_credits.claim_reset(env, version, str(grant_id), request_id),
+            lambda _answer: True,
+        )
+    except claude_reset_credits.ClaudeResetError as error:
+        return {"outcome": "error", "reason": error.reason}
+    for delay in (0, *_REFRESH_DELAYS):
+        time.sleep(delay)
+        _forget_quota(key)
+        if read()["status"] == "ok" or outcome != "reset":
+            return {"outcome": outcome}
+    return {"outcome": outcome, "reason": "limitsUnconfirmed"}
+
+
+def use_cli_reset(
+    cli: str, settings: Settings, account_id: str = cli_accounts.FIRST, credit_id: str | None = None
+) -> dict[str, str]:
     """Use one of a CLI account's own limit resets.
-
-    Only Codex has a reset that Skynet can use. Claude's reset would need its
-    sign-in token, which Skynet does not read (SKY-1209).
 
     Args:
         cli: The CLI id.
         settings: Application settings.
+        account_id: The account. Codex offers its resets only for the first one.
+        credit_id: The reset that the user picked. Only Claude has more than one kind.
 
     Returns:
-        The outcome from :func:`use_codex_reset`, or ``unsupported`` for
-        another CLI.
+        ``{outcome}``: the outcome from :func:`use_codex_reset`, or ``unsupported`` for a CLI
+        without resets. Claude also gives a ``reason`` (see :func:`_use_claude_reset`).
     """
-    if cli != "codex":
-        return "unsupported"
-    outcome = use_codex_reset(settings)
-    if outcome == "reset":
-        # The reset runs with the Mac's own sign-in, which is the first account.
-        cli_accounts.clear_limit(_ACCOUNT_PROVIDERS[cli], cli_accounts.FIRST)
-    return outcome
+    if cli == "claude":
+        answer = _use_claude_reset(settings, account_id, credit_id)
+    elif cli == "codex":
+        # The reset runs with the login folder's sign-in, which is the first account.
+        answer = {"outcome": use_codex_reset(settings) if account_id == cli_accounts.FIRST else "noCredit"}
+    else:
+        return {"outcome": "unsupported"}
+    if answer["outcome"] == "reset":
+        cli_accounts.clear_limit(_ACCOUNT_PROVIDERS[cli], account_id)
+    return answer
 
 
 def read_codex_quota(settings: Settings) -> dict[str, Any]:
-    """Read Codex's used percent for each window, its model limits and its credits.
+    """Read Codex's used percent for each window and its limit resets.
+
+    Local chats use the Mac's own ``codex`` sign-in, so its numbers win over those of the
+    account in Skynet's login folder when the two differ.
 
     Args:
         settings: Settings with the image and state folder.
 
     Returns:
         The quota document; ``reconnect`` when Codex is signed out, and
-        ``unavailable`` when codex cannot answer. When only the user's own
-        ``codex`` is signed in, the document comes from it and has
-        ``host: true``: Local chat can use that sign-in, and runs cannot.
+        ``unavailable`` when codex cannot answer. A document from the user's own
+        ``codex`` has ``host: true``: Local chat can use that sign-in, and runs cannot.
     """
     vm = _codex_quota(*_codex_rate_limits(lambda requests: _codex_requests(settings, requests)))
-    binary = find_codex() if vm["status"] != "ok" else None
+    binary = find_codex()
     if binary is None:
         return vm
     host = _codex_quota(*_codex_rate_limits(lambda requests: _host_codex_requests(binary, requests)))
-    if host["status"] != "ok":
+    if host["account"]:
+        _refresh_codex_account(host["account"]["email"])
+    if vm["status"] == "ok" and vm["account"] == host["account"]:
+        return vm
+    if host["status"] != "ok" and not host["account"]:
         return vm
     # The reset button acts on the login folder's account, so a host read offers none.
     return {**host, "credits": None, "host": True}
+
+
+def _refresh_codex_account(email: str | None) -> None:
+    """Save who is signed in to the Mac's own ``codex`` when that changed outside Skynet, such as in a terminal.
+
+    The token history counts a session by the saved vendor id, so an old id hides the new account's use.
+
+    Args:
+        email: The email that the last read gave.
+    """
+    try:
+        account = cli_accounts.find("codex-cli", cli_accounts.FIRST)
+        if email and account.email != email and (account.email or account.vendor_id):
+            keep_codex_email(account)
+    except AccountError as error:
+        logger.warning("The Codex account was not refreshed: %s", error.reason)
 
 
 def _codex_quota(
@@ -774,28 +976,19 @@ def _codex_quota(
     if signed_out:
         return _quota("reconnect")
     account = _account(account_info.get("email"), account_info.get("planType")) if account_info else None
-    limits = result.get("rateLimits") if result else None
+    result = result or {}
+    by_id = result.get("rateLimitsByLimitId")
+    by_id = by_id if isinstance(by_id, dict) else {}
+    # ``rateLimits`` can be the snapshot of one model; the plan's own one has the id "codex".
+    limits = by_id.get("codex") or result.get("rateLimits")
     if not isinstance(limits, dict):
         return _quota("unavailable", account=account)
-    windows = [item for item in (_codex_window(limits.get(key)) for key in ("primary", "secondary")) if item]
-    windows.sort(key=lambda item: item["window"] != "5h")
-    models = []
-    by_id = result.get("rateLimitsByLimitId")
-    for limit_id, other in (by_id if isinstance(by_id, dict) else {}).items():
-        if not isinstance(other, dict) or limit_id == limits.get("limitId"):
-            continue
-        name = other.get("limitName") or limit_id
-        # A model limit shows its tightest window, like Claude's one weekly model limit.
-        tightest = max(
-            (item for item in (_codex_window(other.get(key)) for key in ("primary", "secondary")) if item),
-            key=lambda item: item["used_percent"],
-            default=None,
-        )
-        if tightest is not None:
-            models.append(
-                {"name": str(name), "used_percent": tightest["used_percent"], "resets_at": tightest["resets_at"]}
-            )
-    balance = limits.get("credits") if isinstance(limits.get("credits"), dict) else {}
+    plan = limits.get("planType") or (account or {}).get("plan")
+    windows = _codex_windows(limits, plan)
+    models = _codex_credit_limit(limits)
+    if not windows and not models and _is_codex_plan(limits) and any(limits.get(key) for key in _CODEX_LIMITS):
+        # Codex sent limits that this module cannot read, so an empty "ok" would look like no use.
+        return _quota("unknown", account=account)
     resets = result.get("rateLimitResetCredits") if isinstance(result.get("rateLimitResetCredits"), dict) else {}
     expiries = [
         credit["expiresAt"]
@@ -803,88 +996,197 @@ def _codex_quota(
         if isinstance(credit, dict) and credit.get("status") == "available" and _iso(credit.get("expiresAt"))
     ]
     credits = _credits(
-        balance=None if balance.get("unlimited") else balance.get("balance"),
         resets_available=resets.get("availableCount"),
         resets_expire_at=_iso(min(expiries)) if expiries else None,
     )
     return _quota("ok", windows, account, models=models, credits=credits)
 
 
-def _codex_window(entry: Any) -> dict[str, Any] | None:
-    """Map one Codex limit window to a window entry.
+def _codex_windows(limits: dict[str, Any], plan: Any) -> list[dict[str, Any]]:
+    """Map the windows of one Codex limit snapshot, whatever their length is.
 
     Args:
-        entry: A ``primary`` or ``secondary`` object.
+        limits: The snapshot, with ``primary`` and ``secondary``.
+        plan: The account's plan, such as ``plus``.
 
     Returns:
-        The window entry, or ``None`` for an unknown length or a bad percent.
+        One entry for each window name, the most used one when two share a name.
     """
-    if not isinstance(entry, dict):
+    if not _is_codex_plan(limits):
+        return []
+    monthly = isinstance(plan, str) and plan.lower() in _CODEX_MONTHLY_PLANS
+    found: dict[str, dict[str, Any]] = {}
+    for key, usual in (("primary", _MONTH_MINUTES if monthly else 300), ("secondary", _WEEK_MINUTES)):
+        entry = limits.get(key)
+        if not isinstance(entry, dict):
+            continue
+        minutes = _number(entry.get("windowDurationMins")) or usual
+        name = "month" if minutes >= _MONTH_MINUTES else "7d" if minutes >= _WEEK_MINUTES else "5h"
+        _keep_tightest(found, _window(name, entry.get("usedPercent"), _iso(entry.get("resetsAt"))))
+    return sorted(found.values(), key=lambda item: _WINDOW_ORDER.index(item["window"]))
+
+
+def _is_codex_plan(limits: dict[str, Any]) -> bool:
+    """Say whether a snapshot is the plan's own one, not the limit of one model.
+
+    Args:
+        limits: The snapshot; older Codex versions send no ``limitId``.
+
+    Returns:
+        Whether its windows are the plan's windows.
+    """
+    return limits.get("limitId") in (None, "", "codex")
+
+
+def _codex_credit_limit(limits: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read the monthly credit limit that a workspace gives each member.
+
+    Args:
+        limits: The snapshot, with ``individualLimit``.
+
+    Returns:
+        One ``models`` entry, because it is not a window of the plan, or none.
+    """
+    own = limits.get("individualLimit")
+    if not _is_codex_plan(limits) or not isinstance(own, dict):
+        return []
+    remaining = _finite(own.get("remainingPercent"))
+    return [] if remaining is None else [_limit(MONTHLY_CREDITS, 100 - remaining, _iso(own.get("resetsAt")))]
+
+
+def merge_codex_limits(previous: dict[str, Any] | None, update: dict[str, Any]) -> dict[str, Any] | None:
+    """Merge a live, partial Codex limit snapshot (T3 ``mergeCodexRateLimits``).
+
+    Args:
+        previous: The chat's merged snapshot, or ``None``.
+        update: The ``rateLimits`` of ``account/rateLimits/updated``.
+
+    Returns:
+        The merged snapshot. The limit of one model never changes the plan's own one.
+    """
+    if not _is_codex_plan(update):
+        return previous
+    return {
+        **(previous or {}),
+        **{key: update[key] for key in ("limitId", "planType", *_CODEX_LIMITS) if key in update},
+    }
+
+
+def _keep_tightest(found: dict[str, dict[str, Any]], entry: dict[str, Any] | None) -> None:
+    """Keep a window entry when no entry of its name is more used.
+
+    Args:
+        found: The entries by window name; it gets the entry.
+        entry: The entry, or ``None``.
+    """
+    if entry is not None and (
+        entry["window"] not in found or entry["used_percent"] > found[entry["window"]]["used_percent"]
+    ):
+        found[entry["window"]] = entry
+
+
+def _antigravity_reset(text: Any) -> str | None:
+    """Read the reset time of one Antigravity bucket.
+
+    Args:
+        text: The ISO time.
+
+    Returns:
+        The ISO UTC time, or ``None`` for no time and for the Unix epoch, which agy gives an unused bucket.
+    """
+    try:
+        found = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
         return None
-    window = _CODEX_WINDOWS.get(entry.get("windowDurationMins"))  # type: ignore[arg-type]
-    return _window(window, entry.get("usedPercent"), _iso(entry.get("resetsAt"))) if window else None
+    return _iso((found if found.tzinfo else found.replace(tzinfo=UTC)).timestamp())
 
 
-def parse_antigravity_usage(text: str) -> dict[str, list[dict[str, Any]]]:
-    """Read the used percent of each window from ``agy usage`` output.
+def parse_antigravity_usage(text: str) -> dict[str, list[dict[str, Any]]] | None:
+    """Read the used percent of each bucket from ``agy usage --json`` output.
 
     Args:
-        text: agy's stdout, such as
-            ``Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z``.
+        text: agy's stdout. Text after the JSON object is ignored.
 
     Returns:
-        ``{"windows": [...], "models": [...]}``. The windows come from the
-        first group; each other group gives one model limit named after the
-        group, at its tightest window. Rows of another shape are skipped, so
-        both lists are empty when no row matches.
+        ``{"windows": [...], "models": [...]}``. The windows come from the Gemini group; each bucket of
+        another group is a model limit, such as ``Claude and GPT weekly``. Both lists are empty for a managed
+        account, whose limits Google does not report. ``None`` when the output has no usable limit.
     """
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for line in text.splitlines():
-        cells = [cell.strip() for cell in line.split("\t")]
-        if len(cells) != 4:
-            continue
-        group, label, remaining, resets_at = cells
-        window = _ANTIGRAVITY_WINDOWS.get(label)
-        percent = _ANTIGRAVITY_PERCENT.fullmatch(remaining)
-        if not group or window is None or percent is None:
-            continue
-        reset = None if resets_at == _ANTIGRAVITY_NO_RESET or not resets_at else resets_at
-        entry = _window(window, 100.0 - float(percent.group(1)), reset)
-        if entry is not None:
-            groups.setdefault(group, []).append(entry)
-    if not groups:
-        return {"windows": [], "models": []}
-    (_, first), *others = groups.items()
-    windows = sorted(first, key=lambda item: item["window"] != "5h")
-    models = []
-    for name, entries in others:
-        tightest = max(entries, key=lambda item: item["used_percent"])
-        models.append({"name": name, "used_percent": tightest["used_percent"], "resets_at": tightest["resets_at"]})
-    return {"windows": windows, "models": models}
+    try:
+        output, _ = json.JSONDecoder().raw_decode(text.lstrip())
+        if output["status"] != "SUCCESS" or output["command"]["name"] != "usage":
+            return None
+        groups = output["command"]["data"]["groups"]
+        if all(group.get("buckets") == [] for group in groups) and any(
+            _ANTIGRAVITY_MANAGED.search(str(group.get("description"))) for group in groups
+        ):
+            return {"windows": [], "models": []}
+        windows: dict[str, dict[str, Any]] = {}
+        models = []
+        for group in groups:
+            name = _ANTIGRAVITY_FAMILY.sub(r"\1", (group.get("name") or "").strip())
+            for bucket in group.get("buckets") or []:
+                family = name or _antigravity_family(bucket["id"])
+                window, kind = _ANTIGRAVITY_WINDOWS.get(bucket.get("window"), (None, None))
+                left = bucket.get("remaining_fraction")
+                if not isinstance(left, int | float):
+                    continue
+                entry = _window(window or "", (1 - left) * 100, _antigravity_reset(bucket.get("reset_time")))
+                if entry is None:
+                    continue
+                if window and family.lower() == "gemini":
+                    _keep_tightest(windows, entry)
+                    continue
+                label = f"{family} {kind or (bucket.get('name') or '').strip() or 'quota'}"
+                rank = {"gemini": 0, "claude and gpt": 1}.get(family.lower(), 2)
+                order = (rank, {"session": 0, "weekly": 1}.get(kind or "", 2), str(bucket.get("id")))
+                models.append((order, _limit(label, entry["used_percent"], entry["resets_at"])))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not windows and not models:
+        return None
+    return {
+        "windows": sorted(windows.values(), key=lambda item: _WINDOW_ORDER.index(item["window"])),
+        "models": [model for _, model in sorted(models, key=lambda item: item[0])],
+    }
+
+
+def _antigravity_family(bucket_id: str) -> str:
+    """Name the model family of a bucket whose group has no name.
+
+    Args:
+        bucket_id: The bucket's id, such as ``gemini-5h``.
+
+    Returns:
+        The family.
+    """
+    if bucket_id.startswith("gemini-"):
+        return "Gemini"
+    return "Claude and GPT" if bucket_id.startswith("3p-") else "Antigravity"
 
 
 def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
-    """Read Antigravity's used percent for each window from ``agy usage``.
+    """Read Antigravity's used percent for each window from ``agy usage --json``.
 
     Args:
-        settings: Settings with the image and state folder.
+        settings: Settings with the state folder, which holds the sign-in of the chats.
 
     Returns:
-        The quota document; ``reconnect`` when agy asks for a sign-in, and
-        ``unavailable`` when agy cannot answer or prints no known row.
+        The quota document; ``reconnect`` when no Google account is signed in, ``unknown`` when agy is too old for
+        the command, and ``unavailable`` when agy cannot answer or gives no usable limit.
     """
-    # The helper reads the limits of the Google sign-in, which say nothing about an API key or a Cloud project.
-    if cli_settings.value_for("antigravity", "signInType") not in (None, "oauth-personal"):
+    # An API key and a Cloud project have no account quota.
+    if cli_settings.value_for("antigravity", "signInType") not in (None, "oauth-personal", "oauth-business"):
         return _quota("unavailable")
-    result = read_with_login("antigravity", settings, _ANTIGRAVITY_READ, seconds=_TIMEOUT_SECONDS)
-    if result is None:
+    if not settings.local_state_dir:
         return _quota("unavailable")
-    if antigravity_signed_out(result.stdout + result.stderr):
-        return _quota("reconnect")
-    found = _ANTIGRAVITY_ACCOUNT.findall(result.stdout)
-    account = _account(found[-1] if found else None, None)
-    parsed = parse_antigravity_usage(result.stdout) if result.ok else {"windows": [], "models": []}
-    if not parsed["windows"]:
+    result = antigravity_usage.read_usage(Path(settings.local_state_dir))
+    account = _account(result.email, None)
+    if result.state != "ok":
+        status = {"sign_in": "reconnect", "update": "unknown"}.get(result.state, "unavailable")
+        return _quota(status, account=account)
+    parsed = parse_antigravity_usage(result.stdout)
+    if parsed is None:
         return _quota("unavailable", account=account)
     return _quota("ok", parsed["windows"], account, models=parsed["models"])
 
@@ -957,38 +1259,119 @@ def keep_codex_email(account: CliAccount) -> None:
     cli_accounts.keep_email(account.provider_id, account.id, email, generation)
 
 
-def _read_claude_account(account: CliAccount) -> dict[str, Any]:
-    """Read the limits of an added Claude Code account with the user's own ``claude``.
-
-    ``/usage`` starts no model turn. Skynet's own Claude token never goes to this process:
-    it would show the first account's limits under this account's name.
-
-    Args:
-        account: The added account.
+def _read_claude_host() -> dict[str, Any]:
+    """Read the limits of the Mac's own Claude Code sign-in.
 
     Returns:
-        The quota document, ``unknown`` when ``/usage`` prints no plan numbers.
+        The quota document, which names the Mac's account also when the read fails.
+    """
+    quota = _read_claude_account(None)
+    if quota["status"] == "reconnect" or quota["account"]:
+        return quota
+    return {**quota, "account": _mac_claude_account()}
+
+
+def _ask_claude(process: subprocess.Popen[str], request: str, request_id: str, seconds: float) -> dict[str, Any] | None:
+    """Send one control request to a running ``claude`` and wait for its answer.
+
+    Args:
+        process: The process, which reads ``stream-json``.
+        request: The request line.
+        request_id: The ``request_id`` of the request.
+        seconds: How long to wait. The process ends when no answer came in that time.
+
+    Returns:
+        The answer, or ``None`` for an error or no answer.
+    """
+    assert process.stdin is not None
+    assert process.stdout is not None
+    timer = threading.Timer(seconds, _kill_group, (process,))
+    timer.start()
+    try:
+        process.stdin.write(f"{request}\n")
+        process.stdin.flush()
+        for line in process.stdout:
+            if '"control_response"' not in line:
+                continue
+            try:
+                body = json.loads(line).get("response")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(body, dict) and body.get("request_id") == request_id:
+                answer = body.get("response")
+                return answer if body.get("subtype") == "success" and isinstance(answer, dict) else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        timer.cancel()
+    return None
+
+
+def _claude_probe_account(info: Any) -> tuple[dict[str, str | None] | None, bool]:
+    """Read who Claude Code is signed in as from its ``initialize`` answer.
+
+    Args:
+        info: The answer's ``account``.
+
+    Returns:
+        ``({email, plan} or None, whether Claude Code named any sign-in)``.
+    """
+    if not isinstance(info, dict):
+        return None, False
+    plan = info.get("subscriptionType")
+    if isinstance(plan, str):
+        plan = re.sub(r"^claude\s+", "", plan.strip(), flags=re.IGNORECASE)
+    sources = (info.get("tokenSource"), info.get("apiKeySource"))
+    provider = info.get("apiProvider")
+    named = any(source and source != "none" for source in sources) or provider not in (None, "firstParty")
+    account = _account(info.get("email"), plan)
+    return account, account is not None or named
+
+
+def _has_saved_plan(info: Any, env: dict[str, str]) -> bool:
+    """Tell whether ``claude`` runs on a subscription whose sign-in is in its folder.
+
+    An API key or a token in the environment is another account than the one in the folder.
+
+    Args:
+        info: The ``account`` object of the answer.
+        env: The environment of the process.
+
+    Returns:
+        Whether the folder's sign-in is the one in use.
+    """
+    if not isinstance(info, dict) or env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return False
+    return bool(info.get("subscriptionType")) and info.get("apiKeySource") in (None, "", "none")
+
+
+def _read_claude_account(account: CliAccount | None) -> dict[str, Any]:
+    """Ask the user's own ``claude`` for the limits of one sign-in, as T3 Code does.
+
+    The session gets no prompt, so it starts no model call. It runs in the environment of a chat,
+    so the numbers are those of the account that the chats use. Skynet's own Claude token never
+    goes to this process: it would show that token's limits under this account's name.
+
+    Args:
+        account: The added account, or ``None`` for the Mac's own sign-in.
+
+    Returns:
+        The quota document. It names the account also when only the usage answer fails.
     """
     binary = cli_accounts.find_cli("claude")
     if binary is None:
         return _quota("unavailable")
-    generation = cli_accounts.sign_in_generation(account.provider_id, account.id)
-    env = {
-        **cli_env(),
-        **windows_env(),
-        **cli_settings.user_env(account.provider_id),
-        "PATH": search_path(),
-        "DISABLE_AUTOUPDATER": "1",
-        **cli_accounts.folder_env(account.provider_id, account.id),
-    }
-    # An empty folder, so ``--setting-sources project`` loads no settings file.
+    account_id = account.id if account else cli_accounts.FIRST
+    generation = cli_accounts.sign_in_generation("claude-code", account_id)
+    env = _claude_account_env(account_id)
+    # An empty folder, so no project setting changes the answer.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         try:
             process = subprocess.Popen(
-                [*cli_argv(binary), *_CLAUDE_ACCOUNT_READ],
-                stdin=subprocess.DEVNULL,
+                [*cli_argv(binary), *CLAUDE_LIST_ARGS],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.DEVNULL,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -998,40 +1381,123 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
             )
         except OSError:
             return _quota("unavailable")
+        usage = None
         with _account_process(account, process, generation):
             try:
-                output, _ = process.communicate(timeout=_CLAUDE_USAGE_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
+                ready = _ask_claude(process, CLAUDE_INITIALIZE, "models", _CLAUDE_USAGE_TIMEOUT_SECONDS)
+                if ready is not None:
+                    usage = _ask_claude(process, _CLAUDE_GET_USAGE, "usage", _CLAUDE_ANSWER_SECONDS)
+            finally:
                 _kill_group(process)
-                process.communicate()
-                return _quota("unavailable")
-    parsed = parse_claude_usage(output)
-    if parsed["status"] == "ok":
-        try:
-            config = (cli_accounts.folder(account.provider_id, account.id) / ".claude.json").read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            config = None
-        return _quota("ok", parsed["windows"], _parse_claude_account(config), models=parsed["models"])
+                with contextlib.suppress(OSError):
+                    process.communicate()
     # A sign-out stopped this read, so no other command may touch the folder now.
-    if process.returncode < 0 or process in _stopped_reads:
+    if process in _stopped_reads:
         return _quota("unavailable")
-    # ``/usage`` of a signed-out CLI can print only the cost of its empty session.
-    if parsed["status"] == "reconnect" or cli_accounts.signed_in(account.provider_id, account.id) is False:
+    info = ready.get("account") if ready else None
+    who, signed_in = _claude_probe_account(info)
+    quota = {**parse_claude_limits(usage), "account": who}
+    if quota["windows"] or quota["models"]:
+        if _has_saved_plan(info, env):
+            quota["credits"] = claude_reset_credits.read_credits(env, lambda: _claude_version(binary))
+        return quota
+    if signed_in or (account is None and ready is None):
+        return quota
+    # An added account has its own sign-in check, and only its clear answer asks for a new sign-in.
+    if account is None or cli_accounts.signed_in("claude-code", account_id) is False:
         return _quota("reconnect")
-    return _quota("unknown" if process.returncode == 0 else "unavailable")
+    return _quota("unavailable")
+
+
+def parse_droid_limits(answer: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read the windows from Factory's answer. The service is not documented, so a part that does not parse is left out.
+
+    Args:
+        answer: The JSON answer.
+
+    Returns:
+        The windows of the plan, and one row for each window of the cheaper Droid Core pool. A full Droid
+        Core pool does not stop the other models, so it must not be one of the windows.
+    """
+    limits = answer.get("limits") if isinstance(answer, dict) else None
+    pools = limits if isinstance(limits, dict) else {}
+    windows: list[dict[str, Any]] = []
+    core: list[dict[str, Any]] = []
+    for key, window, word in _DROID_WINDOWS:
+        for pool in ("standard", "core"):
+            entries = pools.get(pool)
+            entry = entries.get(key) if isinstance(entries, dict) else None
+            if not isinstance(entry, dict) or (used := _finite(entry.get("usedPercent"))) is None:
+                continue
+            # No end time: the window starts with the next message.
+            resets_at = _iso_time(entry.get("windowEnd"))
+            if pool == "core":
+                core.append(_limit(f"Droid Core {word}", used, resets_at))
+            elif (row := _window(window, used, resets_at)) is not None:
+                windows.append(row)
+    return windows, core
+
+
+def _read_droid(account_id: str) -> dict[str, Any]:
+    """Read the limits of one Droid account with its own sign-in.
+
+    Args:
+        account_id: The account.
+
+    Returns:
+        The quota document: ``reconnect`` without a sign-in, and ``unavailable`` when the sign-in is too old,
+        as only Droid can renew it.
+
+    Raises:
+        AccountError: ``removed`` when the folder of an added account is gone.
+    """
+    first = account_id == cli_accounts.FIRST
+    home = Path.home() if first else cli_accounts.folder(cli_accounts.DROID, account_id)
+    generation = cli_accounts.sign_in_generation(cli_accounts.DROID, account_id)
+    try:
+        sign_in = droid_credentials.read_sign_in(home)
+    except LoginFolderError:
+        return _quota("unavailable")
+    if sign_in is None:
+        return _quota("reconnect")
+    account = _account(sign_in.email, None)
+    if account:
+        cli_accounts.keep_email(cli_accounts.DROID, account_id, sign_in.email, generation)
+    if sign_in.expires_at is not None and sign_in.expires_at <= time.time():
+        return _quota("unavailable", account=account)
+    try:
+        windows, core = parse_droid_limits(droid_usage.read_limits(sign_in.access_token))
+    except droid_usage.DroidSignInRefusedError:
+        return _quota("unavailable", account=account)
+    return _quota("ok" if windows else "unavailable", windows, account, models=core if windows else None)
+
+
+def read_droid_quota(settings: Settings) -> dict[str, Any]:
+    """Read the limits of the first Droid account, which is the user's own sign-in.
+
+    Args:
+        settings: Application settings, which this read does not need.
+
+    Returns:
+        The quota document.
+    """
+    del settings
+    return _read_droid(cli_accounts.FIRST)
 
 
 def _read_account(cli: str, account: CliAccount) -> dict[str, Any]:
     """Read the limits of one added account.
 
     Args:
-        cli: ``claude`` or ``codex``.
+        cli: ``claude``, ``codex`` or ``droid``.
         account: The added account.
 
     Returns:
         The quota document; ``unavailable`` when the account went away during the read.
     """
     try:
+        if cli == "droid":
+            return _read_droid(account.id)
         return _read_claude_account(account) if cli == "claude" else _read_codex_account(account)
     except AccountError:
         return _quota("unavailable")
@@ -1040,11 +1506,9 @@ def _read_account(cli: str, account: CliAccount) -> dict[str, Any]:
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
-    An ``unavailable`` or ``unknown`` read keeps the last good quota: a CLI
-    that fails one read often answers the next, and old numbers help the
-    user more than an empty panel. The good quota stays
-    only for ``_GOOD_QUOTA_SECONDS`` after its own read, and only while
-    none of its limits passed its reset time.
+    An ``unavailable`` or ``unknown`` read keeps the last good quota of the same account, as
+    T3 Code does: a CLI that fails one read often answers the next. The limits that passed
+    their reset time go away, because their numbers are no longer true.
 
     Args:
         cli: The CLI id.
@@ -1059,42 +1523,180 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
             generation = _cache_generation
         if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
+        started = time.monotonic()
         quota = reader()
         now = time.monotonic()
         with _cache_lock:
             if generation != _cache_generation:
                 return quota
             if quota["status"] == "ok":
+                newer = [entry for at, entry in _chat_limits.pop(cli, {}).values() if at > started]
+                quota = _with_limits(quota, newer)
                 _last_good[cli] = (now, quota)
             elif quota["status"] == "reconnect":
                 _last_good.pop(cli, None)
             else:
                 good = _last_good.get(cli)
-                if good is not None and now - good[0] < _GOOD_QUOTA_SECONDS and not _reset_passed(good[1]):
-                    quota = good[1]
+                if good is not None and _same_account(quota, good[1]):
+                    kept = _without_passed(good[1])
+                    if kept["windows"] or kept["models"]:
+                        quota = kept
+                        _last_good[cli] = (good[0], kept)
+                else:
+                    _last_good.pop(cli, None)
             _cache[cli] = (now, quota)
         return quota
 
 
-def _reset_passed(quota: dict[str, Any]) -> bool:
-    """Tell whether a window or model limit of a quota passed its reset time.
+def _same_account(quota: dict[str, Any], good: dict[str, Any]) -> bool:
+    """Tell whether a failed read can be of the same account as the last good one.
+
+    The user can sign in to another account outside Skynet.
+
+    Args:
+        quota: The quota of the failed read.
+        good: The last good quota.
+
+    Returns:
+        ``False`` only when both name an account and the emails differ.
+    """
+    now, then = quota.get("account"), good.get("account")
+    return not now or not then or now["email"] == then["email"]
+
+
+def _without_passed(quota: dict[str, Any]) -> dict[str, Any]:
+    """Remove the windows and model limits that passed their reset time.
 
     Args:
         quota: A quota document.
 
     Returns:
-        ``True`` when at least one ``resets_at`` is in the past.
+        The same document when no reset time passed, else a copy with the other limits.
     """
     now = datetime.now(UTC)
-    for item in (*quota["windows"], *quota.get("models", [])):
+
+    def current(item: dict[str, Any]) -> bool:
+        """Tell whether a limit has no reset time or one that is still to come."""
         try:
-            resets_at = item.get("resets_at")
-            if resets_at is not None and datetime.fromisoformat(resets_at) <= now:
-                return True
+            return item.get("resets_at") is None or datetime.fromisoformat(item["resets_at"]) > now
         except (ValueError, TypeError):
             # TypeError: a reset time with no time zone cannot be compared with an aware ``now``.
-            continue
-    return False
+            return True
+
+    kept = {key: [item for item in quota.get(key, []) if current(item)] for key in ("windows", "models")}
+    if all(len(kept[key]) == len(quota.get(key, [])) for key in kept):
+        return quota
+    return {**quota, **kept}
+
+
+def _with_limits(quota: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Put newer limits into a quota (T3 ``applyUsageLimitsUpdate``).
+
+    Args:
+        quota: A quota document.
+        entries: ``windows`` or ``models`` entries; one with no reset time keeps the old time.
+
+    Returns:
+        The quota with the entries, or the same document when nothing changed.
+    """
+    # A sign-in with no plan limits has none to update.
+    if not entries or (quota["status"] == "ok" and not quota["windows"] and not quota["models"]):
+        return quota
+    merged = {key: list(quota[key]) for key in ("windows", "models")}
+    for entry in entries:
+        key, name = ("windows", "window") if "window" in entry else ("models", "name")
+        rows = merged[key]
+        at = next((index for index, row in enumerate(rows) if row[name] == entry[name]), None)
+        if at is None:
+            rows.append(entry)
+        else:
+            rows[at] = {**entry, "resets_at": entry["resets_at"] or rows[at]["resets_at"]}
+    merged["windows"].sort(key=lambda row: _WINDOW_ORDER.index(row["window"]))
+    if merged["windows"] == quota["windows"] and merged["models"] == quota["models"]:
+        return quota
+    return {**quota, **merged, "status": "ok"}
+
+
+def note_claude_limit(account_id: str, info: dict[str, Any], overage_model: str | None) -> None:
+    """Show the limit that a running chat reported in the usage bars at once.
+
+    Args:
+        account_id: The account that the chat uses.
+        info: The ``rate_limit_info`` of a ``rate_limit_event``.
+        overage_model: The model that the ``seven_day_overage_included`` window counts, when known.
+    """
+    kind, used = info.get("rateLimitType"), _finite(info.get("utilization"))
+    if used is None:
+        return
+    resets = _finite(info.get("resetsAt"))
+    resets_at = _iso(resets) if resets is not None and resets > 0 else None
+    entry = _limit(overage_model or "", used * 100, resets_at)
+    if kind in _CLAUDE_WINDOWS:
+        del entry["name"]
+        entry = {"window": _CLAUDE_WINDOWS[kind], **entry}
+    elif kind != "seven_day_overage_included" or not overage_model:
+        return
+    _note_limits("claude-code", account_id, [entry])
+
+
+def note_claude_usage(account_id: str, usage: dict[str, Any]) -> None:
+    """Show the limits that a chat's own ``get_usage`` answer gave in the usage bars at once.
+
+    Args:
+        account_id: The account that the chat uses.
+        usage: The answer's ``response``.
+    """
+    quota = parse_claude_limits(usage)
+    _note_limits("claude-code", account_id, [*quota["windows"], *quota["models"]])
+
+
+def note_codex_limits(account_id: str, snapshot: dict[str, Any], previous: dict[str, Any] | None) -> None:
+    """Show the limits that a running Codex chat reported in the usage bars at once.
+
+    Args:
+        account_id: The account that the chat uses.
+        snapshot: The chat's merged snapshot (:func:`merge_codex_limits`).
+        previous: The merged snapshot before this one. Codex repeats old limits with each
+            message, so only a limit that changed can replace a newer read.
+    """
+
+    def entries(limits: dict[str, Any]) -> list[dict[str, Any]]:
+        """List the limits of one snapshot.
+
+        Args:
+            limits: The snapshot.
+
+        Returns:
+            Its ``windows`` and ``models`` entries.
+        """
+        return [*_codex_windows(limits, limits.get("planType")), *_codex_credit_limit(limits)]
+
+    old = entries(previous) if previous else []
+    _note_limits("codex-cli", account_id, [entry for entry in entries(snapshot) if entry not in old])
+
+
+def _note_limits(provider_id: str, account_id: str, entries: list[dict[str, Any]]) -> None:
+    """Keep the limits of a chat for the bars, and for a read that runs now.
+
+    Args:
+        provider_id: The chat's provider.
+        account_id: The account that the chat uses.
+        entries: ``windows`` or ``models`` entries.
+    """
+    key = _account_key(provider_id, account_id)
+    with _cache_lock:
+        now = time.monotonic()
+        for entry in entries:
+            name = ("window", entry["window"]) if "window" in entry else ("name", entry["name"])
+            _chat_limits.setdefault(key, {})[name] = (now, entry)
+        cached = _cache.get(key)
+        if cached is None or cached[1]["status"] == "reconnect":
+            return
+        quota = _with_limits(cached[1], entries)
+        if quota is not cached[1]:
+            good = _last_good.get(key)
+            _cache[key] = (cached[0], quota)
+            _last_good[key] = (good[0] if good and good[1] is cached[1] else now, quota)
 
 
 def _start_read(cli: str, reader: Callable[[], dict[str, Any]]) -> Future[dict[str, Any]]:
@@ -1180,6 +1782,21 @@ def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) 
     return _read_all({cli: readers[cli] for cli in CLI_IDS}, wait_seconds)
 
 
+def read_first_droid_quota(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) -> dict[str, Any]:
+    """Read the limits of the first Droid account, with the caching of :func:`read_cli_quotas`.
+
+    Droid is an agent that the user adds, so it is not one of :data:`CLI_IDS`.
+
+    Args:
+        settings: Application settings.
+        wait_seconds: How long to wait for the read before an answer.
+
+    Returns:
+        The quota document.
+    """
+    return _read_all({"droid": partial(read_droid_quota, settings)}, wait_seconds)["droid"]
+
+
 def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
     """Read the limits of every account that the user added, with the caching of :func:`read_cli_quotas`.
 
@@ -1189,8 +1806,8 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
         wait_seconds: How long to wait for the reads before an answer.
 
     Returns:
-        ``{account_name, order, accounts: [{id, name, quota}]}`` for ``claude`` and ``codex``. ``order`` has
-        the ids of all accounts in the order of the account list. ``account_name`` and ``name`` come
+        ``{account_name, order, accounts: [{id, name, quota}]}`` for ``claude``, ``codex`` and ``droid``.
+        ``order`` has the ids of all accounts in the order of the account list. ``account_name`` and ``name`` come
         from :func:`account_name`. A list that cannot be read gives no accounts, so the first account
         still shows.
     """
@@ -1224,6 +1841,68 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
         }
         for cli, (first, *added) in listed.items()
     }
+
+
+def _used_up(quota: dict[str, Any]) -> bool | None:
+    """Tell whether a quota has nothing left for any model.
+
+    Args:
+        quota: A quota document.
+
+    Returns:
+        ``True`` when a window of the whole plan is full and no monthly spend can carry on, ``False``
+        when usage is left, and ``None`` when the quota does not say.
+    """
+    if quota["status"] != "ok":
+        return None
+    current = _without_passed(quota)
+    if not current["windows"]:
+        # A window that passed its reset time is empty again, and a sign-in with no plan limits has none.
+        return False
+    if all(row["used_percent"] < 100 for row in current["windows"]):
+        return False
+    return not any(row["name"] == MONTHLY_SPEND and row["used_percent"] < 100 for row in current["models"])
+
+
+def used_up_accounts(
+    settings: Settings, accounts: list[CliAccount], *, wait_seconds: float = _WAIT_SECONDS
+) -> dict[str, bool | None]:
+    """Tell which accounts of one CLI have no quota left, with the caching of :func:`read_cli_quotas`.
+
+    A message waits for this, so a read that is not done answers from the last served quota.
+
+    Args:
+        settings: Application settings.
+        accounts: The accounts to read, all of one CLI.
+        wait_seconds: How long to wait for the reads before an answer.
+
+    Returns:
+        For each account id whether its quota is used up, or ``None`` when that is not known.
+        Skynet cannot read the quota of Pi, OpenCode and fx, so theirs is never known. The same is true of
+        Antigravity: ``agy usage`` ignores the account's folder, so its answer is never about an added account.
+    """
+    clis = {provider_id: cli for cli, provider_id in _ACCOUNT_PROVIDERS.items()}
+    first = {"claude": read_claude_quota, "codex": read_codex_quota, "droid": read_droid_quota}
+    readers: dict[str, Callable[[], dict[str, Any]]] = {}
+    for account in accounts:
+        cli = clis.get(account.provider_id)
+        if cli is not None:
+            readers[_account_key(account.provider_id, account.id)] = (
+                partial(first[cli], settings)
+                if account.id == cli_accounts.FIRST
+                else partial(_read_account, cli, account)
+            )
+    try:
+        quotas = _read_all(readers, wait_seconds) if readers else {}
+    except Exception:
+        # The check only helps a message, so a failed read must not stop it.
+        logger.exception("Could not read the quota of the CLI accounts")
+        quotas = {}
+    answers: dict[str, bool | None] = {}
+    for account in accounts:
+        quota = quotas.get(_account_key(account.provider_id, account.id))
+        answers[account.id] = None if quota is None else _used_up(quota)
+    return answers
 
 
 def cached_account(provider_id: str, account_id: str) -> dict[str, str | None] | None:
@@ -1288,6 +1967,7 @@ def clear_quota_cache() -> None:
         _cache_generation += 1
         _cache.clear()
         _last_good.clear()
+        _chat_limits.clear()
         _reads.clear()
 
 
@@ -1306,7 +1986,7 @@ def _forget_account(provider_id: str, account_id: str) -> None:
     key = _account_key(provider_id, account_id)
     with _cache_lock:
         _cache_generation += 1
-        for kept in (_cache, _last_good, _reads):
+        for kept in (_cache, _last_good, _chat_limits, _reads):
             kept.pop(key, None)
         for process in _account_processes.get(key, ()):
             if process.returncode is None:

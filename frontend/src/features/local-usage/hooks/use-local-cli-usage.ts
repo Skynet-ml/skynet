@@ -4,6 +4,7 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
+import type { UsageCli } from "@/shared/lib/cli-providers";
 import {
   ACCOUNT_NAMES_CHANGED_EVENT,
   ACCOUNTS_CHANGED_EVENT,
@@ -14,7 +15,7 @@ import type {
   CliLoginResult,
   CliLogoutStatus,
   CliUsageReport,
-  CliResetOutcome,
+  CliResetResult,
 } from "../lib/cli-usage";
 import { isRefreshing, mergeLoadingQuotas } from "../lib/cli-usage";
 
@@ -43,7 +44,7 @@ function readStoredReport(): CliUsageReport | null {
 const quotaStarts = new Map<string, number>();
 
 /** When the first read of an account's limits began (`Date.now()`), often before its CLI shows; undefined when unknown. */
-export const quotaStartedAt = (cli: CliProvider, account: string) =>
+export const quotaStartedAt = (cli: UsageCli, account: string) =>
   quotaStarts.get(`${cli}/${account}`);
 
 /** The accounts whose limits the backend reads for the first time. */
@@ -99,14 +100,16 @@ export function useLastCliUsage(): CliUsageReport | null {
   );
 }
 
-/** Use one of the user's free limit resets of `cli`; only Codex has them. */
-export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
+/** Use one of an account's free limit resets; `credit` is the Claude reset that the user picked. */
+export async function postCliReset(cli: UsageCli, account: string, credit?: string): Promise<CliResetResult> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/reset`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ account, credit }),
   });
-  if (!res.ok) return "error";
-  const body = (await res.json()) as { outcome?: CliResetOutcome };
-  return body.outcome ?? "error";
+  if (!res.ok) return { outcome: "error" };
+  const body = (await res.json()) as Partial<CliResetResult>;
+  return { ...body, outcome: body.outcome ?? "error" };
 }
 
 /** Let the app read a provider's stored key for its plan use; true when the backend stored the allow. */

@@ -31,7 +31,7 @@ const WORD_GLYPH = "W";
 const REGEX_GLYPH = ".*";
 
 const ICON_BUTTON_CLASS =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-[24px] shrink-0 items-center justify-center rounded text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-[24px] shrink-0 items-center justify-center rounded-soft text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const TEXT_BUTTON_CLASS =
   "shrink-0 rounded px-1.5 py-0.5 font-medium text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const FIELD_CLASS =
@@ -90,7 +90,7 @@ function Toggle({ pressed, label, onClick, children }: ToggleProps) {
         aria-pressed={pressed}
         aria-label={label}
         onClick={onClick}
-        className={`inline-flex size-[24px] shrink-0 items-center justify-center rounded font-mono text-[10.5px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+        className={`inline-flex size-[24px] shrink-0 items-center justify-center rounded-soft font-mono text-[10.5px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           pressed ? "bg-[#E8DDD4] dark:bg-[#4d4239] text-primary" : "text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10"
         }`}
       >

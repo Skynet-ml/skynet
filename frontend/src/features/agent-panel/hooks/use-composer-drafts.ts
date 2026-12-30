@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { DRAFTS_CLEARED_EVENT, draftStorage } from "@/shared/lib/composer-draft-storage";
+import type { PastedSecret } from "@/shared/lib/pasted-secrets";
 import type { Message, ModelParts } from "@/shared/ui/agent/model-parts";
 import type { KeptDocument } from "@/shared/ui/agent/rich-markdown/editor";
 import type { ModelTag } from "@/shared/ui/agent/types";
@@ -43,6 +44,8 @@ export interface ComposerDrafts {
   draft: string;
   /** The editor state of each draft that was on screen in this page session, by draft id. */
   editorDocs: Map<string | number, KeptDocument>;
+  /** The pasted keys of each draft that wait for the user. In memory only, so no key is saved with a draft. */
+  pastedSecrets: Map<string | number, PastedSecret[]>;
   /**
    * Sets the text of the draft that was on screen when the caller got this setter.
    * The tags stay when the new text only adds to the typed text.
@@ -62,18 +65,12 @@ export interface ComposerDrafts {
   ) => void;
   /** `setDraft` for one draft, for work that ends after a chat change. */
   setDraftOf: (draftId: string, next: NextText) => void;
+  /** Changes one whole draft, with its tags, for work that ends after a chat change. */
+  patchDraftOf: (draftId: string, change: (draft: ComposerDraft) => ComposerDraft) => void;
   /** False once the draft's chat is deleted. */
   hasDraft: (draftId: string) => boolean;
   /** Work that will add to a draft began, so the draft is not empty. Returns the call that ends it. */
   holdDraft: (draftId: string) => () => void;
-  /**
-   * Fill the draft of a chat that is not on screen yet; null is the new chat.
-   * Returns the draft's id, or null when the draft holds anything of the user's, which stays.
-   */
-  fillChat: (
-    conversationId: string | null,
-    draft: ComposerDraft,
-  ) => string | null;
   /** Put text of the user in the draft of a chat; null is the new chat. Text that is there stays after it. */
   addToChat: (conversationId: string | null, added: ComposerDraft) => void;
   /**
@@ -132,6 +129,7 @@ export function useComposerDrafts(
   }, [view.owner]);
 
   const [editorDocs] = React.useState(() => new Map<string | number, KeptDocument>());
+  const [pastedSecrets] = React.useState(() => new Map<string | number, PastedSecret[]>());
   const viewRef = React.useRef(view);
   const draftsRef = React.useRef(state.drafts);
   React.useEffect(() => {
@@ -141,6 +139,7 @@ export function useComposerDrafts(
     for (const id of Object.keys(before))
       if (!(id in state.drafts)) {
         editorDocs.delete(id);
+        pastedSecrets.delete(id);
         onDrop?.(id);
       }
   });
@@ -168,6 +167,10 @@ export function useComposerDrafts(
       commit((s) => patchDraft(s, id, (d) => withText(d, resolve(next, d.text)))),
     [commit],
   );
+  const patchDraftOf = React.useCallback<ComposerDrafts["patchDraftOf"]>(
+    (id, change) => commit((s) => patchDraft(s, id, change)),
+    [commit],
+  );
   const hasDraft = React.useCallback((id: string) => id in latestRef.current.drafts, []);
   const holdsMoreRef = React.useRef(holdsMore);
   React.useLayoutEffect(() => {
@@ -184,8 +187,9 @@ export function useComposerDrafts(
     (id: string) =>
       isEmptyDraft(latestRef.current.drafts[id]!) &&
       ![...workRef.current].some((work) => work.draftId === id) &&
+      !pastedSecrets.has(id) &&
       !holdsMoreRef.current?.(id),
-    [],
+    [pastedSecrets],
   );
   const idOf = React.useCallback(
     (conversationId: string | null) => {
@@ -201,18 +205,6 @@ export function useComposerDrafts(
       commit((s) => patchDraft(s, id, (d) => (isEmptyDraft(d) ? added : joinDrafts(added, d))));
     },
     [commit, idOf],
-  );
-  const { since } = state;
-  const fillChat = React.useCallback<ComposerDrafts["fillChat"]>(
-    (conversationId, draft) => {
-      // Work that began before a sign-out holds the message of the user who left.
-      if (latestRef.current.since !== since) return null;
-      const id = idOf(conversationId);
-      if (!isEmpty(id)) return null;
-      commit((s) => patchDraft(s, id, () => draft));
-      return id;
-    },
-    [commit, idOf, isEmpty, since],
   );
   const catchDraft = React.useCallback<ComposerDrafts["catchDraft"]>(() => {
     const { slot, shown } = latestRef.current;
@@ -246,14 +238,15 @@ export function useComposerDrafts(
     draftId,
     draft,
     editorDocs,
+    pastedSecrets,
     setDraft,
     modelTags,
     modelParts,
     changeDraft,
     setDraftOf,
+    patchDraftOf,
     hasDraft,
     holdDraft,
-    fillChat,
     addToChat,
     catchDraft,
     adoptChat,

@@ -72,7 +72,7 @@ const beigeEditorTheme = EditorView.theme(
     /* Other occurrences of the selected word */
     ".cm-selectionMatch": {
       backgroundColor: "rgba(160, 120, 70, 0.15) !important",
-      borderRadius: "2px",
+      borderRadius: "0",
       outline: "1px solid rgba(160, 120, 70, 0.35)",
     },
     ".cm-focused .cm-cursor": {
@@ -112,7 +112,7 @@ const beigeEditorTheme = EditorView.theme(
     },
     ".cm-searchMatch": {
       backgroundColor: "rgba(160, 120, 70, 0.22)",
-      borderRadius: "2px",
+      borderRadius: "0",
       outline: "1px solid rgba(160, 120, 70, 0.45)",
     },
     ".cm-searchMatch.cm-searchMatch-selected": {
@@ -123,7 +123,7 @@ const beigeEditorTheme = EditorView.theme(
     ".cm-tooltip": {
       backgroundColor: "var(--popover)",
       border: "1px solid var(--border)",
-      borderRadius: "8px",
+      borderRadius: "0",
       boxShadow: "0 4px 12px rgba(0, 0, 0, 0.08)",
     },
     ".cm-tooltip.cm-tooltip-autocomplete": {
@@ -502,7 +502,7 @@ export function CodeEditor({
           >
             <IconSwap id={running ? "busy" : "run"}>
               {running ? (
-                <Spinner className="size-3" />
+                <Spinner className="size-3" name="code-editor-run" idle={<Play className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:translate-x-0.5 group-focus-visible/editor-action:translate-x-0.5 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />} />
               ) : (
                 <Play className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:translate-x-0.5 group-focus-visible/editor-action:translate-x-0.5 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
               )}
@@ -521,7 +521,7 @@ export function CodeEditor({
         >
           <IconSwap id={formatting ? "busy" : "format"}>
             {formatting ? (
-              <Spinner className="size-3" />
+              <Spinner className="size-3" name="code-editor-format" idle={<Eraser className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:-rotate-12 group-focus-visible/editor-action:-rotate-12 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />} />
             ) : (
               <Eraser className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:-rotate-12 group-focus-visible/editor-action:-rotate-12 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
             )}
@@ -607,13 +607,13 @@ export function CodeEditor({
               <div className="flex items-center gap-1.5 min-w-0">
                 {result.errors.length > 0 && (
                   <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-medium px-2 py-0.5 rounded-md bg-[#E8D7C5] dark:bg-[#524435] text-primary tabular-nums">
-                    <span className="size-1.5 rounded-full bg-[#6B4226]" aria-hidden="true" />
+                    <span className="size-1.5 bg-[#6B4226]" aria-hidden="true" />
                     {result.errors.length === 1 ? "1 error" : `${result.errors.length} errors`}
                   </span>
                 )}
                 {result.warnings.length > 0 && (
                   <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-medium px-2 py-0.5 rounded-md bg-[#EBE0B8] dark:bg-[#4d4424] text-[#5C4509] dark:text-[#e4ca92] tabular-nums">
-                    <span className="size-1.5 rounded-full bg-[#8B6914]" aria-hidden="true" />
+                    <span className="size-1.5 bg-[#8B6914]" aria-hidden="true" />
                     {result.warnings.length === 1
                       ? "1 warning"
                       : `${result.warnings.length} warnings`}
@@ -621,7 +621,7 @@ export function CodeEditor({
                 )}
                 {result.valid && result.errors.length === 0 && result.warnings.length === 0 && (
                   <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-medium px-2 py-0.5 rounded-md bg-primary-fill text-primary-foreground">
-                    <span className="size-1.5 rounded-full bg-primary-fill" aria-hidden="true" />
+                    <span className="size-1.5 bg-primary-fill" aria-hidden="true" />
                     {"No issues"}
                   </span>
                 )}
@@ -647,7 +647,7 @@ export function CodeEditor({
             <div className="py-1 max-h-48 overflow-y-auto">
               {running && (
                 <div className="flex items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground">
-                  <Spinner className="size-3.5" />
+                  <Spinner now className="size-3.5" />
                   <span dir="auto">{runningLabel}</span>
                 </div>
               )}

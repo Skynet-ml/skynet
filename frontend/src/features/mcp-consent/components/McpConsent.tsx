@@ -11,6 +11,7 @@ import {
   type McpConsentDescription,
 } from "@/shared/lib/api";
 import { useWait } from "@/shared/hooks/use-wait";
+import type { ChatMode } from "@/shared/lib/chat-mode";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { ArrowSquareOut, Globe, Key, Robot, UserCircle, type Icon } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -19,6 +20,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { Button } from "@/shared/ui/primitives/button";
+import { CliAccessChoice, type CliAccess } from "./CliAccessChoice";
 import {
   errorMessageKey,
   parseMcpRequest,
@@ -27,6 +29,14 @@ import {
   scopeMessageKey,
   type McpScope,
 } from "../lib/consent";
+
+/** The fields that only the Mac app's CLI-control server adds. */
+type ConsentDescription = McpConsentDescription & {
+  server?: "optimization" | "cli";
+  /** The modes the user can allow, strictest first. Empty when the agent asked only to read. */
+  permission_modes?: ChatMode[];
+  default_permission_mode?: ChatMode | null;
+};
 
 type Phase = "loading" | "ready" | "sending" | "returning";
 
@@ -44,7 +54,9 @@ export function McpConsent({ query }: { query: string }) {
   const { data: session, status } = useSession();
   const parsed = React.useMemo(() => parseMcpRequest(new URLSearchParams(query)), [query]);
   const [phase, setPhase] = React.useState<Phase>("loading");
-  const [client, setClient] = React.useState<McpConsentDescription | null>(null);
+  const [client, setClient] = React.useState<ConsentDescription | null>(null);
+  const [access, setAccess] = React.useState<CliAccess>("read");
+  const [pickedMode, setPickedMode] = React.useState<ChatMode | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const request = parsed.ok ? parsed.request : null;
   const token = session?.backendAccessToken;
@@ -61,11 +73,13 @@ export function McpConsent({ query }: { query: string }) {
     // set the bearer yet; the Mac link page does the same.
     if (token) setApiAuthToken(token);
     let live = true;
-    describeMcpConsent({
+    const body = {
       client_id: request.clientId,
       redirect_uri: request.redirectUri,
       scope: request.scopes.join(" "),
-    })
+      resource: request.resource,
+    };
+    describeMcpConsent(body)
       .then((description) => {
         if (!live) return;
         setClient(description);
@@ -92,21 +106,29 @@ export function McpConsent({ query }: { query: string }) {
     );
   }
 
+  const modes = client?.permission_modes ?? [];
+  const mode = pickedMode ?? client?.default_permission_mode ?? modes[0];
+
   const decide = async (decision: "approve" | "deny") => {
     setPhase("sending");
     setError(null);
     if (token) setApiAuthToken(token);
     try {
-      const { redirect_url } = await submitMcpConsent({
+      const body = {
         client_id: request.clientId,
         redirect_uri: request.redirectUri,
         code_challenge: request.codeChallenge,
-        code_challenge_method: "S256",
+        code_challenge_method: "S256" as const,
         scope: request.scopes.join(" "),
         state: request.state,
         resource: request.resource,
         decision,
-      });
+        ...(client?.server === "cli" && {
+          access,
+          ...(access === "control" && { permission_mode: mode }),
+        }),
+      };
+      const { redirect_url } = await submitMcpConsent(body);
       const target = safeRedirect(redirect_url);
       if (!target) {
         setError("mcp_consent.error.invalid_request");
@@ -199,11 +221,22 @@ export function McpConsent({ query }: { query: string }) {
           </DetailRow>
         )}
         <DetailRow icon={Key} label={msg("mcp_consent.row_access")}>
-          <ul className="flex flex-col gap-1">
-            {request.scopes.map((scope: McpScope) => (
-              <li key={scope}>{msg(scopeMessageKey(scope) as MessageKey)}</li>
-            ))}
-          </ul>
+          {modes.length > 0 && mode ? (
+            <CliAccessChoice
+              access={access}
+              onAccessChange={setAccess}
+              modes={modes}
+              mode={mode}
+              onModeChange={setPickedMode}
+              disabled={busy}
+            />
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {request.scopes.map((scope: McpScope) => (
+                <li key={scope}>{msg(scopeMessageKey(scope) as MessageKey)}</li>
+              ))}
+            </ul>
+          )}
         </DetailRow>
       </dl>
 
@@ -214,7 +247,8 @@ export function McpConsent({ query }: { query: string }) {
           role="status"
           className="flex items-center justify-center gap-2 text-sm text-muted-foreground"
         >
-          <Spinner className="size-4" />
+          {/* The page cannot see the agent take over, so a ring here would have no end. */}
+          <ArrowSquareOut className="size-4" aria-hidden />
           {msg("mcp_consent.returning")}
         </p>
       ) : (
@@ -233,7 +267,7 @@ export function McpConsent({ query }: { query: string }) {
             aria-busy={phase === "sending"}
             onClick={() => void decide("approve")}
           >
-            {phase === "sending" && <Spinner />}
+            {phase === "sending" && <Spinner name="mcp-consent-decide" idle={null} />}
             {msg("mcp_consent.approve")}
           </Button>
         </div>

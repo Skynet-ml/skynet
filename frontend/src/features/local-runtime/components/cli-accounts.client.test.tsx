@@ -58,10 +58,15 @@ dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode
 
 const { createRoot } = await import("react-dom/client");
 const { CliAccountsSection } = await import("./CliAccounts");
+const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
 const { act } = React;
 
 after(() => dom.window.close());
-afterEach(() => dom.window.sessionStorage.clear());
+afterEach(() => {
+  dom.window.sessionStorage.clear();
+  dom.window.localStorage.clear();
+  resetLayoutHintsForTests();
+});
 
 const cli = (id: string, name: string, installed = true): HostCliProvider => ({
   id,
@@ -87,12 +92,15 @@ interface Sent {
 
 /** Holds back the sign-in states while a test looks at the row. */
 let gate: Promise<void> | undefined;
-/** Why a sign-in does not start; `no_sign_in` means that the account needs none. */
-let loginRefusal = "start_failed";
+/** Why a sign-in does not start; `null` lets it start, and it ends as done at once. */
+let loginRefusal: string | null = "start_failed";
 /** Whether the provider list answers with an error. */
 let providersFail = false;
 /** The emails that a sign-in check gives, by account; the others keep the name of their row. */
 let emails: Record<string, string> = {};
+
+/** What a CLI with one account answers about its sign-in. */
+let own: { signed_in: boolean | null; ready: boolean; sign_out?: boolean } = { signed_in: null, ready: false };
 
 /** Mount the section on a fake backend; `refuse` is the reason the next change gets. */
 async function mount(
@@ -113,6 +121,12 @@ async function mount(
       if (providersFail) return json({}, 500);
       return json({ providers: [cli(providerId, "Claude"), cli("codex-cli", "Codex", false)] });
     }
+    if (path.endsWith("/login/status")) return json(own);
+    if (path === `/local/host-cli/providers/${providerId}/logout`) {
+      sent.push({ method, path, body: null });
+      own = { signed_in: false, ready: false, sign_out: own.sign_out };
+      return json({ signed_in: false });
+    }
     if (path.endsWith("/status")) {
       await gate;
       const id = path.split("/").at(-2)!;
@@ -125,7 +139,17 @@ async function mount(
     }
     if (path.endsWith("/login")) {
       logins.push(path.split("/").at(-2)!);
-      return json({ detail: loginRefusal }, 409);
+      if (loginRefusal) return json({ detail: loginRefusal }, 409);
+      return json({
+        provider: logins.at(-1),
+        kind: "login",
+        status: "done",
+        method: null,
+        url: null,
+        user_code: null,
+        exit_code: 0,
+        error: null,
+      });
     }
     if (!path.startsWith("/local/host-cli/accounts")) return json({ detail: "not here" }, 404);
     if (method !== "GET") {
@@ -213,7 +237,7 @@ void test("each account shows its own state, and a CLI that is not installed is 
   try {
     assert.match(m.row("first")?.textContent ?? "", /Account 1Signed in$/);
     assert.match(m.row("work")?.textContent ?? "", /Account 2WorkNot signed in· Paused$/);
-    assert.match(m.row("full")?.textContent ?? "", /Account 3Work.*· Usage limit/);
+    assert.match(m.row("full")?.textContent ?? "", /Account 3WorkSign-in status not known$/);
     assert.equal(m.host.querySelectorAll('[role="group"]').length, 1);
   } finally {
     await m.unmount();
@@ -392,7 +416,7 @@ void test("a new account asks for no name and opens its own sign-in", async () =
     const row = m.row("new");
     assert.ok(row);
     assert.match(row.textContent ?? "", /Account 2/);
-    assert.ok([...row.querySelectorAll("button")].some((b) => /Press Enter/.test(b.textContent ?? "")), "the sign-in is open");
+    assert.deepEqual([...new Set(m.logins)], ["claude-code@new"], "the sign-in starts by itself");
     // The plain command would sign the CLI's own account in.
     assert.doesNotMatch(row.textContent ?? "", /claude-code login/);
     assert.ok(!m.host.querySelector("input"));
@@ -419,8 +443,6 @@ void test("each account signs in under its own id, the first one too", async () 
     const signIn = (id: string) => [...m.row(id)!.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Sign in");
     for (const id of ["first", "work"]) {
       await act(async () => signIn(id)!.click());
-      const prompt = [...m.row(id)!.querySelectorAll("button")].find((b) => /Press Enter/.test(b.textContent ?? ""));
-      await act(async () => prompt!.click());
       await act(async () => {
         for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
       });
@@ -438,13 +460,12 @@ for (const id of ["work", "first"])
     const inRow = (name: RegExp) =>
       [...m.row(id)!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
     let release = () => {};
-    loginRefusal = "no_sign_in";
+    loginRefusal = null;
     try {
-      await act(async () => inRow(/^Sign in$/)!.click());
       gate = new Promise((resolve) => {
         release = resolve;
       });
-      await act(async () => inRow(/Press Enter/)!.click());
+      await act(async () => inRow(/^Sign in$/)!.click());
       await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
       assert.ok(!inRow(/Press Enter|Cancel/), "the sign-in closed");
       assert.ok(!inRow(/^Sign in$/), "no second sign-in");
@@ -482,15 +503,14 @@ void test("a sign-in with the email of another account says so", async () => {
   const info = toast.info;
   toast.info = ((text: unknown) => said.push(text)) as unknown as typeof toast.info;
   const signedIn: Record<string, boolean> = { first: true, work: false };
-  loginRefusal = "no_sign_in";
+  loginRefusal = null;
   const m = await mount([{ ...first, name: "me@example.com" }, work], signedIn);
   const button = (name: RegExp) =>
     [...m.row("work")!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))!;
   try {
-    await act(async () => button(/^Sign in$/).click());
     signedIn.work = true;
     emails = { work: "me@example.com" };
-    await act(async () => button(/Press Enter/).click());
+    await act(async () => button(/^Sign in$/).click());
     await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
     assert.deepEqual(said, ["Another account here is already signed in as me@example.com."]);
   } finally {
@@ -522,11 +542,10 @@ void test("a finished sign-in tells the rest of the app", async () => {
   let changes = 0;
   const count = () => changes++;
   window.addEventListener("skynet:cli-accounts-changed", count);
-  loginRefusal = "no_sign_in";
+  loginRefusal = null;
   try {
-    await act(async () => button(/^Sign in$/).click());
     signedIn.work = true;
-    await act(async () => button(/Press Enter/).click());
+    await act(async () => button(/^Sign in$/).click());
     assert.equal(changes, 1);
   } finally {
     loginRefusal = "start_failed";
@@ -587,5 +606,59 @@ void test("a sign-out tells the rest of the app once, also on the next load", as
       await (await mount([first, work], signedIn)).unmount();
       assert.equal(changes(), 1, refuse);
     });
+  }
+});
+
+void test("a CLI with one account shows it in the same row, with no way to add one", async () => {
+  own = { signed_in: true, ready: true, sign_out: false };
+  for (const provider of ["muse", "kiro", "copilot", "acp:kimi-code"]) {
+    const m = await mount([], {}, undefined, provider);
+    try {
+      assert.match(m.row("first")?.textContent ?? "", /^Account 1Signed in$/);
+      assert.ok(!m.button("Add account"));
+      // Signed in, and no sign-out that Skynet can do.
+      assert.deepEqual(m.actions("first"), []);
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("a CLI that works with no known sign-in says it is ready and offers a sign-in", async () => {
+  for (const signed_in of [null, false]) {
+    own = { signed_in, ready: true };
+    const m = await mount([], {}, undefined, "muse");
+    try {
+      assert.match(m.row("first")?.textContent ?? "", /^Account 1Ready$/);
+      assert.deepEqual(m.actions("first"), ["Sign in"]);
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("a CLI with one account signs in under its plain id", async () => {
+  own = { signed_in: false, ready: false };
+  const m = await mount([], {}, undefined, "muse");
+  try {
+    assert.deepEqual(m.actions("first"), ["Sign in"]);
+    await m.click("Sign in");
+    assert.deepEqual([...new Set(m.logins)], ["muse"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a CLI with one account signs out through its own route", async () => {
+  own = { signed_in: true, ready: true, sign_out: true };
+  const m = await mount([], {}, undefined, "kiro");
+  try {
+    assert.deepEqual(m.actions("first"), ["Sign out"]);
+    await m.click("Sign out");
+    assert.deepEqual(m.sent, [{ method: "POST", path: "/local/host-cli/providers/kiro/logout", body: null }]);
+    assert.match(m.row("first")?.textContent ?? "", /Not signed in/);
+    assert.deepEqual(m.actions("first"), ["Sign in"]);
+  } finally {
+    await m.unmount();
   }
 });

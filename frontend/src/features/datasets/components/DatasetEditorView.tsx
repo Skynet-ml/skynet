@@ -1046,12 +1046,12 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
               <RetryIconButton
                 label={msg("shared.agent.regenerate")}
                 onClick={retrySave}
-                className="size-7 border-destructive/25 text-destructive shadow-none hover:bg-destructive/10 hover:text-destructive"
+                className="size-7 text-destructive hover:bg-destructive/10 hover:text-destructive"
               />
             </>
           ) : (
             <>
-              <Spinner className="size-3.5" />
+              <Spinner name="dataset-autosave" idle={null} className="size-3.5" />
               {msg("datasets.editor.autosave_saving")}
             </>
           )}
@@ -1200,12 +1200,12 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                     {newColumn === null ? (
                       <Button
                         variant="ghost"
-                        size="sm"
+                        size="icon-sm"
                         onClick={() => setNewColumn("")}
-                        className="gap-1.5 text-muted-foreground"
+                        aria-label={msg("datasets.editor.add_column")}
+                        className="text-muted-foreground hover:text-foreground"
                       >
                         <Plus className="size-3.5" />
-                        {msg("datasets.editor.add_column")}
                       </Button>
                     ) : (
                       <Input
@@ -1334,7 +1334,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                                     tabIndex={-1}
                                     aria-label={msg("datasets.editor.fill_handle")}
                                     onMouseDown={startFill}
-                                    className="absolute bottom-0.5 end-1 z-20 size-2 cursor-ns-resize rounded-[2px] border border-background bg-primary-fill"
+                                    className="absolute bottom-0.5 end-1 z-20 size-2 cursor-ns-resize border border-background bg-primary-fill"
                                   />
                                 )}
                               </TableCell>
@@ -1380,12 +1380,12 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                   <TableCell colSpan={columns.length + 2} className="p-1">
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size="icon-sm"
                       onClick={addRow}
-                      className="w-full justify-start gap-1.5 text-muted-foreground"
+                      aria-label={msg("datasets.editor.add_row")}
+                      className="text-muted-foreground hover:text-foreground"
                     >
                       <Plus className="size-3.5" />
-                      {msg("datasets.editor.add_row")}
                     </Button>
                   </TableCell>
                 </TableRow>
@@ -1396,8 +1396,8 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
           {pageCount > 1 && (
             <div className="flex items-center justify-end gap-2">
               <Button
-                variant="outline"
-                size="icon-sm"
+                variant="ghost"
+                size="icon-sm" className="text-muted-foreground hover:text-foreground"
                 onClick={() => setPage(Math.max(0, safePage - 1))}
                 disabled={safePage === 0}
                 aria-label={msg("datasets.editor.prev_page")}
@@ -1412,8 +1412,8 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                 })}
               </span>
               <Button
-                variant="outline"
-                size="icon-sm"
+                variant="ghost"
+                size="icon-sm" className="text-muted-foreground hover:text-foreground"
                 onClick={() => setPage(Math.min(pageCount - 1, safePage + 1))}
                 disabled={safePage >= pageCount - 1}
                 aria-label={msg("datasets.editor.next_page")}

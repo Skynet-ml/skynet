@@ -93,7 +93,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
     }
     return (
       <div className="min-h-[44px] px-3 pt-3 pb-1 lg:min-h-0" aria-hidden="true">
-        <Skeleton height={6} borderRadius={9999} containerClassName="flex leading-none" />
+        <Skeleton height={6} borderRadius={0} containerClassName="flex leading-none" />
         <p className="mt-1.5 text-[0.6875rem]">
           <Skeleton width="60%" />
         </p>

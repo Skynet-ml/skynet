@@ -59,7 +59,7 @@ function SelectionAction({
         onClick={onClick}
         disabled={disabled}
         className={cn(
-          "flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground press disabled:pointer-events-none disabled:opacity-50",
+          "flex size-8 cursor-pointer items-center justify-center rounded-soft text-muted-foreground press disabled:pointer-events-none disabled:opacity-50",
           destructive
             ? "hover:bg-destructive/10 hover:text-destructive"
             : "hover:bg-accent hover:text-foreground",
@@ -117,7 +117,7 @@ export function BulkActionBar({
             <button
               type="button"
               onClick={onClear}
-              className="close-button [--close-btn-size:32px] [--close-btn-radius:9999px] [--close-btn-icon:16px]"
+              className="close-button [--close-btn-size:32px] [--close-btn-icon:16px]"
               aria-label={msg("auto.features.dashboard.components.bulkactionbar.literal.1")}
             >
               <X />

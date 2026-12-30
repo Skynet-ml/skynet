@@ -37,6 +37,18 @@ describe("HostedLinkClient.finish", () => {
   });
 });
 
+describe("HostedLinkClient.agentWorking", () => {
+  it("reads the state, and throws when the backend does not know the route", async () => {
+    const client = new HostedLinkClient("http://127.0.0.1:1", "s");
+    for (const working of [true, false]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ working }))));
+      expect(await client.agentWorking()).toBe(working);
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    await expect(client.agentWorking()).rejects.toThrow("404");
+  });
+});
+
 describe("HostedLinkClient.start", () => {
   const respond = (status: number, body: unknown) =>
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));

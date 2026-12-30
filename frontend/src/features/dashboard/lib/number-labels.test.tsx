@@ -155,7 +155,7 @@ void test("status names start with a capital", () => {
   ]);
 });
 
-void test("each stack has a round top, also with only one kind of run", async () => {
+void test("each stack has a square top, also with only one kind of run", async () => {
   const day = (date: string, success: number, failed: number, other: number) => ({
     date,
     label: date,
@@ -178,7 +178,7 @@ void test("each stack has a round top, also with only one kind of run", async ()
   try {
     const clips = [...container.querySelectorAll('clipPath[id*="bar-stack"] path')];
     assert.equal(clips.length, 3);
-    for (const clip of clips) assert.equal(clip.getAttribute("d")!.match(/A/g)?.length, 2);
+    for (const clip of clips) assert.equal(clip.getAttribute("d")!.match(/A/g), null);
     assert.deepEqual(
       ["Succeeded", "Failed", "Other"].filter((name) => container.textContent!.includes(name)),
       ["Succeeded", "Failed", "Other"],

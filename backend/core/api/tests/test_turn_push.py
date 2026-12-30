@@ -225,6 +225,57 @@ async def test_a_followed_turn_sends_nothing_until_its_last_follower_leaves(
     assert len(pushed.sent) == 1
 
 
+@pytest.mark.usefixtures("store")
+async def test_an_open_chat_in_a_window_without_the_focus_tells_its_owner(
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client follows the turn all the time. Nothing comes while the window has the focus."""
+    away = [False]
+    monkeypatch.setattr(turn_events, "is_away", lambda _user: away[0])
+    answer = asyncio.Event()
+    _runs(monkeypatch, _ASKS, answer, _ANSWERED, _DONE)
+    client = _start(chat)
+    await client.until("pending_approval")
+    await asyncio.sleep(3 * _ALONE)
+    assert _items(chat) == []
+    away[0] = True
+    await _until(lambda: _items(chat) == [("approval_needed", False)])
+    answer.set()
+    await client.until("done")
+    await client.leave()
+    await _settled()
+    assert _items(chat) == [("approval_needed", True)]
+
+
+@pytest.mark.usefixtures("store")
+async def test_an_answer_waits_for_the_subagents_that_still_run(
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn with their results tells the answer, also when that turn is short."""
+    _took_a_minute(monkeypatch)
+    comes = [True]
+    monkeypatch.setattr(turn_events, "_HELD_ANSWERS", set())
+    monkeypatch.setattr(turn_events, "_results_come", lambda *_: comes[0])
+    leaves = asyncio.Event()
+    _runs(monkeypatch, {"event": "message_patch", "data": {"chunk": "a"}}, leaves, _DONE)
+    client = _start(chat)
+    await client.until("message_patch")
+    await client.leave()
+    leaves.set()
+    await _until(lambda: bool(turn_events._HELD_ANSWERS))
+    await _settled()
+    assert _items(chat) == []
+    monkeypatch.setattr(turn_events, "ANSWER_READY_SECONDS", 60)
+    comes[0] = False
+    leaves.clear()
+    later = _start(chat)
+    await later.until("message_patch")
+    await later.leave()
+    leaves.set()
+    await _until(lambda: _items(chat) == [("answer_ready", False)])
+    assert not turn_events._HELD_ANSWERS
+
+
 @pytest.mark.parametrize("shared", [True, False])
 async def test_a_client_that_joins_again_soon_gets_no_notification(
     chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch, shared: bool

@@ -6,6 +6,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 const stubs: Record<string, string> = {
+  "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify":
     "export const toast = { info(text) { globalThis.infoTestToasts?.push(text); }, error() {} };",
   "@/features/local-runtime":

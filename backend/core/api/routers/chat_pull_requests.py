@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...service_gateway.agents.chat_pull_requests import others_could_write, turn_on
 from ...storage.models import AgentConversationModel, ChatPullRequestModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -35,12 +36,14 @@ class ChatPullRequests(BaseModel):
     items: list[ChatPullRequest]
 
 
-# The model, the effort and the language of the turns are the ones that the user sees when they turn follow-up on.
+# The model, the effort and the language of the turns are the ones that the user sees when they turn follow-up on,
+# and so is a local chat's permission mode. A web turn has no mode to pick, so there it has no effect.
 class FollowUpRequest(BaseModel):
     follow_up: bool
     model: str | None = Field(default=None, max_length=255)
     reasoning_effort: ReasoningEffort | None = None
     locale: str | None = Field(default=None, max_length=16)
+    trust_mode: Literal["supervised", "auto_accept_edits", "auto", "full_access"] | None = None
 
 
 def _view(row: ChatPullRequestModel) -> ChatPullRequest:
@@ -141,7 +144,11 @@ def create_chat_pull_requests_router(*, job_store: Any) -> APIRouter:
             elif others_could_write(session, chat.id):
                 raise DomainError("agent.follow_up.shared", status=409)
             else:
-                turn_on(session, row, body.model_dump(exclude={"follow_up"}, exclude_none=True))
+                options = body.model_dump(exclude={"follow_up", "trust_mode"}, exclude_none=True)
+                if settings.local_mode:
+                    # With no mode in the request the watch keeps its own; a new one asks the user first.
+                    options["trust_mode"] = body.trust_mode or row.options.get("trust_mode") or "supervised"
+                turn_on(session, row, options)
             session.commit()
             return _view(row)
 

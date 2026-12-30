@@ -130,7 +130,7 @@ function PageNumber({
       aria-disabled={busy || undefined}
       aria-label={formatMsg("explore.page.jump", { page: value })}
       aria-current={active ? "page" : undefined}
-      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-lg px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:not-aria-disabled:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default lg:size-auto lg:h-8 lg:min-w-8 ${
+      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-soft px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:not-aria-disabled:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default lg:size-auto lg:h-8 lg:min-w-8 ${
         active
           ? "bg-foreground text-background"
           : "text-foreground/65 not-aria-disabled:hover:bg-accent not-aria-disabled:hover:text-foreground"

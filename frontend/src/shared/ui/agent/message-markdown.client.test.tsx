@@ -131,6 +131,7 @@ const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
 const { AgentBubble } = await import("./agent-bubble");
 const { UserBubble } = await import("./user-bubble");
+const { msg } = await import("@/shared/lib/messages");
 const highlights = await import("./highlight-cache");
 
 after(() => dom.window.close());
@@ -363,6 +364,52 @@ void test("a Windows link target keeps each backslash before punctuation", async
         assert.deepEqual(opened, [[path, 3, false]], content);
         await unmount();
       }
+});
+
+void test("the menu of a file link opens the editor at the link's line", async () => {
+  const edited: unknown[][] = [];
+  const desktop = {
+    openInEditor: async (...args: unknown[]) => (edited.push(args), true),
+    listEditors: async () => ({ editors: [{ id: "code", label: "Code" }], chosen: "code" }),
+  };
+  Object.assign(window, { skynetDesktop: desktop });
+  const links = {
+    canOpen: () => true,
+    open: () => {},
+    local: true,
+    target: (path: string) => ({
+      path,
+      full: path,
+      inside: true,
+      source: { kind: "local" as const, folder: "/p" },
+    }),
+  };
+  try {
+    for (const [text, line] of [
+      ["`src/a.ts:12`", 12],
+      ["`src/a.ts`", null],
+      ["[a](src/a.ts:12)", 12],
+      ["[a](src/a.ts)", null],
+    ] as const) {
+      const { container, unmount } = await mount(text, undefined, (node) => (
+        <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
+      ));
+      const file = container.querySelector('code.md-file-link [role="button"], a');
+      assert.ok(file, container.innerHTML);
+      await React.act(async () =>
+        file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent === msg("shared.file.open_editor"),
+      );
+      assert.ok(row, document.body.innerHTML);
+      await React.act(async () => row.click());
+      assert.deepEqual(edited.splice(0), [["/p", "src/a.ts", line, null]], text);
+      await unmount();
+    }
+  } finally {
+    Reflect.deleteProperty(window, "skynetDesktop");
+  }
 });
 
 void test("a link target with no drive still drops its escapes", async () => {
@@ -754,9 +801,7 @@ void test("a visualization runs on its chat's sandbox domain and trusts only tha
   );
   assert.ok(!/[\n\u0007]/.test(sent[0]!), sent[0]);
   assert.ok(sent[0]!.length < 300 + 200, sent[0]);
-  const reload = [...v.container.querySelectorAll("button")].find(
-    (b) => b.textContent === "Reload",
-  )!;
+  const reload = v.container.querySelector<HTMLButtonElement>('button[aria-label="Reload"]')!;
   await React.act(async () => reload.click());
   assert.ok(v.container.textContent?.includes("Loading visualization"), v.container.innerHTML);
   await v.hello();
@@ -1136,4 +1181,59 @@ void test("a new block before the footnotes or a table keeps their elements", as
   assert.ok(container.querySelector("table") === table, "the table mounted again");
   assert.ok(document.querySelector('[role="dialog"] table'));
   await unmount();
+});
+
+void test("selected chat text copies as Markdown", async () => {
+  const source = [
+    "## Plan",
+    "Use **bold** and `a|b`, see [docs](https://example.test/a).",
+    "3. three\n4. four\n   - nested\n   - more\n5. five",
+    "- [x] done\n- [ ] open",
+    "| Name | Count |\n| --- | ---: |\n| a \\| b | 1 |\n| c | 2 |",
+    "```python\nprint(1)\n\nprint(2)\n```",
+    "> quoted\n>\n> twice",
+    "---",
+    "The end.",
+  ].join("\n\n");
+  const { rangeMarkdown, copyAsMarkdown } = await import("./selection-markdown");
+  const view = await mount(source);
+  const root = view.container.querySelector(".md-root")!;
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  assert.equal(rangeMarkdown(range), source);
+
+  // A part of a list keeps its bullets and its own first number.
+  const items = [...root.querySelectorAll("ol > li")];
+  range.setStart(items[1]!.firstChild!, 0);
+  range.setEnd(items[2]!.lastChild!, items[2]!.lastChild!.textContent!.length);
+  assert.equal(rangeMarkdown(range), "4. four\n   - nested\n   - more\n5. five");
+
+  // Body rows alone get an empty header.
+  const rows = root.querySelectorAll("tbody tr");
+  range.setStartBefore(rows[0]!);
+  range.setEndAfter(rows[1]!);
+  assert.equal(
+    rangeMarkdown(range),
+    "|  |  |\n| --- | ---: |\n| a \\| b | 1 |\n| c | 2 |",
+  );
+
+  // A part of one code block is plain code, with no fence.
+  range.selectNodeContents(root.querySelector("pre code")!);
+  assert.equal(rangeMarkdown(range).trimEnd(), "print(1)\n\nprint(2)");
+
+  const copied = new Map<string, string>();
+  range.selectNodeContents(root);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const event = new dom.window.Event("copy", { bubbles: true, cancelable: true });
+  Object.assign(event, { clipboardData: { setData: (k: string, v: string) => copied.set(k, v) } });
+  root.addEventListener("copy", (e) => copyAsMarkdown(e as ClipboardEvent), { once: true });
+  root.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(copied.get("text/plain"), source);
+  assert.match(copied.get("text/html")!, /<th align="right">Count<\/th>/);
+  assert.doesNotMatch(copied.get("text/html")!, /<button|class=/);
+  selection.removeAllRanges();
+  await view.unmount();
 });

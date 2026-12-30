@@ -92,7 +92,7 @@ export function ChatContextUsage({
 }
 
 /** A token count in the viewer's locale, compact ("84.4K"). */
-function compactCount(tokens: number): string {
+export function compactCount(tokens: number): string {
   return new Intl.NumberFormat(getActiveIntlLocale(), {
     notation: "compact",
     maximumFractionDigits: 1,

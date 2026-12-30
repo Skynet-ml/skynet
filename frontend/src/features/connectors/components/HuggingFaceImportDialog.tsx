@@ -334,7 +334,7 @@ export function HuggingFaceImportDialog({
       >
         <DialogHeader className="shrink-0 px-5 pt-5">
           <div className="flex items-center gap-2.5">
-            <HuggingFace.Avatar size={28} />
+            <HuggingFace.Avatar size={28} style={{ borderRadius: 0 }} />
             <div className="min-w-0">
               <DialogTitle className="text-base">
                 {msg(onPick ? "hf_import.pick_title" : "hf_import.title")}
@@ -501,7 +501,7 @@ export function HuggingFaceImportDialog({
                         <div className={TOUCH_FIELD}>
                           <Skeleton
                             height="100%"
-                            borderRadius={10}
+                            borderRadius={0}
                             containerClassName="block h-full leading-none"
                           />
                         </div>
@@ -602,7 +602,7 @@ export function HuggingFaceImportDialog({
               </Button>
               <Button onClick={handleImport} disabled={!selectedSplit || importing}>
                 {importing ? (
-                  <Spinner />
+                  <Spinner name="hugging-face-import" idle={onPick ? <Check className="size-4" /> : <DownloadSimple className="size-4" />} />
                 ) : onPick ? (
                   <Check className="size-4" />
                 ) : (

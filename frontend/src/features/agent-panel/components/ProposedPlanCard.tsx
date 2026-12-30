@@ -73,7 +73,7 @@ export function ProposedPlanCard({
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="icon-xs" aria-label={msg("agent.plan.actions")}>
+            <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-foreground" aria-label={msg("agent.plan.actions")}>
               <DotsThree aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>

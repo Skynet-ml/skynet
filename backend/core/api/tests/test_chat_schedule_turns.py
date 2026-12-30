@@ -2412,3 +2412,43 @@ async def test_a_message_of_a_chat_that_is_deleted_as_it_starts_stores_no_accoun
     await world.say("Look", "Looked.", chat=chat, subagent_accounts={_CODEX: "some-account"})
     assert deletes == [204]
     assert not folder.exists()
+
+
+async def test_agent_runs_a_schedule_now(world: _World) -> None:
+    """The agent's tool starts one run at the next sweep, in the schedule's own mode."""
+    chat = await _loop_chat(world)
+    before = _next(world)
+    await world.say("Run it now", ("run_schedule_now", {"schedule_id": world.rows()[0].id}), "Started.", chat=chat)
+    assert await world.sweep("Green.") == 1
+    assert (world.rows()[0].run_count, _next(world)) == (1, before)
+
+
+async def test_agent_starts_another_chat_in_its_own_mode(world: _World) -> None:
+    """The new chat runs once, by itself, and never in a looser mode than the chat that starts it."""
+    answer = asyncio.create_task(_answer_cards(True))
+    response = await world.say(
+        "Do it in a new chat",
+        ("start_chat", {"title": "Side job", "prompt": "Check the docs."}),
+        "Started.",
+        trust="auto_accept_edits",
+    )
+    answer.cancel()
+    assert "pending_approval" in response.text
+    home = world.rows()[0]
+    assert (home.kind, home.trust_mode) == ("once", "auto_accept_edits")
+    world.now += timedelta(seconds=5)
+    assert await world.sweep("All good.") == 1
+    row = world.rows()[0]
+    assert row.status == "ended"
+    assert row.last_conversation_id not in (None, row.conversation_id)
+    assert [text for _, text, _ in world.messages(row.last_conversation_id)] == ["Check the docs.", "All good."]
+
+
+async def test_a_declined_chat_does_not_start(world: _World) -> None:
+    """No new chat starts when the user declines the card."""
+    answer = asyncio.create_task(_answer_cards(False))
+    await world.say(
+        "New chat", ("start_chat", {"title": "Side", "prompt": "Go."}), "Not started.", trust="auto_accept_edits"
+    )
+    answer.cancel()
+    assert world.rows() == []

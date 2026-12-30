@@ -5,6 +5,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { PaperPlaneTilt } from "@/shared/ui/icons";
+import { Bone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
@@ -209,13 +210,13 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
         }}
       />
       <div
-        className="absolute top-1/2 -translate-y-1/2 overflow-hidden rounded-full bg-muted shadow-[inset_0_1px_2px_rgb(0_0_0/0.08)] dark:bg-foreground/10"
+        className="absolute top-1/2 -translate-y-1/2 overflow-hidden bg-muted shadow-[inset_0_1px_2px_rgb(0_0_0/0.08)] dark:bg-foreground/10"
         style={{ height: TRACK_PX, insetInline: KNOB_PX / 2 - TRACK_PX / 2 }}
       >
         <div
           aria-hidden
           className={cn(
-            "effort-fill absolute inset-y-0 start-0 overflow-hidden rounded-full shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] transition-[width]",
+            "effort-fill absolute inset-y-0 start-0 overflow-hidden shadow-[inset_0_1px_0_rgb(255_255_255/0.16)] transition-[width]",
             ease,
           )}
           // In the track's own box: the fill ends half a track past the knob's center.
@@ -258,7 +259,7 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full rtl:translate-x-1/2",
+          "pointer-events-none absolute top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rtl:translate-x-1/2",
           "transition-[scale,background-color] duration-150 ease-out motion-reduce:transition-none",
           armed ? "scale-[1.8] bg-primary-foreground" : "bg-muted-foreground/45",
         )}
@@ -323,7 +324,7 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
           onPointerUp={end}
           onPointerCancel={end}
           className={cn(
-            "group absolute top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full rtl:translate-x-1/2",
+            "group absolute top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rtl:translate-x-1/2",
             // The setup dialog's current-step dot: an open primary ring with a halo.
             "bg-background text-primary ring-2 ring-primary ring-offset-2 ring-offset-background touch-none",
             "transition-[inset-inline-start,scale]",
@@ -339,7 +340,7 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
           {!locked && !dragging && (
             <span
               aria-hidden
-              className="pointer-events-none absolute -inset-2 rounded-full bg-primary/15 motion-safe:animate-pulse"
+              className="pointer-events-none absolute -inset-2 bg-primary/15 motion-safe:animate-pulse"
             />
           )}
           {/* The submit page's paper plane: it flaps while you hover or drag,
@@ -357,7 +358,15 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
             <PaperPlaneTilt className="size-[18px] rtl:-scale-x-100" weight="fill" />
           </span>
           {starting && (
-            <span className="absolute motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards"><Spinner className="block size-4" /></span>
+            <span className="absolute">
+              <Spinner
+                name="submit-run-start"
+                className="block size-4"
+                idle={
+                  launched ? <Bone className="size-4 rounded-full bg-current/40" /> : <PaperPlaneTilt className="size-[18px] rtl:-scale-x-100" weight="fill" />
+                }
+              />
+            </span>
           )}
         </button>
       </TooltipButton>

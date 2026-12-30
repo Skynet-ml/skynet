@@ -22,6 +22,7 @@ import asyncio
 import base64
 import contextlib
 import difflib
+import itertools
 import json
 import os
 import re
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -55,6 +57,8 @@ from core.local.chat_providers.base import (
     InputQuestion,
     InteractionMode,
     McpEndpoint,
+    ModelOption,
+    ModelOptionChoice,
     Notice,
     PlanStep,
     PlanUpdated,
@@ -63,6 +67,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     SignedOutModels,
     TextDelta,
     ToolFinished,
@@ -70,13 +75,15 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    TurnOptions,
     UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    max_selections,
 )
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
-from core.local.cli_commands import CliCommand, LiveCommands, acp_command_rows, command_word
+from core.local.cli_commands import CliCommand, LiveCommands, acp_command_rows
 from core.local.cli_probe import cli_env
 from core.platform_compat import kill_tree, new_group_kwargs
 
@@ -100,6 +107,8 @@ AUTH_REQUIRED = -32000
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _METHOD_NOT_FOUND = -32601
+# T3's bound on a listed session id.
+_MAX_SESSION_ID = 1024
 # T3's MAX_ACP_CHANGED_PATHS.
 _MAX_CHANGED_PATHS = 256
 _RAW_INPUT_PATH_KEYS = ("path", "filePath", "file_path")
@@ -157,7 +166,46 @@ _DEFAULT_INSTRUCTIONS = (
     "only when a missing user decision would materially change the result. Treat this mode as active "
     "until Skynet supplies a different interaction-mode instruction."
 )
+_INSTRUCTIONS_TAG = "<skynet_instructions>"
 _INVALID = object()
+
+
+@dataclass
+class _SessionMemory:
+    """What one agent session holds. Each turn can be a new process, so the provider object cannot keep it.
+
+    Attributes:
+        note: Skynet's instructions that the session got, or ``""`` when it must get them.
+        mode: The mode text that is active in the session, or ``None`` when that is not known.
+        build_mode: The session mode that plan mode replaced.
+        build_options: The option ids and values that plan mode replaced.
+        commands_approved: Whether the user allowed every shell command that the agent runs through Skynet.
+    """
+
+    note: str = ""
+    mode: InteractionMode | None = None
+    build_mode: str | None = None
+    build_options: tuple[tuple[str, str], ...] = ()
+    commands_approved: bool = False
+
+
+@dataclass(frozen=True)
+class AcpSession:
+    """One row of an agent's ``session/list``.
+
+    Attributes:
+        session_id: The agent's id.
+        title: The agent's title, or ``""``.
+        updated_at: The ISO time of the last change, or ``None``.
+    """
+
+    session_id: str
+    title: str
+    updated_at: str | None
+
+
+_MEMORY_LIMIT = 512
+_MEMORIES: OrderedDict[tuple[str, str], _SessionMemory] = OrderedDict()
 
 
 class AcpError(RuntimeError):
@@ -443,6 +491,19 @@ def select_option(options: list[Any], decision: ApprovalDecision) -> str | None:
         # T3: agents may offer only allow_once, and "cancelled" would stop the turn the user approved.
         return _option_id(options, "allow_always") or _option_id(options, "allow_once")
     return _option_id(options, "allow_once" if decision is ApprovalDecision.ACCEPT else "reject_once")
+
+
+def _same_folder(path: str, folder: Path) -> bool:
+    """Compare two folder paths after their links.
+
+    Args:
+        path: The path that the agent gave.
+        folder: The project folder.
+
+    Returns:
+        Whether both name one folder.
+    """
+    return Path(path).resolve() == folder.resolve()
 
 
 def _outcome(option_id: str | None) -> dict[str, Any]:
@@ -795,10 +856,10 @@ def prompt_usage(result: dict[str, Any], add_cached_read: bool = False) -> Usage
         value = usage.get(key)
         return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
-    if not usage:
-        return None
     cached_read, output = count("cachedReadTokens"), count("outputTokens")
     input_tokens = count("inputTokens") + (cached_read if add_cached_read else 0)
+    if not input_tokens + output:
+        return None
     return UsageUpdated(
         input_tokens + output,
         input_tokens=input_tokens,
@@ -806,6 +867,28 @@ def prompt_usage(result: dict[str, Any], add_cached_read: bool = False) -> Usage
         output_tokens=output,
         reasoning_tokens=min(count("thoughtTokens"), output),
         turn_total=True,
+    )
+
+
+def add_usage(total: UsageUpdated | None, usage: UsageUpdated) -> UsageUpdated:
+    """Add one prompt's usage to the turn's total: each steer is a prompt with a usage of its own.
+
+    Args:
+        total: The usage of the turn's earlier prompts, or ``None``.
+        usage: The usage of the prompt that ended.
+
+    Returns:
+        The turn's total.
+    """
+    if total is None:
+        return usage
+    return replace(
+        usage,
+        used_tokens=total.used_tokens + usage.used_tokens,
+        input_tokens=(total.input_tokens or 0) + (usage.input_tokens or 0),
+        cached_input_tokens=(total.cached_input_tokens or 0) + (usage.cached_input_tokens or 0),
+        output_tokens=(total.output_tokens or 0) + (usage.output_tokens or 0),
+        reasoning_tokens=(total.reasoning_tokens or 0) + (usage.reasoning_tokens or 0),
     )
 
 
@@ -954,15 +1037,23 @@ def _form_field(key: str, schema: dict[str, Any], message: str, required: bool) 
     if kind in ("choice", "multi") and not values:
         return None
     max_items = schema.get("maxItems")
+    max_items = max_items if isinstance(max_items, int) else None
     return _FormField(
         key,
         kind,
-        InputQuestion(key, question, header, tuple(InputOption(label) for label in values), kind == "multi"),
+        InputQuestion(
+            key,
+            question,
+            header,
+            tuple(InputOption(label) for label in values),
+            kind == "multi",
+            max_selections=max_selections(max_items, len(values)) if kind == "multi" else None,
+        ),
         values,
         required,
         int(schema.get("minLength") or 0),
         int(schema.get("minItems") or 0),
-        max_items if isinstance(max_items, int) else None,
+        max_items,
     )
 
 
@@ -1005,7 +1096,8 @@ def _form_content(fields: list[_FormField], answers: dict[str, list[str]], allow
         allow_other: Whether the agent takes free text for a choice.
 
     Returns:
-        The content, or ``None`` when a required field has no valid answer, or a typed number does not read.
+        The content, or ``None`` when a required field has no valid answer, a typed number does not read,
+        or a multiple choice does not fit its limits.
     """
     content: dict[str, Any] = {}
     for field in fields:
@@ -1026,8 +1118,8 @@ def _form_content(fields: list[_FormField], answers: dict[str, list[str]], allow
                 content[field.id] = "other"
         elif allow_other and extra:
             content[field.id] = extra
-        # The agent must not get a form that silently lacks a number the user typed.
-        elif field.required or (answer and field.kind in ("number", "integer")):
+        # The agent must not get a form that silently lacks a number the user typed, or choices the user picked.
+        elif field.required or (answer and field.kind in ("number", "integer", "multi")):
             return None
     return content
 
@@ -1064,7 +1156,12 @@ def elicitation_form(params: dict[str, Any]) -> InputForm | None:
         field = _form_field(key, value, message, key in required)
         if field is None:
             return None
-        fields.append(replace(field, companion=companions.get(key)))
+        if key in companions:
+            # The chat's own free-text row fills the companion, so the agent's "other" row would show twice.
+            question = field.question
+            rows = tuple(row for row in question.options if field.values.get(row.label) != "other")
+            field = replace(field, question=replace(question, options=rows), companion=companions[key])
+        fields.append(field)
     allow_other = _record(params.get("_meta")).get("cognition.ai/allowOther") is True
 
     def respond(answers: dict[str, list[str]]) -> dict[str, Any]:
@@ -1134,6 +1231,46 @@ def effort_option(options: list[Any]) -> dict[str, Any] | None:
     return None
 
 
+def model_options(options: list[Any]) -> tuple[ModelOption, ...]:
+    """Read the options that the current model takes (T3 ``acpProviderOptionDescriptors``).
+
+    Only the category ``model_config`` counts. A mode or a permission option of the CLI never gets here, because
+    the chat mode decides about those.
+
+    Args:
+        options: The session's config options.
+
+    Returns:
+        The select and boolean options.
+    """
+    found: list[ModelOption] = []
+    for option in map(_record, options):
+        if option.get("category") != "model_config" or not isinstance(option.get("id"), str):
+            continue
+        current = option.get("currentValue")
+        texts = (option["id"], str(option.get("name") or option["id"]), str(option.get("description") or ""))
+        if option.get("type") == "boolean":
+            found.append(ModelOption(*texts, default=current if isinstance(current, bool) else None))
+        elif option.get("type") == "select" and (choices := option_choices(option)):
+            found.append(ModelOption(*texts, choices, current if isinstance(current, str) else None))
+    return tuple(found)
+
+
+def option_choices(option: dict[str, Any]) -> tuple[ModelOptionChoice, ...]:
+    """Read the values of a select option for the menu.
+
+    Args:
+        option: An ACP select option.
+
+    Returns:
+        The choices, in the CLI's order.
+    """
+    return tuple(
+        ModelOptionChoice(str(v["value"]), str(v.get("name") or v["value"]), str(v.get("description") or ""))
+        for v in _select_values(option)
+    )
+
+
 def session_models(config_options: list[Any], models: dict[str, Any]) -> list[ProviderModel]:
     """Read the session's models the way T3 does: the model option, else ``models.availableModels``.
 
@@ -1190,6 +1327,78 @@ def http_entry(mcp: McpEndpoint) -> dict[str, Any]:
     """
     headers = [{"name": name, "value": value} for name, value in mcp.headers().items()]
     return {"type": "http", "name": mcp.name, "url": mcp.url, "headers": headers}
+
+
+def other_prompt_open(prompts: list[asyncio.Task[bool]]) -> bool:
+    """Tell whether the turn has an open prompt besides the one that runs now.
+
+    Args:
+        prompts: The turn's prompts, oldest first.
+
+    Returns:
+        Whether it has.
+    """
+    current = asyncio.current_task()
+    return any(task is not current and not task.done() for task in prompts)
+
+
+def later_prompt_open(prompts: list[asyncio.Task[bool]]) -> bool:
+    """Tell whether a steer after the prompt that runs now carries the turn on.
+
+    Args:
+        prompts: The turn's prompts, oldest first.
+
+    Returns:
+        Whether one does.
+    """
+    current = asyncio.current_task()
+    later = itertools.dropwhile(lambda task: task is not current, prompts)
+    return any(task is not current and not task.done() for task in later)
+
+
+def _answered(prompt: asyncio.Task[bool]) -> bool:
+    """Tell whether the agent answered a prompt.
+
+    Args:
+        prompt: The prompt.
+
+    Returns:
+        ``False`` also for an open, a cancelled and a failed one.
+    """
+    return prompt.done() and not prompt.cancelled() and prompt.exception() is None and prompt.result()
+
+
+def steer_refused(prompts: list[asyncio.Task[bool]]) -> bool:
+    """Tell whether the agent refused a steer of this turn; the turn then tries no other.
+
+    Args:
+        prompts: The turn's prompts, oldest first.
+
+    Returns:
+        Whether it did.
+    """
+    return any(prompt.done() and not _answered(prompt) for prompt in prompts)
+
+
+async def steer_taken(prompts: list[asyncio.Task[bool]]) -> bool:
+    """Wait until the agent takes the turn's newest prompt, a steer, or drops it.
+
+    The agent ends the steered prompt when it takes the steer. An error, an exit or a Stop before that
+    leaves the message with the caller, which sends it as the next turn.
+
+    Args:
+        prompts: The turn's prompts, oldest first.
+
+    Returns:
+        Whether the agent took the steer.
+    """
+    steer = prompts[-1]
+    earlier = [prompt for prompt in prompts[:-1] if not prompt.done()]
+    await asyncio.wait([*earlier, steer], return_when=asyncio.FIRST_COMPLETED)
+    if not steer.done() and any(_answered(prompt) for prompt in earlier):
+        return True
+    await asyncio.wait([steer])
+    return _answered(steer)
 
 
 class AcpChatProvider:
@@ -1434,7 +1643,7 @@ class AcpChatProvider:
         Returns:
             The usage, or ``None``.
         """
-        return None
+        return prompt_usage(result)
 
     def limit_reached(self, error: AcpError) -> bool:
         """Tell whether a failed prompt met a usage limit of the plan, not an error or a short rate limit.
@@ -1505,6 +1714,8 @@ class AcpChatProvider:
         self._waiters: dict[int, asyncio.Future[Any]] = {}
         self._events: asyncio.Queue[Any] = asyncio.Queue()
         self._pending: dict[str, tuple[Any, list[Any]]] = {}
+        # The open approval requests that are for a shell command.
+        self._pending_commands: set[str] = set()
         # T3 keys tracked tools by session: a tool id is unique only within one session.
         self._tools: dict[tuple[str, str], dict[str, Any]] = {}
         # T3 ``AcpToolCallState.changedPaths``: every path any update of the call named.
@@ -1524,7 +1735,11 @@ class AcpChatProvider:
         self._prompting = False
         self._turn_ended = False
         self._interrupting = False
+        # A turn with no tools, such as a suggestion, refuses each permission request, also a read.
+        self._no_tools = False
         self._replaying = False
+        # The messages that a ``session/load`` replays, for a reader of the session's history.
+        self._history: list[tuple[Literal["user", "assistant"], str]] = []
         self._inputs: dict[str, tuple[Any, Callable[[dict[str, list[str]]], dict[str, Any]], dict[str, Any]]] = {}
         self._tool_text: dict[str, str] = {}
         self._plan_tools: dict[str, tuple[PlanStep, ...]] = {}
@@ -1532,12 +1747,28 @@ class AcpChatProvider:
         self._plans: dict[str, tuple[PlanStep, ...]] = {}
         # A subagent's child session id, to the call id of the item that shows it.
         self._subagents: dict[str, str] = {}
-        # T3 ``nativeBuildConfigurationBySessionId``: the mode and options plan mode replaced.
         self._plan_turn = False
+        # What the session held before the turn's message, for a message that the agent refuses.
+        self._before_prompt: tuple[str, InteractionMode | None] = ("", None)
         self._proposed = False
         self._turn_text: list[str] = []
-        self._prompt_seq = 0
-        self._prompt_tasks: list[asyncio.Task[None]] = []
+        self._prompt_tasks: list[asyncio.Task[bool]] = []
+        # The token total of the turn's prompts that ended, and the turn's last context report.
+        self._used: UsageUpdated | None = None
+        self._context: UsageUpdated | None = None
+
+    def _memory(self) -> _SessionMemory:
+        """Return what the open session holds. A session that this backend does not know holds nothing for sure.
+
+        Returns:
+            The session's record; a change to it stays for the next turns.
+        """
+        key = (self.binary, str(self._session_id))
+        memory = _MEMORIES.setdefault(key, _SessionMemory())
+        _MEMORIES.move_to_end(key)
+        if len(_MEMORIES) > _MEMORY_LIMIT:
+            _MEMORIES.popitem(last=False)
+        return memory
 
     async def _start(self, cwd: Path, env: dict[str, str]) -> None:
         """Start the CLI, ``initialize`` it and sign in when the flavor needs it.
@@ -1710,9 +1941,11 @@ class AcpChatProvider:
             rows = acp_command_rows(update)
             self._commands.take(rows)
             self._events.put_nowait(CommandsListed(rows))
+        content = _record(update.get("content"))
+        if self._replaying and parent is None and kind in ("user_message_chunk", "agent_message_chunk"):
+            self._keep_history("user" if kind == "user_message_chunk" else "assistant", content.get("text"))
         if self._replaying or _record(params.get("_meta")).get("isReplay") is True:
             return
-        content = _record(update.get("content"))
         if kind == "agent_message_chunk" and content.get("type") == "text" and content.get("text"):
             if parent is None:
                 self._turn_text.append(str(content["text"]))
@@ -1729,6 +1962,19 @@ class AcpChatProvider:
             self._on_tool(str(session_id), update, parent)
         elif parent is None:
             self._on_session_update(kind, update)
+
+    def _keep_history(self, role: Literal["user", "assistant"], text: Any) -> None:
+        """Keep one replayed text chunk; chunks of one speaker in a row are one message.
+
+        Args:
+            role: Who wrote it.
+            text: The chunk's text; a chunk of another type has none.
+        """
+        if not isinstance(text, str) or not text:
+            return
+        if self._history and self._history[-1][0] == role:
+            text = self._history.pop()[1] + text
+        self._history.append((role, text))
 
     def _on_session_update(self, kind: Any, update: dict[str, Any]) -> None:
         """Turn the plan, plan removal, usage, compaction, notice and subagent updates into events (T3 runtimeModel).
@@ -1748,12 +1994,24 @@ class AcpChatProvider:
         elif kind == "compaction_update" and update.get("status") == "completed":
             texts = [str(_record(block).get("text") or "") for block in update.get("summary") or []]
             event = ContextCompacted(summary="\n".join(text for text in texts if text))
+            # The summary can drop the instructions, so the next message brings them again, as in T3.
+            memory = self._memory()
+            memory.note = ""
+            if memory.mode == "plan":
+                memory.mode = None
+            self._before_prompt = ("", memory.mode)
         elif kind == "usage_update":
             event = usage_event(update)
+            self._context = event or self._context
         elif kind == "notice":
             event = notice_event(update)
         elif kind == "subagent_update":
             self._on_subagent(update)
+        elif kind == "session_info_update" and isinstance(update.get("title"), str):
+            title = update["title"].strip()
+            # Some agents cut the title from the first message, which can start with Skynet's instructions.
+            if title and not title.startswith(_INSTRUCTIONS_TAG[:12]):
+                event = SessionTitled(title)
         if event is not None:
             self._events.put_nowait(event)
 
@@ -1928,6 +2186,9 @@ class AcpChatProvider:
         if self._interrupting:
             await self._send({"id": rpc_id, "result": _outcome(None)})
             return
+        if self._no_tools:
+            await self._send({"id": rpc_id, "result": _outcome(self.select_option(options, ApprovalDecision.DECLINE))})
+            return
         form = self.permission_question(request, options)
         if form is not None:
             self._ask(rpc_id, form, _outcome(None))
@@ -1948,6 +2209,8 @@ class AcpChatProvider:
         request_id = str(rpc_id)
         self._pending[request_id] = (rpc_id, options)
         mcp = self.mcp_identity(tool_call) or ("", "")
+        if kind == "execute" and not mcp[0]:
+            self._pending_commands.add(request_id)
         self._events.put_nowait(
             ApprovalRequested(
                 request_id,
@@ -2018,6 +2281,9 @@ class AcpChatProvider:
         base = {"cwd": str(config.cwd), "mcpServers": self._mcp_servers(config.mcp)}
         capabilities = _record(self._init.get("agentCapabilities"))
         resume_id = config.resume_id
+        if resume_id and config.fork:
+            await self._fork_session(resume_id, base)
+            return
         method = None
         if resume_id and capabilities.get("loadSession") is True and self.resume_method != "resume":
             method = "session/load"
@@ -2047,18 +2313,49 @@ class AcpChatProvider:
         params = {**base, **({"_meta": meta} if meta else {})}
         result = _record(await self._request("session/new", params, self.opening_seconds))
         self._session_id = str(result["sessionId"])
+        _MEMORIES.pop((self.binary, self._session_id), None)
+        memory = self._memory()
+        memory.mode = "default"
+        if meta:
+            memory.note = config.system_prompt
         self._take_session_state(result, True)
 
-    async def _set_config(self, config_id: str, value: str) -> None:
+    async def _fork_session(self, source_id: str, base: dict[str, Any]) -> None:
+        """Open a copy of a session with the agent's own ``session/fork``.
+
+        Args:
+            source_id: The session to copy.
+            base: The folder and the MCP servers of the new session.
+
+        Raises:
+            AcpResumeError: The agent has no fork or refuses this one; the caller then replays the chat.
+        """
+        capabilities = _record(_record(self._init.get("agentCapabilities")).get("sessionCapabilities"))
+        if capabilities.get("fork") is None:
+            raise AcpResumeError("ACP agent does not advertise session/fork support", "session/fork", _METHOD_NOT_FOUND)
+        try:
+            forked = _record(
+                await self._request("session/fork", {"sessionId": source_id, **base}, self.opening_seconds)
+            )
+        except AcpError as exc:
+            raise AcpResumeError(str(exc), exc.method, exc.code, exc.data) from exc
+        self._session_id = str(forked["sessionId"])
+        source = _MEMORIES.get((self.binary, source_id))
+        if source is not None:
+            _MEMORIES[(self.binary, self._session_id)] = replace(source)
+        self._take_session_state(forked, True)
+
+    async def _set_config(self, config_id: str, value: str | bool) -> None:
         """Set one session config option and keep the options it reports.
 
         Args:
             config_id: The option id.
             value: The value.
         """
-        result = await self._request(
-            "session/set_config_option", {"sessionId": self._session_id, "configId": config_id, "value": value}
-        )
+        params: dict[str, Any] = {"sessionId": self._session_id, "configId": config_id, "value": value}
+        if isinstance(value, bool):
+            params["type"] = "boolean"
+        result = await self._request("session/set_config_option", params)
         self._take_session_state(result)
 
     async def _set_option_value(self, config_id: str, value: str) -> bool:
@@ -2081,6 +2378,9 @@ class AcpChatProvider:
     async def _apply_model(self, model: str) -> None:
         """Select the model (T3 ``AcpSessionRuntime.setModel``). A chat skips a model the CLI does not offer.
 
+        A model id that the user added in the settings goes out also when the CLI does not list it (T3
+        ``allowUnlistedValue``), so the CLI says itself when it refuses the id.
+
         Args:
             model: The provider-local model id; empty keeps the CLI default.
 
@@ -2100,6 +2400,11 @@ class AcpChatProvider:
                 await self._set_config(str(option["id"]), model)
             return
         available = {str(_record(row).get("modelId")) for row in self._models.get("availableModels") or []}
+        if model not in available and model in (cli_settings.value_for(self.provider_id, "customModels") or []):
+            if option is not None:
+                await self._set_config(str(option["id"]), model)
+                return
+            available.add(model)
         if model in available and (self.always_set_model or self._models.get("currentModelId") != model):
             await self._request("session/set_model", {"sessionId": self._session_id, "modelId": model})
             self._models["currentModelId"] = model
@@ -2130,6 +2435,27 @@ class AcpChatProvider:
         if option is not None:
             await self._set_option_value(str(option.get("id")), effort)
 
+    async def _apply_agent(self, options: TurnOptions) -> None:
+        """Select the user's agent before the model goes out. This CLI has no agents of its own.
+
+        Args:
+            options: The turn's options.
+        """
+
+    async def _apply_model_options(self, options: TurnOptions) -> None:
+        """Set the picked options that the current model offers. A refused one keeps the CLI's own value.
+
+        Args:
+            options: The turn's options.
+        """
+        for offered in model_options(self._config_options):
+            picked = options.picked(offered.id)
+            with contextlib.suppress(AcpError):
+                if offered.choices and isinstance(picked, str):
+                    await self._set_option_value(offered.id, picked)
+                elif not offered.choices and isinstance(picked, bool) and picked != offered.default:
+                    await self._set_config(offered.id, picked)
+
     async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> bool:
         """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
 
@@ -2150,7 +2476,16 @@ class AcpChatProvider:
             for option in map(_record, self._config_options)
             if option.get("type") == "select" and option.get("category") in _PLAN_OPTION_CATEGORIES
         ]
+        memory = self._memory()
         if interaction_mode == "plan":
+            if current is not None and not is_plan_mode_id(str(current)):
+                memory.build_mode = str(current)
+            replaced = {
+                str(option.get("id")): str(option["currentValue"])
+                for option in plan_options
+                if option.get("currentValue") is not None and not is_plan_mode_id(str(option["currentValue"]))
+            }
+            memory.build_options = tuple({**dict(memory.build_options), **replaced}.items())
             plan_mode = next((mode for mode in available if is_plan_mode_id(mode)), None)
             if plan_mode is not None and current != plan_mode:
                 await self._set_mode(plan_mode)
@@ -2163,10 +2498,12 @@ class AcpChatProvider:
             if required and not enforced:
                 raise AcpError("this agent has no plan mode, so it could change files")
             return enforced
-        # T3 restores the mode that plan mode replaced; each turn here starts a new process, so a loaded session
-        # that is still in plan mode goes to its first mode that is not a plan mode.
+        # T3 restores the mode that plan mode replaced. After a restart of Skynet that mode is not known, so a
+        # session that is still in plan mode goes to its first mode that is not a plan mode.
         if not self.sets_policy_mode and current is not None and is_plan_mode_id(str(current)):
             build = next((mode for mode in available if not is_plan_mode_id(mode)), None)
+            if memory.build_mode in available:
+                build = memory.build_mode
             if build is not None:
                 await self._set_mode(build)
         for option in plan_options:
@@ -2176,27 +2513,37 @@ class AcpChatProvider:
                 continue
             values = [str(value.get("value")) for value in _select_values(option)]
             build = next((value for value in values if not is_plan_mode_id(value)), None)
+            saved = dict(memory.build_options).get(str(option.get("id")))
+            if saved in values:
+                build = saved
             if build is not None:
                 await self._set_option_value(str(option.get("id")), build)
+        memory.build_mode, memory.build_options = None, ()
         return False
 
-    def _wrap_prompt(self, prompt: str, interaction_mode: InteractionMode, resumed: bool) -> str:
-        """Add the interaction-mode instructions to the prompt (T3 ``t3AcpPromptWithInstructions``).
+    def _wrap_prompt(self, prompt: str, interaction_mode: InteractionMode, note: str = "") -> str:
+        """Add the instructions that the session does not hold yet (T3 ``t3AcpPromptWithInstructions``).
 
         Args:
             prompt: The user's message.
             interaction_mode: The turn's interaction mode.
-            resumed: Whether the turn continues a stored session.
+            note: Skynet's instructions for the session.
 
         Returns:
-            The prompt to send.
+            The prompt to send. The session's record counts its instructions as sent.
         """
-        # T3 sends the block on the first prompt of each process. Each turn here is a new process, but only a resumed
-        # session can still hold an earlier plan instruction, so a new session's default turn sends the text as it is.
-        if interaction_mode != "plan" and (prompt.startswith("/") or not resumed):
+        memory = self._memory()
+        blocks = [note] if note and note != memory.note else []
+        # A session this backend does not know can still hold an earlier plan instruction, so it gets the text too.
+        # A plan turn with no tools, such as a suggestion, writes no plan. The session keeps its last mode text.
+        silent = self._no_tools and interaction_mode == "plan"
+        if interaction_mode != memory.mode and not silent:
+            blocks.append(_PLAN_INSTRUCTIONS if interaction_mode == "plan" else _DEFAULT_INSTRUCTIONS)
+        memory.note, memory.mode = note or memory.note, memory.mode if silent else interaction_mode
+        if not blocks:
             return prompt
-        block = _PLAN_INSTRUCTIONS if interaction_mode == "plan" else _DEFAULT_INSTRUCTIONS
-        return f"<skynet_instructions>\n{block}\n</skynet_instructions>\n\n<user_request>\n{prompt}\n</user_request>"
+        text = "\n\n".join(blocks)
+        return f"{_INSTRUCTIONS_TAG}\n{text}\n</skynet_instructions>\n\n<user_request>\n{prompt}\n</user_request>"
 
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Send one user message and stream the turn's events.
@@ -2208,24 +2555,32 @@ class AcpChatProvider:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        self._no_tools = not config.tools
+        # A looser mode can let the CLI run a tool without a permission request.
+        mode = ChatMode.SUPERVISED if self._no_tools else config.mode
         try:
             await self._open_session(config)
-            self._mode, self._cwd = config.mode, config.cwd
-            await self.apply_mode(config.mode)
+            self._mode, self._cwd = mode, config.cwd
+            await self.apply_mode(mode)
             planning = config.interaction_mode == "plan"
             enforced = await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
+            if not planning:
+                await self._apply_agent(config.options)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
+            await self._apply_model_options(config.options)
             prompt, known = await self._commands.resolve(prompt, _COMMANDS_SECONDS)
             # A listed `$name` skill is a command too, so it also goes out with no text around it.
             typed = known == "command" or (prompt.startswith("/") and not (planning and known == "text"))
-            if planning and typed and not enforced and known != "unknown" and not self._interrupting:
+            if planning and typed and not enforced and not self._interrupting:
                 raise AcpError(
                     "this agent has no plan mode, so a command could change files. Turn plan mode off to run it"
                 )
-            text = prompt if typed else self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
+            memory = self._memory()
+            self._before_prompt = (memory.note, memory.mode)
+            text = prompt if typed else self._wrap_prompt(prompt, config.interaction_mode, config.system_prompt)
             # A replay puts the earlier messages in front of the command, so there the note is plain text.
-            if config.command_note and not typed:
+            if config.command_note and not typed and config.command_note not in text:
                 text = f"{text}\n\n{config.command_note}"
             blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:
@@ -2239,10 +2594,8 @@ class AcpChatProvider:
             return
         if self._interrupting:
             # A Stop during the setup sends no prompt, so no tool runs after it.
+            memory.note, memory.mode = self._before_prompt
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
-            return
-        if known == "unknown":
-            yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt))
             return
         if known == "unlisted":
             yield COMMAND_LIST_MISSING
@@ -2252,9 +2605,9 @@ class AcpChatProvider:
         self._plan_turn, self._proposed, self._turn_text = planning, False, []
         self._prompting = True
         self._turn_ended = False
+        self._used = self._context = None
         self._turn_tools = []
-        self._prompt_seq += 1
-        self._prompt_tasks = [asyncio.create_task(self._prompt(blocks, self._prompt_seq))]
+        self._prompt_tasks = [asyncio.create_task(self._prompt(blocks))]
         try:
             while True:
                 event = await self._events.get()
@@ -2273,12 +2626,14 @@ class AcpChatProvider:
                 task.add_done_callback(log_failure)
                 task.cancel()
 
-    async def _prompt(self, blocks: list[dict[str, Any]], seq: int) -> None:
+    async def _prompt(self, blocks: list[dict[str, Any]]) -> bool:
         """Run ``session/prompt`` and queue the ``TurnCompleted`` its stop reason gives.
 
         Args:
             blocks: The prompt content blocks.
-            seq: The prompt's number; a steer prompt supersedes the earlier ones of its turn.
+
+        Returns:
+            Whether the agent answered the prompt; ``False`` for an error, an exit and a Stop.
         """
         try:
             check = await self.watch_prompt_outcome()
@@ -2286,30 +2641,49 @@ class AcpChatProvider:
                 await self._request("session/prompt", {"sessionId": self._session_id, "prompt": blocks}, None)
             )
         except AcpError as exc:
-            if seq != self._prompt_seq:
-                return
+            # The turn goes on under the prompt that is still open: the steer, or the one that the steer did not reach.
+            if other_prompt_open(self._prompt_tasks):
+                return False
             if self._interrupting:
                 self._queue_closed_tools("interrupted")
                 self._queue_end(TurnCompleted(self._session_id, "interrupted"))
-            elif self._proc is not None and self._proc.returncode is None:
+                return False
+            # The agent refused the message, so the session may not hold the instructions that it brought.
+            memory = self._memory()
+            memory.note, memory.mode = self._before_prompt
+            if self._proc is not None and self._proc.returncode is None:
                 self._queue_closed_tools("failed")
                 failure = self._failure(self.prompt_failure(exc))
                 if self.limit_reached(exc):
                     self._events.put_nowait(UsageLimitReached())
                 self._queue_end(TurnCompleted(self._session_id, "error", failure, signed_out=exc.signed_out))
-            return
+            return False
+        answered = result.get("stopReason") != "cancelled" and not self._interrupting
         usage = self.turn_usage(result)
         if usage is not None:
-            self._events.put_nowait(usage)
+            self._used = add_usage(self._used, usage)
+            context = self._context
+            # The context meter shows the last report, so the total must not replace what the agent said there.
+            self._events.put_nowait(
+                self._used
+                if context is None
+                else replace(
+                    self._used,
+                    used_tokens=context.used_tokens,
+                    context_window=context.context_window,
+                    cost_usd=context.cost_usd,
+                )
+            )
         # T3 steersWithPrompt: the agent ends the steered prompt and carries the turn on under the new one.
-        if seq != self._prompt_seq:
-            return
+        if later_prompt_open(self._prompt_tasks):
+            return answered
         failure = None if check is None or self._interrupting else await check(result)
         if failure is not None:
             self._queue_closed_tools("failed")
             self._queue_end(TurnCompleted(self._session_id, "error", failure))
-            return
+            return answered
         self._end_turn(result.get("stopReason"))
+        return answered
 
     def _end_turn(self, reason: Any) -> None:
         """Queue the ``TurnCompleted`` that a stop reason gives, after a plan turn's ``ProposedPlan``.
@@ -2445,24 +2819,24 @@ class AcpChatProvider:
         """
         return False
 
-    def steer_with_prompt(self, text: str) -> bool:
+    async def steer_with_prompt(self, text: str) -> bool:
         """Send another ``session/prompt`` into the running turn (T3 ``steersWithPrompt``).
 
         Args:
             text: The message.
 
         Returns:
-            Whether a turn was running to take it.
+            Whether the running turn took it; see ``steer_taken``.
         """
-        if not self._prompting or self._interrupting or self._turn_ended:
+        if not self._prompting or self._interrupting or self._turn_ended or steer_refused(self._prompt_tasks):
             return False
-        self._prompt_seq += 1
         if self._plan_turn:
             # A `$name` skill in the message is a prompt of its own, so it needs the plan instructions too.
-            text = self._wrap_prompt(text, "plan", True)
+            self._memory().mode = None
+            text = self._wrap_prompt(text, "plan")
         blocks = [{"type": "text", "text": text}]
-        self._prompt_tasks.append(asyncio.create_task(self._prompt(blocks, self._prompt_seq)))
-        return True
+        self._prompt_tasks.append(asyncio.create_task(self._prompt(blocks)))
+        return await steer_taken(self._prompt_tasks)
 
     async def interrupt(self) -> None:
         """Send ``session/cancel`` and cancel the open permission and input requests, as ACP requires."""
@@ -2549,6 +2923,7 @@ class AcpChatProvider:
 
         first = self._current_model()
         efforts = {first: levels()}
+        options = {first: model_options(self._config_options)}
         modes = self.supported_modes()
         if self.probes_model_efforts:
             try:
@@ -2561,25 +2936,32 @@ class AcpChatProvider:
                                 await self._apply_model(model.id)
                                 if self._current_model() == model.id:
                                     efforts[model.id] = levels()
+                                    options[model.id] = model_options(self._config_options)
             finally:
                 # The CLI can save the last model as its default, also one whose answer never came.
                 self.always_set_model = True
                 with contextlib.suppress(AcpError, TimeoutError):
                     async with asyncio.timeout(_MODEL_RESTORE_SECONDS):
                         await self._apply_model(first)
-        return [replace(model, efforts=efforts.get(model.id, ()), modes=modes) for model in models]
+        return [
+            replace(model, efforts=efforts.get(model.id, ()), modes=modes, options=options.get(model.id, ()))
+            for model in models
+        ]
 
-    async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+    async def list_commands(
+        self, folder: Path, account_env: Mapping[str, str] | None = None
+    ) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Open a throwaway session in a folder and read the agent's command lists; no prompt goes out.
 
         Args:
             folder: The folder whose own commands count.
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Yields:
             The commands so far, and whether the list is full; nothing when the agent sent no list in time.
         """
         try:
-            await self._start(folder, {})
+            await self._start(folder, dict(account_env or {}))
             params = {"cwd": str(folder), "mcpServers": []}
             result = _record(await self._request("session/new", params, self.opening_seconds))
             self._session_id = str(result["sessionId"])
@@ -2591,8 +2973,107 @@ class AcpChatProvider:
         finally:
             await self.close()
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_sessions(self, folder: Path, limit: int) -> list[AcpSession]:
+        """Read the agent's own sessions of a folder (T3 ``AcpSessionRuntime.listSessions``).
+
+        Args:
+            folder: The project folder.
+            limit: The most sessions to return.
+
+        Returns:
+            The sessions in the agent's order.
+
+        Raises:
+            AcpError: The agent does not start or cannot list its sessions.
+        """
+        try:
+            # The agent can load the MCP servers and hooks of its working folder, so it does not start in the project's.
+            with tempfile.TemporaryDirectory(prefix=f"skynet-{self.provider_id}-", ignore_cleanup_errors=True) as empty:
+                try:
+                    await self._start(Path(empty), {})
+                    return await self._list_sessions(folder, limit)
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
+        except OSError as exc:
+            raise AcpError(f"the {self.binary} CLI did not start: {exc}") from exc
+
+    async def _list_sessions(self, folder: Path, limit: int) -> list[AcpSession]:
+        """Page ``session/list`` on the running agent.
+
+        Args:
+            folder: The project folder.
+            limit: The most sessions to return.
+
+        Returns:
+            The sessions.
+
+        Raises:
+            AcpError: The agent cannot list its sessions.
+        """
+        capabilities = _record(_record(self._init.get("agentCapabilities")).get("sessionCapabilities"))
+        if capabilities.get("list") is None:
+            raise AcpError("ACP agent does not advertise session/list support", "session/list", _METHOD_NOT_FOUND)
+        found: dict[str, AcpSession] = {}
+        cursor: str | None = None
+        cursors: set[str] = set()
+        while len(found) < limit:
+            page = _record(
+                await self._request(
+                    "session/list", {"cwd": str(folder), **({"cursor": cursor} if cursor is not None else {})}
+                )
+            )
+            for row in map(_record, page.get("sessions") or []):
+                session_id, cwd = row.get("sessionId"), row.get("cwd")
+                # An agent can ignore the filter and list the sessions of every folder.
+                if (
+                    isinstance(session_id, str)
+                    and 0 < len(session_id) <= _MAX_SESSION_ID
+                    and (not isinstance(cwd, str) or _same_folder(cwd, folder))
+                ):
+                    title, updated = row.get("title"), row.get("updatedAt")
+                    found[session_id] = AcpSession(
+                        session_id,
+                        title.strip() if isinstance(title, str) else "",
+                        updated if isinstance(updated, str) else None,
+                    )
+            cursor = page.get("nextCursor")
+            if not isinstance(cursor, str) or cursor in cursors:
+                break
+            cursors.add(cursor)
+        return list(found.values())[:limit]
+
+    async def read_history(self, folder: Path, session_id: str) -> list[tuple[Literal["user", "assistant"], str]]:
+        """Read the messages of one session: ``session/load`` replays them; no prompt goes out.
+
+        Args:
+            folder: The session's project folder.
+            session_id: The agent's session id.
+
+        Returns:
+            ``(role, text)`` of each message, oldest first.
+
+        Raises:
+            AcpError: The agent does not start or cannot load the session.
+        """
+        try:
+            await self._start(folder, {})
+            if _record(self._init.get("agentCapabilities")).get("loadSession") is not True:
+                raise AcpError("ACP agent does not advertise session/load support", "session/load", _METHOD_NOT_FOUND)
+            self._session_id, self._replaying, self._history = session_id, True, []
+            params = {"sessionId": session_id, "cwd": str(folder), "mcpServers": []}
+            await self._request("session/load", params, self.opening_seconds)
+            return self._history
+        except OSError as exc:
+            raise AcpError(f"the {self.binary} CLI did not start: {exc}") from exc
+        finally:
+            await self.close()
+
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """Open a throwaway session in a temp folder and read its models.
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The models, or ``[]`` when the CLI is missing, signed out or fails.
@@ -2602,7 +3083,7 @@ class AcpChatProvider:
                 prefix=f"skynet-{self.provider_id}-", ignore_cleanup_errors=True
             ) as folder:
                 try:
-                    await self._start(Path(folder), {})
+                    await self._start(Path(folder), dict(account_env or {}))
                     params = {"cwd": folder, "mcpServers": []}
                     result = _record(await self._request("session/new", params, self.opening_seconds))
                     self._session_id = str(result["sessionId"])

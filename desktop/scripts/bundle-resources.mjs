@@ -8,6 +8,7 @@
 //          replace `container`.
 //   pi:    stage only the pinned Pi into stage/pi
 //   sandbox-runtime: stage only the pinned OS sandbox runtime into stage/sandbox-runtime
+//   tinyasr: build only the pinned offline dictation library into stage/tinyasr (macOS, needs Rust)
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
 //   start: build app once, then run Electron
 // electron-builder copies stage/ into Skynet.app/Contents/Resources, or into resources\ on
@@ -43,6 +44,12 @@ const UV_ASSET = { triple: "aarch64-apple-darwin", sha256: "e0b1d4743ce64c55d9f0
 const CONTAINER_VERSION = "1.7.1";
 const CONTAINER_PKG_SHA256 = "b6739caf3d47ca53a78f1a7edf32521420a75c7941838c3cefa75f30b80f5a97";
 const CONTAINER_PLUGINS = ["container-core-images", "container-network-vmnet", "container-runtime-linux", "machine-apiserver"];
+
+// The offline dictation library has no release files, so the build compiles it. The commit id
+// covers every file of the source, and the source has no dependencies. The app downloads the
+// speech models itself, pinned in backend/core/local/dictation_models.py.
+const TINYASR_REPO = "https://github.com/dkaraush/tinyasr";
+const TINYASR_COMMIT = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84";
 
 const WINDOWS = process.platform === "win32";
 const TARGET = WINDOWS ? "win32" : "darwin";
@@ -444,6 +451,34 @@ async function stageContainer() {
   console.log(`staged container ${CONTAINER_VERSION}`);
 }
 
+/** Stage stage/tinyasr: the library that the API loads for dictation (backend/core/local/dictation_engine.py). */
+function stageTinyasr() {
+  if (WINDOWS) throw new Error("the dictation library is built for macOS only");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-tinyasr-"));
+  const src = path.join(tmp, "src");
+  run("git", ["init", "-q", src]);
+  // The repository also holds the 70 MB of models, which the build does not need.
+  run("git", ["-C", src, "sparse-checkout", "set", "src", "include"]);
+  run("git", ["-C", src, "remote", "add", "origin", TINYASR_REPO]);
+  run("git", ["-C", src, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", TINYASR_COMMIT]);
+  run("git", ["-C", src, "checkout", "-q", TINYASR_COMMIT]);
+  buildTinyasr(src, path.join(tmp, "target"));
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log(`staged tinyasr ${TINYASR_COMMIT.slice(0, 12)}`);
+}
+
+function buildTinyasr(src, target) {
+  const triple = "aarch64-apple-darwin";
+  run("cargo", ["rustc", "--release", "--offline", "--features", "c-api", "--crate-type", "cdylib", "--target", triple, "--target-dir", target], { cwd: src });
+  const dest = path.join(stageDir, "tinyasr");
+  fs.mkdirSync(dest, { recursive: true });
+  // A new file, not a write into the old one: a running app may have the old library loaded.
+  const next = path.join(dest, "libtinyasr.dylib.new");
+  fs.copyFileSync(path.join(target, triple, "release", "libtinyasr.dylib"), next);
+  fs.renameSync(next, path.join(dest, "libtinyasr.dylib"));
+  fs.copyFileSync(path.join(src, "LICENSE"), path.join(dest, "LICENSE"));
+}
+
 /**
  * Stage stage/pi/node_modules from desktop/pi. `npm ci` installs the exact tree
  * of package-lock.json and checks each package's integrity hash, so a changed
@@ -534,6 +569,7 @@ async function stageStack() {
   } else {
     await stageUv();
     await stageContainer();
+    stageTinyasr();
   }
   stagePi();
   stageSandboxRuntime();
@@ -557,9 +593,10 @@ if (mode === "app") await buildApp();
 else if (mode === "stack") await stageStack();
 else if (mode === "pi") stagePi();
 else if (mode === "sandbox-runtime") stageSandboxRuntime();
+else if (mode === "tinyasr") stageTinyasr();
 else if (mode === "dev") await dev();
 else if (mode === "start") await start();
 else {
-  console.error("usage: bundle-resources.mjs app|stack|pi|sandbox-runtime|dev|start");
+  console.error("usage: bundle-resources.mjs app|stack|pi|sandbox-runtime|tinyasr|dev|start");
   process.exit(2);
 }

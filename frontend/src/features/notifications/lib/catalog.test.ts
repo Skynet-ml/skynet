@@ -141,13 +141,13 @@ test("a type from a newer server gets a plain line and not an error", () => {
   });
 });
 
-test("a chat event has every hosted channel and no macOS cell", () => {
+test("a chat event has every channel, the macOS one too", () => {
   for (const event of ["approval_needed", "question", "answer_ready"] as const) {
     assert.deepEqual(
       LOCAL_CHANNELS.filter((c) => cellExists(event, c)),
-      CHANNELS,
+      LOCAL_CHANNELS,
     );
-    assert.equal(cellEditable(event, "macos", false, localState()), false);
+    assert.equal(cellEditable(event, "macos", false, localState()), true);
     assert.equal(cellEditable(event, "ios", false, localState(), true), true);
   }
 });

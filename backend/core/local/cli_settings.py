@@ -15,6 +15,7 @@ import re
 import shlex
 import tempfile
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,10 @@ from .keychain import SecretStore, secret_name
 SETTINGS_FILE = "settings.json"
 VALUE_MAX_LENGTH = 8192
 ENV_MAX_COUNT = 64
+# Marks a secret that is a sign-in key for the CLI's environment, and not a field of its settings.
+_KEY_PREFIX = "env:"
+# The entry field with the date of the saved sign-in keys, in milliseconds since 1970.
+_KEYS_EXPIRE = "keysExpireAt"
 
 # Claude Code's own limits for its auto-compact window, as T3 checks them.
 AUTO_COMPACT_MIN = 100_000
@@ -55,10 +60,13 @@ FOLDER_IDS = {"CLAUDE_CONFIG_DIR": "claude-code", "CODEX_HOME": "codex-cli"}
 ANTIGRAVITY_SIGN_INS = ("oauth-personal", "oauth-business", "gemini-api-key", "agent-platform")
 
 # Field kinds: ``toggle`` bool, ``number`` int, ``text`` str, ``path`` str, ``paths`` list[str],
-# ``flags`` str as typed, ``choice`` one of ``options``, ``secret`` str kept in the Keychain.
+# ``models`` list[str] of model ids, ``flags`` str as typed, ``choice`` one of ``options``, ``secret`` str kept in the Keychain.
 # ``group: sign_in`` fields belong to the sign-in part of the tab, never to its settings.
+# Only a CLI in ``cli_accounts.VENDORS`` can have several accounts, so only those have ``AUTO_SWITCH``.
+AUTO_SWITCH: dict[str, Any] = {"key": "autoSwitchAccount", "kind": "toggle", "default": True}
 FIELDS: dict[str, tuple[dict[str, Any], ...]] = {
     "claude-code": (
+        AUTO_SWITCH,
         {"key": "chrome", "kind": "toggle"},
         {
             "key": "autoCompactTokens",
@@ -71,17 +79,28 @@ FIELDS: dict[str, tuple[dict[str, Any], ...]] = {
         {"key": "configFolder", "kind": "path"},
         {"key": "launchFlags", "kind": "flags"},
     ),
-    "codex-cli": ({"key": "configFolder", "kind": "path"}, {"key": "launchFlags", "kind": "flags"}),
+    "codex-cli": (AUTO_SWITCH, {"key": "configFolder", "kind": "path"}, {"key": "launchFlags", "kind": "flags"}),
+    "acp:factory-droid": (AUTO_SWITCH,),
     "antigravity": (
+        AUTO_SWITCH,
         {"key": "signInType", "kind": "choice", "options": ANTIGRAVITY_SIGN_INS, "group": "sign_in"},
         {"key": "apiKey", "kind": "secret", "group": "sign_in"},
         {"key": "gcpProject", "kind": "text", "group": "sign_in"},
         {"key": "gcpLocation", "kind": "text", "group": "sign_in"},
     ),
-    "opencode": ({"key": "serverUrl", "kind": "text"}, {"key": "serverPassword", "kind": "secret"}),
-    "pi": ({"key": "launchFlags", "kind": "flags"},),
+    "opencode": (AUTO_SWITCH, {"key": "serverUrl", "kind": "text"}, {"key": "serverPassword", "kind": "secret"}),
+    "pi": (AUTO_SWITCH, {"key": "launchFlags", "kind": "flags"}),
+    "fx": (AUTO_SWITCH,),
 }
-ACP_FIELDS: tuple[dict[str, Any], ...] = ({"key": "signInMethod", "kind": "text", "group": "sign_in"},)
+
+# The user's model choices for one CLI, as T3 Code's ``favorites``, ``providerModelPreferences`` and
+# ``customModels``: lists of the CLI's own model ids. The CLI itself never gets them.
+MODEL_FIELDS: tuple[dict[str, Any], ...] = tuple(
+    {"key": key, "kind": "models", "group": "models"} for key in ("favoriteModels", "hiddenModels", "modelOrder")
+)
+CUSTOM_MODELS: dict[str, Any] = {"key": "customModels", "kind": "models", "group": "models"}
+MODEL_ID_MAX_LENGTH = 256
+MODELS_MAX_COUNT = 2000
 
 _ENV_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,127}")
 # A key or token is a sign-in, so the user gives it in the CLI's own sign-in flow.
@@ -92,23 +111,21 @@ _RESERVED_NAMES = frozenset(
     {
         "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "ZDOTDIR", "BASH_ENV", "ENV", "NODE_OPTIONS",
         "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "REMOTE_DB_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
-        "GEMINI_HOME", "GEMINI_DIR",
+        "GEMINI_HOME", "GEMINI_DIR", "FACTORY_HOME_OVERRIDE",
     }
 )  # fmt: skip
 _RESERVED_PREFIXES = ("APP_", "SKYNET_", "DYLD_", "LD_")
 
-# Skynet sets these itself: they hold the wire format, the chat's session, its model and its permissions.
+# Skynet sets these itself: they hold the wire format, the chat's session, its model and its permissions. The CLI
+# refuses ``--append-system-prompt-file`` next to Skynet's own ``--append-system-prompt``.
 _CLAUDE_BLOCKED = frozenset(
     {
         "-p", "--print", "--input-format", "--output-format", "--verbose", "--include-partial-messages",
         "--permission-prompt-tool", "--sdk-url", "--await-claim", "--replay-user-messages", "-r", "--resume",
         "-c", "--continue", "--session-id", "--fork-session", "--resume-session-at", "--no-session-persistence",
-        "--model", "--fallback-model", "--effort", "--thinking", "--max-thinking-tokens", "--permission-mode",
-        "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--settings", "--mcp-config",
-        "--strict-mcp-config", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools",
-        "--tools", "--system-prompt", "--system-prompt-file", "--append-system-prompt",
-        "--append-system-prompt-file", "--bare", "--chrome", "--no-chrome", "--add-dir", "-h", "--help", "-v",
-        "--version",
+        "--model", "--effort", "--thinking", "--permission-mode", "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions", "--settings", "--mcp-config", "--allowedTools", "--allowed-tools",
+        "--append-system-prompt", "--append-system-prompt-file", "--add-dir", "-h", "--help", "-v", "--version",
     }
 )  # fmt: skip
 _CODEX_ALLOWED = frozenset({"-c", "--config", "--enable", "--disable", "--strict-config"})
@@ -163,9 +180,11 @@ def fields_for(provider_id: str) -> tuple[dict[str, Any], ...]:
         provider_id: The provider.
 
     Returns:
-        The field descriptions, empty for a CLI with only the shared settings.
+        The field descriptions. Every CLI has the model choices.
     """
-    return ACP_FIELDS if provider_id.startswith("acp:") else FIELDS.get(provider_id, ())
+    # Antigravity's models come only from its own account, as in T3 Code.
+    custom = () if provider_id == "antigravity" else (CUSTOM_MODELS,)
+    return (*FIELDS.get(provider_id, ()), *MODEL_FIELDS, *custom)
 
 
 def _path() -> Path | None:
@@ -302,6 +321,18 @@ def value_for(provider_id: str, key: str) -> Any:
     return settings_for(provider_id).values.get(key)
 
 
+def switches_accounts(provider_id: str) -> bool:
+    """Tell whether a message goes to another account of the CLI when the chat's account has no usage left.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The user's choice; on when the user made none, and off for a CLI with one account only.
+    """
+    return AUTO_SWITCH in FIELDS.get(provider_id, ()) and value_for(provider_id, AUTO_SWITCH["key"]) is not False
+
+
 def launch_flags(provider_id: str) -> list[str]:
     """Return the user's launch flags as arguments.
 
@@ -423,6 +454,123 @@ def has_secret(provider_id: str, key: str) -> bool:
     return isinstance(names, list) and key in names
 
 
+def takes_key(name: Any) -> bool:
+    """Tell whether an agent's sign-in may set an environment variable of this name.
+
+    Args:
+        name: The variable's name, as the agent gives it.
+
+    Returns:
+        Whether it is a name, and not one that Skynet keeps for itself.
+    """
+    if not isinstance(name, str) or not _ENV_NAME.fullmatch(name):
+        return False
+    return name.upper() not in _RESERVED_NAMES and not name.upper().startswith(_RESERVED_PREFIXES)
+
+
+def save_keys(provider_id: str, keys: Mapping[str, str], expires_at: int | None = None) -> None:
+    """Save the keys that sign a CLI in through its environment. The secret store holds them, not the file.
+
+    Args:
+        provider_id: The provider.
+        keys: The values by variable name.
+        expires_at: When the keys stop working, in milliseconds since 1970, or ``None`` when nobody knows.
+
+    Raises:
+        CliSettingsError: When Skynet refuses a name or a value, or cannot read the file; then nothing is saved.
+    """
+    for name, value in keys.items():
+        if not takes_key(name):
+            raise CliSettingsError("env_name", str(name)[:128])
+        if not value or len(value) > VALUE_MAX_LENGTH or "\0" in value:
+            raise CliSettingsError("env_value", name)
+    with _write_lock:
+        entries = _load_to_change()
+        entry = entries.get(provider_id) or {"program": None, "env": {}, "values": {}, "secrets": []}
+        for name, value in keys.items():
+            SecretStore(settings.local_state_dir).save(_account(provider_id, _KEY_PREFIX + name), value)
+        entry["secrets"] = sorted({*(entry.get("secrets") or []), *(_KEY_PREFIX + name for name in keys)})
+        entry.pop(_KEYS_EXPIRE, None)
+        if expires_at is not None:
+            entry[_KEYS_EXPIRE] = expires_at
+        _save({**entries, provider_id: entry})
+
+
+def _key_names(provider_id: str) -> list[str]:
+    """List the saved sign-in keys of a CLI.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The names in the secret store's form.
+    """
+    names = _load().get(provider_id, {}).get("secrets")
+    return [name for name in names if str(name).startswith(_KEY_PREFIX)] if isinstance(names, list) else []
+
+
+def _keys_expired(provider_id: str) -> bool:
+    """Tell whether the saved sign-in keys are past their date; T3 does not use such a key.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        Whether the date is known and passed.
+    """
+    expires_at = _load().get(provider_id, {}).get(_KEYS_EXPIRE)
+    return isinstance(expires_at, int | float) and expires_at <= time.time() * 1000
+
+
+def has_keys(provider_id: str) -> bool:
+    """Tell whether sign-in keys are saved and still valid, without a Keychain read.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        Whether there are any.
+    """
+    return bool(_key_names(provider_id)) and not _keys_expired(provider_id)
+
+
+def keys_env(provider_id: str) -> dict[str, str]:
+    """Read the saved sign-in keys for the CLI's environment. Never return them to the screen or a log.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The values by variable name; none once they expired.
+    """
+    if _keys_expired(provider_id):
+        return {}
+    found = {name.removeprefix(_KEY_PREFIX): secret_for(provider_id, name) for name in _key_names(provider_id)}
+    return {name: value for name, value in found.items() if value}
+
+
+def clear_keys(provider_id: str) -> None:
+    """Remove the saved sign-in keys of a CLI, and keep its settings.
+
+    Args:
+        provider_id: The provider.
+
+    Raises:
+        CliSettingsError: When Skynet cannot read the file; then nothing is removed.
+    """
+    with _write_lock:
+        entries = _load_to_change()
+        names = _key_names(provider_id)
+        if not names:
+            return
+        for name in names:
+            SecretStore(settings.local_state_dir).delete(_account(provider_id, name))
+        entry = entries[provider_id]
+        entry["secrets"] = [name for name in entry["secrets"] if name not in names]
+        entry.pop(_KEYS_EXPIRE, None)
+        _save(entries)
+
+
 def _check_env(name: Any, value: Any) -> str:
     """Check one environment variable.
 
@@ -512,6 +660,8 @@ def _check_value(provider_id: str, spec: Mapping[str, Any], value: Any) -> Any:
         if not isinstance(value, list):
             raise CliSettingsError("folder", key)
         return [_check_folder(item, key) for item in value]
+    if kind == "models":
+        return _check_models(value, key)
     if not isinstance(value, str) or len(value) > VALUE_MAX_LENGTH or not value.isprintable():
         raise CliSettingsError("value", key)
     text = value.strip()
@@ -532,6 +682,32 @@ def _check_value(provider_id: str, spec: Mapping[str, Any], value: Any) -> Any:
         if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
             raise CliSettingsError("url", key)
     return text
+
+
+def _check_models(value: Any, key: str) -> list[str]:
+    """Check a list of model ids.
+
+    Args:
+        value: The new list.
+        key: The field's key.
+
+    Returns:
+        The ids without repeats, in the given order.
+
+    Raises:
+        CliSettingsError: When it is not a list of model ids.
+    """
+    if not isinstance(value, list) or len(value) > MODELS_MAX_COUNT:
+        raise CliSettingsError("value", key)
+    models: dict[str, None] = {}
+    for item in value:
+        model = item.strip() if isinstance(item, str) else ""
+        # A typed id goes to the CLI's command line, where a leading dash reads as a flag.
+        typed = key != CUSTOM_MODELS["key"] or not (model.startswith("-") or " " in model)
+        if not model or len(model) > MODEL_ID_MAX_LENGTH or not model.isprintable() or not typed:
+            raise CliSettingsError("value", key)
+        models[model] = None
+    return list(models)
 
 
 def _check_folder(value: Any, key: str) -> str:
@@ -608,6 +784,7 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
             "env": env if env is not None else old.get("env") or {},
             "values": values,
             "secrets": sorted(secrets),
+            **{key: old[key] for key in (_KEYS_EXPIRE,) if key in old},
         }
         _save(entries)
     return settings_for(provider_id)

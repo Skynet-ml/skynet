@@ -83,3 +83,27 @@ test("the return host is the real redirect host, also for a metadata-document cl
   );
   assert.equal(returnHost({ client_host: null, redirect_host: "claude.ai" }), "claude.ai");
 });
+
+const CLI_RESOURCE = "http://127.0.0.1:48100/cli-mcp";
+
+test("the CLI-control server has its own scopes", () => {
+  const all = parseMcpRequest(query({ scope: null, resource: CLI_RESOURCE }));
+  assert.ok(all.ok);
+  assert.deepEqual(all.request.scopes, ["chats:read", "chats:control"]);
+  assert.equal(all.request.resource, CLI_RESOURCE);
+  const read = parseMcpRequest(query({ scope: "chats:read", resource: CLI_RESOURCE }));
+  assert.ok(read.ok);
+  assert.deepEqual(read.request.scopes, ["chats:read"]);
+});
+
+test("one request never mixes the scopes of two servers", () => {
+  for (const scope of ["runs:read", "runs:read chats:read"])
+    assert.deepEqual(parseMcpRequest(query({ scope, resource: CLI_RESOURCE })), {
+      ok: false,
+      problem: "invalid_scope",
+    });
+});
+
+test("a server that is off has its own message", () => {
+  assert.equal(errorMessageKey("mcp.cli_disabled", 403), "mcp_consent.error.cli_disabled");
+});

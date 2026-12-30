@@ -18,7 +18,8 @@ import {
   needsApproval,
   parseLinkRequest,
 } from "../lib/consent";
-import { Spinner } from "@/shared/ui/spinner";
+import { ArrowSquareOut } from "@/shared/ui/icons";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 type LinkError = { key: string };
@@ -122,7 +123,12 @@ export function DesktopLinkConsent({ query }: { query: string }) {
         ) : (
           <>
             <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Spinner className="size-4" />
+              {/* The page cannot see the Mac app open, so nothing loads after the hand-off. */}
+              {returned ? (
+                <ArrowSquareOut className="size-4" aria-hidden />
+              ) : (
+                !wait && <Bone className="size-4" />
+              )}
               {msg("desktop_link.returning")}
             </p>
             <WaitProgress wait={wait} label={msg("desktop_link.returning")} />

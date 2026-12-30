@@ -154,7 +154,7 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
           className="aria-disabled:opacity-50"
           onClick={() => !blocked && void run()}
         >
-          {running && <Spinner />}
+          {running && <Spinner now />}
           {formatMsg("artifacts.kit.judge.test", { n: Math.min(node.sample_size, labeled.length) })}
         </Button>
         {/* "Run on all rows" comes with background jobs (SKY-1053). */}

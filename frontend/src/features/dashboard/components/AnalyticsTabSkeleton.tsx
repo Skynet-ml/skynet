@@ -115,7 +115,7 @@ function ChartPanel({ height }: { height: number }) {
   return (
     <div className="min-w-0">
       <HeadingBone />
-      <Skeleton height={height} borderRadius={10} containerClassName="block leading-none" />
+      <Skeleton height={height} borderRadius={0} containerClassName="block leading-none" />
     </div>
   );
 }
@@ -214,7 +214,7 @@ export function AnalyticsTabSkeleton({
           <AnalyticsSection title={<SectionTitle />} className="border-border/60">
             <Skeleton
               height={heightWithLegend(220)}
-              borderRadius={10}
+              borderRadius={0}
               containerClassName="block leading-none"
             />
           </AnalyticsSection>
@@ -256,7 +256,7 @@ export function AnalyticsTabSkeleton({
 
           {shape.sharing && (
             <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <Skeleton height={260} borderRadius={10} containerClassName="block leading-none" />
+              <Skeleton height={260} borderRadius={0} containerClassName="block leading-none" />
             </AnalyticsSection>
           )}
         </div>

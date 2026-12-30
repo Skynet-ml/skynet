@@ -34,11 +34,13 @@ import {
   markConversationSeen,
   markConversationUnseen,
   patchConversation,
+  regenerateConversationTitle,
+  setConversationArchived,
   type ConversationSummary,
   type ListConversationsParams,
 } from "../lib/conversation-api";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { rawExtras, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace.ts";
+import { rawExtras, sameWorktree, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace.ts";
 
 // The old browser-only read map; the server's ``last_seen_at`` replaces it.
 const LEGACY_LAST_SEEN_KEY = "app.agent.conversations.lastSeen";
@@ -188,6 +190,10 @@ export interface ConversationStoreState {
   refresh: (params?: ListConversationsParams) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   togglePin: (id: string, pinned: boolean) => Promise<void>;
+  /** Archive a chat or take it back. Resolves false when the save fails. */
+  setArchived: (id: string, archived: boolean) => Promise<boolean>;
+  /** Write a chat's title again from its latest messages. */
+  regenerateTitle: (id: string) => Promise<void>;
   /** Bind a chat to a repository or folder, or clear it with null. Resolves false when the save fails. */
   setWorkspace: (id: string, workspace: ChatWorkspace | null) => Promise<boolean>;
   /** Set the environment of a web chat; null for the default one. Resolves false when the save failed. */
@@ -369,6 +375,42 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [applyPatch, announce],
   );
 
+  const setArchived = React.useCallback(
+    async (id: string, archived: boolean) => {
+      const time = archived ? new Date().toISOString() : null;
+      try {
+        await chatEdits.change([id], { archivedAt: time }, async () => {
+          const archivedAt = await setConversationArchived(id, archived);
+          if (archivedAt === undefined) throw new Error("archive failed");
+          setConversations((rows) =>
+            rows.map((row) => (row.id === id ? { ...row, archivedAt } : row)),
+          );
+          return { patch: { archivedAt } };
+        });
+        announce();
+        return true;
+      } catch {
+        toast.error(msg(archived ? "sidebar.chats.archive_failed" : "sidebar.chats.unarchive_failed"));
+        return false;
+      }
+    },
+    [announce],
+  );
+
+  const regenerateTitle = React.useCallback(
+    async (id: string) => {
+      const title = await regenerateConversationTitle(id);
+      if (!title) {
+        toast.error(msg("sidebar.chats.regenerate_title_failed"));
+        return;
+      }
+      replacedCutTitles.current.delete(id);
+      setConversations((rows) => rows.map((row) => (row.id === id ? { ...row, title } : row)));
+      announce();
+    },
+    [announce],
+  );
+
   const setWorkspace = React.useCallback(
     async (id: string, workspace: ChatWorkspace | null) => {
       const before = conversations.find((row) => row.id === id);
@@ -381,7 +423,8 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
         own &&
         workspace &&
         workspaceKey(own) === workspaceKey(workspace) &&
-        (own.branch ?? null) === (workspace.branch ?? null);
+        (own.branch ?? null) === (workspace.branch ?? null) &&
+        sameWorktree(own, workspace);
       const updated = await patchConversation(id, {
         ...(sameOwn ? {} : { workspace }),
         ...(sameOwn || (!before && workspace?.extras)
@@ -534,6 +577,8 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     refresh,
     rename,
     togglePin,
+    setArchived,
+    regenerateTitle,
     setWorkspace,
     setEnvironment,
     noteWorkspace,

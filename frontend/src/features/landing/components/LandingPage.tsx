@@ -37,7 +37,7 @@ export function LandingPage() {
     >
       <LandingHeader />
       <section className="px-[var(--pad)] pt-[116px] max-[860px]:px-3 max-[860px]:pt-[66px] max-[860px]:any-pointer-coarse:pt-[75px]">
-        <div className="relative h-[min(80vh,800px)] min-h-[520px] overflow-hidden rounded-[22px] bg-[radial-gradient(120%_90%_at_70%_30%,#282626_0%,#1d1b1b_62%)] dark:bg-[radial-gradient(120%_90%_at_70%_30%,#282626_0%,#171515_62%)] max-[860px]:h-[min(82vh,700px)] max-[860px]:min-h-[560px] max-[860px]:rounded-[18px]">
+        <div className="relative h-[min(80vh,800px)] min-h-[520px] overflow-hidden bg-[radial-gradient(120%_90%_at_70%_30%,#282626_0%,#1d1b1b_62%)] dark:bg-[radial-gradient(120%_90%_at_70%_30%,#282626_0%,#171515_62%)] max-[860px]:h-[min(82vh,700px)] max-[860px]:min-h-[560px]">
           <SceneCanvas scene="hero" />
           {/* The composer sits outside any dark scope, so it follows the page theme. */}
           <div className="absolute bottom-7 left-1/2 w-[min(680px,calc(100%-32px))] -translate-x-1/2 max-[860px]:bottom-3 max-[860px]:w-[calc(100%-24px)]">

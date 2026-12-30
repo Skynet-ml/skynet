@@ -46,7 +46,7 @@ _READ_TIMEOUT_SECONDS = 20.0
 _MAX_LISTS = 64
 
 Stamp = tuple[Any, ...]
-Known = Literal["command", "text", "unknown"]
+Known = Literal["command", "text"]
 _Key = tuple[str, str, str]
 
 
@@ -276,9 +276,8 @@ def resolve_command(commands: Iterable[CliCommand], prompt: str) -> tuple[str, K
         prompt: The message.
 
     Returns:
-        The text to send, with the name as the CLI writes it. Then ``command``, ``text`` for a message without a
-        command, or ``unknown`` for a command that the CLI does not have, which must not go out: the CLI would
-        send it to the model as a paid message.
+        The text to send, with the name as the CLI writes it, and ``command``. Any other message is ``text`` and
+        goes out as it is: the CLI itself decides what an unlisted ``/word`` means.
     """
     typed = split_command(prompt)
     if typed is None:
@@ -286,7 +285,7 @@ def resolve_command(commands: Iterable[CliCommand], prompt: str) -> tuple[str, K
     name = typed[0]
     found = find_command(commands, name)
     if found is None:
-        return prompt, "text" if is_path(name) else "unknown"
+        return prompt, "text"
     known = known_name(found, name)
     # An agent that lists `$name` reads the skill in that form (T3 ``probe.ts``).
     return f"{'' if known.startswith('$') else '/'}{known}{prompt[len(name) + 1 :]}", "command"
@@ -388,11 +387,14 @@ class LiveCommands:
             As :func:`resolve_command`, or ``unlisted`` when the agent gave no list to check.
         """
         typed = split_command(prompt)
-        if typed is not None:
-            # A path is not in any list, so it waits for the first list only.
-            await self.wait(seconds, "" if is_path(typed[0]) else typed[0])
-        text, known = resolve_command(self.rows, prompt)
-        return text, "unlisted" if known == "unknown" and not self.rows else known
+        if typed is None:
+            return prompt, "text"
+        path = is_path(typed[0])
+        # A path is not in any list, so it waits for the first list only.
+        await self.wait(seconds, "" if path else typed[0])
+        if not self.rows and not path:
+            return prompt, "unlisted"
+        return resolve_command(self.rows, prompt)
 
 
 def version_stamp(provider: ProviderFactory, account: str = "") -> Stamp:

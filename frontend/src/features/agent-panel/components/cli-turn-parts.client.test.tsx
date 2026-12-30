@@ -1,8 +1,9 @@
 /*
  * Mounts the local CLI turn parts in jsdom.
  * cli-turn-parts.render.test.ts runs this file through jiti inside
- * `npm run test:unit`. To run it by hand from frontend/:
- * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ * `npm run test:unit`. To run it by hand from frontend/ (without the preload,
+ * jiti loads the full @lobehub/ui index and the provider logo does not render):
+ * NODE_OPTIONS="--require ./scripts/test-preload.cjs" JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -63,8 +64,8 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
+const { msg } = await import("@/shared/lib/messages");
 const parts = await import("./CliTurnParts");
-const { cliAccountSignedIn } = await import("@/features/local-runtime");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
@@ -158,161 +159,6 @@ void test("a notice that code mode did not start reads in the user's language", 
   assert.match(container.textContent ?? "", /Code mode did not start/);
   assert.doesNotMatch(container.textContent ?? "", /backend text/);
   await unmount();
-});
-
-const limited: AgentMessage = {
-  role: "assistant",
-  content: "",
-  notices: [
-    {
-      level: "warning",
-      kind: "account_limit",
-      message: "",
-      retryInS: null,
-      limit: {
-        id: "",
-        provider: "claude-code",
-        account: { id: "first", name: "" },
-        others: [
-          { id: "a1", name: "" },
-          { id: "a2", name: "" },
-        ],
-        resetsAt: 1_800_000_000_000,
-      },
-    },
-  ],
-};
-
-/** Each account's sign-in state; an account with none answers 500. */
-const signedIn: Record<string, boolean | null> = {};
-let asked: string[] = [];
-globalThis.fetch = async (input) => {
-  const id = String(input).split("/").at(-2)!;
-  asked.push(id);
-  return id in signedIn ? new Response(JSON.stringify({ signed_in: signedIn[id] })) : new Response("{}", { status: 500 });
-};
-const flush = () =>
-  React.act(async () => {
-    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
-  });
-const rows = ["first", "a1", "a2"].map((id) => ({
-  id,
-  name: { first: "", a1: "work@example.com", a2: "x".repeat(64) }[id]!,
-  disabled: false,
-}));
-
-void test("an account limit offers the choice and continues only on a click", async () => {
-  Object.assign(signedIn, { a1: true, a2: null });
-  const picks: string[] = [];
-  const m = await mount(
-    <parts.CliTurnParts
-      message={limited}
-      accounts={rows}
-      onContinueWith={(limit, id) => picks.push(`${limit.provider}:${id}`)}
-    />,
-  );
-  await flush();
-  const labels = () => [...m.container.querySelectorAll("button")].map((b) => b.textContent);
-  try {
-    const text = m.container.textContent ?? "";
-    assert.match(text, /^Account 1 reached its Claude Code usage limit\. Limit resets: /);
-    assert.match(text, /starts a new session with the text of this chat/);
-    assert.deepEqual(labels(), ["Wait", "Continue with Account 2 (work@example.com)", `Continue with Account 3 (${"x".repeat(64)})`]);
-    assert.deepEqual(picks, []);
-    await click(m.container.querySelectorAll("button")[1]);
-    await flush();
-    assert.deepEqual(picks, ["claude-code:a1"]);
-    await click(m.container.querySelectorAll("button")[0]);
-    assert.deepEqual(labels(), []);
-    assert.match(m.container.textContent ?? "", /reached its Claude Code usage limit/);
-    assert.deepEqual(picks, ["claude-code:a1"]);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a limit notice shows the numbers and emails of the accounts that this computer knows now", async () => {
-  Object.assign(signedIn, { a1: true, a2: true });
-  const show = async (message: AgentMessage, accounts?: typeof rows) => {
-    const m = await mount(<parts.CliTurnParts message={message} accounts={accounts} onContinueWith={() => {}} />);
-    await flush();
-    const text = m.container.querySelector("p")?.textContent ?? "";
-    const labels = [...m.container.querySelectorAll("button")].map((b) => b.textContent);
-    await m.unmount();
-    return { text, labels };
-  };
-  const emails = ["home@example.com", "", ""];
-  const known = await show(
-    limited,
-    rows.map((row, i) => ({ ...row, name: emails[i]! })),
-  );
-  assert.match(known.text, /^Account 1 \(home@example\.com\) reached its Claude Code usage limit/);
-  assert.deepEqual(known.labels, ["Wait", "Continue with Account 2", "Continue with Account 3"]);
-  // The account is gone, or the list did not load.
-  assert.match((await show(limited)).text, /^This account reached its Claude Code usage limit/);
-  // A notice that an older version stored still names its account.
-  const [notice] = limited.notices!;
-  const old = { ...notice!, limit: { ...notice!.limit!, account: { id: "gone", name: "Old name" } } };
-  assert.match((await show({ ...limited, notices: [old] }, rows)).text, /^Old name reached its/);
-});
-
-void test("an account limit offers only the accounts that can take the chat now", async () => {
-  const picks: string[] = [];
-  const show = (accounts: typeof rows) =>
-    mount(<parts.CliTurnParts message={limited} accounts={accounts} onContinueWith={(_, id) => picks.push(id)} />);
-  const labels = (m: Awaited<ReturnType<typeof show>>) =>
-    [...m.container.querySelectorAll("button")].map((b) => b.textContent);
-  // Signed out, no answer, paused or removed: there is only "Wait", and no word about a switch.
-  for (const [states, accounts] of [
-    [{ a1: false }, rows],
-    [{ a1: true, a2: true }, rows.map((row) => ({ ...row, disabled: true }))],
-    [{ a1: true, a2: true }, rows.slice(0, 1)],
-  ] as const) {
-    for (const id of Object.keys(signedIn)) delete signedIn[id];
-    Object.assign(signedIn, states);
-    const m = await show([...accounts]);
-    await flush();
-    assert.deepEqual(labels(m), ["Wait"]);
-    assert.doesNotMatch(m.container.textContent ?? "", /new session/);
-    await m.unmount();
-  }
-  // Signed out between the offer and the click: the click asks again and does not continue.
-  signedIn.a1 = true;
-  const m = await show(rows.slice(0, 2));
-  await flush();
-  assert.deepEqual(labels(m), ["Wait", "Continue with Account 2 (work@example.com)"]);
-  signedIn.a1 = false;
-  asked = [];
-  await click(m.container.querySelectorAll("button")[1]);
-  await flush();
-  // The click finds the change and tells every list, this card too, which asks one more time.
-  assert.deepEqual(asked, ["a1", "a1"]);
-  assert.deepEqual(picks, []);
-  assert.deepEqual(labels(m), ["Wait"]);
-  await m.unmount();
-});
-
-void test("the reset time reads well after its label in every language", async () => {
-  const messages = dom.window as unknown as { __APP_MESSAGES__: unknown };
-  for (const locale of ["en", "he", "de", "es", "fr", "it", "pt", "ru", "tr", "uk"] as const) {
-    messages.__APP_MESSAGES__ = buildActiveCatalog(locale);
-    const m = await mount(<parts.CliTurnParts message={limited} />);
-    const text = m.container.textContent ?? "";
-    // The time can start with a weekday, so a label comes before it and not a preposition.
-    assert.match(text, /: [^:]*\d{1,2}[:.]\d{2}/, `${locale}: ${text}`);
-    await m.unmount();
-  }
-  messages.__APP_MESSAGES__ = buildActiveCatalog("en");
-});
-
-void test("an earlier account limit keeps its text and offers nothing", async () => {
-  const m = await mount(<parts.CliTurnParts message={limited} />);
-  try {
-    assert.match(m.container.textContent ?? "", /usage limit/);
-    assert.equal(m.container.querySelectorAll("button").length, 0);
-  } finally {
-    await m.unmount();
-  }
 });
 
 void test("a proposed plan shows as a card titled by its heading, folded when long", async () => {
@@ -881,185 +727,6 @@ void test("a CLI question with no header or text is worded in the viewer's langu
   await view.unmount();
 });
 
-void test("the limit card asks again after a change to the accounts", async () => {
-  signedIn.a1 = false;
-  const view = await mount(
-    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
-  );
-  await flush();
-  assert.equal(view.container.querySelectorAll("button").length, 1);
-  signedIn.a1 = true;
-  await React.act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
-  await flush();
-  assert.equal(view.container.querySelectorAll("button").length, 2);
-  await view.unmount();
-});
-
-void test("the limit card offers an account when another screen reads that it is signed in now", async () => {
-  signedIn.a1 = false;
-  const view = await mount(
-    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
-  );
-  await flush();
-  assert.equal(view.container.querySelectorAll("button").length, 1);
-  signedIn.a1 = true;
-  // The account row in Settings reads the state with the same call.
-  await React.act(async () => void (await cliAccountSignedIn("claude-code", "a1")));
-  await flush();
-  assert.equal(view.container.querySelectorAll("button").length, 2);
-  await view.unmount();
-});
-
-void test("the limit card offers an account when another screen reads it after the card's own read failed", async () => {
-  window.sessionStorage.clear();
-  delete signedIn.a1;
-  const view = await mount(
-    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
-  );
-  await flush();
-  assert.equal(view.container.querySelectorAll("button").length, 1);
-  signedIn.a1 = true;
-  await React.act(async () => void (await cliAccountSignedIn("claude-code", "a1")));
-  await flush();
-  assert.equal(view.container.querySelectorAll("button").length, 2);
-  await view.unmount();
-});
-
-/** The limited turn with an id on its limit. */
-const limitedAs = (id: string): AgentMessage => {
-  const [notice] = limited.notices!;
-  return { ...limited, notices: [{ ...notice!, limit: { ...notice!.limit!, id } }] };
-};
-
-/** Mount the limit card of a chat at work, and record each account it continues with. */
-const mountAtWork = async (message = limited) => {
-  const picks: string[] = [];
-  const m = await mount(
-    <parts.CliTurnParts
-      message={message}
-      accounts={rows}
-      live
-      onContinueWith={(_, id) => picks.push(id)}
-    />,
-  );
-  return { ...m, picks, buttons: () => [...m.container.querySelectorAll("button")].map((b) => b.textContent) };
-};
-const accountsChanged = async () => {
-  await React.act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
-  await flush();
-};
-
-void test("a chat at work moves one time to the first account in the order that can take it", async () => {
-  Object.assign(signedIn, { a1: true, a2: true });
-  const both = await mountAtWork();
-  await flush();
-  await accountsChanged();
-  assert.deepEqual(both.picks, ["a1"]);
-  assert.match(both.container.textContent ?? "", /Account 2 \(work@example\.com\)/);
-  assert.deepEqual(both.buttons(), []);
-  await both.unmount();
-
-  signedIn.a1 = false;
-  const second = await mountAtWork();
-  await flush();
-  assert.deepEqual(second.picks, ["a2"]);
-  await second.unmount();
-});
-
-void test("a chat at work that no account can take keeps its choice, and does not try again", async () => {
-  Object.assign(signedIn, { a1: false, a2: false });
-  const m = await mountAtWork();
-  await flush();
-  assert.deepEqual(m.buttons(), ["Wait"]);
-  signedIn.a1 = true;
-  await accountsChanged();
-  assert.deepEqual(m.picks, []);
-  assert.deepEqual(m.buttons(), ["Wait", "Continue with Account 2 (work@example.com)"]);
-  await m.unmount();
-});
-
-void test("a reply with two limit notices moves the chat one time", async () => {
-  Object.assign(signedIn, { a1: true, a2: true });
-  const [notice] = limited.notices!;
-  const m = await mountAtWork({ ...limited, notices: [notice!, notice!] });
-  await flush();
-  assert.deepEqual(m.picks, ["a1"]);
-  await m.unmount();
-});
-
-void test("two windows on one chat move it one time, and a later limit moves it again", async () => {
-  Object.assign(signedIn, { a1: true, a2: true });
-  const first = await mountAtWork(limitedAs("moved-1"));
-  const second = await mountAtWork(limitedAs("moved-1"));
-  await flush();
-  assert.deepEqual([...first.picks, ...second.picks], ["a1"]);
-  // The window that did not move the chat still lets the user choose.
-  assert.equal(second.buttons().length, 3);
-  const later = await mountAtWork(limitedAs("moved-2"));
-  await flush();
-  assert.deepEqual(later.picks, ["a1"]);
-  for (const m of [first, second, later]) await m.unmount();
-});
-
-void test("Wait in one window holds the chat in the other windows", async () => {
-  Object.assign(signedIn, { a1: false, a2: false });
-  const first = await mountAtWork(limitedAs("waits-1"));
-  await flush();
-  await click(first.container.querySelector("button"));
-  Object.assign(signedIn, { a1: true, a2: true });
-  const second = await mountAtWork(limitedAs("waits-1"));
-  await flush();
-  assert.deepEqual([...first.picks, ...second.picks], []);
-  for (const m of [first, second]) await m.unmount();
-});
-
-void test("Wait stops the move while the accounts are still being asked", async () => {
-  Object.assign(signedIn, { a1: true, a2: true });
-  const answer = globalThis.fetch;
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
-  globalThis.fetch = async (...call) => {
-    await held;
-    return answer(...call);
-  };
-  try {
-    const m = await mountAtWork();
-    const wait = [...m.container.querySelectorAll("button")].find((b) => b.textContent === "Wait");
-    assert.ok(wait, m.container.innerHTML);
-    await click(wait);
-    release();
-    await flush();
-    assert.deepEqual(m.picks, []);
-    await m.unmount();
-  } finally {
-    globalThis.fetch = answer;
-  }
-});
-
-void test("a click on an account wins over the move that is still asking another one", async () => {
-  Object.assign(signedIn, { a1: true, a2: true });
-  const answer = globalThis.fetch;
-  let release = () => {};
-  const held = new Promise<void>((resolve) => (release = resolve));
-  globalThis.fetch = async (...call) => {
-    if (String(call[0]).includes("/a1/")) await held;
-    return answer(...call);
-  };
-  try {
-    const m = await mountAtWork();
-    const second = [...m.container.querySelectorAll("button")].at(-1);
-    assert.match(second?.textContent ?? "", /^Continue with Account 3/);
-    await click(second);
-    await flush();
-    release();
-    await flush();
-    assert.deepEqual(m.picks, ["a2"]);
-    await m.unmount();
-  } finally {
-    globalThis.fetch = answer;
-  }
-});
-
 void test("a late CLI question says that its answer goes as the next message", async () => {
   const view = await mount(
     <UserInputCard
@@ -1120,4 +787,61 @@ void test("the panel finds the account of a stored turn in the list that it load
   const panel = readFileSync("src/features/agent-panel/components/GeneralistPanel.tsx", "utf8");
   assert.match(panel, /\(used: TurnAccount\) => turnAccountName\(chatAccounts\.data, used\)/);
   assert.match(panel, /<ChatTranscript[^>]*\scliAccountText=\{cliAccountText\}/);
+});
+
+void test("a question with a limit shows it and dims the other options when it is full", async () => {
+  const options = ["Lint", "Tests", "Docs"].map((label) => ({ label, description: "" }));
+  const question = { id: "q", question: "Which?", header: "", options, multiSelect: true, maxSelections: 2 };
+  const changes: AskAnswer[][] = [];
+  const view = await mount(
+    <UserInputCard
+      request={{ requestId: "r", questions: [question] }}
+      answers={[{ picks: ["Lint", "Tests"], other: "" }]}
+      step={0}
+      onChange={(answers) => changes.push(answers)}
+      onSubmit={() => {}}
+    />,
+  );
+  assert.equal(button(view.container, "Docs")?.getAttribute("aria-disabled"), "true");
+  assert.equal(button(view.container, "Lint")?.hasAttribute("aria-disabled"), false);
+  await click(button(view.container, "Docs"));
+  assert.deepEqual(changes.at(-1)?.[0]?.picks ?? ["Lint", "Tests"], ["Lint", "Tests"]);
+  await click(button(view.container, "Lint"));
+  assert.deepEqual(changes.at(-1)?.[0]?.picks, ["Tests"]);
+  await view.unmount();
+});
+
+void test("an MCP server that needs a sign-in offers its command, and only a click sends it", async () => {
+  const { UiActionsContext } = await import("@/shared/ui/agent/ui-block-view");
+  const commands: string[] = [];
+  const message: AgentMessage = {
+    role: "assistant",
+    content: "Done.",
+    notices: ["`codex mcp login docs`", "`codex mcp login docs; ls`"].map((command, at) => ({
+      level: "warning" as const,
+      kind: "other",
+      message: `MCP server failed to start: not logged in. Run ${command}.`,
+      retryInS: null,
+      at,
+    })),
+  };
+  const view = await mount(
+    <UiActionsContext.Provider
+      value={{ send: () => {}, busy: false, runCommand: (command) => commands.push(command) }}
+    >
+      <parts.CliTurnParts message={message} />
+    </UiActionsContext.Provider>,
+  );
+  const buttons = [...view.container.querySelectorAll("button")].filter(
+    (node) => node.textContent === msg("agent.cli.mcp_sign_in"),
+  );
+  assert.equal(buttons.length, 1);
+  assert.deepEqual(commands, []);
+  await click(buttons[0]);
+  assert.deepEqual(commands, ["codex mcp login docs"]);
+  await view.unmount();
+
+  const web = await mount(<parts.CliTurnParts message={message} />);
+  assert.doesNotMatch(web.container.textContent ?? "", /agent\.cli\.mcp_sign_in|Sign in/);
+  await web.unmount();
 });

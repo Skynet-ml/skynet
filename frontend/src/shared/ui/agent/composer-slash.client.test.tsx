@@ -75,7 +75,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
-const { forkSlice } = await import("@/features/agent-panel/lib/fork");
+const { sentDraft } = await import("./sent-draft");
 const { useDraftTags } = await import("@/features/agent-panel/hooks/use-draft-tags");
 const { putDatasetChip } = await import("@/features/agent-panel/lib/dataset-chip");
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
@@ -513,7 +513,7 @@ void test("a completed command shows as a token, and plain text shows no token",
   const token = document.querySelector(".bg-primary\\/15");
   assert.equal(token?.textContent, "/name");
   // The same tinted token as a picked skill.
-  assert.match(token?.className ?? "", /rounded-\[4px\] bg-primary\/15 text-foreground/);
+  assert.match(token?.className ?? "", /bg-primary\/15 text-foreground/);
   await composer.type("/usr/bin is a path");
 
   await composer.unmount();
@@ -1162,7 +1162,7 @@ void test("a model without effort levels is tagged at once, as text with its log
   assert.deepEqual(tagPieces(), ["GPT-6"], "the token starts at the name; the @ is hidden");
   assert.match(
     composer.editor.querySelector("[data-skill-at='model-0']:not([data-model-icon])")!.className,
-    /rounded-e-\[4px\] bg-primary\/15 text-foreground/,
+    /bg-primary\/15 text-foreground/,
     "the skill token's own look",
   );
   // The logo's package loads on the first tag.
@@ -1631,13 +1631,13 @@ for (const loaded of [true, false])
       assert.deepEqual(recall.tags(), modelTags);
       await recall.unmount();
 
-      const slice = forkSlice([message], 0)!;
-      const fork = await mount(slice.draft, false, undefined, undefined, {
+      const back = sentDraft(message);
+      const rewound = await mount(back.draft, false, undefined, undefined, {
         models: TAG_MODELS,
-        modelTags: slice.modelTags,
+        modelTags: back.tags,
       });
-      assert.deepEqual(tagPieces(), want, "fork");
-      await fork.unmount();
+      assert.deepEqual(tagPieces(), want, "rewind");
+      await rewound.unmount();
 
       // A queued message holds text only; the panel makes a draft with a tag wait instead.
       const busy = await mount(content, true, undefined, undefined, {
@@ -2099,6 +2099,74 @@ void test("with steer chosen, Enter and the Send button steer a running reply", 
   }
 });
 
+for (const [turn, canSteer, draft, expected] of [
+  ["a turn that takes it", true, "hi", ["steer:hi"]],
+  ["a turn that takes none", false, "hi", ["next:hi", "stop"]],
+  ["any turn, as a command of the CLI,", false, "/deploy now", ["queue:/deploy now"]],
+] as const)
+  void test(`with steer chosen, a message for ${turn} goes as ${expected.join(" and ")}`, async () => {
+    const calls: string[] = [];
+    const note = (name: string) => (message: Message) => void calls.push(`${name}:${show(message)}`);
+    const before = liveCommands;
+    liveCommands = [{ name: "deploy", description: "", cli: "CLI", send: true }];
+    setDevicePrefs({ followUp: "steer" });
+    try {
+      const store = new SteerQueue();
+      const composer = await mount(draft, true, undefined, undefined, {
+        onStop: () => calls.push("stop"),
+        midTurn: {
+          ...midTurnOf(() => store, store.getSnapshot()),
+          canSteer,
+          steer: note("steer"),
+          queue: note("queue"),
+          interruptWith: note("next"),
+        },
+      });
+      await composer.press("Enter");
+      await composer.unmount();
+      assert.deepEqual(calls, expected);
+    } finally {
+      setDevicePrefs(DEFAULT_DEVICE_PREFS);
+      liveCommands = before;
+    }
+  });
+
+for (const [text, mode, joins] of [
+  ["go on", "default", true],
+  ["plan it", "plan", false],
+  ["/deploy now", "default", false],
+] as const)
+  void test(`the tray's button ${joins ? "adds" : "stops the turn for"} "${text}"`, async () => {
+    const calls: string[] = [];
+    const before = liveCommands;
+    liveCommands = [{ name: "deploy", description: "", cli: "CLI", send: true }];
+    const store = new SteerQueue();
+    store.setSend(() => true, () => mode);
+    store.setBusy(true);
+    store.enqueue(text);
+    try {
+      const composer = await mount("", true, undefined, undefined, {
+        onStop: () => calls.push("stop"),
+        midTurn: {
+          ...midTurnOf(() => store, store.getSnapshot()),
+          canSteer: true,
+          promote: () => calls.push("promote"),
+          interrupt: () => calls.push("interrupt"),
+        },
+      });
+      await React.act(async () =>
+        composer.editor
+          .closest("form")!
+          .querySelector<HTMLButtonElement>(`li [aria-label="${msg("agent.pending.steer")}"]`)!
+          .click(),
+      );
+      await composer.unmount();
+      assert.deepEqual(calls, joins ? ["promote"] : ["interrupt", "stop"]);
+    } finally {
+      liveCommands = before;
+    }
+  });
+
 void test("with suggestions off, no suggestion shows and none is asked for", async () => {
   const messages = [
     { role: "user" as const, content: "hi" },
@@ -2115,8 +2183,9 @@ void test("with suggestions off, no suggestion shows and none is asked for", asy
         draft: "",
         streaming,
         disabled: false,
-        fetcher: () => {
+        fetcher: (body) => {
           asked += 1;
+          assert.equal(body.conversation_id, chatId, "a CLI uses the account of this chat");
           return new Promise<string>(() => {});
         },
       });
@@ -2159,6 +2228,53 @@ void test("with suggestions off, no suggestion shows and none is asked for", asy
   }
 });
 
+void test("a suggestion uses the model of its turn, not a later pick", async () => {
+  const messages = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "hello" },
+  ];
+  const asked: Array<string | null> = [];
+  const { useNextPrompt } = await import("./use-next-prompt");
+  function Host({ streaming, model }: { streaming: boolean; model: string }) {
+    useNextPrompt({
+      messages,
+      model,
+      chatId: "chat-pick",
+      draft: "",
+      streaming,
+      disabled: false,
+      fetcher: (body) => {
+        asked.push(body.model);
+        return Promise.resolve("");
+      },
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const show = (streaming: boolean, model: string) =>
+    React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <Host streaming={streaming} model={model} />
+        </LocaleProvider>,
+      ),
+    );
+  const wait = () => React.act(() => new Promise<void>((r) => setTimeout(r, 1000)));
+  try {
+    await show(false, "old");
+    await show(true, "first");
+    await show(true, "second");
+    await show(false, "second");
+    await wait();
+    await show(false, "third");
+    await wait();
+    assert.deepEqual(asked, ["first"]);
+  } finally {
+    await React.act(async () => root.unmount());
+    localStorage.clear();
+  }
+});
+
 void test("a new focusKey gives the composer focus, and its menu opens above it", async () => {
   const composer = await mount("/", false, undefined, undefined, { focusKey: 1 });
   await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
@@ -2166,4 +2282,110 @@ void test("a new focusKey gives the composer focus, and its menu opens above it"
   const form = composer.editor.closest("form")!;
   assert.ok(form.querySelector(".bui-menu")!.classList.contains("bottom-full"));
   await composer.unmount();
+});
+
+void test("a chat that the @ menu picks goes to the agent with its id, and its title names nothing", async () => {
+  const chats = [{ id: "c-1", title: "Login fix with @src/app.py" }];
+  const composer = await mount("", false, undefined, ["src/app.py"], { chats });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("see @login");
+  await composer.press("Enter");
+  await composer.keys("now");
+  assert.equal(composer.value(), "see [Login fix with @src/app.py](/chat?chat=c-1) now");
+  assert.match(composer.shown(), /⟦.*Login fix with @src\/app\.py.*⟧ now$/, "only the title is a model's text");
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+const KEY = `ghp_${"aBC1".repeat(9)}`;
+/** Pastes text as the browser does; a jsdom page has no clipboard event of its own. */
+async function pasteText(composer: Mounted, text: string) {
+  const paste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => text, files: [] } });
+  // ProseMirror makes an empty one when the rest of a paste goes in.
+  Object.assign(globalThis, { ClipboardEvent: dom.window.Event });
+  await React.act(async () => void composer.editor.dispatchEvent(paste));
+  return paste;
+}
+const chips = () => document.body.textContent!.includes("Secure the key");
+async function withLocalMode(run: () => Promise<void>) {
+  dom.window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "test", localMode: true };
+  try {
+    await run();
+  } finally {
+    dom.window.__APP_ENV__ = undefined;
+  }
+}
+
+void test("a pasted key becomes a chip, and no message goes out before the user decides", () =>
+  withLocalMode(async () => {
+    for (const streaming of [false, true]) {
+      const composer = await mount("Deploy with ", streaming);
+      const paste = await pasteText(composer, `GITHUB_TOKEN=${KEY}\nthen restart`);
+      assert.equal(paste.defaultPrevented, true);
+      assert.equal(chips(), true);
+      assert.match(composer.value(), /then restart/);
+      await composer.press("Enter");
+      await composer.press("Enter", { metaKey: true });
+      assert.deepEqual(composer.sent, []);
+      assert.ok(composer.drafts.every((draft) => !draft.includes(KEY)));
+      await composer.unmount();
+    }
+  }));
+
+void test("a paste without a key is unchanged, and a plain paste looks for no key", () =>
+  withLocalMode(async () => {
+    const composer = await mount("", false);
+    await pasteText(composer, "just some words");
+    assert.equal(composer.value(), "just some words");
+    assert.equal(chips(), false);
+    await composer.unmount();
+
+    const plain = await mount("", false);
+    await plain.press("v", { code: "KeyV", metaKey: true, shiftKey: true });
+    await pasteText(plain, KEY);
+    assert.equal(chips(), false);
+    assert.equal(plain.editor.pmView.state.doc.textContent, KEY);
+    await plain.unmount();
+  }));
+
+void test("the hosted app looks for no key in a paste", async () => {
+  const composer = await mount("", false);
+  await pasteText(composer, KEY);
+  assert.equal(chips(), false);
+  await composer.unmount();
+});
+
+void test("Cmd+Enter starts a new chat in the background, and steers in a running chat", async () => {
+  const started: string[] = [];
+  const extra = { onSubmitInBackground: () => void started.push("background") };
+  const fresh = await mount("go", false, undefined, undefined, extra);
+  await fresh.press("Enter", { metaKey: true });
+  assert.deepEqual([started, fresh.sent], [["background"], []]);
+  await fresh.press("Enter");
+  assert.deepEqual([started, fresh.sent], [["background"], ["submit"]]);
+  await fresh.unmount();
+
+  const running = await mount("go", true, undefined, undefined, extra);
+  await running.press("Enter", { metaKey: true });
+  assert.deepEqual([started.length, running.sent], [1, ["steer:go"]]);
+  await running.unmount();
+
+  // A chat that has messages gets no such function, so the key sends as before.
+  const old = await mount("go", false);
+  await old.press("Enter", { metaKey: true });
+  assert.deepEqual(old.sent, ["submit"]);
+  await old.unmount();
+
+  setDevicePrefs({ sendKey: "mod-enter" });
+  try {
+    const mod = await mount("go", false, undefined, undefined, extra);
+    await mod.press("Enter", { metaKey: true });
+    assert.deepEqual([started.length, mod.sent], [1, ["submit"]]);
+    await mod.press("Enter", { metaKey: true, shiftKey: true });
+    assert.deepEqual([started.length, mod.sent], [2, ["submit"]]);
+    await mod.unmount();
+  } finally {
+    setDevicePrefs({ sendKey: DEFAULT_DEVICE_PREFS.sendKey });
+  }
 });

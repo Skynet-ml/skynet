@@ -26,7 +26,7 @@ import {
 
 import { ChartTooltip } from "@/shared/charts/chart-utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { Spinner } from "@/shared/ui/spinner";
 
 import { clean, MAX_SOURCE, parseUiSource, type UiDiagnostic, type UiElement } from "./ui-block";
 import { str, withDefaults, type UiValue } from "./ui-registry";
@@ -236,8 +236,13 @@ const AXIS_TEXT = { fontSize: 11, fill: "var(--muted-foreground)" };
 /** A small box that holds the place of a chart whose markup is still streaming. */
 export function ChartPlaceholder() {
   return (
-    <div className="rounded-lg border border-dashed border-border" style={{ height: HEIGHT }}>
-      <LoadingState srLabel={msg("shared.agent.ui_chart_drawing")} className="h-full py-0" />
+    <div
+      role="status"
+      className="flex items-center justify-center rounded-soft border border-dashed border-border"
+      style={{ height: HEIGHT }}
+    >
+      <Spinner now size="page" className="text-primary" />
+      <span className="sr-only">{msg("shared.agent.ui_chart_drawing")}</span>
     </div>
   );
 }
@@ -279,7 +284,7 @@ function Legend({ names }: { names: string[] }) {
       {names.map((name, i) => (
         <li key={i} className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
           <span
-            className="size-2.5 shrink-0 rounded-full"
+            className="size-2.5 shrink-0"
             style={{ backgroundColor: chartColor(i) }}
           />
           <span dir="auto">{name}</span>
@@ -294,7 +299,7 @@ function seriesMark(type: ChartType, i: number, name: string) {
   const common = { dataKey: `s${i}`, name, isAnimationActive: false };
   switch (type) {
     case "bar":
-      return <Bar key={i} {...common} fill={chartColor(i)} radius={[3, 3, 0, 0]} maxBarSize={48} />;
+      return <Bar key={i} {...common} fill={chartColor(i)} maxBarSize={48} />;
     case "line":
       return (
         <Line

@@ -71,14 +71,14 @@
 .rich-md code {
   font-family: var(--font-mono);
   font-size: 0.9em;
-  border-radius: 0.3em;
+  border-radius: 0;
   background: var(--color-muted);
   padding: 0.1em 0.3em;
 }
 .rich-md pre {
   font-family: var(--font-mono);
   font-size: 0.9em;
-  border-radius: 0.5em;
+  border-radius: 0;
   background: var(--color-muted);
   padding: 0.5em 0.75em;
   direction: ltr;

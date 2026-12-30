@@ -183,7 +183,7 @@ function FilterChip({
         <button
           type="button"
           onClick={onClear}
-          className="close-button hover:text-primary [--close-btn-size:20px] [--close-btn-radius:6px] [--close-btn-icon:12px]"
+          className="close-button hover:text-primary [--close-btn-size:20px] [--close-btn-icon:12px]"
           aria-label={ariaLabel}
         >
           <X />

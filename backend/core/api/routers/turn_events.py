@@ -57,7 +57,10 @@ from ...notifications.catalog import ANSWER_READY, QUESTION
 from ...notifications.dispatch import chat_dedupe_key, chat_link, notify_chat
 from ...notifications.inbox import mark_chat_read
 from ...notifications.preferences import notification_engine
+from ...notifications.window_focus import is_away
 from ...service_gateway.agents.chat_stop import server_stops
+from ...service_gateway.agents.cli_turn import running_cli_calls
+from ...service_gateway.agents.late_helpers import late_calls
 from ...service_gateway.agents.local_command_runner import chat_deleted
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -1024,8 +1027,39 @@ def read_chat_notices(username: str, conversation_id: str, event_type: str = "",
         logger.warning("Could not mark a chat's notifications as read: %s", type(error).__name__)
 
 
+# The chats whose answer was not told because their subagents still ran. The turn with the results tells it.
+_HELD_ANSWERS: set[str] = set()
+
+
+def _results_come(conversation_id: str, reply_id: int) -> bool:
+    """Tell whether subagents of a reply still run, whose results start the chat's next turn by themselves.
+
+    A command in the background does not count: a dev server never ends, so its answer would never be told.
+
+    Args:
+        conversation_id: The chat.
+        reply_id: The reply.
+
+    Returns:
+        Whether the chat goes on without the person.
+    """
+    if late_calls(conversation_id):
+        return True
+    engine = notification_engine()
+    if not settings.local_mode or engine is None:
+        return False
+    running = running_cli_calls(conversation_id)
+    if not running:
+        return False
+    with Session(engine) as session:
+        calls = session.scalar(select(AgentMessageModel.tool_calls).where(AgentMessageModel.id == reply_id))
+    return any(
+        call.get("id") in running and (call.get("payload") or {}).get("background") is True for call in calls or ()
+    )
+
+
 class TurnNotices:
-    """Tells the person whose turn it is that the chat waits or is done, while nobody follows the turn.
+    """Tells the person whose turn it is that the chat waits or is done, while nobody looks at the turn.
 
     The turn only notes what happens and never waits. One task, which starts with the first note, counts the
     followers and sends one notification at a time, so a channel that hangs delays only this turn's next one.
@@ -1082,7 +1116,7 @@ class TurnNotices:
         """
         if question is not None:
             self._result = (QUESTION, question, reply_id)
-        elif time.monotonic() - self._began > ANSWER_READY_SECONDS:
+        elif time.monotonic() - self._began > ANSWER_READY_SECONDS or self._conversation_id in _HELD_ANSWERS:
             self._result = (ANSWER_READY, str(reply_id), reply_id)
         else:
             return
@@ -1147,17 +1181,33 @@ class TurnNotices:
                             told[call_id] = event_type
                     if self._result is not None:
                         result, self._result = self._result, None
-                        await self._send(*result, lambda: not self._stopped)
+                        await self._tell_result(result)
                     continue
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), _LOOK_SECONDS)
 
+    async def _tell_result(self, result: tuple[str, str, int]) -> None:
+        """Send what the end of the turn has to tell, but hold an answer while the chat goes on by itself.
+
+        Args:
+            result: The event type, the key and the reply.
+        """
+        chat = self._conversation_id
+        with contextlib.suppress(Exception):
+            if result[0] == ANSWER_READY and await asyncio.to_thread(_results_come, chat, result[2]):
+                _HELD_ANSWERS.add(chat)
+                return
+        _HELD_ANSWERS.discard(chat)
+        await self._send(*result, lambda: not self._stopped)
+
     async def _followed(self) -> bool:
-        """Tell whether a client follows the turn, or got its end just now.
+        """Tell whether a client that the person looks at follows the turn, or got its end just now.
 
         Returns:
             Whether one does.
         """
+        if is_away(self._username):
+            return False
         if await follower_count(self._turn_id):
             return True
         with contextlib.suppress(Exception):

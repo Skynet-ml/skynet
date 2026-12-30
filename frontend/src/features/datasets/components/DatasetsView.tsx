@@ -319,20 +319,27 @@ export function DatasetsView({
           />
           <ImportFromMenu
             variant="ghost"
-            size="xs"
             onImported={handleImported}
             data-telemetry="datasets-connector-import"
           />
           <Button
             variant="ghost"
-            size="xs"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
             aria-busy={uploading || undefined}
+            aria-label={msg("datasets.upload")}
             data-telemetry="datasets-upload"
           >
-            {uploading ? <Spinner /> : <UploadSimple aria-hidden />}
-            {msg("datasets.upload")}
+            {uploading ? (
+              <Spinner
+                name="dataset-upload"
+                idle={<UploadSimple aria-hidden className="group-hover/btn:-translate-y-0.5" />}
+              />
+            ) : (
+              <UploadSimple aria-hidden className="group-hover/btn:-translate-y-0.5" />
+            )}
           </Button>
         </div>
       ) : datasets.length > 0 ? (
@@ -350,15 +357,23 @@ export function DatasetsView({
               className={LIST_TOOLBAR_BUTTON_CLASS}
             />
             <Button
-              variant="outline"
+              variant="ghost"
+              size="icon"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
               aria-busy={uploading || undefined}
+              aria-label={msg("datasets.upload")}
               data-telemetry="datasets-upload"
               className={LIST_TOOLBAR_BUTTON_CLASS}
             >
-              {uploading ? <Spinner /> : <UploadSimple className="size-4" />}
-              {msg("datasets.upload")}
+              {uploading ? (
+                <Spinner
+                  name="dataset-upload"
+                  idle={<UploadSimple className="size-4 group-hover/btn:-translate-y-0.5" />}
+                />
+              ) : (
+                <UploadSimple className="size-4 group-hover/btn:-translate-y-0.5" />
+              )}
             </Button>
           </div>
         </div>
@@ -380,12 +395,17 @@ export function DatasetsView({
           void handleFiles(e.dataTransfer.files);
         }}
         className={cn(
-          "relative rounded-xl border border-dashed transition-colors duration-150",
+          "relative rounded-soft border border-dashed transition-colors duration-150",
           compact ? "mt-3" : "mt-5",
           dragging ? "border-primary-fill/50 bg-primary-fill/[0.03]" : "border-transparent",
         )}
       >
-        <WaitProgress wait={uploadWait} label={msg("datasets.upload.progress")} floating />
+        {/* The list stays usable during an upload, so the line sits above it. */}
+        <WaitProgress
+          wait={uploadWait}
+          label={msg("datasets.upload.progress")}
+          className="mx-auto px-4 py-3"
+        />
         {error ? (
           <EmptyState
             icon={Database}
@@ -406,13 +426,12 @@ export function DatasetsView({
           >
             {uploading && (
               <Button variant="outline" size="sm" disabled>
-                <Spinner />
+                <Spinner name="dataset-upload" idle={<UploadSimple aria-hidden />} />
                 {msg("datasets.upload")}
               </Button>
             )}
             <ImportFromMenu
               variant="ghost"
-              size="sm"
               onImported={handleImported}
               data-telemetry="datasets-connector-import"
             />

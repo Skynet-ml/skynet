@@ -34,7 +34,7 @@ const theme = EditorView.theme({
   ".cm-tooltip": {
     backgroundColor: "var(--popover)",
     border: "1px solid var(--border)",
-    borderRadius: "8px",
+    borderRadius: "0",
     boxShadow: "0 8px 24px -8px rgba(19,19,19,0.2)",
     overflow: "hidden",
   },

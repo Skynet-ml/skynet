@@ -13,6 +13,7 @@ events come from its OpenAPI document and its source at the tag ``v2.6.6``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -31,6 +32,8 @@ _QUIET_SECONDS = 1.5
 _PAGE_SIZE = 200
 # Marks Skynet's note for a command in the stored messages; the model does not see it.
 _NOTE_KEY = "skynetCommandNote"
+# The agent of each session before its plan turn. Each turn is a new process, so this outlives the chat session.
+_BEFORE_PLAN: dict[str, str] = {}
 # OpenCode 2 renamed these tools; a permission's action is the tool's name.
 _ACTIONS = {"bash": "shell", "task": "subagent"}
 _JOB_OUTCOMES: dict[str, BackgroundOutcome] = {
@@ -73,6 +76,11 @@ class OpenCodeV2:
         self._admitted_at = 0.0
         self._ended = False
         self._tools: dict[str, dict[str, Any]] = {}
+        # A model can use a call id again in a later message. The scoped id of each call, by its session and raw id.
+        self._scoped: dict[tuple[str, str], str] = {}
+        # The calls that OpenCode can move to the background now, and whether a steer waits for them.
+        self._movable: set[str] = set()
+        self._steered = False
         self._exits: dict[str, int] = {}
         # Background work: the shell or child session id -> the call that started it.
         self._open: dict[str, str] = {}
@@ -221,7 +229,18 @@ class OpenCodeV2:
         body = {}
         if rollback_turns > 0:
             body["before"] = await self._boundary(session_id, rollback_turns)
-        return str((await self._call("POST", f"/api/session/{session_id}/fork", body))["data"]["id"])
+        copy = str((await self._call("POST", f"/api/session/{session_id}/fork", body))["data"]["id"])
+        if session_id in _BEFORE_PLAN:
+            _BEFORE_PLAN[copy] = _BEFORE_PLAN[session_id]
+        return copy
+
+    async def title(self) -> str:
+        """Read the session's title.
+
+        Returns:
+            The title; empty when the session has none.
+        """
+        return str((await self._call("GET", f"/api/session/{self._session_id}"))["data"].get("title") or "")
 
     async def _boundary(self, session_id: str, rollback_turns: int) -> str:
         """Find the message that a rewind cuts before.
@@ -270,10 +289,13 @@ class OpenCodeV2:
         if "variant" in options:
             model["variant"] = options["variant"]
         await self._call("POST", f"{base}/model", {"model": model})
-        # The session keeps its agent, so a turn after a plan turn must leave the plan agent.
+        # The session keeps its agent, so a turn after a plan turn must go back to the agent before it.
         agent = options.get("agent")
-        if agent is None and (await self._call("GET", base))["data"].get("agent") == "plan":
-            agent = "build"
+        current = (await self._call("GET", base))["data"].get("agent")
+        if agent == "plan" and current and current != "plan":
+            _BEFORE_PLAN[self._session_id] = str(current)
+        elif agent is None and current == "plan":
+            agent = _BEFORE_PLAN.get(self._session_id, "build")
         if agent:
             await self._call("POST", f"{base}/agent", {"agent": agent})
         if "system" in options:
@@ -292,6 +314,18 @@ class OpenCodeV2:
         self._admitted_at = self._admitted_at or time.time() * 1000
         body = {"text": text, "files": _files(parts)}
         await self._call("POST", f"/api/session/{self._session_id}/prompt", body, wait=wait)
+
+    async def steered(self) -> None:
+        """Let the model read an accepted steer now, and not after the running command (T3 ``backgroundForSteers``)."""
+        self._steered = True
+        if self._movable:
+            await self._move()
+
+    async def _move(self) -> None:
+        """Move the session's running command or script to the background."""
+        # As in T3, a failed move only makes the steer wait. ``RuntimeError`` is an ``OpenCodeError``.
+        with contextlib.suppress(RuntimeError):
+            await self._call("POST", f"/api/session/{self._session_id}/background")
 
     async def note(self, text: str) -> None:
         """Add a text that the model reads before the next command.
@@ -396,6 +430,29 @@ class OpenCodeV2:
         """
         return bool((await self._call("POST", f"/api/session/{self._session_id}/interrupt"))["interrupted"])
 
+    def open_work(self) -> dict[str, str]:
+        """Name the background work whose end did not come yet.
+
+        Returns:
+            The call that started each work, by the work's id.
+        """
+        return dict(self._open)
+
+    def rest(self) -> None:
+        """Mark the agent as idle after its turn, so a later event does not end the turn again."""
+        self._ended = self._steered = False
+
+    async def stop_job(self, work: str) -> None:
+        """Stop one background command or subagent (T3 ``cancelScript``).
+
+        Args:
+            work: The id of its shell, session or job.
+        """
+        query = {"sessionID": self._session_id, "descendants": "true"}
+        for job in (await self._call("GET", "/api/experimental/job", query=query))["data"]:
+            if work in (job.get("shellID"), job.get("childSessionID"), job["id"]):
+                await self._call("POST", f"/api/experimental/job/{job['id']}/cancel")
+
     async def stop_shells(self) -> None:
         """Stop the commands that still run, because the server ends with the turn."""
         for job in await self._jobs():
@@ -449,16 +506,28 @@ class OpenCodeV2:
         if kind.startswith(("session.text.", "session.reasoning.")):
             return self._text(kind, data)
         if kind.startswith("session.tool."):
-            return self._tool(kind.removeprefix("session.tool."), data)
+            before = set(self._movable)
+            out = self._tool(kind.removeprefix("session.tool."), data)
+            if self._steered and self._movable - before:
+                await self._move()
+            return out
+        if kind == "session.inbox.delivered" and session_id == self._session_id:
+            self._steered = False
+            return []
         if kind == "session.step.ended":
             part = {"id": event.get("id"), "type": "step-finish", "tokens": data.get("tokens")}
             return [_v1("message.part.updated", part={**part, "sessionID": session_id})]
+        if kind == "session.retry.scheduled":
+            error = _error(data)
+            status = {"type": "retry", "message": error["name"], "error": error}
+            return [_v1("session.status", sessionID=session_id, status=status)]
         if kind == "session.compaction.ended":
             return [_v1("session.compacted", sessionID=session_id)]
         if kind == "permission.asked":
             self._asked_by[str(data.get("id"))] = str(session_id)
             request = {"permission": data.get("action"), "patterns": data.get("resources")}
-            tool = {"callID": (data.get("source") or {}).get("id")}
+            raw_id = str((data.get("source") or {}).get("id"))
+            tool = {"callID": self._scoped.get((str(session_id), raw_id), raw_id)}
             return [{"type": kind, "properties": {**data, **request, "tool": tool}}]
         if kind == "form.created":
             return self._form(data.get("form") or {})
@@ -488,11 +557,7 @@ class OpenCodeV2:
             self._ended = False
             return [_v1("session.status", sessionID=self._session_id, status={"type": "busy"})]
         if state == "failed":
-            error = data.get("error") or {}
-            message = error.get("message") or error.get("type")
-            return [
-                _v1("session.error", sessionID=self._session_id, error={"name": message, "type": error.get("type")})
-            ]
+            return [_v1("session.error", sessionID=self._session_id, error=_error(data))]
         if state == "interrupted" and data.get("reason") != "superseded":
             return [_v1("session.error", sessionID=self._session_id, error={"name": "MessageAbortedError"})]
         self._ended = True
@@ -539,7 +604,10 @@ class OpenCodeV2:
         Returns:
             The part event, and the end of background work that ended before this result.
         """
-        call_id = str(data.get("id"))
+        call_id = raw_id = str(data.get("id"))
+        if data.get("assistantMessageID"):
+            call_id = f"{data['assistantMessageID']}:{raw_id}"
+        self._scoped[str(data.get("sessionID")), raw_id] = call_id
         tool = self._tools.setdefault(call_id, {"name": "", "input": {}, "metadata": {}})
         if step == "input.started":
             tool["name"] = data.get("name")
@@ -549,6 +617,8 @@ class OpenCodeV2:
         elif step not in ("progress", "success", "failed"):
             return []
         tool["metadata"] = {**tool["metadata"], **(data.get("metadata") or {})}
+        if data.get("sessionID") == self._session_id:
+            self._note_movable(step, call_id, tool)
         output = "\n".join(str(item["text"]) for item in data.get("content") or [] if item.get("type") == "text")
         state = {
             "status": {"success": "completed", "failed": "error"}.get(step, "running"),
@@ -573,6 +643,26 @@ class OpenCodeV2:
             todos = tool["metadata"].get("todos") or tool["input"].get("todos") or []
             out.append(_v1("todo.updated", sessionID=data.get("sessionID"), todos=todos))
         return [_v1("message.part.updated", part={**part, "state": state}), *out]
+
+    def _note_movable(self, step: str, call_id: str, tool: dict[str, Any]) -> None:
+        """Track whether OpenCode can move a call to the background.
+
+        It ignores a move before the call's job exists, which the call's progress announces.
+
+        Args:
+            step: The event type after ``session.tool.``.
+            call_id: The call.
+            tool: The call's name, input and metadata.
+        """
+        movable = tool["metadata"].get("background") is True
+        if tool["name"] in ("bash", "shell"):
+            movable = tool["input"].get("background") is not True and bool(tool["metadata"].get("shellID"))
+        elif tool["name"] != "execute":
+            movable = False
+        if step == "progress" and movable:
+            self._movable.add(call_id)
+        else:
+            self._movable.discard(call_id)
 
     def _job(self, info: dict[str, Any]) -> list[dict[str, Any] | BackgroundEnded]:
         """Report the end of a background command or subagent.
@@ -613,6 +703,7 @@ class OpenCodeV2:
                 "question": field.get("description"),
                 "options": field.get("options") or [],
                 "multiple": field.get("type") == "multiselect",
+                "maxItems": field.get("maxItems"),
             }
             for field in form.get("fields") or []
         ]
@@ -630,6 +721,24 @@ def _v1(kind: str, **properties: Any) -> dict[str, Any]:
         The event.
     """
     return {"type": kind, "properties": properties}
+
+
+def _error(data: dict[str, Any]) -> dict[str, Any]:
+    """Read the error of a failed or retried request.
+
+    Args:
+        data: The event's data.
+
+    Returns:
+        The OpenCode 1 error, with the type, the HTTP status and the body of OpenCode 2.
+    """
+    error = data.get("error") or {}
+    return {
+        "name": error.get("message") or error.get("type"),
+        "type": error.get("type"),
+        "status": error.get("status"),
+        "body": (error.get("response") or {}).get("body"),
+    }
 
 
 def _permissions(rules: list[dict[str, str]]) -> list[dict[str, str]]:

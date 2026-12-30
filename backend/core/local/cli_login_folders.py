@@ -69,7 +69,7 @@ _COPIES_DIR = "cli-login-copies"
 _LOGIN_FIFO = "/tmp/skynet-login-input"
 
 # A sign-in that nobody finishes stops after this time, so no VM waits forever.
-LOGIN_SECONDS = 600.0
+LOGIN_SECONDS = 300.0
 URL_WAIT_SECONDS = 15.0
 _INSTALL_SECONDS = 300.0
 _STATUS_SECONDS = 60.0

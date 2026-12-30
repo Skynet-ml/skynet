@@ -19,6 +19,7 @@ import { commandSummary } from "./CommandBox";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
 import { SearchResultsCard } from "./SearchResultsCard";
+import { SendToUserCard } from "./SendToUserCard";
 import {
   AgentModelsCard,
   DatasetProfileCard,
@@ -110,8 +111,17 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   create_schedule: "act",
   update_schedule: "act",
   pause_schedule: "act",
+  watch_pull_request: "act",
+  unwatch_pull_request: "act",
   resume_schedule: "act",
   delete_schedule: "act",
+  run_schedule_now: "act",
+  start_chat: "act",
+  update_chat: "act",
+  add_mcp_server: "act",
+  send_to_user: "act",
+  find_chats: "search",
+  read_chat: "read",
   set_next_run: "act",
   job_start: "act",
   job_stop: "act",
@@ -790,6 +800,21 @@ const RENDERERS: Record<string, ToolRenderer> = {
     summary: (call) => argStr(call, "title") || null,
   },
   update_schedule: { card: (call) => <ScheduleCard call={call} /> },
+  run_schedule_now: { card: (call) => <ScheduleCard call={call} /> },
+  start_chat: {
+    card: (call) => <ScheduleCard call={call} />,
+    summary: (call) => argStr(call, "title") || null,
+  },
+  find_chats: { summary: querySummary },
+  read_chat: {
+    summary: (call) => {
+      const title = (getResult(call) as { title?: unknown } | null | undefined)?.title;
+      return typeof title === "string" && title ? truncate(title, 48) : null;
+    },
+  },
+  update_chat: { summary: (call) => argStr(call, "title") || null },
+  add_mcp_server: { summary: (call) => argStr(call, "name") || null },
+  send_to_user: { card: (call) => <SendToUserCard call={call} />, live: true },
   job_start: {
     card: (call) => <ArtifactJobCard call={call} />,
     summary: (call) => argStr(call, "title") || null,

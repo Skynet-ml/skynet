@@ -2,6 +2,7 @@
 
 /*
  * The accounts of the coding CLIs on this Mac, in Settings → CLI providers.
+ * A CLI that cannot safely keep two accounts shows its one sign-in as Account 1.
  * Each account signs in through the CLI's own login in the shared sign-in
  * terminal; Skynet never sees or copies a credential.
  */
@@ -28,7 +29,9 @@ import {
   cliAccountNumber,
   cliAccountStatus,
   orderCliAccounts,
+  providerSignIn,
   signOutCliAccount,
+  signOutProvider,
   useCliAccounts,
 } from "../hooks/use-cli-accounts";
 import { providersLoading, useHostCliProviders } from "../hooks/use-host-cli-providers";
@@ -41,7 +44,9 @@ import {
   type CliAccount,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
-import { SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
+import { announceChange, SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
+
+const keepsAccounts = (id: string) => ACCOUNT_CLIS.some((cli) => cli === id);
 
 /** Show why a change did not happen. */
 function showError(error: unknown) {
@@ -49,7 +54,10 @@ function showError(error: unknown) {
 }
 
 /** Whether an account is signed in; `null` when its CLI gives no answer. */
-function SignInState({ signedIn }: { signedIn: boolean | null }) {
+function SignInState({ signedIn, ready }: { signedIn: boolean | null; ready: boolean }) {
+  // Such a CLI can still work, because it has models.
+  if (ready && !signedIn)
+    return <StatusPill tone="success">{msg("local_providers.state.ready")}</StatusPill>;
   return (
     <StatusPill tone={signedIn === null ? "cancelled" : signedIn ? "success" : "paused"}>
       {msg(
@@ -83,9 +91,14 @@ function AccountRow({
   onDrop: () => void;
 }) {
   const first = account.id === FIRST_ACCOUNT;
+  const single = !keepsAccounts(provider.id);
+  // The plain id names the only sign-in of such a CLI; "id@first" is not one.
+  const login = single ? provider.id : accountLogin(provider.id, account.id);
   const number = cliAccountNumber(account, accounts);
   // Undefined while the CLI is asked; null when it gives no answer.
   const [signedIn, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
+  // Only the answer about a CLI with one account says these two.
+  const [own, setOwn] = React.useState({ ready: false, signOut: false });
   const [checks, setChecks] = React.useState(0);
   const [mode, setMode] = React.useState<"view" | "sign-in">(startSignIn ? "sign-in" : "view");
   const [busy, setBusy] = React.useState(false);
@@ -114,6 +127,16 @@ function AccountRow({
 
   React.useEffect(() => {
     let active = true;
+    if (single) {
+      void providerSignIn(provider.id).then((state) => {
+        if (!active) return;
+        setSignedIn(state.signedIn);
+        setOwn(state);
+      });
+      return () => {
+        active = false;
+      };
+    }
     void cliAccountStatus(provider.id, account.id)
       .catch(() => null)
       .then((state) => {
@@ -128,7 +151,7 @@ function AccountRow({
     return () => {
       active = false;
     };
-  }, [provider.id, account.id, checks]);
+  }, [provider.id, account.id, single, checks]);
 
   // The CLI providers tab signs the CLI's own account in and out too. The old state shows until the new one is here.
   React.useEffect(() => {
@@ -156,12 +179,22 @@ function AccountRow({
   };
 
   const signOut = () => {
-    if (first) return void ownSignOut.signOut();
+    // Antigravity's first account keeps the sign-out of its terminal CLI.
+    if (first && TERMINAL_CLIS[provider.id]) return void ownSignOut.signOut();
     void run(async () => {
-      await signOutCliAccount(provider.id, account.id);
+      if (first) {
+        await signOutProvider(provider.id);
+        setOwn({ ready: false, signOut: false });
+      } else await signOutCliAccount(provider.id, account.id);
       setSignedIn(false);
+      if (single) announceChange();
     });
   };
+  // A CLI that is ready but does not say who is signed in can still sign in to another account.
+  const offersSignIn = signedIn === false || signedIn === null;
+  const offersSignOut = single
+    ? signedIn === true && (own.signOut || Boolean(TERMINAL_CLIS[provider.id]))
+    : signedIn !== undefined && signedIn !== false;
 
   return (
     <MovableRow
@@ -212,19 +245,18 @@ function AccountRow({
               role="status"
             >
               {signedIn !== undefined ? (
-                <SignInState signedIn={signedIn} />
+                <SignInState signedIn={signedIn} ready={own.ready} />
               ) : (
                 <>
-                  <Bone className="size-1.5 rounded-full" />
+                  <Bone className="size-1.5 rounded-none" />
                   <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
                 </>
               )}
               {account.paused && <span>· {msg("cli_accounts.paused")}</span>}
-              {account.limited && <span>· {msg("chat_schedule.outcome.usage_limit")}</span>}
             </div>
           </div>
           {mode === "view" && signedIn === undefined && <IconButtonBone />}
-          {mode === "view" && (signedIn === false || signedIn === null) && (
+          {mode === "view" && offersSignIn && (
             <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
               <Button
                 variant="ghost"
@@ -237,7 +269,7 @@ function AccountRow({
               </Button>
             </TooltipButton>
           )}
-          {mode === "view" && signedIn !== undefined && signedIn !== false && (
+          {mode === "view" && offersSignOut && (
             <TooltipButton tooltip={msg("localUsage.signOut")} side="top">
               <Button
                 variant="ghost"
@@ -258,10 +290,11 @@ function AccountRow({
         {mode === "sign-in" && (
           <div className="flex flex-col gap-2">
             <SignInStep
+              autoStart
               provider={{
                 ...provider,
                 // The sign-in needs the account's id: the plain CLI id has no sign-in command.
-                id: accountLogin(provider.id, account.id),
+                id: login,
                 label: first ? provider.label : number,
                 // The plain command would sign the first account in, so the terminal offers no copy of it.
                 login_command: first ? provider.login_command : null,
@@ -271,7 +304,9 @@ function AccountRow({
                 askAgain();
                 backToView();
                 // The chat behind Settings offers accounts and Codex models by their sign-in state.
-                tellAccountsChanged(accountLogin(provider.id, account.id), true);
+                tellAccountsChanged(login, true);
+                // The sign-in can change what the CLI offers.
+                if (single) announceChange();
                 // The first account is the CLI's own sign-in, which the CLI providers tab shows too.
                 const cli = first ? TERMINAL_CLIS[provider.id] : undefined;
                 if (cli) void loadLoginFolders(true, [cli]);
@@ -365,7 +400,7 @@ function CliAccountGroup({
     <div role="group" aria-label={provider.name} className="flex flex-col">
       <div className="flex items-center gap-2.5">
         {heading}
-        {provider.installed && (
+        {provider.installed && keepsAccounts(provider.id) && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
               variant="ghost"
@@ -417,13 +452,16 @@ interface AccountShape {
 }
 
 const accountsKey = (id: string) => `cli-accounts:${id}`;
-// Every CLI with accounts has at least its own one.
+// Every CLI has at least its own account.
 const ONE_ACCOUNT: AccountShape[] = [{ named: true }];
+// A CLI with one account gives no email.
+const SINGLE_ACCOUNT: AccountShape[] = [{ named: false }];
 
 /** The bones of a CLI's accounts, as many as it last had; nothing for a CLI that shows none. */
 export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wait | null }) {
   const known = useLayoutHint<AccountShape[]>(accountsKey(id));
-  const accounts = known ?? (ACCOUNT_CLIS.some((cli) => cli === id) ? ONE_ACCOUNT : []);
+  const several = keepsAccounts(id);
+  const accounts = known ?? (several ? ONE_ACCOUNT : SINGLE_ACCOUNT);
   if (!accounts.length) return null;
   return (
     <div className="relative flex flex-col">
@@ -434,7 +472,7 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
             <TextBone>{msg("cli_accounts.title")}</TextBone>
           </SettingsHeading>
         </div>
-        <IconButtonBone />
+        {several && <IconButtonBone />}
       </div>
       <div className="flex flex-col divide-y divide-border/60 ps-7">
         {accounts.map((account, index) => (
@@ -454,7 +492,7 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
                 </p>
               )}
               <div className="flex min-h-4 items-center gap-1.5 text-xs">
-                <Bone className="size-1.5 rounded-full" />
+                <Bone className="size-1.5 rounded-none" />
                 <TextBone>{msg("localUsage.setup.status.signed_in")}</TextBone>
               </div>
             </div>
@@ -473,17 +511,23 @@ export function CliAccountsSkeleton({ id, wait = null }: { id: string; wait?: Wa
   );
 }
 
-/** Settings → CLI providers on the Mac app: several subscriptions of the same CLI. */
+/** The row of a CLI that keeps one account: its own sign-in. */
+const OWN_ACCOUNT: CliAccount[] = [{ id: FIRST_ACCOUNT, name: "", default: true, paused: false }];
+
+/** Settings → CLI providers on the Mac app: the accounts of one CLI or provider. */
 export function CliAccountsSection({ providerId }: { providerId: string }) {
   const { data, error: accountsFailed, reload: reloadAccounts } = useCliAccounts();
   const { providers, error: providersFailed, reload: reloadProviders } = useHostCliProviders();
-  const error = accountsFailed || providersFailed;
+  const several = keepsAccounts(providerId);
+  // The account list says nothing about a CLI with one account.
+  const error = (several && accountsFailed) || providersFailed;
   const groups = (providers ?? []).flatMap((provider) => {
     if (provider.id !== providerId) return [];
-    const accounts = data?.accounts[provider.id];
-    return accounts && (provider.installed || accounts.length > 1) ? [{ provider, accounts }] : [];
+    const accounts = several ? data?.accounts[provider.id] : OWN_ACCOUNT;
+    const kept = accounts && (provider.installed || (several && accounts.length > 1));
+    return kept ? [{ provider, accounts }] : [];
   });
-  const loaded = Boolean(data && providers);
+  const loaded = Boolean((!several || data) && providers);
   const shown = groups[0]?.accounts;
   React.useEffect(() => {
     if (!loaded) return;

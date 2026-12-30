@@ -11,7 +11,7 @@ import type {
   SchedulePlan,
   UserInputQuestion,
 } from "./types";
-import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { parseStartSteps } from "./start-steps.ts";
 import type {
@@ -59,7 +59,7 @@ function isApprovalKind(value: unknown): value is ApprovalKind {
   return typeof value === "string" && APPROVAL_KINDS.includes(value);
 }
 
-const APPROVAL_OFFERS: readonly string[] = ["accept", "accept_for_session", "decline", "cancel"];
+const APPROVAL_OFFERS: readonly string[] = ["accept", "accept_for_session", "accept_always", "decline", "cancel"];
 
 /** The known answers a local CLI offers, or undefined when it names none. */
 function offers(value: unknown): ApprovalOffer[] | undefined {
@@ -162,6 +162,7 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
     const id = text(item.id);
     const question = text(item.question) ?? "";
     const link = text(item.link) ?? "";
+    const cap = Number.isInteger(item.max_selections) ? Number(item.max_selections) : 0;
     if (!id) return [];
     const options = list(item.options).flatMap((opt) => {
       const o = record(opt);
@@ -175,6 +176,7 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
         header: String(item.header ?? ""),
         options,
         multiSelect: item.multi_select === true,
+        ...(cap > 0 ? { maxSelections: cap } : {}),
         ...(item.optional === true ? { optional: true } : {}),
         ...(item.skippable === true ? { skippable: true } : {}),
         ...(item.confirm === true ? { confirm: true } : {}),
@@ -247,28 +249,11 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   return report;
 }
 
-/** A limit's accounts; undefined when the notice offers no other account. */
-function accountLimit(raw: unknown): AccountLimit | undefined {
-  const data = record(raw);
-  const named = (value: unknown) => {
-    const row = record(value);
-    return typeof row.id === "string" && row.id ? [{ id: row.id, name: String(row.name ?? "") }] : [];
-  };
-  const [account] = named(data.account);
-  const others = list(data.others).flatMap(named);
-  if (typeof data.provider !== "string" || !account || !others.length) return undefined;
-  const resets = new Date((num(data.resets_at) ?? NaN) * 1000).getTime();
-  const resetsAt = Number.isNaN(resets) ? null : resets;
-  return { id: String(data.id ?? ""), provider: data.provider, account, others, resetsAt };
-}
-
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
-  const limit = accountLimit(data.limit);
   return {
     level,
-    ...(limit ? { limit } : {}),
     kind: String(data.kind ?? ""),
     message: String(data.message ?? ""),
     retryInS: num(data.retry_in_s),
@@ -285,7 +270,7 @@ export function storedNotices(raw: unknown, words: Record<string, string>): Prov
     const notice = providerNotice(data);
     const at = num(data.at);
     const message = notice.message || words[notice.kind] || "";
-    return message || notice.limit ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
+    return message ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;
 }
@@ -506,7 +491,7 @@ export function dispatchGeneralistEvent(
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
-      if (notice.message || notice.limit) handlers.onProviderNotice?.(notice);
+      if (notice.message) handlers.onProviderNotice?.(notice);
       break;
     }
     case "prompt_suggestions": {
@@ -542,6 +527,12 @@ export function dispatchGeneralistEvent(
     case "message_reset":
       handlers.onMessageReset?.();
       break;
+    case "account_switched": {
+      const provider = text(data.provider);
+      const to = text(data.to);
+      if (provider && to) handlers.onAccountSwitched?.({ provider, to });
+      break;
+    }
     case "media_notice": {
       const ids = Array.isArray(data.reference_ids) ? data.reference_ids.map(String) : [];
       if (ids.length) handlers.onMediaNotice?.(ids);

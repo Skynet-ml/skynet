@@ -59,7 +59,7 @@ export function IconButtonBone({ className }: { className?: string }) {
 const BASE_COLOR = "var(--skeleton-base)";
 const HIGHLIGHT_COLOR = "var(--skeleton-highlight)";
 const DURATION_SECONDS = 2.2;
-const BORDER_RADIUS = 6;
+const BORDER_RADIUS = 0;
 
 interface AppSkeletonThemeProps {
   children: ReactNode;

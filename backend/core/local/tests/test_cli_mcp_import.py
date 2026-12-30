@@ -31,7 +31,6 @@ CLAUDE = ".claude.json"
 CODEX = ".codex/config.toml"
 COPILOT = ".copilot/mcp-config.json"
 KIRO = ".kiro/settings/mcp.json"
-GEMINI = ".gemini/settings.json"
 ANTIGRAVITY = ".gemini/config/mcp_config.json"
 OLD_ANTIGRAVITY = ".gemini/antigravity/mcp_config.json"
 OPENCODE = ".config/opencode/opencode.json"
@@ -150,12 +149,6 @@ def _listed(manager: local_mcp.LocalMcpManager) -> dict[str, dict[str, Any]]:
             {"command": "npx", "args": ["notes"], "env": {"NOTES_KEY": SECRET}},
         ),
         (
-            GEMINI,
-            "Gemini",
-            {"httpUrl": URL, "headers": {"X-Key": SECRET}},
-            {"command": "npx", "args": ["notes"], "env": {"NOTES_KEY": SECRET}},
-        ),
-        (
             ANTIGRAVITY,
             "Antigravity",
             {"serverUrl": URL, "headers": {"X-Key": SECRET}},
@@ -255,8 +248,6 @@ def test_opencode_servers_can_be_one_level_deeper(home: Path, security: FakeSecu
 @pytest.mark.parametrize(
     ("file", "fields", "allowed", "denied"),
     [
-        (GEMINI, {"includeTools": ["read", "run(ls)"]}, ["read", "run"], []),
-        (GEMINI, {"excludeTools": ["write"]}, None, ["write"]),
         (ANTIGRAVITY, {"enabledTools": ["read"], "disabledTools": ["write"]}, ["read"], ["write"]),
         (KIRO, {"disabledTools": ["write"]}, None, ["write"]),
         (COPILOT, {"tools": ["read"]}, ["read"], []),
@@ -279,17 +270,11 @@ def test_the_tool_filter_of_each_cli_comes_along(
 @pytest.mark.parametrize(
     "files",
     [
-        {GEMINI: {"mcpServers": {"notes": {"url": URL, "includeTools": "read"}}}},
+        {ANTIGRAVITY: {"mcpServers": {"notes": {"url": URL, "enabledTools": "read"}}}},
         {KIRO: {"mcpServers": {"notes": {"url": URL, "disabledTools": ["write_*"]}}}},
         {COPILOT: {"mcpServers": {"notes": {"url": URL, "tools": ["read_*"]}}}},
         {KIRO: {"mcpServers": {"notes": {"url": URL, "disabledTools": ["write", 1]}}}},
         {KIRO: {"mcpServers": {"notes": {"url": URL, "disabled": True}}}},
-        {GEMINI: {"mcpServers": {"notes": {"url": URL}}, "mcp": {"excluded": ["notes"]}}},
-        {GEMINI: {"mcpServers": {"notes": {"url": URL}}, "mcp": {"allowed": ["other"]}}},
-        {
-            GEMINI: {"mcpServers": {"Notes": {"url": URL}}},
-            ".gemini/mcp-server-enablement.json": {"notes": {"enabled": False}},
-        },
         {OPENCODE: {"mcp": {"notes": {"type": "remote", "url": URL}}, "tools": {"notes_*": False}}},
         {OPENCODE: {"mcp": {"notes": {"type": "remote", "url": URL}}, "permission": {"notes_write": "deny"}}},
         {OPENCODE: {"mcp": {"notes": {"type": "remote", "url": URL}}, "permission": "deny"}},
@@ -335,16 +320,10 @@ def test_a_limit_of_another_server_leaves_this_one_on(home: Path, security: Fake
         OPENCODE,
         {"mcp": {"wiki": {"type": "remote", "url": "https://b.test/mcp"}}, "tools": {"notes_*": False, "wiki_*": True}},
     )
-    _put(
-        home,
-        GEMINI,
-        {"mcpServers": {"mail": {"url": "https://c.test/mcp"}}, "mcp": {"allowed": ["mail"], "excluded": ["x"]}},
-    )
 
     assert {name: view["enabled"] for name, view in _listed(_manager(home, security)).items()} == {
         "notes": True,
         "wiki": True,
-        "mail": True,
     }
 
 
@@ -369,7 +348,6 @@ def test_references_come_from_the_environment_or_the_server_stays_out(home: Path
             "from-file": {"type": "remote", "url": "https://g.test/mcp", "headers": {"X-Key": "{file:~/key}"}},
         },
     )
-    _servers(home, GEMINI, {"gemini": {"httpUrl": "https://h.test/mcp", "headers": {"X-Key": "Bearer $KNOWN"}}})
     manager = _manager(home, security, {"KNOWN": SECRET})
 
     names = set(_listed(manager))
@@ -379,7 +357,6 @@ def test_references_come_from_the_environment_or_the_server_stays_out(home: Path
         "default": "plain",
         "dollar": "pa$KNOWN",
         "opencode": SECRET,
-        "gemini": f"Bearer {SECRET}",
     }
 
 
@@ -417,7 +394,7 @@ def test_bad_missing_and_unreadable_files_do_not_stop_the_others(
             "!!!": {"type": "http", "url": "https://c.test/mcp"},
         },
     )
-    _servers(home, GEMINI, {"good": {"httpUrl": URL}})
+    _servers(home, ANTIGRAVITY, {"good": {"serverUrl": URL}})
     try:
         assert set(_listed(_manager(home, security))) == {"good"}
     finally:
@@ -1081,7 +1058,7 @@ BAD_JSON = [
 GOOD = {"remote": {"url": "https://bad.test/mcp"}, "local": {"command": "npx", "args": ["bad"]}}
 
 
-@pytest.mark.parametrize("file", [CLAUDE, COPILOT, KIRO, GEMINI, ANTIGRAVITY, OLD_ANTIGRAVITY, OPENCODE])
+@pytest.mark.parametrize("file", [CLAUDE, COPILOT, KIRO, ANTIGRAVITY, OLD_ANTIGRAVITY, OPENCODE])
 def test_a_bad_entry_skips_only_itself_in_json(home: Path, security: FakeSecurity, file: str) -> None:
     """A field of a wrong type keeps its own server out, and neither its neighbours nor the other CLIs."""
     bad = {f"bad-{i}": {**GOOD[kind], name: value} for i, (name, value, kind) in enumerate(BAD_JSON)}
@@ -1124,7 +1101,7 @@ def test_a_bad_entry_skips_only_itself_in_toml(
     assert "An MCP server of Codex" in caplog.text
 
 
-@pytest.mark.parametrize("file", [CLAUDE, CODEX, COPILOT, KIRO, GEMINI, ANTIGRAVITY, OLD_ANTIGRAVITY, OPENCODE])
+@pytest.mark.parametrize("file", [CLAUDE, CODEX, COPILOT, KIRO, ANTIGRAVITY, OLD_ANTIGRAVITY, OPENCODE])
 @pytest.mark.parametrize("text", ["{", "[]", "= 5", '{"mcpServers": 5, "mcp": 5}', "mcp_servers = 5"])
 def test_a_broken_file_skips_only_itself(home: Path, security: FakeSecurity, file: str, text: str) -> None:
     """The servers of the other CLIs come in, and those of the broken file that are listed stay."""
@@ -2010,3 +1987,90 @@ def test_a_second_import_writes_nothing(home: Path, security: FakeSecurity, monk
 
     assert set(_listed(_manager(home, security))) == {"notes", "local"}
     assert written == []
+
+
+def test_a_cli_does_not_get_a_server_that_it_loads_itself(home: Path, security: FakeSecurity) -> None:
+    """The same server or place comes once; the servers of other CLIs and the user's own stay shared."""
+    _servers(home, CLAUDE, {"notes": {"type": "http", "url": URL}, "tasks": {"command": "npx", "args": ["tasks"]}})
+    _put(home, CODEX, '[mcp_servers.files]\ncommand = "npx"\nargs = ["files"]\n')
+    manager = _manager(home, security)
+    assert set(_listed(manager)) == {"notes", "tasks", "files"}
+    manager.add_server({"name": "mine", "type": "http", "url": "https://mine.test/mcp"})
+    manager.add_server({"name": "again", "type": "http", "url": URL})
+    for name in ("notes", "tasks", "files"):
+        manager.update_server(name, {"enabled": True})
+
+    assert sorted(manager.run_server_names(cli=("claude-code", {}))) == ["files", "mine"]
+    assert sorted(manager.run_server_names(cli=("codex-cli", {}))) == ["again", "mine", "notes", "tasks"]
+    # fx has no server of its own here. Skynet does not know where pi keeps its servers.
+    assert len(manager.run_server_names(cli=("fx", {}))) == 5
+    assert len(manager.run_server_names(cli=("pi", {}))) == 5
+    # An added account has its own config, here with no server.
+    assert len(manager.run_server_names(cli=("claude-code", {"CLAUDE_CONFIG_DIR": str(home / "added")}))) == 5
+
+
+@pytest.mark.parametrize(
+    ("cli", "account", "file"),
+    [
+        ("fx", {}, ".fx/mcp.json"),
+        ("fx", {"FX_HOME": "added"}, "added/mcp.json"),
+        ("acp:factory-droid", {}, ".factory/mcp.json"),
+        ("acp:factory-droid", {"FACTORY_HOME_OVERRIDE": "added"}, "added/.factory/mcp.json"),
+        ("acp:kimi-code", {}, ".kimi-code/mcp.json"),
+        ("acp:cursor", {}, ".cursor/mcp.json"),
+        ("antigravity", {}, ANTIGRAVITY),
+        ("antigravity", {"GEMINI_HOME": "added"}, ANTIGRAVITY),
+    ],
+)
+def test_a_cli_with_its_own_file_does_not_get_a_server_twice(
+    cli: str, account: dict[str, str], file: str, home: Path, security: FakeSecurity
+) -> None:
+    """The same address or command stays out; a server that the CLI has off, or a broken file, changes nothing.
+
+    Args:
+        cli: The CLI's chat provider.
+        account: The variable that moves its folder, relative to the home.
+        file: The file that the CLI loads.
+        home: The fake home.
+        security: The fake Keychain.
+    """
+    account = {name: str(home / folder) for name, folder in account.items()}
+    manager = _manager(home, security)
+    manager.add_server({"name": "notes", "type": "http", "url": URL})
+    manager.add_server({"name": "tasks", "type": "stdio", "command": "npx", "args": ["tasks"]})
+    manager.add_server({"name": "mine", "type": "http", "url": "https://mine.test/mcp"})
+    own = {"other-name": {"url": f"{URL}/"}, "tasks": {"command": "npx", "args": ["tasks"]}, "bad": {"url": 5}}
+    _servers(home, file, own)
+    assert manager.run_server_names(cli=(cli, account)) == ["mine"]
+
+    _servers(home, file, {name: {**server, "disabled": True} for name, server in own.items()})
+    assert len(manager.run_server_names(cli=(cli, account))) == 3
+    _put(home, file, "{broken")
+    assert len(manager.run_server_names(cli=(cli, account))) == 3
+
+
+def test_a_server_of_the_projects_cursor_file_does_not_come_twice(home: Path, security: FakeSecurity) -> None:
+    """Grok Build also loads the project's ``.cursor/mcp.json``; no other CLI reads that file.
+
+    Args:
+        home: The fake home.
+        security: The fake Keychain.
+    """
+    manager = _manager(home, security)
+    manager.add_server({"name": "notes", "type": "http", "url": URL})
+    manager.add_server({"name": "mine", "type": "http", "url": "https://mine.test/mcp"})
+    project = home / "project"
+    _servers(project, ".cursor/mcp.json", {"other-name": {"url": URL}})
+    assert manager.run_server_names(cli=("acp:cursor", {}), project=project) == ["mine"]
+    assert len(manager.run_server_names(cli=("acp:cursor", {}))) == 2
+    assert len(manager.run_server_names(cli=("fx", {}), project=project)) == 2
+
+
+def test_antigravity_gets_a_server_of_the_file_that_its_profile_does_not_link(
+    home: Path, security: FakeSecurity
+) -> None:
+    """Skynet imports the older file too, but agy on Skynet's profile does not load it."""
+    _servers(home, OLD_ANTIGRAVITY, {"notes": {"serverUrl": URL}})
+    manager = _manager(home, security)
+    assert set(_listed(manager)) == {"notes"}
+    assert manager.run_server_names(cli=("antigravity", {})) == ["notes"]

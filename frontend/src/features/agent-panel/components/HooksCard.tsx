@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Spinner } from "@/shared/ui/spinner";
 import { motion, useReducedMotion } from "motion/react";
 
 import { useWait } from "@/shared/hooks/use-wait";
@@ -11,6 +10,8 @@ import { msg } from "@/shared/lib/messages";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
 const EASE = [0.16, 1, 0.3, 1] as const;
@@ -112,10 +113,21 @@ export function HooksCard({ provider, folder, account, onClose }: HooksCardProps
       {wait ? (
         <WaitProgress wait={wait} label={msg("share.loading")} />
       ) : !loaded ? (
-        <p role="status" className="flex items-center gap-2 text-muted-foreground">
-          <Spinner size="xs" />
-          {msg("share.loading")}
-        </p>
+        <SkeletonStatus>
+          <div className="space-y-2">
+            {["w-3/5", "w-4/5"].map((width) => (
+              <div key={width} className="space-y-0.5">
+                <div dir="ltr" className="flex h-5 items-center justify-between">
+                  <Bone className="h-3.5 w-28" />
+                  <Bone className="h-3.5 w-16" />
+                </div>
+                <div dir="ltr" className="flex h-4 items-center">
+                  <Bone className={`h-3 ${width}`} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </SkeletonStatus>
       ) : !loaded.hooks ? (
         <div role="alert" className="flex items-center gap-2 text-muted-foreground">
           <span className="flex-1">{msg("agent.hooks.failed")}</span>

@@ -25,7 +25,9 @@ import {
 } from "@/shared/ui/primitives/dialog";
 import { fillChrome, type DocsChrome } from "../lib/chrome";
 import { DocsAgentPanel, type DocsAgentRequest } from "./docs-agent-panel";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
+import { Skeleton } from "@/shared/ui/skeleton";
 
 interface SearchEntry {
   href: string;
@@ -254,7 +256,8 @@ export function DocsSearch({
   };
 
   // The Ask row works without the index, so loading and errors only show alone.
-  const status = askItem ? null : failed ? labels.searchError : !entries ? labels.searchLoading : null;
+  const showError = !askItem && failed;
+  const showLoading = !askItem && !failed && !entries;
 
   return (
     <>
@@ -342,7 +345,24 @@ export function DocsSearch({
             aria-label={labels.search}
             className="max-h-[min(28rem,60vh)] overflow-y-auto edge-fade-y p-2"
           >
-            {status === null ? (
+            {showLoading ? (
+              <>
+                <p
+                  aria-hidden="true"
+                  className="px-2 pb-1.5 pt-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em]"
+                >
+                  <Skeleton width={88} />
+                </p>
+                <RowsSkeleton
+                  rows={6}
+                  label={labels.searchLoading}
+                  className="space-y-0.5"
+                  rowClassName="px-2.5 py-2"
+                  icon={36}
+                  meta
+                />
+              </>
+            ) : !showError ? (
               [...groups, ...(askItem ? [ASK_ID] : [])].map((group) => {
                 const groupItems = filteredItems.filter((item) => item.group === group);
                 const isAsk = group === ASK_ID;
@@ -421,7 +441,7 @@ export function DocsSearch({
             ) : (
               <div className="flex min-h-36 flex-col items-center justify-center gap-2 px-6 text-center">
                 <MagnifyingGlass className="size-5 text-primary/30" aria-hidden="true" />
-                <p className="text-sm font-medium text-foreground/75">{status}</p>
+                <p className="text-sm font-medium text-foreground/75">{labels.searchError}</p>
               </div>
             )}
           </div>

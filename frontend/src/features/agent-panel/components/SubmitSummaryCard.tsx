@@ -82,7 +82,7 @@ export function SubmitSummaryCard({ call, className }: SubmitSummaryCardProps) {
       )}
     >
       <div className="flex items-start gap-2.5 px-4 py-3 border-b border-[#5E7A5E]/15">
-        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[#5E7A5E]/20 text-[#3E5240] dark:text-[#bbd3bd]">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center bg-[#5E7A5E]/20 text-[#3E5240] dark:text-[#bbd3bd]">
           <Check className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">

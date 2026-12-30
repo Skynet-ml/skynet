@@ -77,8 +77,8 @@ export function DatasetRowReader({
         </Button>
         <div className="ms-auto flex items-center gap-2">
           <Button
-            variant="outline"
-            size="icon-sm"
+            variant="ghost"
+            size="icon-sm" className="text-muted-foreground hover:text-foreground"
             onClick={() => onStep(-1)}
             disabled={index === 0}
             aria-label={msg("datasets.detail.row_reader.prev")}
@@ -87,8 +87,8 @@ export function DatasetRowReader({
           </Button>
           <span className="text-xs text-muted-foreground tabular-nums">{counter}</span>
           <Button
-            variant="outline"
-            size="icon-sm"
+            variant="ghost"
+            size="icon-sm" className="text-muted-foreground hover:text-foreground"
             onClick={() => onStep(1)}
             disabled={index >= total - 1}
             aria-label={msg("datasets.detail.row_reader.next")}

@@ -67,10 +67,10 @@ const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
 // A picked command or skill, as a tinted token like Claude Code's composer. The text is not
 // text-primary: on a tint of its own color it is below 4.5:1.
-const TOKEN = "rounded-[4px] bg-primary/15 text-foreground";
+const TOKEN = "bg-primary/15 text-foreground";
 // A skill token is two pieces: the icon widget (left half) and the name (right half).
 const SKILL_NAME =
-  "rounded-e-[4px] bg-primary/15 text-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
+  "bg-primary/15 text-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
 // Phosphor BookOpenText, bold weight: the icon of the Skills section in the `@` menu.
 const BOOK_PATH =
   "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
@@ -78,14 +78,14 @@ const BOOK_PATH =
 // A model tag has the look of a skill: the logo widget, the name, and a lighter effort at the end.
 const MODEL_PIECE = "bg-primary/15 text-foreground data-[skill-hover]:bg-primary/25";
 const MODEL_EFFORT =
-  "rounded-e-[4px] bg-primary/15 text-muted-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
+  "bg-primary/15 text-muted-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
 const logoRoots = new WeakMap<globalThis.Node, ReturnType<typeof createRoot>>();
 
 /** Build the logo that replaces the "@" of a tagged model; `data` ties it to the name piece. */
 function modelIcon(value: string, data: Record<string, string>): HTMLElement {
   const box = document.createElement("span");
   box.className =
-    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
+    "cursor-text bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
   box.setAttribute("aria-hidden", "true");
   for (const [name, text] of Object.entries(data)) box.setAttribute(name, text);
   box.dataset.modelIcon = "";
@@ -104,7 +104,7 @@ function dropModelIcon(node: globalThis.Node) {
 function skillIcon(name: string, at: number): HTMLElement {
   const box = document.createElement("span");
   box.className =
-    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
+    "cursor-text bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
   box.setAttribute("aria-hidden", "true");
   box.dataset.skillIcon = "";
   box.dataset.skillName = name;

@@ -20,8 +20,8 @@ Dictation is free for every signed-in account and paid from the platform's
 keys (OpenRouter for clips, Soniox for live text), not from user balances.
 A caller with a verified OpenRouter BYOK key is transcribed on that key instead. Dictation has no quota and no spend limit.
 
-The Mac app ships no provider key. Its local backend sends both calls to the
-linked hosted account when it has no key of its own.
+The desktop app in local mode dictates on the computer itself
+(``local_dictation.py``), so both routes refuse there before any provider call.
 """
 
 from __future__ import annotations
@@ -31,11 +31,9 @@ from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from ...config import settings
-from ...local import managed_dictation
 from ...storage.artifacts import make_storable
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -129,31 +127,6 @@ async def _openrouter_transcribe(client: httpx.AsyncClient, audio: bytes, filena
     return str(res.json().get("text") or "")
 
 
-async def _hosted_transcribe(engine: Any, username: str, audio: bytes, filename: str) -> str | None:
-    """Transcribe one clip on the Mac app's linked hosted account.
-
-    Args:
-        engine: Local database.
-        username: The local user.
-        audio: Raw audio bytes.
-        filename: Client filename; hosted derives the audio format from it.
-
-    Returns:
-        The transcript, or ``None`` when hosted gave none.
-    """
-    form = httpx.Request("POST", "http://hosted/transcribe", files={"audio": (filename, audio)})
-    answer = await run_in_threadpool(
-        managed_dictation.ask_hosted,
-        engine,
-        username,
-        "transcribe",
-        body=form.read(),
-        content_type=form.headers["content-type"],
-    )
-    text = (answer or {}).get("text")
-    return text if isinstance(text, str) else None
-
-
 # One client for the process keeps the TCP and TLS connection to each provider
 # open between clips. A new client per clip paid a new SSL context and a new
 # handshake on every take. The app lifespan closes it at shutdown.
@@ -213,10 +186,12 @@ def create_transcription_router(job_store: Any) -> APIRouter:
             The transcript and which provider produced it.
 
         Raises:
-            DomainError: 413 when the clip exceeds the size cap, 503 when no OpenRouter key is
-                configured, 502 when the provider call failed.
+            DomainError: 413 when the clip exceeds the size cap, 503 in local mode or when no
+                OpenRouter key is configured, 502 when the provider call failed.
         """
         del language
+        if settings.local_mode:
+            raise DomainError("transcription.unconfigured", status=503)
         data = await audio.read()
         if len(data) > _MAX_AUDIO_BYTES:
             raise DomainError("transcription.too_large", status=413, max_mb=_MAX_AUDIO_MB)
@@ -224,10 +199,6 @@ def create_transcription_router(job_store: Any) -> APIRouter:
         engine = getattr(job_store, "engine", None)
         own_key = own_openrouter_key(engine, user.username, f"openrouter/{_MODEL}")
         if own_key is None and not settings.transcription_api_key:
-            if settings.local_mode:
-                text = await _hosted_transcribe(engine, user.username, data, filename)
-                if text is not None:
-                    return TranscriptionResponse(text=make_storable(text), provider="openrouter")
             raise DomainError("transcription.unconfigured", status=503)
         api_key = own_key or settings.transcription_api_key.get_secret_value()
 
@@ -255,16 +226,9 @@ def create_transcription_router(job_store: Any) -> APIRouter:
             The stream address, model, single-use key and session limit.
 
         Raises:
-            DomainError: 503 when no Soniox key is configured, 502 when Soniox issued no key.
+            DomainError: 503 in local mode or when no Soniox key is configured, 502 when Soniox issued no key.
         """
-        if not settings.soniox_api_key:
-            if settings.local_mode:
-                engine = getattr(job_store, "engine", None)
-                answer = await run_in_threadpool(managed_dictation.ask_hosted, engine, user.username, "transcribe/live")
-                try:
-                    return LiveTranscriptionResponse.model_validate(answer)
-                except ValidationError:
-                    logger.info("hosted issued no live transcription key")
+        if settings.local_mode or not settings.soniox_api_key:
             raise DomainError("transcription.live_unconfigured", status=503)
         try:
             key = await _soniox_browser_key(_http(), settings.soniox_api_key.get_secret_value())

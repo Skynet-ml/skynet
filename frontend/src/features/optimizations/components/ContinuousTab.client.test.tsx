@@ -201,8 +201,8 @@ void test("the bones take the shape that the tab last had", async () => {
     return bones;
   };
   // This test is the first one: nothing is remembered about the run yet.
-  assert.doesNotMatch(await load(), /Run now/);
-  assert.match(await load(), /Run now/);
+  assert.doesNotMatch(await load(), /Check history/);
+  assert.match(await load(), /Check history/);
 });
 
 void test("Run now checks the plan once, also while it is paused", async () => {

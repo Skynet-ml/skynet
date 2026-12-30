@@ -38,7 +38,7 @@ function stepText(step: StartStep): string {
 }
 
 function stepGlyph(state: StartStepState | "stopped") {
-  if (state === "active") return <Spinner className="size-3.5 text-foreground" />;
+  if (state === "active") return <Spinner now className="size-3.5 text-foreground" />;
   if (state === "done")
     return (
       <CheckCircle aria-hidden="true" weight="fill" className="size-4 text-muted-foreground" />

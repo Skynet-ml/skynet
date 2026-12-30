@@ -1,0 +1,68 @@
+/** The keys that work on the chat list from any place in the app. */
+export type ChatShortcut =
+  | { type: "new" }
+  | { type: "toggle-sidebar" }
+  | { type: "step"; by: 1 | -1 }
+  | { type: "jump"; index: number }
+  | { type: "pin" }
+  | { type: "unread" };
+
+type ShortcutKeys = Pick<
+  KeyboardEvent,
+  "key" | "code" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey"
+>;
+
+/**
+ * The chat shortcut of a key press, or null. The browser owns Cmd/Ctrl+1-9 for its tabs, so the
+ * jump works only in the desktop app. A Hebrew layout gives its own letter in `key`, so a key
+ * that is not Latin counts by its place on the keyboard.
+ */
+export function chatShortcut(event: ShortcutKeys, desktop: boolean): ChatShortcut | null {
+  if (event.altKey || event.ctrlKey === event.metaKey) return null;
+  const letter = /^[a-z]$/i.test(event.key)
+    ? event.key.toLowerCase()
+    : (/^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase() ?? null);
+  if (event.shiftKey) {
+    if (event.code === "BracketLeft") return { type: "step", by: -1 };
+    if (event.code === "BracketRight") return { type: "step", by: 1 };
+    if (letter === "o") return { type: "new" };
+    if (letter === "p") return { type: "pin" };
+    if (letter === "u") return { type: "unread" };
+    return null;
+  }
+  const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
+  if (digit && desktop) return { type: "jump", index: Number(digit) - 1 };
+  if (letter === "n") return { type: "new" };
+  if (letter === "b") return { type: "toggle-sidebar" };
+  return null;
+}
+
+/** The chat `by` places from the open one in the shown order. With no open chat, the list starts at its end. */
+export function steppedChat(
+  ids: readonly string[],
+  activeId: string | null,
+  by: 1 | -1,
+): string | null {
+  const at = activeId === null ? -1 : ids.indexOf(activeId);
+  if (at < 0) return (by === 1 ? ids[0] : ids.at(-1)) ?? null;
+  return ids[at + by] ?? null;
+}
+
+/** How many chats the recent-chat switcher lists. */
+export const RECENT_CHAT_LIMIT = 10;
+
+/**
+ * The chats of the switcher: the ones this window opened, the latest first, then the ones with the
+ * latest change.
+ */
+export function recentChats<T extends { id: string; updatedAt?: string | null }>(
+  visits: readonly string[],
+  chats: readonly T[],
+): T[] {
+  const byId = new Map(chats.map((chat) => [chat.id, chat]));
+  const opened = visits.flatMap((id) => byId.get(id) ?? []);
+  const seen = new Set(visits);
+  const time = (chat: T) => new Date(chat.updatedAt ?? 0).getTime() || 0;
+  const rest = chats.filter((chat) => !seen.has(chat.id)).sort((a, b) => time(b) - time(a));
+  return [...opened, ...rest].slice(0, RECENT_CHAT_LIMIT);
+}

@@ -40,6 +40,7 @@ import { JudgePanel } from "./JudgePanel";
 import { LabelControls, parseDraft } from "./LabelControls";
 import { ProgressBar } from "./ProgressBar";
 import { RowViewer } from "./RowViewer";
+import { ViewBones } from "./ViewBones";
 import {
   hasValue,
   listOf,
@@ -555,8 +556,17 @@ function LiveView({
   let body: React.ReactNode;
   if (data.load === "loading") {
     body = (
-      <div className="flex flex-col items-center gap-4 py-10">
-        <LoadingState srLabel={msg("artifacts.kit.loading_rows")} className="py-0" />
+      <div className={cn("flex flex-col items-center gap-4", wait && "py-10")}>
+        <LoadingState
+          wait={wait}
+          srLabel={msg("artifacts.kit.loading_rows")}
+          skeleton={
+            <div className="flex flex-col gap-3">
+              <ViewBones nodes={view.children} />
+            </div>
+          }
+          className="py-0"
+        />
         <WaitProgress wait={wait} label={msg("artifacts.kit.loading_rows")} />
       </div>
     );

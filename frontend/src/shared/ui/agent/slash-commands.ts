@@ -127,18 +127,6 @@ export function sentCommand(
   );
 }
 
-/**
- * The commands while the chat is rewound to a message: a command that went to the CLI goes there
- * again, not to this app's command of the same name.
- */
-export function againCommands(commands: readonly SlashCommand[], sentText: string): SlashCommand[] {
-  const command = sentCommand(sentText, commands);
-  const names = command ? [command.name, ...(command.aliases ?? [])] : [];
-  return commands.filter(
-    (c) => c.send || !names.some((name) => name === c.name || c.aliases?.includes(name)),
-  );
-}
-
 /** The names that the menu finds a CLI's command by. Its aliases count, as they have no other row. */
 function menuNames(command: SlashCommand): string[] {
   // An agent can list a skill as "$name".

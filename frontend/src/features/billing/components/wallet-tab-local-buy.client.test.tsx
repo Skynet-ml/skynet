@@ -282,24 +282,41 @@ void test("the first wallet read shows bones, and no buy form after an unlinked 
   }
 });
 
-void test("each first read of the wallet tab shows its own progress when it is slow", async () => {
-  for (const path of ["wallet", "profile", "transactions"]) {
-    let release = () => {};
-    holds.set(`/local/hosted/billing/${path}`, new Promise((resolve) => (release = resolve)));
+void test("the wallet tab shows one loader until its last first read ends", async () => {
+  const { resetLayoutHintsForTests } = await import("@/shared/lib/layout-hint");
+  const all = ["wallet", "profile", "transactions"];
+  for (const paths of [...all.map((path) => [path]), all]) {
+    // Each round starts with no learned time.
+    dom.window.localStorage.clear();
+    resetLayoutHintsForTests();
+    const releases = paths.map((path) => {
+      let release = () => {};
+      holds.set(`/local/hosted/billing/${path}`, new Promise((resolve) => (release = resolve)));
+      return release;
+    });
     const view = await renderTab();
     const lines = () => view.container.querySelectorAll("[role=progressbar]").length;
     try {
       await settle();
-      assert.equal(lines(), 0, `${path}: no line at first`);
+      assert.equal(lines(), 0, `${paths}: no line at first`);
       const realNow = performance.now.bind(performance);
-      mock.method(performance, "now", () => realNow() + 2000);
+      mock.method(performance, "now", () => realNow() + 6000);
       await React.act(() => new Promise((done) => setTimeout(done, 600)));
-      assert.equal(lines(), 1, `${path}: one line`);
-      release();
-      await waitFor(() => lines() === 0, `the end of the ${path} line`);
+      assert.equal(lines(), 1, `${paths}: one line`);
+      const loader = view.container.querySelector("[data-slow-load]")!;
+      const tab = view.container.querySelector("[data-setup=wallet]")!.parentElement;
+      // The stylesheet hides the siblings of the loader, so it must sit beside every section.
+      assert.equal(loader.parentElement, tab, `${paths}: the loader covers the tab`);
+      for (const release of releases.slice(0, -1)) {
+        release();
+        await settle();
+        assert.equal(lines(), 1, `${paths}: the line stays for the last read`);
+      }
+      releases.at(-1)!();
+      await waitFor(() => lines() === 0, `the end of the ${paths} line`);
     } finally {
       mock.restoreAll();
-      release();
+      for (const release of releases) release();
       holds.clear();
       await view.cleanup();
     }
@@ -331,28 +348,6 @@ void test("a Mac buy asks the web account for the in-app form and opens it", asy
     await waitFor(() => checkoutOptions?.clientSecret === "cs_local", "the Stripe checkout page");
   } finally {
     await view.cleanup();
-  }
-});
-
-void test("the custom range shows with an amount selected and stays while a custom amount is typed", async () => {
-  checkoutStatus = 503;
-  const view = await renderAndBuy();
-  try {
-    const range = msg("billing.plans.topup.custom_range").split("{")[0]!;
-    const shown = () => view.container.textContent!.includes(range);
-    assert.ok(shown(), "with an amount selected");
-    const input = view.container.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
-    await React.act(async () => input.focus());
-    assert.ok(shown(), "with an empty custom amount");
-    await React.act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "100");
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    });
-    assert.equal(input.value, "100");
-    assert.ok(shown(), "with a valid custom amount");
-  } finally {
-    await view.cleanup();
-    checkoutStatus = 200;
   }
 });
 
@@ -590,7 +585,7 @@ void test("a key that is not verified shows its status and re-checks it on deman
   try {
     const verify = (id: string) =>
       [...view.card(id).querySelectorAll<HTMLButtonElement>("button")].find(
-        (b) => b.textContent === msg("settings.keys.verify"),
+        (b) => (b.getAttribute("aria-label") ?? b.textContent) === msg("settings.keys.verify"),
       );
     assert.equal(verify("key-1"), undefined, "a verified key shows no re-check");
     assert.match(view.card("key-2").textContent ?? "", new RegExp(msg("settings.keys.unverified")));

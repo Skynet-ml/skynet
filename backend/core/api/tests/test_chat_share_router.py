@@ -238,6 +238,22 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
         assert paths == []
 
 
+def test_a_shared_chat_does_not_name_the_chat_that_it_is_a_fork_of() -> None:
+    """Another person sees no source of the owner's fork, and a fork of a shared chat names none of the owner's chats."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    fork_id = alice.post(f"/agent/conversations/{chat_id}/fork", json={"user_turns": 1}).json()["id"]
+    assert alice.get(f"/agent/conversations/{fork_id}").json()["forked_from"]["id"] == chat_id
+    token = _share_anyone(alice, fork_id)
+    assert f'"{chat_id}"' not in carol.get(f"/agent/share/{token}").text
+    copy = carol.post(f"/agent/share/{token}/fork")
+    assert copy.status_code == 200, copy.text
+    detail = carol.get(f"/agent/conversations/{copy.json()['id']}").text
+    assert f'"{chat_id}"' not in detail
+    assert fork_id not in detail
+
+
 def test_a_shared_chat_shows_no_connector_that_its_text_does_not_name() -> None:
     """A plain word such as "search" must not show another user the owner's connector, also not in a fork."""
     store = _MemStore()

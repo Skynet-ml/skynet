@@ -44,6 +44,19 @@ export interface PendingMessage {
   pulling?: boolean;
 }
 
+/** Where one chat's queued messages live over a reload. */
+export interface QueueRecord {
+  /** Names the chat; the queue reads each record once. */
+  key: string;
+  read: () => ReadonlyArray<Omit<PendingMessage, "id">>;
+  write: (items: readonly PendingMessage[]) => void;
+}
+
+/** What the composer can hold of a message: its text, files and model tags. */
+export function editableInComposer({ extra }: PendingMessage): boolean {
+  return !extra || !(extra.hidden || extra.compaction || extra.editOf || extra.wizardState);
+}
+
 export interface SteerQueueSnapshot {
   maxLength?: number;
   paused: boolean;
@@ -55,6 +68,8 @@ export interface SteerQueueSnapshot {
   steering: readonly PendingMessage[];
   /** A turn is running and accepts steering right now. */
   canSteer: boolean;
+  /** The running turn is in plan mode, so it also takes a message that asks for a plan. */
+  takesPlans?: boolean;
 }
 
 /** How one steerable turn takes messages in and gives back unread ones. */
@@ -125,6 +140,9 @@ export class SteerQueue {
   private pullOperations = new Map<string, Promise<boolean>>();
   private settlingOperations = new Map<string, Promise<void>>();
   private trayOrder: string[] = [];
+  private record: QueueRecord | null = null;
+  // The items of the last write, so a queue that did not change never writes over a newer one.
+  private recorded: readonly PendingMessage[] = [];
 
   private currentMode: () => TurnMode = () => undefined;
 
@@ -578,6 +596,43 @@ export class SteerQueue {
     if (last && last.text === asWritten(message).text.trim()) this.interrupt(last.id);
   }
 
+  /** End a hold: send the next follow-up now, or let the queue go on after the running turn. */
+  resume(withoutPlan = false): void {
+    const next = this.queued.find((item) => !item.uncertain);
+    if (next && !this.busy) {
+      this.promote(next.id, withoutPlan);
+      return;
+    }
+    this.paused = false;
+    this.emit();
+    this.schedulePump();
+  }
+
+  /**
+   * Keep the queued follow-ups in `record`. The ones already in it come back first and held, because
+   * the user, and not a page load, starts a paid turn.
+   */
+  keepIn(record: QueueRecord): void {
+    if (this.record?.key === record.key) return;
+    this.record = record;
+    this.recorded = [];
+    const kept = record.read().map((item) => ({ ...item, id: this.makeId() }));
+    if (kept.length) {
+      this.queued = [...kept, ...this.queued];
+      this.trayOrder.unshift(...kept.map((item) => item.id));
+      this.paused = "stop";
+    }
+    this.emit();
+  }
+
+  private writeRecord(): void {
+    const items = this.queued.filter((item) => !item.extra?.hidden);
+    const same = items.length === this.recorded.length && items.every((item, i) => item === this.recorded[i]);
+    if (!this.record || same) return;
+    this.recorded = items;
+    this.record.write(items);
+  }
+
   /** Pull the last queued follow-up back out for editing. */
   recallLast(): Message | null {
     const last = this.queued[this.queued.length - 1];
@@ -630,6 +685,7 @@ export class SteerQueue {
   private emit(): void {
     const liveIds = new Set([...this.queued, ...this.steering].map((entry) => entry.id));
     this.trayOrder = this.trayOrder.filter((id) => liveIds.has(id));
+    this.writeRecord();
     this.snapshot = {
       maxLength: this.maxLength,
       queued: this.queued.filter((item) => !item.extra?.hidden),
@@ -640,6 +696,7 @@ export class SteerQueue {
         pulling: entry.pulling,
       })),
       canSteer: this.busy && this.channel !== null,
+      takesPlans: Boolean(this.channel?.plans),
       paused: this.paused !== false,
       interrupting: this.queued.some((item) => item.id === this.interruptId),
     };
@@ -710,6 +767,10 @@ export interface MidTurnQueue extends SteerQueueSnapshot {
   /** Pulls a queued or unread steered message out; resolves the message, or
    *  null when the agent already read it. */
   edit: (id: string) => Promise<Message | null>;
+  /** End a hold of the queue. */
+  resume: (withoutPlan?: boolean) => void;
+  /** Keep the queue over a reload. */
+  keepIn: (record: QueueRecord) => void;
   remove: (id: string) => void;
   reorderQueued: (ids: readonly string[]) => void;
   reorderSteering: (ids: readonly string[]) => void;
@@ -730,6 +791,8 @@ export function midTurnOf(
     interrupt: (id, withoutPlan) => getStore()?.interrupt(id, withoutPlan),
     interruptWith: (message) => getStore()?.interruptWith(message),
     edit: async (id) => (await getStore()?.edit(id)) ?? null,
+    resume: (withoutPlan) => getStore()?.resume(withoutPlan),
+    keepIn: (record) => getStore()?.keepIn(record),
     remove: (id) => getStore()?.remove(id),
     reorderQueued: (ids) => getStore()?.reorderQueued(ids),
     reorderSteering: (ids) => getStore()?.reorderSteering(ids),
@@ -737,13 +800,14 @@ export function midTurnOf(
   };
 }
 
-export type MidTurnKeyAction = "steer" | "queue" | "recall" | null;
+export type MidTurnKeyAction = "steer" | "queue" | "recall" | "send-now" | null;
 
 /**
  * What a composer keystroke does to mid-turn input. While a turn runs, the
  * send key does the user's follow-up choice (queue by default), and Tab queues.
  * With Enter as the send key, Cmd/Ctrl+Enter does the other one; Up in an empty composer pulls the
- * last queued follow-up back for editing.
+ * last queued follow-up back for editing. Cmd/Ctrl+Shift+Enter sends the first queued follow-up now,
+ * and so does Cmd/Ctrl+Enter when the composer has nothing to send.
  */
 export function midTurnKeyAction(
   key: { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean },
@@ -751,6 +815,8 @@ export function midTurnKeyAction(
     streaming: boolean;
     draft: string;
     queuedCount: number;
+    /** The composer holds files or comments without text. */
+    holdsMore?: boolean;
     sendKey?: "enter" | "mod-enter";
     followUp?: "queue" | "steer";
   },
@@ -758,6 +824,9 @@ export function midTurnKeyAction(
   const hasDraft = ctx.draft.trim().length > 0;
   const command = key.metaKey || key.ctrlKey;
   const followUp = ctx.followUp ?? "queue";
+  if (key.key === "Enter" && command && !key.altKey && ctx.queuedCount > 0) {
+    if (key.shiftKey || (!hasDraft && !ctx.holdsMore)) return "send-now";
+  }
   const commandSends = ctx.sendKey === "mod-enter";
   if (key.key === "Enter" && command && !key.altKey && !key.shiftKey && ctx.streaming && hasDraft) {
     if (commandSends) return followUp;

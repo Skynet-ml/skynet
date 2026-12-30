@@ -21,6 +21,7 @@ import type { Icon } from "@/shared/ui/icons";
 
 import { Button } from "@/shared/ui/primitives/button";
 import { InfoRows, type InfoRow } from "@/shared/ui/info-rows";
+import { CliModelName } from "@/shared/ui/cli-model-name";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
 import {
@@ -29,9 +30,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/shared/ui/primitives/tooltip";
-import { HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
+import { cliModelName, HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
-import { modelLabName } from "@/shared/lib/model-provider";
+import { modelDisplayName, modelLabName } from "@/shared/lib/model-provider";
 import { cn } from "@/shared/lib/utils";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
@@ -113,7 +114,7 @@ function responseRows(
   const row = (
     icon: Icon,
     label: MessageKey,
-    value: string | null | undefined,
+    value: InfoRow["value"],
     dir: "ltr" | "auto" = "ltr",
   ): InfoRow =>
     // "Unknown" is a word of the page's language, so it takes no direction of its own.
@@ -130,11 +131,24 @@ function responseRows(
   const perSecond = outputTokensPerSecond(stats);
   const cost = turnCostUsd(stats);
   const account = stats?.account;
-  const isCli = account ? account.kind === "cli" : cliOfModel(model) !== null;
+  const modelCli = cliOfModel(model);
+  const isCli = account ? account.kind === "cli" : modelCli !== null;
   return [
     isAutoRouted
       ? row(Cpu, "shared.agent.info.model", msg("agent.model_menu.auto"), "auto")
-      : row(Cpu, "shared.agent.info.model", model),
+      : row(
+          Cpu,
+          "shared.agent.info.model",
+          model && modelCli ? (
+            <CliModelName
+              cli={modelCli}
+              model={model}
+              name={cliModelName(model, modelDisplayName(model))}
+            />
+          ) : (
+            model
+          ),
+        ),
     ...(isAutoRouted ? [row(FlowArrow, "shared.agent.info.routed_to", servedModel)] : []),
     // A reader who is not the payer gets no payer and no cost, and no hint that they exist.
     ...(stats?.private

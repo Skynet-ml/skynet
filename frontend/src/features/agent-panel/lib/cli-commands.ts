@@ -95,9 +95,9 @@ const groups = (names = "") =>
     .map((group) => group.split("/"));
 
 /**
- * The commands of a chat with a CLI: this app's own, then the CLI's. A name in both stays in both,
- * and the pick in the menu decides which one runs. A name that the CLI listed is the CLI's, so the
- * table adds only what the list leaves out, but the chat's own settings stay with this app.
+ * The commands of a chat with a CLI: this app's own, then the CLI's. A name that the CLI listed is
+ * the CLI's, so this app's command of that name goes and the table adds only what the list leaves
+ * out. The chat's own settings stay with this app.
  */
 export function cliCommands(
   own: readonly SlashCommand[],
@@ -112,7 +112,16 @@ export function cliCommands(
   const mapped = groups(table?.mapped);
   const controlOf = (name: string): CliControl => table?.controls?.[name] ?? CLI_CONTROLS[name]!;
   const taken = new Set(own.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
-  const chatNames = new Set(mapped.filter(([name]) => CHAT_CONTROLS.has(controlOf(name!))).flat());
+  const chatNames = new Set(
+    mapped
+      .filter(([name]) => CHAT_CONTROLS.has(controlOf(name!)))
+      .concat(
+        own
+          .filter((c) => CHAT_CONTROLS.has(c.name as CliControl))
+          .map((c) => [c.name, ...(c.aliases ?? [])]),
+      )
+      .flat(),
+  );
 
   const sent = rows
     .concat(
@@ -130,7 +139,7 @@ export function cliCommands(
     .map(
       (row): SlashCommand => ({
         name: row.name,
-        aliases: row.aliases,
+        aliases: row.aliases.filter((name) => !chatNames.has(name)),
         description:
           row.description ||
           (Object.hasOwn(texts.described, row.name) ? texts.described[row.name]! : ""),
@@ -146,7 +155,14 @@ export function cliCommands(
       .concat([mapped, groups(table?.terminal), groups(table?.noControl)].flat(2))
       .filter((name) => !sentNames.has(name)),
   );
-  const claimed = own.map((c) => (claimedNames.has(c.name) ? { ...c, claimed: true } : c));
+  const kept = own
+    // Only the CLI can compact its session: the server refuses this app's summary of a CLI chat.
+    .filter((c) => c.name !== "compact" && !sentNames.has(c.name))
+    .map((c) => ({
+      ...c,
+      aliases: c.aliases?.filter((name) => !sentNames.has(name)),
+      claimed: claimedNames.has(c.name) || undefined,
+    }));
   for (const name of sentNames) taken.add(name);
 
   const rest = (group: string[]) => {
@@ -183,7 +199,7 @@ export function cliCommands(
       return names ? [{ ...names, description: "", hidden: true, notice: notice(names.name) }] : [];
     });
   return [
-    ...claimed,
+    ...kept,
     ...sent,
     ...controls,
     ...refused(table?.terminal, texts.terminalOnly),

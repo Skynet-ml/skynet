@@ -3,8 +3,9 @@
 Ported from T3 Code ``packages/provider-kiro/src/server/``: ``acpSupport.ts``
 (``KIRO_ACP_ARGS``, ``kiroAutopilotValue``, ``kiroPermissionDisposition``),
 ``constants.ts`` (``KIRO_SUPPORTED_RUNTIME_MODES``) and ``adapter.ts`` (the
-hooks client capability, the late model option), and ``kiroApprovalOptions``
-(Always allow only without a one-time choice).
+hooks client capability, the late model option, ``kiroSteering`` and
+``makeKiroSteeringNoteFilter``), and ``kiroApprovalOptions`` (Always allow only
+without a one-time choice).
 
 Kiro supports Supervised and Full access only; any other chat mode runs
 Supervised, as in T3. Skynet's MCP server joins through the stdio bridge, as
@@ -27,9 +28,10 @@ from core.local.chat_providers.acp import (
     AcpProviderFactory,
     Disposition,
     acp_disposition,
+    option_choices,
     select_option,
 )
-from core.local.chat_providers.base import ApprovalDecision, ChatMode, ProviderModel
+from core.local.chat_providers.base import ApprovalDecision, ChatMode, ModelOption, ProviderModel, TurnOptions
 from core.local.claude_code import search_path
 from core.local.cli_probe import cli_env
 
@@ -55,8 +57,10 @@ _MODEL_EFFORTS = {
 # A model that is newer than the table: its family and version.
 _NEW_MODEL = re.compile(r"(claude-[a-z]+|gpt)-(\d+)(?:\.(\d+))?(?:-[a-z]+)?")
 _EFFORT_OPTION = "effortLevel"
+_AGENT_OPTION = "mode"
 # T3's KIRO_MODEL_ADVERT_BOUND.
 _MODEL_ADVERT_SECONDS = 2.0
+_STEERING_NOTE = "[STEERING steer-"
 
 
 def kiro_mode(mode: ChatMode) -> ChatMode:
@@ -92,15 +96,137 @@ def model_efforts(model: str) -> tuple[str, ...]:
     return _CLAUDE_EFFORTS if version >= (5, 0) else ()
 
 
+class _SteeringNoteFilter:
+    """Drop the note for Kiro's own UI from a session's reply after a steer (T3 ``makeKiroSteeringNoteFilter``)."""
+
+    def __init__(self) -> None:
+        """Start with no held text, outside a note."""
+        self._held = ""
+        self._in_note = False
+
+    def feed(self, text: str) -> str:
+        """Take the next piece of the reply.
+
+        Args:
+            text: The piece.
+
+        Returns:
+            The text to show. An end that can be the start of a note waits for the next piece.
+        """
+        pending, self._held = self._held + text, ""
+        visible = ""
+        while pending:
+            if self._in_note:
+                _, end, pending = pending.partition("]")
+                self._in_note = not end
+                continue
+            before, start, rest = pending.partition(_STEERING_NOTE)
+            if start:
+                visible += before.rstrip()
+                pending = rest
+                self._in_note = True
+                continue
+            longest = min(len(pending), len(_STEERING_NOTE) - 1)
+            held = next((n for n in range(longest, 0, -1) if _STEERING_NOTE.startswith(pending[-n:])), 0)
+            cut = len(pending) - held
+            self._held = pending[cut:]
+            return visible + pending[:cut]
+        return visible
+
+
 class KiroChatProvider(AcpChatProvider):
     """One chat session on ``kiro-cli acp``."""
 
     provider_id = "kiro"
     binary = "kiro-cli"
+    # Kiro puts every MCP tool behind its own ``load_resource`` and shows the model only the tool names, so
+    # Skynet's search hid the connectors: the model never saw the names inside that tool's description.
+    capabilities = AcpChatProvider.capabilities | {"fork", "steer", "tool_search"}
     model_option_arrives_late = True
     # Its short rate limit says "Too many requests have been sent recently", and the plan's limit has no reset time.
     limit_texts = ("The monthly usage limit has been reached",)
     _wanted_model = ""
+
+    def _reset(self) -> None:
+        """Forget the process's state, also the steers that it read."""
+        super()._reset()
+        self._read_steers: set[str] = set()
+        self._steer_news = asyncio.Event()
+        self._note_filters: dict[Any, _SteeringNoteFilter] = {}
+
+    def _queue_end(self, event: Any) -> None:
+        """Queue an event of the turn's end and wake a steer that waits for Kiro to read it.
+
+        Args:
+            event: The event.
+        """
+        super()._queue_end(event)
+        self._steer_news.set()
+
+    async def steer(self, text: str) -> bool:
+        """Queue a message for the running turn (T3 ``kiroSteering``).
+
+        Kiro reads it at its next step and drops one that comes after the last step. T3 waits two seconds
+        for that and then counts the message as taken, because its Stop waits for the steer; ours does not.
+
+        Args:
+            text: The message.
+
+        Returns:
+            ``False`` when the turn did not take the message, so it must go out as the next turn.
+        """
+        if not self._prompting or self._interrupting or self._turn_ended:
+            return False
+        try:
+            result = await self._request("_session/steer", {"sessionId": self._session_id, "message": text})
+        except AcpError:
+            return False
+        steer_id = result.get("messageId") if isinstance(result, dict) and result.get("queued") is True else None
+        if not isinstance(steer_id, str):
+            return False
+        prompt = self._prompt_tasks[-1]
+        # An exit of Kiro queues no end of the turn, but it fails the prompt.
+        prompt.add_done_callback(lambda _prompt: self._steer_news.set())
+        while steer_id not in self._read_steers and not prompt.done() and not self._turn_ended:
+            self._steer_news.clear()
+            await self._steer_news.wait()
+        return steer_id in self._read_steers
+
+    def normalize_update(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Note which steers Kiro read, and drop its steering note from the reply.
+
+        Args:
+            params: The notification params.
+
+        Returns:
+            The params to route.
+        """
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return params
+        session = params.get("sessionId")
+        if update.get("sessionUpdate") == "session_info_update":
+            meta = update.get("_meta")
+            info = meta.get("kiro") if isinstance(meta, dict) else None
+            info = info if isinstance(info, dict) else {}
+            kind = info.get("kind")
+            if kind == "steering_injected":
+                self._note_filters[session] = _SteeringNoteFilter()
+                self._read_steers.add(str(info.get("messageId")))
+                self._steer_news.set()
+            elif kind == "steering_cleared":
+                self._note_filters.pop(session, None)
+            return params
+        note_filter, content = self._note_filters.get(session), update.get("content")
+        if (
+            note_filter is None
+            or update.get("sessionUpdate") != "agent_message_chunk"
+            or not isinstance(content, dict)
+            or content.get("type") != "text"
+            or not isinstance(content.get("text"), str)
+        ):
+            return params
+        return {**params, "update": {**update, "content": {**content, "text": note_filter.feed(content["text"])}}}
 
     def supported_modes(self) -> tuple[ChatMode, ...]:
         """Return T3's ``KIRO_SUPPORTED_RUNTIME_MODES``.
@@ -110,8 +236,17 @@ class KiroChatProvider(AcpChatProvider):
         """
         return (ChatMode.SUPERVISED, ChatMode.FULL_ACCESS)
 
+    def _agent_option(self) -> dict[str, Any] | None:
+        """Find Kiro's agent picker (T3 ``KIRO_AGENT_CONFIG_ID``).
+
+        Returns:
+            The session's option, or ``None``.
+        """
+        options = (option for option in self._config_options if isinstance(option, dict))
+        return next((o for o in options if o.get("id") == _AGENT_OPTION and o.get("type") == "select"), None)
+
     async def _with_efforts(self, models: list[ProviderModel]) -> list[ProviderModel]:
-        """Add the thinking levels from the table instead of the session.
+        """Add the thinking levels from the table instead of the session, and the agent picker to every model.
 
         Args:
             models: The session's models.
@@ -120,7 +255,32 @@ class KiroChatProvider(AcpChatProvider):
             The models, each with the levels of :func:`model_efforts`.
         """
         modes = self.supported_modes()
-        return [replace(model, efforts=model_efforts(model.id), modes=modes) for model in models]
+        option = self._agent_option() or {}
+        agents, current = option_choices(option), option.get("currentValue")
+        # One agent is nothing to choose between.
+        picker = (ModelOption("agent", "Agent", "", agents, current if isinstance(current, str) else None),)
+        return [
+            replace(model, efforts=model_efforts(model.id), modes=modes, options=picker if len(agents) > 1 else ())
+            for model in models
+        ]
+
+    async def _apply_agent(self, options: TurnOptions) -> None:
+        """Select the user's agent (T3 ``applyKiroAgent``).
+
+        It goes out before the model, because a switch applies the agent's own model. The chat mode is written
+        again after it, also when Kiro did not report a change, so an agent never brings its own ``autopilot``.
+
+        Args:
+            options: The turn's options.
+        """
+        picked, option = options.picked("agent"), self._agent_option()
+        if option is None or not isinstance(picked, str) or option.get("currentValue") == picked:
+            return
+        if await self._set_option_value(_AGENT_OPTION, picked):
+            for option in self._config_options:
+                if isinstance(option, dict) and option.get("id") == "autopilot":
+                    option["currentValue"] = None
+            await self.apply_mode(self._mode)
 
     async def _apply_model(self, model: str) -> None:
         """Select the model and remember it for the effort write.

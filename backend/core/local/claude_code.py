@@ -15,8 +15,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from core.local import cli_settings
-from core.local.cli_probe import cli_env, cli_folder_env
+from core.local import cli_settings, login_env
+from core.local.cli_probe import cli_env, cli_folder_env, probe_env
 from core.platform_compat import IS_WINDOWS
 
 # A GUI app gets launchd's short PATH, which has none of the usual install folders.
@@ -75,13 +75,12 @@ _SHIM_SCRIPT = re.compile(
 _SHIM_NODE = re.compile(r'"_prog=node"', re.IGNORECASE)
 _MUSE_LAUNCHER = ".muse-launcher.ps1"
 _PROBE_TIMEOUT_SECONDS = 15.0
-# An approval can wait for the user for a long time; the CLI's default MCP
-# tool timeout would end the call first.
-_MCP_TOOL_TIMEOUT_MS = str(24 * 60 * 60 * 1000)
 
 
 def search_path() -> str:
-    """Return this process's PATH with the usual CLI install folders added.
+    """Return the PATH of the user's CLIs, with the usual CLI install folders added.
+
+    In the Mac app it is the merged PATH of :mod:`core.local.login_env`, elsewhere this process's own.
 
     Returns:
         A PATH string.
@@ -90,7 +89,8 @@ def search_path() -> str:
         extra = [str(_windows_folder(variable) / folder) for variable, folder in _WINDOWS_PATH]
     else:
         extra = [str(Path(folder).expanduser()) for folder in _EXTRA_PATH]
-    return os.pathsep.join([*filter(None, os.environ.get("PATH", "").split(os.pathsep)), *extra])
+    path = login_env.variables().get("PATH") or os.environ.get("PATH", "")
+    return os.pathsep.join([*filter(None, path.split(os.pathsep)), *extra])
 
 
 def _windows_folder(variable: str) -> Path:
@@ -224,6 +224,8 @@ def find_cli(name: str) -> str | None:
     Returns:
         The binary's absolute path, or ``None`` when it is not installed.
     """
+    # Each start of a CLI comes here first and off the event loop, where ``cli_env`` cannot wait for the login shell.
+    login_env.wait()
     chosen = cli_settings.program_for(name)
     if chosen:
         return chosen
@@ -239,7 +241,7 @@ def find_cli(name: str) -> str | None:
             capture_output=True,
             text=True,
             timeout=_PROBE_TIMEOUT_SECONDS,
-            env=cli_env(),
+            env=probe_env(),
             stdin=subprocess.DEVNULL,
             check=False,
         )
@@ -261,7 +263,7 @@ def find_claude() -> str | None:
 def claude_env() -> dict[str, str]:
     """Return the environment a turn's ``claude`` process gets.
 
-    It is the probe allow-list, so no provider key or Skynet secret reaches
+    It starts from :func:`cli_env`, so no key or secret of Skynet reaches
     the CLI, and the CLI uses its own sign-in. HOME and ``CLAUDE_CONFIG_DIR``
     stay, because the CLI reads its login from there. The variables from the
     user's CLI settings go below Skynet's own.
@@ -277,15 +279,6 @@ def claude_env() -> dict[str, str]:
         **cli_settings.user_env("claude-code"),
         **cli_folder_env("CLAUDE_CONFIG_DIR"),
         "PATH": search_path(),
-        "MCP_TOOL_TIMEOUT": _MCP_TOOL_TIMEOUT_MS,
+        # The app updates the CLI itself, see ``cli_update``.
         "DISABLE_AUTOUPDATER": "1",
-        # Claude Code 2.1 offers no to-do tool in print mode. This pair turns on
-        # ``TodoWrite``, the tool the chat reads into its plan card; without
-        # ``ENABLE_TASKS=0`` the CLI offers ``TaskCreate`` in its place.
-        "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
-        "CLAUDE_CODE_ENABLE_TASKS": "0",
-        # Tool search defers ``TodoWrite``, so the model planned only after a
-        # ToolSearch, or not at all. The Mac app's plan tool is in every
-        # request, as Claude Desktop's own plan tool is.
-        "CLAUDE_CODE_UPFRONT_TOOLS": "TodoWrite",
     }

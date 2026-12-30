@@ -278,7 +278,9 @@ def test_parts_have_their_own_rate() -> None:
 def test_words_of_the_app_are_the_words_of_the_contract() -> None:
     """A new permission mode or approval answer needs a change of the contract."""
     assert protocol.MODE["enum"] == [str(mode) for mode in ChatMode]
-    assert protocol.CHOICE["enum"] == [str(choice) for choice in ApprovalDecision]
+    # A permanent permission is never offered to the phone: the person gives it on the computer.
+    phone = [str(choice) for choice in ApprovalDecision if choice is not ApprovalDecision.ACCEPT_ALWAYS]
+    assert protocol.CHOICE["enum"] == phone
 
 
 def test_every_code_of_the_two_other_modules_is_in_the_list() -> None:

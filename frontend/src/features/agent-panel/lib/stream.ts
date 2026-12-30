@@ -3,6 +3,7 @@ import type {
   ApprovalResolvedPayload,
   ChatMode,
   ChatTurn,
+  AccountSwitched,
   GoalUpdate,
   InteractionMode,
   PendingApprovalPayload,
@@ -60,12 +61,16 @@ export interface GeneralistAgentRequest {
   reasoning_effort?: string;
   /** Fast mode for a local CLI model that takes it; the backend drops it elsewhere. */
   fast_mode?: boolean;
+  /** The picked values of the local CLI model's own options, by option id. */
+  model_options?: Record<string, string | boolean>;
   /** The viewer's IANA zone, so "every day at 9" means the user's 9. */
   timezone?: string;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
   /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
   code_mode?: boolean;
+  /** The Chat setting for suggested messages; false starts Claude Code without its own suggestion. */
+  prompt_suggestions?: boolean;
   /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
   cli_account?: string;
   /** Run the Skynet agent's commands on this Mac in the OS sandbox. */
@@ -219,6 +224,8 @@ export interface GeneralistAgentHandlers {
   onGoalUpdate?: (ev: GoalUpdate) => void;
   /** The reply streamed so far prefaced a tool call and is not the reply. */
   onMessageReset?: () => void;
+  /** The CLI's account had no quota left, so the turn runs on another account. */
+  onAccountSwitched?: (ev: AccountSwitched) => void;
   onConversationMeta?: (ev: ConversationMetaPayload) => void;
   /** A model title for a new chat; apply it only while its row still shows `cut_title`. */
   onConversationTitle?: (ev: ConversationMetaPayload & { cut_title: string }) => void;
@@ -681,7 +688,7 @@ export async function confirmGeneralistApproval(
       body: JSON.stringify({
         call_id: callId,
         approved,
-        ...(choice.scope === "conversation" || choice.scope === "cancel" ? { scope: choice.scope } : {}),
+        ...(choice.scope && choice.scope !== "once" ? { scope: choice.scope } : {}),
         ...(choice.note ? { note: choice.note } : {}),
       }),
     });
@@ -749,7 +756,13 @@ export async function stopTurn(steerKey: string, source: ApiSource = "local", de
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode" | "cli_account"
+  | "trust_mode"
+  | "reasoning_effort"
+  | "fast_mode"
+  | "interaction_mode"
+  | "code_mode"
+  | "prompt_suggestions"
+  | "cli_account"
 > & { model: string };
 
 /**
@@ -773,13 +786,19 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
  * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
  * waits for them. `failed`: the answers may not have arrived. A lost response asks
  * once more: the server takes the same answers for one request id only once.
+ * `attachments` holds the stored files of each answer, by question id.
  */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
+  attachments: Record<string, string[]> = {},
 ): Promise<"sent" | "gone" | "failed"> {
-  const body = JSON.stringify({ call_id: requestId, answers });
+  const body = JSON.stringify({
+    call_id: requestId,
+    answers,
+    ...(Object.keys(attachments).length ? { attachments } : {}),
+  });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetchWithAuthRetry(

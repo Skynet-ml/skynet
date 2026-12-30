@@ -98,8 +98,8 @@ void test("a slow load shows its progress, and only a load that finishes teaches
     React.act(async () => root.render(<LegalDialog kind={kind} onClose={() => {}} />));
   const pass = () =>
     React.act(async () => {
-      now += 3000;
-      mock.timers.tick(3000);
+      now += 6000;
+      mock.timers.tick(6000);
     });
   const progress = () => document.body.querySelectorAll('[role="progressbar"]').length;
   try {
@@ -116,7 +116,7 @@ void test("a slow load shows its progress, and only a load that finishes teaches
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     assert.equal(progress(), 0);
-    assert.equal(expectedWait("legal-messages"), 3000);
+    assert.equal(expectedWait("legal-messages"), 6000);
   } finally {
     await React.act(async () => root.unmount());
     container.remove();

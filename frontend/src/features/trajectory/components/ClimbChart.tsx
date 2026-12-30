@@ -648,7 +648,7 @@ export function ClimbChart({
       </CanvasControlGroup>
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-3">
-        <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-full border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] text-muted-foreground backdrop-blur">
+        <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] text-muted-foreground backdrop-blur">
           <LegendToggle
             pressed={layers.improved}
             onToggle={() => toggleLayer("improved")}
@@ -683,7 +683,7 @@ export function ClimbChart({
             onToggle={() => toggleLayer("winner")}
             swatch={
               <span
-                className="inline-block h-2.5 w-4 rounded-[2px]"
+                className="inline-block h-2.5 w-4"
                 style={{ background: WINNER_BADGE_FILL }}
               />
             }
@@ -726,7 +726,7 @@ export function ClimbChartBone() {
     >
       <Skeleton
         height="100%"
-        borderRadius={12}
+        borderRadius={0}
         containerClassName="absolute inset-0 block leading-none"
       />
       {/* mx-px stands for the chart's border. */}
@@ -1221,7 +1221,7 @@ function WinnerBadge({ x, y }: { x: number; y: number }) {
   const top = y + 4;
   return (
     <g pointerEvents="none">
-      <rect x={x - w / 2} y={top} width={w} height={h} rx={3} ry={3} fill={WINNER_BADGE_FILL} />
+      <rect x={x - w / 2} y={top} width={w} height={h} fill={WINNER_BADGE_FILL} />
       <text
         x={x}
         y={top + h / 2 + 3.4}

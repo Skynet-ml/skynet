@@ -81,7 +81,7 @@ export function ServerLogo({
       draggable={false}
       onError={() => setBroken(icon)}
       className={cn(
-        "size-5 shrink-0 rounded-[5px] object-contain duration-200 animate-in fade-in motion-reduce:animate-none dark:scheme-light dark:bg-white dark:p-0.5",
+        "size-5 shrink-0 rounded-none object-contain duration-200 animate-in fade-in motion-reduce:animate-none dark:scheme-light dark:bg-white dark:p-0.5",
         className,
       )}
     />

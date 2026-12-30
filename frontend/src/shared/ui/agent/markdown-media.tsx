@@ -143,7 +143,7 @@ export function HexSwatch({ hex }: { hex: string }) {
     <span
       data-hex-color-swatch=""
       aria-hidden="true"
-      className="ms-1 inline-block size-3 rounded-[3px] border border-foreground/20 align-[-0.08em]"
+      className="ms-1 inline-block size-3 border border-foreground/20 align-[-0.08em]"
       style={{ backgroundColor: hex }}
     />
   );
@@ -188,7 +188,7 @@ export function FileLinkCode({
   // wrap inside its chip, and the touch rule for buttons made its row 44px high.
   return (
     <code dir="ltr" className="md-file-link">
-      <FileLinkMenu target={() => links.target(path)}>
+      <FileLinkMenu target={() => ({ ...links.target(path), line: line ?? undefined })}>
         <span
           role="button"
           tabIndex={0}

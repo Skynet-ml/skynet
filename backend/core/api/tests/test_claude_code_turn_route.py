@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
@@ -28,8 +28,10 @@ from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_busy
 from ...local.chat_providers import acp_registry
 from ...local.chat_providers.base import BackgroundEnded, Notice
+from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models import ModelConfig
 from ...service_gateway.agents.background_calls import as_utc, end_background_call
+from ...service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
@@ -37,6 +39,7 @@ from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers import local_runtime
 from ..routers.agent_history import ACTIVITY_QUESTION, create_agent_history_router
+from ..routers.turn_events import create_turn_events_router
 
 _USER = "alice@example.com"
 _PICK = "claude-code/claude-haiku-5-5"
@@ -193,10 +196,11 @@ def test_compact_refuses_a_claude_code_pick(client: TestClient, monkeypatch: pyt
     assert response.status_code == 422
 
 
-def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_host_cli_models_route_lists_the_signed_in_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Mac app route returns the host CLI rows, and the hosted app has no such route.
 
     Args:
+        tmp_path: Holds the project folders.
         monkeypatch: Sets the mode and the CLI rows.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
@@ -204,6 +208,7 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
     asked: list[tuple[str | None, str | None, str | None, bool]] = []
     others: list[dict[str, str | None]] = []
+    projects: list[Path | None] = []
 
     async def listing(
         codex_account: str | None = None,
@@ -212,6 +217,7 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
         *,
         user_asked: bool = False,
         accounts: dict[str, str | None],
+        project: Path | None = None,
     ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         """Note the accounts and return the fixed listing.
 
@@ -221,11 +227,13 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
             provider_id: The only provider to list.
             user_asked: Whether a user action needs the provider.
             accounts: The accounts of the other CLIs.
+            project: The chat's project folder.
 
         Returns:
             The rows and the signed-out CLIs.
         """
         others.append(accounts)
+        projects.append(project)
         asked.append((codex_account, claude_account, provider_id, user_asked))
         return rows, signed_out
 
@@ -241,10 +249,20 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     }
     TestClient(app).get("/local/host-cli/models?codex_account=work&claude_account=home")
     TestClient(app).get("/local/host-cli/models?provider=antigravity")
-    TestClient(app).get("/local/host-cli/models?pi_account=a&opencode_account=b&fx_account=c")
-    assert others[-1] == {"pi": "a", "opencode": "b", "fx": "c"}
+    TestClient(app).get("/local/host-cli/models?pi_account=a&opencode_account=b&fx_account=c&droid_account=d")
+    assert others[-1] == {"pi": "a", "opencode": "b", "fx": "c", "antigravity": None, "acp:factory-droid": "d"}
     assert asked.pop() == (None, None, None, False)
     assert asked == [(None, None, None, False), ("work", "home", None, False), (None, None, "antigravity", True)]
+    monkeypatch.setattr(local_runtime.settings, "local_state_dir", str(tmp_path))
+    picked = tmp_path.resolve() / "picked"
+    picked.mkdir()
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(picked)]))
+    projects.clear()
+    assert TestClient(app).get("/local/host-cli/models", params={"folder": str(picked)}).status_code == 200
+    assert projects == [picked]
+    # The config of a folder can name code that the CLI runs, so only a picked folder gets there.
+    refused = TestClient(app).get("/local/host-cli/models", params={"folder": str(tmp_path)})
+    assert (refused.status_code, projects) == (403, [picked])
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 
@@ -311,6 +329,7 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
         "reasoning_effort": "high",
         "fast_mode": True,
         "code_mode": True,
+        "prompt_suggestions": True,
     }
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
     settings = seen[0]["cli_settings"]
@@ -320,7 +339,9 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     assert callable(settings.on_wake)
     assert dataclasses.replace(
         settings, title_message="", on_title=None, on_wake=None, on_background_end=None
-    ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan", code_mode=True)
+    ) == CliTurnSettings(
+        effort="high", fast_mode=True, interaction_mode="plan", code_mode=True, prompt_suggestions=True
+    )
 
 
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
@@ -450,7 +471,7 @@ class _Inputs:
             outcome: What ``resolve`` returns.
         """
         self.outcome = outcome
-        self.calls: list[tuple[str, str, dict[str, list[str]]]] = []
+        self.calls: list[tuple[str, str, Any]] = []
 
     def resolve(self, call_id: str, owner: str, answers: dict[str, list[str]]) -> str:
         """Record the answer.
@@ -529,6 +550,51 @@ def test_an_edit_that_drops_a_steer_starts_a_new_cli_session(
     edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
     assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
     assert seen[-1]["cli_settings"].keep is None
+
+
+def test_the_input_route_gives_the_files_of_an_answer(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files of an answer pass the owner check and the limit of a message, as the files of a message do.
+
+    Args:
+        client: The test client.
+        monkeypatch: Replaces the question registry and the media store.
+    """
+    inputs = _Inputs("resolved")
+    owners: list[str] = []
+
+    def owned(_engine: Any, username: str, media_ids: list[str]) -> list[SimpleNamespace]:
+        """Load the user's one file.
+
+        Args:
+            _engine: Unused.
+            username: The caller.
+            media_ids: The asked ids.
+
+        Returns:
+            The rows.
+
+        Raises:
+            HTTPException: Another id is asked.
+        """
+        owners.append(username)
+        if set(media_ids) != {"m1"}:
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+        return [SimpleNamespace(id="m1", filename="a.png", mime_type="image/png")]
+
+    monkeypatch.setattr(agent_mod, "get_user_input_registry", lambda: inputs)
+    monkeypatch.setattr(agent_mod, "load_owned_media", owned)
+    monkeypatch.setattr(agent_mod, "load_media_data", lambda _engine, _ids: {"m1": b"png"})
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    url, body = "/optimizations/generalist-agent/input", {"call_id": "abc123", "answers": {"q1": ["Postgres"]}}
+    assert client.post(url, json={**body, "attachments": {"q1": ["other"]}}).status_code == 422
+    many = ["m1"] * (agent_mod.MAX_MEDIA_PER_MESSAGE // 2 + 1)
+    assert client.post(url, json={**body, "attachments": {"q1": many, "q2": many}}).status_code == 422
+    assert inputs.calls == []
+    assert client.post(url, json={**body, "attachments": {"q1": ["m1"]}}).status_code == 200
+    answers = inputs.calls[0][2]
+    assert answers == {"q1": ["Postgres"]}
+    assert answers.files == {"q1": (agent_mod.AttachedFile("a.png", "image/png", b"png"),)}
+    assert set(owners) == {_USER}
 
 
 def test_the_input_route_takes_a_long_question_as_its_id(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1000,7 +1066,7 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
 async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
     waking_chat: _WakingChat, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A wake turn has no client that could stop it, so only the delete does (BG-j-1), without an error (BG-k-1).
+    """A wake turn may have no client that could stop it, so the delete does (BG-j-1), without an error (BG-k-1).
 
     Args:
         waking_chat: The chat.
@@ -1023,6 +1089,88 @@ async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
         assert session.get(AgentConversationModel, chat.conversation_id) is None
     assert "the agents are done" not in chat.rows()
     assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+async def test_a_client_can_follow_and_stop_the_turn_that_the_kept_cli_began(waking_chat: _WakingChat) -> None:
+    """The saved chat names the running turn, its events have a log, and Stop ends it by its id.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    store = _Store(chat.engine)
+    chat.app.include_router(create_agent_history_router(job_store=store))
+    chat.app.include_router(create_turn_events_router(job_store=store))
+    await chat.send("one")
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as http:
+        turn_id = (await http.get(f"/agent/conversations/{chat.conversation_id}")).json()["turn_id"]
+        assert turn_id
+        follow = asyncio.create_task(http.get(f"/optimizations/generalist-agent/turns/{turn_id}/events"))
+        await asyncio.sleep(0.1)
+        assert not follow.done()
+        stop = await http.post("/optimizations/generalist-agent/stop", json={"steer_key": f"turn:{turn_id}"})
+        assert stop.status_code == 204
+        await asyncio.wait_for(chat.settle(), 5)
+        events = await asyncio.wait_for(follow, 5)
+    assert events.status_code == 200
+    assert "event: conversation_meta" in events.text
+    assert "event: turn_end" in events.text
+    assert "the agents are done" not in chat.rows()
+    assert not agent_mod._turn_order_lock(chat.conversation_id).locked()
+
+
+async def test_the_app_shutdown_ends_a_turn_that_the_kept_cli_began(waking_chat: _WakingChat) -> None:
+    """A card with no time limit must not hold the app open.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    await chat.send("one")
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    end_detached_turns()
+    try:
+        await asyncio.wait_for(chat.settle(), 5)
+    finally:
+        allow_detached_turns()
+    assert "the agents are done" not in chat.rows()
+
+
+async def test_a_message_expires_the_cards_of_the_turn_that_it_waits_for(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card has no time limit, so without this the message would wait for good.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Ends the fake turn when its cards expire.
+    """
+    chat = waking_chat
+    expired: list[str] = []
+
+    def expire(conversation_id: str) -> None:
+        """Record the chat and let its turn go on.
+
+        Args:
+            conversation_id: The chat.
+        """
+        expired.append(conversation_id)
+        chat.gate.set()
+
+    monkeypatch.setattr(agent_mod, "expire_wake_cards", expire)
+    await chat.send("one")
+    assert expired == []
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.wait_for(chat.send("two"), 5)
+    assert set(expired) == {chat.conversation_id}
+    assert chat.rows()[-4:] == ["<wake>", "the agents are done", "two", "re: two"]
 
 
 async def test_background_work_that_ends_during_the_first_turn_still_gets_its_reply(waking_chat: _WakingChat) -> None:

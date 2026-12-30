@@ -47,7 +47,7 @@ export const libraryTab: TabView = {
       <Books className="size-3.5" aria-hidden />
       {msg("artifacts.library.tab")}
       {ctx.library.shares.length > 0 && !active && (
-        <span data-share-dot className="size-1.5 rounded-full bg-primary">
+        <span data-share-dot className="size-1.5 bg-primary">
           <span className="sr-only">{msg("artifacts.library.new_share")}</span>
         </span>
       )}

@@ -24,7 +24,7 @@ function BooleanChip({ value }: { value: boolean }) {
   return (
     <OutcomeChip tone={value ? "pass" : "neutral"}>
       <span
-        className="inline-block size-1.5 rounded-full bg-current opacity-70"
+        className="inline-block size-1.5 bg-current opacity-70"
         aria-hidden="true"
       />
       {value

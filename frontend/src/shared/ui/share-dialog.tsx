@@ -33,7 +33,8 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone, Ghost, IconButtonBone, Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -983,7 +984,7 @@ function InvitePeople({
             className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-0"
           >
             {inviting ? (
-              <Spinner />
+              <Spinner name="share-invite" idle={<UserPlus className="size-4" />} />
             ) : (
               <UserPlus className="size-4" />
             )}
@@ -991,23 +992,28 @@ function InvitePeople({
         </div>
         {listOpen && (
           <div className="absolute inset-x-0 top-full z-30 mt-2 max-h-48 overflow-y-auto rounded-md border border-border/70 bg-popover shadow-[var(--shadow-float)]">
-            {searching ? (
+            {searching && searchProgress ? (
               <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
-                <Spinner className="size-3.5" />
                 {msg("share.searching")}
-                {searchProgress && (
-                  <span
-                    role="progressbar"
-                    aria-label={msg("share.searching")}
-                    aria-valuetext={[searchProgress.percent, searchProgress.time]
-                      .filter(Boolean)
-                      .join(", ")}
-                    className="ms-auto shrink-0 tabular-nums"
-                  >
-                    {searchProgress.percent} {searchProgress.time}
-                  </span>
-                )}
+                <span
+                  role="progressbar"
+                  aria-label={msg("share.searching")}
+                  aria-valuetext={[searchProgress.percent, searchProgress.time]
+                    .filter(Boolean)
+                    .join(", ")}
+                  className="ms-auto shrink-0 tabular-nums"
+                >
+                  {searchProgress.percent} {searchProgress.time}
+                </span>
               </div>
+            ) : searching ? (
+              <SkeletonStatus label={msg("share.searching")} className="py-1">
+                {["w-28", "w-36", "w-24"].map((width) => (
+                  <div key={width} className="flex h-7 items-center px-3">
+                    <Bone className={cn("h-3", width)} />
+                  </div>
+                ))}
+              </SkeletonStatus>
             ) : results.length === 0 ? (
               <EmptyState
                 variant="compact"

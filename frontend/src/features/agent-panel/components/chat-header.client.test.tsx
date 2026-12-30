@@ -66,7 +66,11 @@ after(() => dom.window.close());
 const TITLE = "Tune the ranking prompt";
 
 /** Mount the header with one message; `rename` false gives the read-only title. */
-async function mount(rename: boolean) {
+async function mount(
+  rename: boolean,
+  forkedFrom?: React.ComponentProps<typeof ChatHeader>["forkedFrom"],
+  actions?: React.ReactNode,
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -83,7 +87,9 @@ async function mount(rename: boolean) {
             messages={[{ role: "user", content: "hi" }]}
             onRename={rename ? () => {} : null}
             conversationId="c1"
+            forkedFrom={forkedFrom}
             workspace={{ open: false, toggle: () => {} }}
+            actions={actions}
           />
         </TooltipProvider>
       </SessionProvider>,
@@ -135,4 +141,30 @@ void test("a clipped header title shows the full title as its tip", async () => 
   } finally {
     restore();
   }
+});
+
+void test("the actions show before the Share button", async () => {
+  const { container, unmount } = await mount(true, null, <button type="button" aria-label="Run" />);
+  const names = [...container.querySelectorAll("button")].map(
+    (b) => b.getAttribute("aria-label") ?? b.textContent,
+  );
+  assert.deepEqual(names.slice(-3), ["Run", "Share", "Show workspace"]);
+  await unmount();
+});
+
+void test("a fork's header names its source, and opens it only when it is still there", async () => {
+  let opened = 0;
+  for (const onOpen of [() => void opened++, null]) {
+    const { container, unmount } = await mount(true, { title: "Old chat", onOpen });
+    const text = (el: Element) => el.textContent!.replace(/[\u2066-\u2069]/g, "");
+    assert.match(text(container), /Forked from Old chat/);
+    const button = [...container.querySelectorAll("button")].find((b) => text(b) === "Forked from Old chat");
+    assert.equal(Boolean(button), onOpen !== null);
+    await React.act(async () => button?.click());
+    await unmount();
+  }
+  assert.equal(opened, 1);
+  const { container, unmount } = await mount(true);
+  assert.doesNotMatch(container.textContent!, /Forked from/);
+  await unmount();
 });

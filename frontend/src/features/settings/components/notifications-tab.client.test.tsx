@@ -531,7 +531,7 @@ void test("the admin user search shows a long wait, and an older answer never re
     assert.doesNotMatch(document.body.textContent!, /old-user/);
     assert.ok(!line());
     const realNow = performance.now.bind(performance);
-    let skipped = 2000;
+    let skipped = 6000;
     mock.method(performance, "now", () => realNow() + skipped);
     await tick(600);
     assert.ok(line(), "the wait for the newer text goes on");

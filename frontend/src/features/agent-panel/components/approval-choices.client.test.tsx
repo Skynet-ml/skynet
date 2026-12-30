@@ -88,13 +88,22 @@ async function mount(payload: Record<string, unknown>, onCancel?: () => void) {
 }
 
 /** Press `key` on the prompt's answer group. */
-async function press(container: HTMLElement, key: string) {
+async function press(container: HTMLElement, key: string, repeat = false) {
   const group = container.querySelector('[role="group"]');
   assert.ok(group, container.innerHTML);
   await React.act(async () => {
-    group.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+    group.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, repeat, bubbles: true }));
   });
 }
+
+void test("a held key does not answer the next card", async () => {
+  const { container, calls, root } = await mount({ chat_rule: true });
+  for (const key of ["1", "3", "Escape", "Enter"]) await press(container, key, true);
+  assert.deepEqual(calls, []);
+  await press(container, "1");
+  assert.deepEqual(calls, [[true, { scope: "once" }]]);
+  await React.act(async () => root.unmount());
+});
 
 void test("three numbered answers; 2 allows the tool for this chat", async () => {
   const { container, calls, root } = await mount({ chat_rule: true });

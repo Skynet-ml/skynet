@@ -69,6 +69,9 @@ dependencies = [
     "requests>=2.31",
     "stripe>=11,<13",
     "ldap3>=2.9",
+    # The Mac app's end of the public MCP address (core.api.cli_mcp_tunnel). The exact
+    # version that uvicorn and fastmcp already bring.
+    "websockets==16.0",
     # Account security: TOTP two-factor codes and WebAuthn passkey ceremonies
     # (core.api.routers.account_security).
     "pyotp>=2.9",

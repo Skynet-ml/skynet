@@ -3,6 +3,9 @@
 Follow-up is off until the user turns it on. Then the server gives failed
 checks and review comments to the agent, and the agent may push fixes to that
 one branch. ``worker/pull_request_follow_up`` reads GitHub and starts the turns.
+
+In the Mac app the agent of a local chat watches a pull request with the same
+rows, through ``pull_request_watch``.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...connectors.github import PROVIDER
 from ...storage.models import (
     AgentConversationModel,
@@ -27,6 +31,7 @@ from ...storage.models import (
 )
 
 if TYPE_CHECKING:
+    from ...connectors.github_follow_up import WatchedPull
     from ...connectors.github_publish import PublishedChange
     from .chat_repo_publish import PreparedChange
 
@@ -119,25 +124,97 @@ def others_could_write(session: Session, conversation_id: str) -> bool:
     return session.scalars(editor.limit(1)).first() is not None
 
 
-def turn_on(session: Session, row: ChatPullRequestModel, options: dict[str, Any]) -> None:
-    """Follow a pull request up from now on, in place of the chat's other one in the same repository.
+def watch(engine: Any, conversation_id: str, pull: WatchedPull, options: dict[str, Any]) -> bool:
+    """Watch a pull request for a local chat from now on; what is on it already wakes nobody.
 
-    A chat has one copy of a repository, so its edits can belong to one pull request only.
+    Args:
+        engine: The SQLAlchemy engine.
+        conversation_id: The chat.
+        pull: The pull request as GitHub has it now.
+        options: The model, the effort, the language and the permission mode of the turns.
+
+    Returns:
+        False when the chat is gone, or another person can write in it.
+    """
+    with Session(engine) as session:
+        # Locked, so two calls of one chat never add the same row twice.
+        chat = session.get(AgentConversationModel, conversation_id, with_for_update=True)
+        if chat is None or others_could_write(session, conversation_id):
+            return False
+        row = session.scalars(
+            select(ChatPullRequestModel).where(
+                ChatPullRequestModel.conversation_id == conversation_id,
+                ChatPullRequestModel.repository == pull.repository,
+                ChatPullRequestModel.number == pull.number,
+            )
+        ).first()
+        if row is None:
+            # The chat's own folder is the copy, so there is no stored one to name.
+            row = ChatPullRequestModel(
+                id=str(uuid4()),
+                conversation_id=conversation_id,
+                repository=pull.repository,
+                ref="",
+                commit="",
+                number=pull.number,
+            )
+            session.add(row)
+        row.url, row.branch, row.base, row.head_sha = pull.url, pull.branch, pull.base, pull.head_sha
+        row.seen = sorted(event.key for event in pull.events)
+        turn_on(session, row, options)
+        session.commit()
+    return True
+
+
+def unwatch(engine: Any, conversation_id: str, repository: str, number: int) -> bool:
+    """Stop the watch of a local chat's pull request.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        conversation_id: The chat.
+        repository: ``owner/name``, in any case.
+        number: The pull request.
+
+    Returns:
+        False when the chat did not watch it.
+    """
+    with Session(engine) as session:
+        stopped = session.execute(
+            update(ChatPullRequestModel)
+            .where(
+                ChatPullRequestModel.conversation_id == conversation_id,
+                func.lower(ChatPullRequestModel.repository) == repository.lower(),
+                ChatPullRequestModel.number == number,
+                ChatPullRequestModel.follow_up.is_(True),
+            )
+            .values(follow_up=False, stopped=None)
+            .returning(ChatPullRequestModel.id)
+        ).first()
+        session.commit()
+        return stopped is not None
+
+
+def turn_on(session: Session, row: ChatPullRequestModel, options: dict[str, Any]) -> None:
+    """Follow a pull request up from now on, on the web in place of the chat's other one in the same repository.
+
+    A web chat has one copy of a repository, so its edits can belong to one pull request only. A local agent
+    works with the user's own ``git``, on as many branches as it needs.
 
     Args:
         session: The open session; the caller commits it.
         row: The pull request.
-        options: The model, the effort and the language of the follow-up turns.
+        options: The model, the effort and the language of the follow-up turns, and a local chat's permission mode.
     """
-    session.execute(
-        update(ChatPullRequestModel)
-        .where(
-            ChatPullRequestModel.conversation_id == row.conversation_id,
-            ChatPullRequestModel.repository == row.repository,
-            ChatPullRequestModel.id != row.id,
+    if not settings.local_mode:
+        session.execute(
+            update(ChatPullRequestModel)
+            .where(
+                ChatPullRequestModel.conversation_id == row.conversation_id,
+                ChatPullRequestModel.repository == row.repository,
+                ChatPullRequestModel.id != row.id,
+            )
+            .values(follow_up=False)
         )
-        .values(follow_up=False)
-    )
     row.follow_up = True
     row.stopped = None
     row.turns = 0
@@ -226,7 +303,8 @@ def take_check(
         reason = None
         if others_could_write(session, chat.id):
             reason = "shared"
-        elif not _holds(chat, row):
+        # A local chat works in a folder of the Mac, and its agent named the pull request itself.
+        elif not settings.local_mode and not _holds(chat, row):
             reason = "workspace"
         if reason is not None:
             row.follow_up, row.stopped = False, reason

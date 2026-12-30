@@ -14,6 +14,7 @@ import {
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
   Check,
+  ClockCounterClockwise,
   Cloud,
   Desktop,
   FolderOpen,
@@ -27,26 +28,30 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
 import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
 import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
+import { SessionImportDialog } from "./SessionImportDialog";
 import {
   workspaceFullName,
   workspaceKey,
   MAX_EXTRA_REPOSITORIES,
+  projectOf,
   withExtras,
   workspaceShortName,
   type ChatWorkspace,
   type ExtraRepository,
 } from "../lib/chat-workspace";
 import { WORKSPACE_ICONS } from "../lib/workspace-icons";
+import { CHIP_CLASS } from "./workspace-chip-class";
+import { WorktreeControls, type WorktreeChoice } from "./WorktreeControls";
 import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { SearchInput } from "@/shared/ui/search-input";
-import { Spinner } from "@/shared/ui/spinner";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Bone } from "@/shared/ui/skeleton";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import { useWait } from "@/shared/hooks/use-wait";
 
@@ -83,15 +88,12 @@ function recentWorkspaces(
     const key = workspaceKey(workspace);
     if (seen.has(key)) continue;
     seen.add(key);
-    // The added repositories belong to that chat, not to this one.
-    recent.push(withExtras(workspace)!);
+    // The added repositories and the worktree belong to that chat, not to this one.
+    recent.push(projectOf(withExtras(workspace)!));
     if (recent.length === RECENT_LIMIT) break;
   }
   return recent;
 }
-
-/** One labeled chip in the new chat's bar. */
-const CHIP_CLASS = `${FOCUS_RING} inline-flex h-7 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground press duration-150 hover:bg-accent/60 hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:h-11`;
 
 /**
  * The composer's environment picker: it binds a chat to a local folder or a GitHub repository.
@@ -113,6 +115,7 @@ export function WorkspaceChip({
   allowFolder,
   chats,
   environment,
+  worktrees,
 }: {
   value: ChatWorkspace | null;
   onChange: (workspace: ChatWorkspace | null) => void;
@@ -120,6 +123,8 @@ export function WorkspaceChip({
   chats: readonly ConversationSummary[];
   /** Only a web chat runs in an environment; without this the menu has no environments. */
   environment?: EnvironmentChoice;
+  /** The worktree choice of a chat in a local folder. */
+  worktrees?: WorktreeChoice;
 }) {
   const [menuOpen, setMenuOpen] = React.useState(false);
   // What the open repository list picks: the chat's own repository, or one more.
@@ -140,6 +145,17 @@ export function WorkspaceChip({
     try {
       const path = await window.skynetDesktop?.pickFolder?.();
       if (path) onChange({ provider: "local", repository: null, path });
+    } catch {
+      toast.error(msg("submit.v2.repo.folder.pick_failed"));
+    }
+  };
+
+  const [importFolder, setImportFolder] = React.useState<string | null>(null);
+  const pickImportFolder = async () => {
+    setMenuOpen(false);
+    try {
+      const own = value?.provider === "local" ? value.path : null;
+      setImportFolder(own ?? (await window.skynetDesktop?.pickFolder?.()) ?? null);
     } catch {
       toast.error(msg("submit.v2.repo.folder.pick_failed"));
     }
@@ -251,6 +267,14 @@ export function WorkspaceChip({
                     <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
                     {msg("agent.workspace.choose_folder")}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void pickImportFolder()}
+                    className={COMPACT_POPOVER_ITEM_CLASS}
+                  >
+                    <ClockCounterClockwise className={COMPACT_POPOVER_ICON_CLASS} />
+                    {msg("agent.session_import.menu")}
+                  </button>
                 </>
               )}
               {sectionLabel(msg("agent.workspace.repositories"))}
@@ -313,6 +337,9 @@ export function WorkspaceChip({
             {placeName}
           </span>
         )}
+        {worktrees && onComputer && value?.provider === "local" && (
+          <WorktreeControls {...worktrees} value={value} onChange={onChangeAll} />
+        )}
         {value && repository && currentBranch && (
           <BranchChip
             key={repository}
@@ -355,6 +382,9 @@ export function WorkspaceChip({
           )}
         </DialogContent>
       </Dialog>
+      {importFolder && (
+        <SessionImportDialog folder={importFolder} onClose={() => setImportFolder(null)} />
+      )}
       {environment && editedEnvironment && (
         <ChatEnvironmentDialog
           environment={editedEnvironment.environment}
@@ -466,10 +496,19 @@ export function BranchChip({
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const names = branches?.names ?? [];
+  const reading = branches === null;
+  // The read begins before the menu opens, so the open menu waits only for the rest of it.
+  const began = React.useRef<number | null>(null);
+  const [startedAt, setStartedAt] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (reading) began.current = Date.now();
+  }, [reading]);
   const wait = useWait({
     key: "github-branches",
-    active: branches === null,
-    failed: !!branches?.failed,
+    active: open && reading,
+    startedAt,
+    // A menu that closes before the answer does not say how long a read takes.
+    failed: branches === null || !!branches.failed,
   });
   const needle = query.trim().toLowerCase();
   const shown = needle ? names.filter((name) => name.toLowerCase().includes(needle)) : names;
@@ -478,7 +517,8 @@ export function BranchChip({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setQuery("");
+        if (next) setStartedAt(began.current);
+        else setQuery("");
       }}
     >
       <TooltipButton side="top" tooltip={label}>
@@ -555,17 +595,23 @@ export function BranchChip({
                 </button>
               );
             })}
-            {shown.length === 0 && (
+            {branches === null && !wait && (
+              <SkeletonStatus label={msg("submit.blackbox.repo.branch_loading")}>
+                {["w-20", "w-32", "w-24"].map((width) => (
+                  <div
+                    key={width}
+                    className={cn(COMPACT_POPOVER_ITEM_CLASS, "pointer-events-none")}
+                  >
+                    <Bone className="size-3.5 rounded-sm" />
+                    <Bone className={cn("h-3", width)} />
+                  </div>
+                ))}
+              </SkeletonStatus>
+            )}
+            {shown.length === 0 && (branches !== null || wait) && (
               <div role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
                 {branches === null ? (
-                  wait ? (
-                    <WaitProgress wait={wait} label={msg("submit.blackbox.repo.branch_loading")} />
-                  ) : (
-                    <span className="flex items-center gap-2">
-                      <Spinner size="xs" />
-                      {msg("submit.blackbox.repo.branch_loading")}
-                    </span>
-                  )
+                  <WaitProgress wait={wait} label={msg("submit.blackbox.repo.branch_loading")} />
                 ) : (
                   msg(
                     branches.failed

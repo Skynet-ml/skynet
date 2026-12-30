@@ -613,6 +613,10 @@
     "agent.conversation.extra_twice": "各リポジトリは一度だけ追加できます。{repository} はすでにこのチャットにあります。",
     "agent.follow_up.busy": "このチャットの別のターンが実行中です。",
     "agent.follow_up.message": "{repository} のプルリクエスト #{number} で動きがありました。確認して、必要ならコードを修正してください。",
-    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。"
+    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。",
+    "mcp.cli_disabled": "CLI 制御サーバーがオフです。先に Skynet の設定でオンにしてください。",
+    "mcp.client_not_found": "この接続はもう存在しません。",
+    "agent.branch.busy": "現在、チャット「{chat}」がこのフォルダーで作業中です。終わってからブランチを切り替えてください。",
+    "agent.branch.failed": "Git がブランチを切り替えませんでした: {reason}"
   }
 }

@@ -5,7 +5,7 @@ import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
 import { isMac } from "@/shared/hooks/use-is-mac";
-import { getAgentInstructions, updateAgentInstructions } from "@/shared/lib/api";
+import { getAgentInstructions, getLocalDictation, updateAgentInstructions } from "@/shared/lib/api";
 import {
   CHAT_SIZE_MAX,
   CHAT_SIZE_MIN,
@@ -17,10 +17,13 @@ import {
 import { hasBuiltInBrowser } from "@/shared/lib/in-app-links";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { listMicrophones } from "@/shared/lib/microphones";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { languageName } from "@/shared/ui/agent/local-dictation";
 import {
   AppWindow,
   ArrowSquareOut,
+  ArrowsInLineVertical,
   Brain,
   ChatsCircle,
   CursorText,
@@ -37,6 +40,7 @@ import {
   SidebarSimple,
   Stack,
   TextT,
+  Translate,
 } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
@@ -52,6 +56,7 @@ import { PrefSelect, PrefSwitch } from "./PrefRows";
 // The server refuses a longer text; AGENT_INSTRUCTIONS_MAX in agent_instructions.py.
 const INSTRUCTIONS_MAX = 4000;
 const SYSTEM_MICROPHONE = "system";
+const APP_LANGUAGE = "app";
 
 /** The microphone for dictation. A browser shows the names only after the user allows the microphone. */
 function MicrophoneRow({ value }: { value: string }) {
@@ -84,6 +89,31 @@ function MicrophoneRow({ value }: { value: string }) {
       onOpenChange={(open) => open && load()}
       // The open menu can add device names of any length, so the width is fixed.
       className="sm:w-72"
+    />
+  );
+}
+
+/** The language of offline dictation: one model knows one language, so it cannot guess. */
+function DictationLanguageRow({ value }: { value: string }) {
+  const [languages, setLanguages] = React.useState<string[]>([]);
+  React.useEffect(() => {
+    getLocalDictation().then(
+      (found) => setLanguages(found.available ? found.languages : []),
+      () => undefined,
+    );
+  }, []);
+  if (languages.length === 0) return null;
+  return (
+    <PrefSelect
+      icon={Translate}
+      label={msg("settings.chat.dictation_language")}
+      description={msg("settings.chat.dictation_language.description")}
+      value={value || APP_LANGUAGE}
+      options={[
+        { value: APP_LANGUAGE, label: msg("settings.chat.dictation_language.app"), icon: Translate },
+        ...languages.map((code) => ({ value: code, label: languageName(code), icon: Translate })),
+      ]}
+      onChange={(next) => setDevicePrefs({ dictationLanguage: next === APP_LANGUAGE ? "" : next })}
     />
   );
 }
@@ -266,7 +296,15 @@ export function ChatTab() {
           checked={prefs.suggestions}
           onChange={(suggestions) => setDevicePrefs({ suggestions })}
         />
+        <PrefSwitch
+          icon={ArrowsInLineVertical}
+          label={msg("settings.chat.compact_idle")}
+          description={msg("settings.chat.compact_idle.description")}
+          checked={prefs.compactIdle}
+          onChange={(compactIdle) => setDevicePrefs({ compactIdle })}
+        />
         <MicrophoneRow value={prefs.microphone} />
+        {isLocalMode() && <DictationLanguageRow value={prefs.dictationLanguage} />}
       </section>
 
       <section className="border-t border-border/40">

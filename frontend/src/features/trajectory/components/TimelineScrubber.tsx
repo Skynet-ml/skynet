@@ -133,7 +133,7 @@ export function TimelineScrubber({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onKeyDown={onKeyDown}
-        className="relative h-9 cursor-pointer touch-none select-none rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative h-9 cursor-pointer touch-none select-none rounded-soft focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div
           className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 rounded-full"
@@ -152,7 +152,7 @@ export function TimelineScrubber({
           return (
             <span
               key={`tick-${step}`}
-              className="pointer-events-none absolute top-1/2 inline-flex items-center justify-center rounded-sm bg-background/95 px-1 text-[10px] tabular-nums font-semibold leading-none"
+              className="pointer-events-none absolute top-1/2 inline-flex items-center justify-center rounded-[4px] bg-background/95 px-1 text-[10px] tabular-nums font-semibold leading-none"
               style={{
                 left: `${pct}%`,
                 transform: "translate(-50%, -50%)",

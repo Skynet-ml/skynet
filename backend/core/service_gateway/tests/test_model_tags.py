@@ -833,10 +833,10 @@ def _early_end(end: str, started: asyncio.Event, session: str | None = "s1") -> 
 @pytest.mark.parametrize("end", ["stopped", "failed"])
 @pytest.mark.parametrize(("session", "kept"), [("s1", "s1"), (None, None)])
 @pytest.mark.parametrize("helper", [True, False])
-async def test_only_a_helper_keeps_the_session_of_a_first_task_that_ended_early(
+async def test_a_first_task_that_ended_early_keeps_its_session_for_a_helper_or_after_a_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, end: str, session: str | None, kept: str | None, helper: bool
 ) -> None:
-    """The helper's next task resumes the CLI's session; the chat's own turn still replays its history."""
+    """A helper always resumes the CLI's session; the chat does so after a failure, but not after a stop."""
     started = asyncio.Event()
     _install(monkeypatch, _early_end(end, started, session))
     state = tmp_path / "c-1" / "helpers" / ("a" * 12) / cli_turn.CLI_SESSION_FILE
@@ -846,7 +846,9 @@ async def test_only_a_helper_keeps_the_session_of_a_first_task_that_ended_early(
         running.cancel()
     with pytest.raises((asyncio.CancelledError, cli_turn.ServiceError)):
         await running
-    assert (cli_turn.read_cli_file(state) or {}).get("resume_id") == (kept if helper else None)
+    assert (cli_turn.read_cli_file(state) or {}).get("resume_id") == (
+        kept if helper or end == "failed" else None
+    )
 
 
 async def _helper_turn(cwd: Path, state_file: Path, **options: Any) -> str:

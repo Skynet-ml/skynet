@@ -101,6 +101,7 @@ async function mountPanel(
       <Composer
         chatKey={drafts.draftId}
         editorDocs={drafts.editorDocs}
+        pastedSecrets={drafts.pastedSecrets}
         value={drafts.draft}
         modelTags={drafts.modelTags}
         onChange={drafts.changeDraft}
@@ -211,31 +212,6 @@ void test("a deleted chat drops its draft in the panel and in the storage", asyn
   assert.deepEqual(p.dropped, [id]);
   assert.equal(p.drafts().hasDraft(id), false);
   assert.equal(window.localStorage.length, 0);
-  await p.unmount();
-});
-
-void test("a fork fills the draft of the chat it opens, and keeps text that is there", async () => {
-  const p = await mountPanel(chat("a"));
-  await p.type("mine");
-  let filled: string | null = null;
-  await React.act(async () => {
-    filled = p.drafts().fillChat("f", { text: "forked", modelTags: [], modelParts: [] });
-  });
-  assert.equal(p.drafts().draft, "mine");
-  assert.match(
-    [...Array(window.localStorage.length).keys()]
-      .map((i) => window.localStorage.getItem(window.localStorage.key(i)!))
-      .join(),
-    /forked/,
-  );
-  await p.show(chat("f"));
-  assert.equal(p.drafts().draftId, filled);
-  assert.equal(p.drafts().draft, "forked");
-  await React.act(async () => {
-    assert.equal(p.drafts().fillChat("a", { text: "no", modelTags: [], modelParts: [] }), null);
-  });
-  await p.show(chat("a"));
-  assert.equal(p.drafts().draft, "mine");
   await p.unmount();
 });
 
@@ -443,10 +419,6 @@ void test("a queued message taken back after a chat change goes to its own chat"
   assert.ok(edit, "the queued message has an Edit button");
   await React.act(async () => edit.click());
   await p.show(chat("b"));
-  await React.act(async () => {
-    const fork = p.drafts().fillChat("a", { text: "forked", modelTags: [], modelParts: [] });
-    assert.equal(fork, null, "the text on its way counts as the draft's");
-  });
   await React.act(async () => give("queued words"));
   assert.equal(p.drafts().draft, "");
   await p.show(chat("a"));
@@ -509,11 +481,11 @@ void test("no late work writes a draft after the sign-out, and the next sign-in 
   await p.type("private");
   await p.show(chat("a"));
   await p.type("private too");
-  const { draftId, fillChat, setDraftOf } = p.drafts();
+  const { draftId, patchDraftOf, setDraftOf } = p.drafts();
   await React.act(async () => clearAllDrafts());
   assert.equal(stored(), "");
   await React.act(async () => {
-    assert.equal(fillChat("f", { text: "late fork", modelTags: [], modelParts: [] }), null);
+    patchDraftOf(draftId, (draft) => ({ ...draft, text: "late rewind" }));
     setDraftOf(draftId, "late voice text");
     p.drafts().adoptChat("new", "n");
   });
@@ -525,7 +497,7 @@ void test("no late work writes a draft after the sign-out, and the next sign-in 
   assert.equal(p.drafts().draft, "");
   assert.equal(stored(), "");
   await React.act(async () => {
-    assert.equal(fillChat("f", { text: "late fork", modelTags: [], modelParts: [] }), null);
+    patchDraftOf(draftId, (draft) => ({ ...draft, text: "late rewind" }));
   });
   await p.type("bob's");
   assert.match(stored(), /bob's/);
@@ -533,14 +505,14 @@ void test("no late work writes a draft after the sign-out, and the next sign-in 
   await p.unmount();
 });
 
-void test("the Mac app's user keeps new drafts after an unlink, and a late fork writes none", async () => {
+void test("the Mac app's user keeps new drafts after an unlink, and a late rewind writes none", async () => {
   const local = (id: string) => ({ ...chat(id), owner: "local" });
   const p = await mountPanel(local("a"));
   await p.type("before");
-  const { fillChat } = p.drafts();
+  const { draftId, patchDraftOf } = p.drafts();
   await React.act(async () => clearAllDrafts());
   await React.act(async () => {
-    assert.equal(fillChat("f", { text: "late fork", modelTags: [], modelParts: [] }), null);
+    patchDraftOf(draftId, (draft) => ({ ...draft, text: "late rewind" }));
   });
   assert.equal(stored(), "");
   await p.type("after");
@@ -562,7 +534,7 @@ const chips = (root: HTMLElement) =>
     .join("");
 const fillTagged = (p: Awaited<ReturnType<typeof mountPanel>>, id: string) =>
   React.act(async () => {
-    assert.ok(p.drafts().fillChat(id, { text: TAGGED, modelTags: [TAG], modelParts: [] }));
+    p.drafts().addToChat(id, { text: TAGGED, modelTags: [TAG], modelParts: [] });
   });
 
 void test("each chat keeps its own tag records, also over a reload", async () => {
@@ -775,11 +747,11 @@ void test("a draft with no kept document opens with the cursor at its end", asyn
   const { draftId } = p.drafts();
   await React.act(async () => p.view().focus());
   await React.act(
-    async () => void p.drafts().fillChat("f", { text: "forked words", modelTags: [], modelParts: [] }),
+    async () => void p.drafts().addToChat("f", { text: "added words", modelTags: [], modelParts: [] }),
   );
   await p.show(chat("f"));
   await keys(p, " more");
-  assert.equal(p.drafts().draft, "forked words more");
+  assert.equal(p.drafts().draft, "added words more");
   await React.act(async () => p.drafts().setDraftOf(draftId, (text) => `${text} late`));
   await p.show(chat("a"));
   await keys(p, "!");
@@ -1009,4 +981,31 @@ void test("a queued message taken back off screen joins the typed text before a 
     [joinPastes({ text: `${TAGGED}\nqueued words`, files: [card], pastes: [] }), [TAG]],
   );
   await p.unmount();
+});
+
+void test("a pasted key stays with its chat, and never reaches the saved draft", async () => {
+  const key = `ghp_${"aBC1".repeat(9)}`;
+  dom.window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "test", localMode: true };
+  const p = await mountPanel(chat("a"));
+  const chip = () => p.container.textContent!.includes("Secure the key");
+  try {
+    await p.type("use this ");
+    const paste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => key, files: [] } });
+    await React.act(async () => void p.view().dom.dispatchEvent(paste));
+    assert.equal(p.drafts().pastedSecrets.get(p.drafts().draftId)?.[0]?.value, key);
+    assert.ok(chip());
+    await p.type("now");
+    assert.equal(p.drafts().draft, "use this now");
+    await p.show(chat("b"));
+    assert.ok(!chip(), "another chat has no chip");
+    await p.show(chat("a"));
+    assert.ok(chip());
+  } finally {
+    await p.unmount();
+    dom.window.__APP_ENV__ = undefined;
+  }
+  const saved = JSON.stringify({ ...window.localStorage });
+  assert.ok(saved.includes("use this now"), "the draft itself is saved");
+  assert.ok(!saved.includes(key));
 });

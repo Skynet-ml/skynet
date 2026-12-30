@@ -1,4 +1,4 @@
-"""OAuth 2.1 authorization server of the hosted remote MCP server (SKY-229).
+"""OAuth 2.1 authorization server of the remote MCP servers (SKY-229).
 
 The protocol endpoints follow RFC 9728 (protected resource metadata), RFC 8414
 (authorization server metadata), RFC 7591 (dynamic client registration),
@@ -11,6 +11,10 @@ the session JWT, like the Mac link consent page, and follows the returned
 redirect back to the client. ``/oauth/authorize`` shows an invalid request as
 an error and never redirects it: anyone can register a client, so its redirect
 is not trusted before the user sees consent (RFC 9700 section 4.11.2).
+
+On the Mac app the same routes also serve the CLI-control server. The
+``resource`` parameter names the server. A request through the public tunnel
+reaches only that server's public resource.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from ...config import settings
+from ...local import cli_mcp_state
 from ...storage.models import McpAuthCodeModel, McpGrantModel, McpOAuthClientModel, McpTokenModel, UserModel
 from ..auth import AuthenticatedUser, get_authenticated_user, hash_api_token
 from ..desktop_auth import as_utc
@@ -38,24 +43,34 @@ from ..errors import DomainError
 from ..mcp_oauth import (
     ACCESS_TOKEN_TTL,
     AUTH_CODE_TTL,
+    CLI_GRANT_TTL,
     GRANT_ABSOLUTE_TTL,
     MAX_REDIRECT_URIS,
-    MCP_SCOPES,
+    PERMISSION_MODES,
     REFRESH_TOKEN_IDLE_TTL,
+    SCOPE_CHATS_CONTROL,
+    SCOPE_CHATS_READ,
     TOKEN_KIND_ACCESS,
     TOKEN_KIND_REFRESH,
     McpClient,
+    McpResource,
     canonical_scopes,
     clean_client_name,
+    cli_resource,
+    current_public_base,
+    find_resource,
     generate_token,
     grant_is_live,
-    issuer_url,
+    join_scopes,
+    public_base_of,
     redirect_uri_is_valid,
     redirect_uri_matches,
     require_resource_url,
     resolve_client,
     revoke_grant,
     s256,
+    served_resources,
+    split_scopes,
 )
 from ..rate_limit import RateLimiter, shared_redis_client
 from .desktop_link import _client_address
@@ -73,6 +88,7 @@ class McpConsentDescribeRequest(BaseModel):
     client_id: str = Field(max_length=512)
     redirect_uri: str = Field(max_length=512)
     scope: str = Field(default="", max_length=255)
+    resource: str | None = Field(default=None, max_length=512)
 
 
 class McpConsentDescription(BaseModel):
@@ -80,6 +96,11 @@ class McpConsentDescription(BaseModel):
     client_host: str | None = Field(description="Host of a metadata-document client ID, else null.")
     redirect_host: str
     scopes: list[str]
+    server: Literal["optimization", "cli"] = "optimization"
+    permission_modes: list[str] = Field(
+        default_factory=list, description="The permission modes that the user can grant, strict to loose."
+    )
+    default_permission_mode: str | None = None
 
 
 # Consent-page decision; sent with the session JWT.
@@ -92,6 +113,10 @@ class McpConsentRequest(BaseModel):
     state: str | None = Field(default=None, max_length=1024)
     resource: str | None = Field(default=None, max_length=512)
     decision: Literal["approve", "deny"]
+    access: Literal["read", "control"] = Field(default="read", description="Only for the CLI-control server.")
+    permission_mode: str | None = Field(
+        default=None, max_length=32, description="The loosest mode the client may use; needed with control access."
+    )
 
 
 class McpConsentResponse(BaseModel):
@@ -180,16 +205,54 @@ def _require_session(request: Request) -> None:
         raise DomainError("mcp.session_required", status=403)
 
 
-def _check_resource(resource: str | None) -> bool:
-    """Return whether an RFC 8707 ``resource`` parameter names this server.
+def _consent_resource(resource: str | None) -> McpResource | None:
+    """Return the server that a consent request is for.
+
+    The consent page always runs on this Mac, also for a request that came
+    through the tunnel, so the tunnel's address counts here too.
 
     Args:
-        resource: The parameter, or ``None`` when the client sent none.
+        resource: The ``resource`` of the authorization request.
 
     Returns:
-        Whether the value is missing or equals the configured resource URL.
+        The server, or ``None`` when the value names none.
+
+    Raises:
+        DomainError: 404 ``mcp.not_configured``, or 403 ``mcp.cli_disabled``
+            when the user did not turn the CLI-control server on.
     """
-    return resource is None or resource.rstrip("/") == require_resource_url().rstrip("/")
+    resources = served_resources(None)
+    if settings.local_mode and (base := current_public_base()):
+        resources.append(cli_resource(base))
+    found = find_resource(resources, resource)
+    if found is not None and found.server == "cli" and not cli_mcp_state.is_enabled():
+        raise DomainError("mcp.cli_disabled", status=403)
+    return found
+
+
+def _granted_scopes(body: McpConsentRequest, asked: str) -> str:
+    """Return the scopes text of the access that the user picked for the CLI-control server.
+
+    Args:
+        body: The user's decision.
+        asked: The scopes that the client asked for.
+
+    Returns:
+        The text to store in the grant.
+
+    Raises:
+        DomainError: 400 ``mcp.invalid_request`` for access and mode that do not
+            fit, or ``mcp.invalid_scope`` for control that the client did not ask for.
+    """
+    if body.access == "read":
+        if body.permission_mode is not None:
+            raise DomainError("mcp.invalid_request", status=400)
+        return SCOPE_CHATS_READ
+    if body.permission_mode not in PERMISSION_MODES:
+        raise DomainError("mcp.invalid_request", status=400)
+    if SCOPE_CHATS_CONTROL not in asked.split():
+        raise DomainError("mcp.invalid_scope", status=400)
+    return join_scopes(asked, body.permission_mode)
 
 
 def _client_and_redirect(session: Session, client_id: str, redirect_uri: str) -> McpClient:
@@ -245,7 +308,7 @@ def _mint_pair(session: Session, grant: McpGrantModel, now: datetime) -> dict[st
         "token_type": "Bearer",
         "expires_in": int(ACCESS_TOKEN_TTL.total_seconds()),
         "refresh_token": refresh,
-        "scope": grant.scopes,
+        "scope": " ".join(split_scopes(grant.scopes)[0]),
     }
 
 
@@ -261,52 +324,70 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
     """
     router = APIRouter()
 
-    def protected_resource_metadata() -> dict[str, Any]:
-        """Return the RFC 9728 metadata of the MCP server.
+    def protected_resource_metadata(resource: McpResource) -> dict[str, Any]:
+        """Return the RFC 9728 metadata of one MCP server.
+
+        Args:
+            resource: The server.
 
         Returns:
             The metadata document.
         """
         return {
-            "resource": require_resource_url(),
-            "authorization_servers": [issuer_url()],
-            "scopes_supported": list(MCP_SCOPES),
+            "resource": resource.url,
+            "authorization_servers": [resource.issuer],
+            "scopes_supported": list(resource.scopes),
             "bearer_methods_supported": ["header"],
-            "resource_name": "Skynet",
+            "resource_name": resource.name,
         }
 
     @router.get("/.well-known/oauth-protected-resource", include_in_schema=False)
-    def resource_metadata_root() -> dict[str, Any]:
-        """Serve the protected resource metadata at the host root."""
-        return protected_resource_metadata()
+    def resource_metadata_root(request: Request) -> dict[str, Any]:
+        """Serve the protected resource metadata at the host root.
+
+        Args:
+            request: Incoming request; tells the tunnel from this Mac.
+
+        Returns:
+            The metadata document.
+        """
+        return protected_resource_metadata(served_resources(public_base_of(request.scope))[0])
 
     @router.get("/.well-known/oauth-protected-resource/{path:path}", include_in_schema=False)
-    def resource_metadata_path(path: str) -> dict[str, Any]:
+    def resource_metadata_path(path: str, request: Request) -> dict[str, Any]:
         """Serve the protected resource metadata under the resource path (RFC 9728 section 3.1).
 
         Args:
             path: Path of the resource URL.
+            request: Incoming request; tells the tunnel from this Mac.
 
         Returns:
             The metadata document.
         """
-        return protected_resource_metadata()
+        resources = served_resources(public_base_of(request.scope))
+        named = next((item for item in resources if urlsplit(item.url).path.strip("/") == path.strip("/")), None)
+        return protected_resource_metadata(named or resources[0])
 
     @router.get("/.well-known/oauth-authorization-server", include_in_schema=False)
-    def authorization_server_metadata() -> dict[str, Any]:
+    def authorization_server_metadata(request: Request) -> dict[str, Any]:
         """Return the RFC 8414 authorization server metadata.
+
+        Args:
+            request: Incoming request; tells the tunnel from this Mac.
 
         Returns:
             The metadata document.
         """
-        issuer = issuer_url()
+        resources = served_resources(public_base_of(request.scope))
+        issuer = resources[0].issuer
         return {
             "issuer": issuer,
             "authorization_endpoint": f"{issuer}/oauth/authorize",
             "token_endpoint": f"{issuer}/oauth/token",
             "registration_endpoint": f"{issuer}/oauth/register",
             "revocation_endpoint": f"{issuer}/oauth/revoke",
-            "scopes_supported": list(MCP_SCOPES),
+            # A client that reads only this document asks for all of these, so it names the first server's scopes.
+            "scopes_supported": list(resources[0].scopes),
             "response_types_supported": ["code"],
             "response_modes_supported": ["query"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -315,7 +396,7 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             "revocation_endpoint_auth_methods_supported": ["none"],
             "authorization_response_iss_parameter_supported": True,
             "client_id_metadata_document_supported": True,
-            "protected_resources": [require_resource_url()],
+            "protected_resources": [item.url for item in resources],
         }
 
     @router.get("/oauth/authorize", include_in_schema=False)
@@ -353,7 +434,8 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             DomainError: 404 ``mcp.not_configured``, or 429 ``rate_limit.exceeded``
                 over the per-address limit.
         """
-        require_resource_url()
+        public_base = public_base_of(request.scope)
+        resources = served_resources(public_base)
         # Anonymous, and a metadata document client ID starts an outbound fetch.
         _limit(f"mcp-authorize:{_client_address(request)}", limit=30, window_seconds=60)
         with Session(job_store.engine) as session:
@@ -366,11 +448,12 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             return _oauth_error("unsupported_response_type")
         if code_challenge_method != "S256" or not _CHALLENGE.match(code_challenge):
             return _oauth_error("invalid_request", description="Send an S256 code_challenge.")
-        scopes = canonical_scopes(scope)
+        target = find_resource(resources, resource)
+        if target is None:
+            return _oauth_error("invalid_target")
+        scopes = canonical_scopes(scope, target.scopes)
         if scopes is None:
             return _oauth_error("invalid_scope")
-        if not _check_resource(resource):
-            return _oauth_error("invalid_target")
         query = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -378,7 +461,8 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             "code_challenge_method": "S256",
             "scope": scopes,
             "state": state,
-            "resource": resource,
+            # The consent page is local, so it can tell a request from the tunnel only by the resource.
+            "resource": target.url if public_base else resource,
         }
         return RedirectResponse(
             _with_query(f"{settings.app_public_url.rstrip('/')}/mcp/authorize", query), status_code=302
@@ -403,23 +487,30 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             The client name, its host, the redirect host and the scopes.
 
         Raises:
-            DomainError: 403 ``mcp.session_required``, 404 ``mcp.not_configured``,
-                400 ``mcp.invalid_client``, ``mcp.invalid_redirect`` or
+            DomainError: 403 ``mcp.session_required`` or ``mcp.cli_disabled``, 404
+                ``mcp.not_configured``, 400 ``mcp.invalid_client``,
+                ``mcp.invalid_redirect``, ``mcp.invalid_request`` or
                 ``mcp.invalid_scope``, or 429.
         """
         _require_session(request)
-        require_resource_url()
+        resource = _consent_resource(body.resource)
         _limit(f"mcp-consent-describe:{user.username}", limit=60, window_seconds=3600)
         with Session(job_store.engine) as session:
             client = _client_and_redirect(session, body.client_id, body.redirect_uri)
-        scopes = canonical_scopes(body.scope)
+        if resource is None:
+            raise DomainError("mcp.invalid_request", status=400)
+        scopes = canonical_scopes(body.scope, resource.scopes)
         if scopes is None:
             raise DomainError("mcp.invalid_scope", status=400)
+        modes = list(PERMISSION_MODES) if SCOPE_CHATS_CONTROL in scopes.split() else []
         return McpConsentDescription(
             client_name=client.client_name,
             client_host=_display_host(client.client_id) if client.is_metadata_document else None,
             redirect_host=_display_host(body.redirect_uri),
             scopes=scopes.split(),
+            server="cli" if resource.server == "cli" else "optimization",
+            permission_modes=modes,
+            default_permission_mode=modes[0] if modes else None,
         )
 
     @router.post(
@@ -439,20 +530,22 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             The client redirect, with a code or with ``error=access_denied``.
 
         Raises:
-            DomainError: 403 ``mcp.session_required``, 404 ``mcp.not_configured``,
-                400 ``mcp.invalid_client``, ``mcp.invalid_redirect``,
+            DomainError: 403 ``mcp.session_required`` or ``mcp.cli_disabled``, 404
+                ``mcp.not_configured``, 400 ``mcp.invalid_client``, ``mcp.invalid_redirect``,
                 ``mcp.invalid_scope`` or ``mcp.invalid_request``, 401
                 ``auth.invalid_token`` when the account is gone, or 429.
         """
         _require_session(request)
-        resource = require_resource_url()
-        issuer = issuer_url()
+        resource = _consent_resource(body.resource)
         _limit(f"mcp-consent:{user.username}", limit=30, window_seconds=3600)
-        scopes = canonical_scopes(body.scope)
+        if not _CHALLENGE.match(body.code_challenge) or resource is None:
+            raise DomainError("mcp.invalid_request", status=400)
+        scopes = canonical_scopes(body.scope, resource.scopes)
         if scopes is None:
             raise DomainError("mcp.invalid_scope", status=400)
-        if not _CHALLENGE.match(body.code_challenge) or not _check_resource(body.resource):
-            raise DomainError("mcp.invalid_request", status=400)
+        if resource.server == "cli" and body.decision == "approve":
+            scopes = _granted_scopes(body, scopes)
+        issuer = resource.issuer
         now = datetime.now(UTC)
         with Session(job_store.engine) as session:
             client = _client_and_redirect(session, body.client_id, body.redirect_uri)
@@ -476,7 +569,7 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
                     redirect_uri=body.redirect_uri,
                     code_challenge=body.code_challenge,
                     scopes=scopes,
-                    resource=resource,
+                    resource=resource.url,
                     created_at=now,
                     expires_at=now + AUTH_CODE_TTL,
                 )
@@ -485,6 +578,22 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
         return McpConsentResponse(
             redirect_url=_with_query(body.redirect_uri, {"code": code, "state": body.state, "iss": issuer})
         )
+
+    def token_resources(request: Request, resource: str | None) -> dict[str, McpResource]:
+        """List the resources whose codes and tokens a token request may use.
+
+        Args:
+            request: Incoming request; tells the tunnel from this Mac.
+            resource: Optional RFC 8707 resource.
+
+        Returns:
+            The named resource, or every served one when none is named, by URL. Empty for an unknown one.
+        """
+        resources = served_resources(public_base_of(request.scope))
+        if resource is not None:
+            named = find_resource(resources, resource)
+            resources = [named] if named else []
+        return {item.url: item for item in resources}
 
     def exchange_code(
         request: Request, code: str, code_verifier: str, redirect_uri: str, client_id: str, resource: str | None
@@ -503,7 +612,8 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             The token response, or an OAuth error.
         """
         _limit(f"mcp-token-code:{_client_address(request)}", limit=30, window_seconds=60)
-        if not _check_resource(resource):
+        bindings = token_resources(request, resource)
+        if not bindings:
             return _oauth_error("invalid_target")
         now = datetime.now(UTC)
         code_hash = hash_api_token(code)
@@ -531,7 +641,8 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             )
             # Any wrong attempt spends the code, so a verifier cannot be guessed.
             row.used_at = now
-            if not matches or as_utc(row.expires_at) <= now or owner is None or row.resource != require_resource_url():
+            target = bindings.get(row.resource)
+            if not matches or as_utc(row.expires_at) <= now or owner is None or target is None:
                 session.commit()
                 return _oauth_error("invalid_grant")
             grant = McpGrantModel(
@@ -542,7 +653,7 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
                 scopes=row.scopes,
                 resource=row.resource,
                 created_at=now,
-                absolute_expires_at=now + GRANT_ABSOLUTE_TTL,
+                absolute_expires_at=now + (CLI_GRANT_TTL if target.server == "cli" else GRANT_ABSOLUTE_TTL),
             )
             session.add(grant)
             row.grant_id = grant.id
@@ -550,12 +661,13 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             session.commit()
         return JSONResponse(response, headers=_NO_STORE)
 
-    def refresh_pair(refresh_token: str, client_id: str, resource: str | None) -> JSONResponse:
+    def refresh_pair(request: Request, refresh_token: str, client_id: str, resource: str | None) -> JSONResponse:
         """Run the ``refresh_token`` grant with rotation and reuse detection.
 
         A second use of a rotated refresh token revokes the whole grant.
 
         Args:
+            request: Incoming request; tells the tunnel from this Mac.
             refresh_token: Refresh token.
             client_id: Client ID; must match the grant when sent.
             resource: Optional RFC 8707 resource.
@@ -563,7 +675,8 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
         Returns:
             The new token pair, or an OAuth error.
         """
-        if not _check_resource(resource):
+        bindings = token_resources(request, resource)
+        if not bindings:
             return _oauth_error("invalid_target")
         now = datetime.now(UTC)
         token_hash = hash_api_token(refresh_token)
@@ -576,14 +689,14 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
             row = session.get(McpTokenModel, token_hash, with_for_update=True, populate_existing=True)
             if not grant_is_live(grant, now) or row is None:
                 return _oauth_error("invalid_grant")
-            if client_id and client_id != grant.client_id:
+            if (client_id and client_id != grant.client_id) or grant.resource not in bindings:
                 return _oauth_error("invalid_grant")
             _limit(f"mcp-token-refresh:{grant.id}", limit=60, window_seconds=3600)
             if row.used_at is not None:
                 revoke_grant(session, grant.id, now)
                 session.commit()
                 return _oauth_error("invalid_grant")
-            if as_utc(row.expires_at) <= now or grant.resource != require_resource_url():
+            if as_utc(row.expires_at) <= now:
                 return _oauth_error("invalid_grant")
             row.used_at = now
             response = _mint_pair(session, grant, now)
@@ -624,7 +737,7 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
         if grant_type == "refresh_token":
             if not refresh_token:
                 return _oauth_error("invalid_request")
-            return refresh_pair(refresh_token, client_id, resource)
+            return refresh_pair(request, refresh_token, client_id, resource)
         return _oauth_error("unsupported_grant_type")
 
     def register_client(metadata: dict[str, Any]) -> JSONResponse:
@@ -694,21 +807,24 @@ def create_mcp_oauth_router(*, job_store) -> APIRouter:
         return await run_in_threadpool(register_client, metadata)
 
     @router.post("/oauth/revoke", include_in_schema=False)
-    def revoke(token: FormField = "") -> JSONResponse:
+    def revoke(request: Request, token: FormField = "") -> JSONResponse:
         """Revoke the grant that owns an access or refresh token (RFC 7009).
 
         Args:
+            request: Incoming request; through the tunnel, only the public server's tokens count.
             token: The token to revoke.
 
         Returns:
             200 whether or not the token was known.
         """
         now = datetime.now(UTC)
+        public_base = public_base_of(request.scope)
         if token:
             with Session(job_store.engine) as session:
                 row = session.get(McpTokenModel, hash_api_token(token))
-                if row is not None:
-                    revoke_grant(session, row.grant_id, now)
+                grant = session.get(McpGrantModel, row.grant_id) if row is not None else None
+                if grant is not None and (not public_base or grant.resource == cli_resource(public_base).url):
+                    revoke_grant(session, grant.id, now)
                     session.commit()
         return JSONResponse({}, headers=_NO_STORE)
 

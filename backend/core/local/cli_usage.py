@@ -83,7 +83,7 @@ def _calls(evidence: Any) -> list[tuple[str, bool, dict[str, Any]]]:
     return calls
 
 
-def _empty_window() -> dict[str, int]:
+def empty_window() -> dict[str, int]:
     """Return the zero totals of one window.
 
     Returns:
@@ -118,7 +118,7 @@ def local_cli_usage(engine: Engine, username: str, *, now: datetime | None = Non
             .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
             .where(ExecutionBudgetModel.username == username, ExecutionUsageEvidenceModel.created_at >= oldest)
         ).all()
-    totals = {cli: {name: _empty_window() for name, _ in WINDOWS} for cli in CLI_IDS}
+    totals = {cli: {name: empty_window() for name, _ in WINDOWS} for cli in CLI_IDS}
     runs: dict[tuple[str, str], set[str]] = {}
     last_used: dict[str, datetime] = {}
     for evidence, created_at, budget_id in rows:

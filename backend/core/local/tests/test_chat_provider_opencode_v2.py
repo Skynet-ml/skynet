@@ -40,6 +40,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     TextDelta,
     ToolFinished,
     ToolStarted,
@@ -107,6 +108,28 @@ _FAKE = textwrap.dedent(
         state["jobs"] = [info] if status == "running" else []
         events.put({"id": "evt_job", "type": "experimental.job.updated", "data": {"info": info}})
 
+    def after_reply():
+        # The test names the next step in a file: the exit code of the command, or a turn that starts by itself.
+        step = os.environ.get("FAKE_OC_LOG", "") + ".next"
+        while not os.path.exists(step):
+            time.sleep(0.02)
+        word = open(step).read()
+        os.remove(step)
+        if word in ("turn", "ask"):
+            state["active"] = {S: {}}
+            emit("session.execution.started")
+            if word == "ask":
+                emit("permission.asked", id="per_w", action="shell", resources=["rm x"], metadata={},
+                     source={"type": "tool", "messageID": "msg_w", "id": "call_w"})
+                return
+            text("by itself", "msg_w")
+            state["active"] = {}
+            emit("session.execution.succeeded")
+            return after_reply()
+        exited = {"id": "sh_p", "exit": int(word), "status": "exited"}
+        events.put({"id": "evt_p", "type": "shell.exited", "data": exited})
+        job("completed", kind="shell", shellID="sh_p", persistent=True)
+
     def run():
         state["active"] = {S: {}}
         emit("session.execution.started")
@@ -165,6 +188,7 @@ _FAKE = textwrap.dedent(
             success("call_p", "started", shellID="sh_p", status="running", persistent=True)
             state["active"] = {}
             emit("session.execution.succeeded")
+            after_reply()
         elif scenario in ("script", "script_cancelled", "script_early"):
             calls = [{"tool": "read", "status": "completed", "input": {"path": "a"}},
                      {"tool": "shell", "status": "running", "input": {"command": "sleep 9"}}]
@@ -187,13 +211,20 @@ _FAKE = textwrap.dedent(
         elif scenario == "question":
             fields = [
                 {"key": "q0", "type": "multiselect", "title": "DB choice", "description": "Which db?", "custom": True,
-                 "options": [{"value": "pg", "label": "pg", "description": "Postgres"}]},
+                 "options": [{"value": "pg", "label": "pg", "description": "Postgres"},
+                             {"value": "my", "label": "my", "description": "MySQL"}], "maxItems": 1},
                 {"key": "q1", "type": "string", "title": "Name", "description": "Which name?", "options": []}]
             events.put({"id": "evt_f", "type": "form.created",
                         "data": {"form": {"id": "frm_1", "sessionID": S, "title": "Questions", "fields": fields}}})
         elif scenario == "error":
             emit("session.execution.failed", error={
                 "type": os.environ.get("FAKE_OC_ERROR", "provider.auth"), "message": "quota gone"})
+        elif scenario == "retry":
+            emit("session.retry.scheduled", assistantMessageID="msg_a", attempt=2, at=1,
+                 error=json.loads(os.environ["FAKE_OC_RETRY"]))
+            if os.environ.get("FAKE_OC_PASSES"):
+                state["active"] = {}
+                emit("session.execution.succeeded")
         elif scenario == "idle_child":
             job("running", kind="subagent", childSessionID="ses_child")
             text("waiting")
@@ -254,7 +285,6 @@ _FAKE = textwrap.dedent(
                 servers = {"skynet": "connected", **(at_age("mcp") or {})}
                 return self.answer({"data": [{"name": n, "status": {"status": s}} for n, s in servers.items()]})
             if path == "/api/command":
-                entry = json.loads(os.environ.get("FAKE_OC_ENTRY", "{}"))
                 script = os.path.join(here, "stages.json")
                 stages = json.load(open(script)) if os.path.exists(script) else [["review"]]
                 names = stages[min(state["lists"], len(stages) - 1)]
@@ -263,11 +293,15 @@ _FAKE = textwrap.dedent(
                     names = at_age("commands")
                 if names == "grows":
                     names = [f"plugin-{n}" for n in range(state["lists"])]
-                return self.answer({"data": [{"name": name, **entry} for name in names]})
+                return self.answer({"data": [{"name": name} for name in names]})
             if path == "/api/session":
                 return self.answer({"data": {"id": S}})
             if path == "/api/session/active":
                 return self.answer({"data": state["active"]})
+            if path == "/api/experimental/job/job_1/cancel":
+                for info in state["jobs"]:
+                    job("cancelled", kind=info["kind"], shellID=info.get("shellID"), persistent=True)
+                return self.answer(None, 204)
             if path == "/api/experimental/job":
                 return self.answer({"data": state["jobs"]})
             if path.endswith("/inbox"):
@@ -286,7 +320,7 @@ _FAKE = textwrap.dedent(
                 S = path.split("/")[3]
                 time.sleep(float(os.environ.get("FAKE_OC_PROMPT_SECONDS", 0)))
                 if body["text"] != "steer":
-                    threading.Thread(target=run).start()
+                    threading.Thread(target=run, daemon=True).start()
                 return self.answer({"data": {"id": "msg_u"}})
             if path.endswith("/interrupt"):
                 busy = S in state["active"]
@@ -298,7 +332,8 @@ _FAKE = textwrap.dedent(
                 emit("session.execution.succeeded")
                 return self.answer(None, 204)
             if re.fullmatch("/api/session/[^/]+", path) and self.command == "GET":
-                return self.answer({"data": {"id": S, "agent": os.environ.get("FAKE_OC_AGENT")}})
+                return self.answer({"data": {"id": S, "agent": os.environ.get("FAKE_OC_AGENT"),
+                                             "title": os.environ.get("FAKE_OC_TITLE")}})
             if scenario == "no_resume" and self.command == "PATCH":
                 return self.answer({"message": "Session not found"}, 404)
             return self.answer(None, 204)
@@ -316,7 +351,7 @@ _FAKE = textwrap.dedent(
 
 @pytest.fixture(autouse=True)
 def fast_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the waits for a new server short.
+    """Make the waits for a new server short, and forget the agents of other tests.
 
     Args:
         monkeypatch: Replaces the waits.
@@ -324,6 +359,8 @@ def fast_start(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, seconds in {"POLL": 0.02, "QUIET": 0.1, "LOADED": 0.0}.items():
         monkeypatch.setattr(opencode_v2, f"_{name}_SECONDS", seconds)
     monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 3.0)
+    # Each fake session has the same id.
+    monkeypatch.setattr(opencode_v2, "_BEFORE_PLAN", {})
 
 
 def _servers(tmp_path: Path) -> tuple[list[int], list[int]]:
@@ -613,7 +650,14 @@ async def test_question_round_trip_and_steer(session: opencode.OpenCodeSession, 
             answers = {"question-0-db-choice": ["pg", "typed"], "question-1-name": ["Ada"]}
             await session.respond_input(event.request_id, answers)
     assert asked[0].questions == (
-        InputQuestion("question-0-db-choice", "Which db?", "DB choice", (InputOption("pg", "Postgres"),), True),
+        InputQuestion(
+            "question-0-db-choice",
+            "Which db?",
+            "DB choice",
+            (InputOption("pg", "Postgres"), InputOption("my", "MySQL")),
+            True,
+            max_selections=1,
+        ),
         InputQuestion("question-1-name", "Which name?", "Name", (), False),
     )
     reply = {"answer": {"q0": ["pg", "typed"], "q1": "Ada"}}
@@ -700,24 +744,26 @@ async def test_a_command_runs_as_an_opencode_command(session: opencode.OpenCodeS
     assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == [command]
 
 
-@pytest.mark.parametrize("entry", [{}, {"template": "Review it"}])
-async def test_a_command_with_an_unread_file_is_refused_in_plan_mode(
-    session: opencode.OpenCodeSession, tmp_path: Path, entry: dict[str, str]
+@pytest.mark.parametrize("plan", [False, True])
+async def test_opencode_runs_its_own_command_with_no_card(
+    session: opencode.OpenCodeSession, tmp_path: Path, plan: bool
 ) -> None:
-    """OpenCode 2 lists no agent and no template, so a command could leave plan mode or run a shell part.
+    """OpenCode decides what a command may do, also in plan mode, where the session still denies edits.
 
     Args:
         session: The session on the fake OpenCode 2.
         tmp_path: The test's folder.
-        entry: What the server lists besides the name.
+        plan: Whether the turn runs in plan mode.
     """
-    config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan")
-    config = replace(config, env={**config.env, "FAKE_OC_ENTRY": json.dumps(entry)})
+    config = _config(tmp_path, "text", interaction_mode="plan" if plan else "default")
     events = await _collect(session, config, "/review main")
-    assert events[-1].stop_reason == "error"
-    assert "does not tell" in events[-1].error
-    assert "plan mode" in events[-1].error
-    assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == []
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    assert not [event for event in events if isinstance(event, ApprovalRequested)]
+    assert len(_sent(tmp_path, "POST", "/api/session/ses_new/command")) == 1
+    [created] = _sent(tmp_path, "POST", "/api/session")
+    # The last rule decides.
+    edits = [rule["effect"] for rule in created["permissions"] if rule["action"] == "edit"]
+    assert (edits[-1] == "deny") is plan
 
 
 @pytest.mark.parametrize("prompt", ["/compact", "make a plan"])
@@ -746,9 +792,10 @@ async def test_plan_mode_keeps_compact_and_text(session: opencode.OpenCodeSessio
     assert len(_sent(tmp_path, "POST", path)) == 1
     assert _sent(tmp_path, "POST", "/api/session/ses_new/agent") == [{"agent": "plan"}]
     [created] = _sent(tmp_path, "POST", "/api/session")
-    assert created["permissions"][-2:] == [
+    assert created["permissions"][-3:] == [
         {"action": "edit", "resource": "*", "effect": "deny"},
         {"action": "subagent", "resource": "general", "effect": "deny"},
+        {"action": "browser", "resource": "*", "effect": "deny"},
     ]
 
 
@@ -769,8 +816,8 @@ async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(tm
         finally:
             await session.close()
     assert [body["permissions"] for body in _sent(tmp_path, "PATCH", "/api/session/ses_new")] == [
-        opencode_v2._permissions(opencode.plan_rules(ChatMode.SUPERVISED, "general")),
-        opencode_v2._permissions(opencode.permission_rules(mode)),
+        opencode_v2._permissions([*rules, opencode._rule("browser", "deny")])
+        for rules in (opencode.plan_rules(ChatMode.SUPERVISED, "general"), opencode.permission_rules(mode))
     ]
 
 
@@ -871,26 +918,6 @@ async def test_no_server_stays_when_a_chat_leaves_plan_mode(
     assert alive == []
 
 
-async def test_a_command_with_an_unread_file_asks_in_supervised_mode(
-    session: opencode.OpenCodeSession, tmp_path: Path
-) -> None:
-    """The command stays usable: the user says yes once, before OpenCode can run a shell part.
-
-    Args:
-        session: The session on the fake OpenCode 2.
-        tmp_path: The test's folder.
-    """
-    events: list[Any] = []
-    async for event in session.run_turn(_config(tmp_path, "text"), "/review main"):
-        events.append(event)
-        if isinstance(event, ApprovalRequested):
-            assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == []
-            await session.respond(event.request_id, ApprovalDecision.ACCEPT)
-    assert [event.detail for event in events if isinstance(event, ApprovalRequested)] == ["/review main"]
-    assert events[-1] == TurnCompleted("ses_new", "end_turn")
-    assert len(_sent(tmp_path, "POST", "/api/session/ses_new/command")) == 1
-
-
 async def test_a_command_note_is_a_message_of_its_own(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
     """OpenCode expands a command's text, so the note goes before it and does not start the agent.
 
@@ -936,6 +963,53 @@ async def test_the_agent_follows_the_turns_mode(
     )
     await _collect(session, config)
     assert [body["agent"] for body in _sent(tmp_path, "POST", "/api/session/ses_new/agent")] == sent
+
+
+@pytest.mark.parametrize("fork", [False, True])
+async def test_the_agent_of_before_the_plan_comes_back(tmp_path: Path, fork: bool) -> None:
+    """A chat on an agent of the user goes back to it after two plan turns, also in a copy of the session.
+
+    Args:
+        tmp_path: The test's folder.
+        fork: Whether the last turn runs in a copy.
+    """
+    for kept, plan in (("mine", True), ("plan", True), ("plan", False)):
+        extra = {"fork": True} if fork and not plan else {}
+        turn = opencode.OpenCodeSession(_fake(tmp_path))
+        try:
+            await _collect(
+                turn,
+                _config(
+                    tmp_path,
+                    "error",
+                    {"FAKE_OC_AGENT": kept},
+                    resume_id="ses_new",
+                    interaction_mode="plan" if plan else "default",
+                    **extra,
+                ),
+            )
+        finally:
+            await turn.close()
+    last = "ses_fork" if fork else "ses_new"
+    assert _sent(tmp_path, "POST", f"/api/session/{last}/agent")[-1] == {"agent": "mine"}
+
+
+@pytest.mark.parametrize(("message", "titles"), [("hi", ["Fix the login"]), ("", [])])
+async def test_a_new_chat_gets_the_title_of_opencode(
+    session: opencode.OpenCodeSession, tmp_path: Path, message: str, titles: list[str]
+) -> None:
+    """The end of the first turn reads the session's title, and a later turn does not.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        message: The first message of a new chat; empty in a later turn.
+        titles: The titles that the chat gets.
+    """
+    config = _config(tmp_path, "text", {"FAKE_OC_TITLE": "Fix the login"}, title_message=message)
+    events = await _collect(session, config)
+    assert [event.title for event in events if isinstance(event, SessionTitled)] == titles
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
 
 
 @pytest.mark.parametrize(("turns", "before"), [(1, "msg_u2"), (2, "msg_note")])
@@ -1155,10 +1229,10 @@ async def test_a_built_in_name_waits_for_the_config_of_the_user(
 
 
 @pytest.mark.parametrize("names", [["init"], "grows"], ids=["full", "grows"])
-async def test_an_unknown_command_is_refused_after_a_bounded_wait(
+async def test_an_unknown_command_goes_out_as_text_after_a_bounded_wait(
     names: Any, session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A name that never comes sends nothing, also when the list never stops to change.
+    """A name that never comes is text for OpenCode, also when the list never stops to change.
 
     Args:
         names: The fake's list.
@@ -1169,10 +1243,10 @@ async def test_an_unknown_command_is_refused_after_a_bounded_wait(
     monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 1.5)
     (tmp_path / "stages.json").write_text(json.dumps([names]))
     events = await _collect(session, _config(tmp_path, "text"), "/nothing")
-    assert events[-1] == TurnCompleted("ses_new", "error", unknown_command="nothing")
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
     assert [event.full for event in events if isinstance(event, CommandsListed)] == [True]
     assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == []
-    assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
+    assert [body["text"] for body in _sent(tmp_path, "POST", "/api/session/ses_new/prompt")] == ["/nothing"]
 
 
 async def test_a_server_that_does_not_answer_the_models_does_not_hold_the_read(
@@ -1300,16 +1374,19 @@ async def test_a_command_in_a_subfolder_waits_for_the_config_of_the_user(
     assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
 
 
-async def test_an_unknown_command_in_a_subfolder_is_refused(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
-    """A nested name that OpenCode does not have gives the same notice as another unknown name.
+async def test_an_unknown_command_in_a_subfolder_goes_out_as_text(
+    session: opencode.OpenCodeSession, tmp_path: Path
+) -> None:
+    """A nested name that OpenCode does not have is text, as another unknown name.
 
     Args:
         session: The session on the fake OpenCode 2.
         tmp_path: The test's folder.
     """
     events = await _collect(session, _config(tmp_path, "text"), "/no-such-root/commit now")
-    assert events[-1] == TurnCompleted("ses_new", "error", unknown_command="no-such-root/commit")
-    assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    [prompt] = _sent(tmp_path, "POST", "/api/session/ses_new/prompt")
+    assert prompt["text"] == "/no-such-root/commit now"
 
 
 async def test_the_model_menu_waits_as_long_as_the_read_of_the_models(
@@ -1394,6 +1471,52 @@ async def test_only_a_named_plan_limit_is_a_usage_limit(
     ]
 
 
+@pytest.mark.parametrize(
+    ("error", "resets_at"),
+    [
+        ({"type": "provider.go-limit", "message": "Go limit"}, None),
+        ({"type": "provider.quota", "message": "Out of quota", "status": 429}, None),
+        (
+            {
+                "type": "provider.rate-limit",
+                "message": "Too many requests",
+                "status": 429,
+                "response": {"body": '{"error": {"type": "usage_limit_reached", "resets_at": 1797714000}}'},
+            },
+            1797714000.0,
+        ),
+    ],
+)
+async def test_a_retried_plan_limit_ends_the_turn(
+    session: opencode.OpenCodeSession, tmp_path: Path, error: dict[str, Any], resets_at: float | None
+) -> None:
+    """A used-up plan that OpenCode 2 retries ends the turn with OpenCode's text.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        error: The error of the retry.
+        resets_at: The reset that the body gives.
+    """
+    config = _config(tmp_path, "retry")
+    config.env["FAKE_OC_RETRY"] = json.dumps(error)
+    events = await _collect(session, config)
+    assert events == [UsageLimitReached(resets_at, "opencode"), TurnCompleted("ses_new", "error", error["message"])]
+
+
+async def test_a_short_retry_goes_on(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
+    """A short rate limit that OpenCode 2 retries does not end the turn.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    config = _config(tmp_path, "retry")
+    error = {"type": "provider.rate-limit", "message": "Rate limit exceeded", "status": 429}
+    config.env.update(FAKE_OC_RETRY=json.dumps(error), FAKE_OC_PASSES="1")
+    assert await _collect(session, config) == [TurnCompleted("ses_new")]
+
+
 @pytest.mark.parametrize("steps", range(4))
 @pytest.mark.parametrize("path", ["/api/plugin", "/api/model", "/api/mcp", "/api/command"])
 async def test_a_cancel_that_comes_with_a_server_answer_ends_the_read(path: str, steps: int) -> None:
@@ -1441,3 +1564,91 @@ async def test_a_cancel_that_comes_with_a_server_answer_ends_the_read(path: str,
     ended = reading.cancelled()
     reading.cancel()
     assert ended
+
+
+def _tool_event(step: str, message: str = "msg_a", session_id: str = "ses_1", **data: Any) -> dict[str, Any]:
+    """Build one event of the call ``call_1``.
+
+    Args:
+        step: The event type after ``session.tool.``.
+        message: The assistant message of the call.
+        session_id: The session of the call.
+        **data: The other fields.
+
+    Returns:
+        The event.
+    """
+    at = {"sessionID": session_id, "assistantMessageID": message, "id": "call_1", **data}
+    return {"type": f"session.tool.{step}", "data": at}
+
+
+async def test_a_call_id_that_a_model_uses_again_names_another_call() -> None:
+    """Scope a call id by its message, also in the permission request that names the call."""
+    v2 = opencode_v2.OpenCodeV2(AsyncMock(return_value={}))
+    calls = []
+    for message in ("msg_a", "msg_b"):
+        [event] = await v2.translate(_tool_event("called", message, input={}))
+        assert isinstance(event, dict)
+        calls.append(event["properties"]["part"]["callID"])
+    asked = {"id": "per_1", "sessionID": "ses_1", "source": {"type": "tool", "id": "call_1"}}
+    [request] = await v2.translate({"type": "permission.asked", "data": asked})
+    assert isinstance(request, dict)
+    assert calls == ["msg_a:call_1", "msg_b:call_1"]
+    assert request["properties"]["tool"] == {"callID": "msg_b:call_1"}
+
+
+@pytest.mark.parametrize(
+    ("name", "given", "metadata", "moves"),
+    [
+        ("shell", {}, {"shellID": "sh_1"}, 1),
+        ("shell", {}, {}, 0),
+        ("shell", {"background": True}, {"shellID": "sh_1"}, 0),
+        ("subagent", {}, {"sessionID": "ses_c"}, 0),
+        ("execute", {}, {"background": True}, 1),
+        ("execute", {}, {}, 0),
+    ],
+)
+@pytest.mark.parametrize("steer_first", [True, False])
+async def test_a_steer_moves_the_running_command_to_the_background(
+    name: str, given: dict[str, Any], metadata: dict[str, Any], moves: int, steer_first: bool
+) -> None:
+    """Move a running command or script that can move, when the steer comes before or during it.
+
+    Args:
+        name: The tool.
+        given: The tool's input.
+        metadata: The metadata of the call's progress.
+        moves: How many moves OpenCode gets.
+        steer_first: Whether the steer comes before the call.
+    """
+    call = AsyncMock(return_value={"data": {"id": "ses_1"}})
+    v2 = opencode_v2.OpenCodeV2(call)
+    await v2.create("/w", [])
+    call.reset_mock()
+    if steer_first:
+        await v2.steered()
+    await v2.translate(_tool_event("input.started", name=name))
+    await v2.translate(_tool_event("called", input=given))
+    for _ in range(2):
+        await v2.translate(_tool_event("progress", metadata=metadata))
+    if not steer_first:
+        await v2.steered()
+    assert [item.args for item in call.await_args_list] == [("POST", "/api/session/ses_1/background")] * moves
+
+
+async def test_no_move_without_a_waiting_steer_or_a_running_command() -> None:
+    """Move nothing after the model read the steer, after the command ended, and in a subagent's session."""
+    call = AsyncMock(return_value={"data": {"id": "ses_1"}})
+    v2 = opencode_v2.OpenCodeV2(call)
+    await v2.create("/w", [])
+    call.reset_mock()
+    running: dict[str, Any] = {"metadata": {"shellID": "sh_1"}}
+    await v2.steered()
+    await v2.translate({"type": "session.inbox.delivered", "data": {"sessionID": "ses_1", "inboxID": "msg_u"}})
+    await v2.translate(_tool_event("input.started", name="shell"))
+    await v2.translate(_tool_event("progress", **running))
+    await v2.translate(_tool_event("success", **running))
+    await v2.steered()
+    await v2.translate(_tool_event("input.started", session_id="ses_child", name="shell"))
+    await v2.translate(_tool_event("progress", session_id="ses_child", **running))
+    assert call.await_args_list == []

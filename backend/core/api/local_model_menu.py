@@ -30,9 +30,9 @@ from .routers.billing import byok_catalog_for_user
 logger = logging.getLogger(__name__)
 
 _OPENROUTER = "openrouter"
-# The last full listing can miss a tagged model of these: some CLIs list by account, and Antigravity lists only
-# when the user picks it.
-_LISTED_APART = (*sorted(registry.BY_ACCOUNT), "antigravity")
+# The last full listing can miss a tagged model of these: they list by account, and Antigravity lists only when
+# the user picks it.
+_LISTED_APART = tuple(sorted(registry.BY_ACCOUNT))
 # The same id shape as ``_OPENROUTER_MODEL_ID`` in model_router and ``isOpenRouterModelId`` in the frontend.
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # ``isOpenRouterModelId`` in local-models.ts, which picks the Managed rows: a prefix match, as there.

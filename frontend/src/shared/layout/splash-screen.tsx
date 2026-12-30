@@ -17,6 +17,7 @@ import {
 } from "@/features/experience";
 import { EvolutionMorph } from "@/shared/ui/evolution-morph";
 import { STORY_MS } from "@/shared/ui/evolution-stories";
+import { PageCover } from "@/shared/ui/page-cover";
 import { SplashFrame } from "@/shared/ui/splash-frame";
 import { SplashWordmark } from "@/shared/ui/splash-wordmark";
 
@@ -130,6 +131,7 @@ export function SplashScreen() {
           : {}),
       }}
     >
+      {phase !== "revealing" && <PageCover />}
       <SplashFrame
         style={
           phase === "active" || phase === "landed"
