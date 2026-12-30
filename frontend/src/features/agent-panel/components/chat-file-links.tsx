@@ -9,11 +9,18 @@
 
 import * as React from "react";
 
+import { isKnownEngineChat } from "@/features/local-engine/chats";
+import { engineImage } from "@/features/local-engine/files";
+import { parseSourceKey } from "@/shared/lib/api-route";
 import { baseName, resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { useSameData } from "@/shared/lib/same-data";
 import { openInDefaultApp } from "@/shared/ui/agent/file-actions";
-import { FileLinkContext, type FileLinks } from "@/shared/ui/agent/markdown-media";
+import {
+  FileLinkContext,
+  LocalImageContext,
+  type FileLinks,
+} from "@/shared/ui/agent/markdown-media";
 import { FilePage } from "@/shared/ui/agent/file-preview-body";
 import { fileTilePreview } from "@/shared/ui/agent/file-tiles";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
@@ -26,18 +33,21 @@ const EXTRACTED = /\.(?:pdf|docx?|pptx?|xlsx?)$/i;
 const trimSlash = (folder: string) => folder.replace(/\/+$/, "");
 
 /**
- * Give the chat's messages file links.
+ * Give the chat's messages file links, and the local images of an engine chat.
  *
  * Args:
+ *   chatId: The chat, or null before its first message.
  *   folder: The chat's folder on this computer, or null for a web chat.
  *   messages: The chat's messages; user messages hold the attached files.
  *   children: The transcript.
  */
 export function ChatFileLinks({
+  chatId,
   folder,
   messages,
   children,
 }: {
+  chatId: string | null;
   folder: string | null;
   messages: ReadonlyArray<{ role: string; content: string }>;
   children: React.ReactNode;
@@ -101,10 +111,18 @@ export function ChatFileLinks({
       },
     };
   }, [folder, openFile, attached, host]);
+  const image = React.useMemo(() => {
+    const { source, id } = parseSourceKey(chatId ?? "");
+    if (!folder || source !== "local" || !isKnownEngineChat(id)) return null;
+    return (raw: string) => {
+      const { full } = resolveFileLink(raw, { folder, has: () => false });
+      return full ? engineImage(id, full) : Promise.reject(new Error("no path"));
+    };
+  }, [chatId, folder]);
   const preview = shown ? fileTilePreview(shown.name, shown.text) : null;
   return (
     <FileLinkContext.Provider value={links}>
-      {children}
+      <LocalImageContext.Provider value={image}>{children}</LocalImageContext.Provider>
       <Dialog open={shown !== null} onOpenChange={(open) => !open && setShown(null)}>
         <DialogContent
           aria-describedby={undefined}

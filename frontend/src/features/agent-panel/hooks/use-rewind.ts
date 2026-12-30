@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import type { RewindPlan } from "@/features/local-engine/chats";
 import { msg } from "@/shared/lib/messages";
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
@@ -26,6 +27,10 @@ interface Asked {
   userTurns: number | null;
   /** The rewind can undo the CLI's file changes too. */
   files: boolean;
+  /** What changes in a local engine chat. */
+  plan?: RewindPlan;
+  /** The files changed after the user confirmed, so the dialog asks again. */
+  again?: boolean;
 }
 
 /**
@@ -87,7 +92,7 @@ export function useRewind(args: UseRewindArgs) {
     if ("error" in can) toast.error(msg(can.error));
     else if (!can.conversation) toast.error(msg("agent.rewind.unsupported"));
     else {
-      setAsked({ ...ask, files: can.files });
+      setAsked({ ...ask, files: can.files, plan: can.plan });
       setOpen(true);
     }
   };
@@ -101,10 +106,21 @@ export function useRewind(args: UseRewindArgs) {
     if (asked.userTurns !== null && asked.conversationId) {
       workRef.current = true;
       setRunning(asked.conversationId);
-      const error = await rewindConversation(asked.conversationId, asked.userTurns, restoreFiles);
+      const { conversationId: chat, userTurns, plan } = asked;
+      const error = await rewindConversation(chat, userTurns, restoreFiles, plan);
+      const next = error === "look_again" ? await previewRewind(chat, userTurns) : null;
       workRef.current = false;
       setRunning(null);
-      if (error) {
+      if (next) {
+        if ("error" in next) toast.error(msg(next.error));
+        else if (isCurrent(asked)) {
+          setAsked({ ...asked, files: next.files, plan: next.plan, again: true });
+          setOpen(true);
+        }
+        return;
+      }
+      if (error === "files_left") toast.warning(msg("local_engine.rewind.files_left"));
+      else if (error && error !== "look_again") {
         toast.error(msg(error));
         return;
       }
@@ -125,6 +141,8 @@ export function useRewind(args: UseRewindArgs) {
     dialog: {
       open: open && asked?.sessionKey === sessionKey,
       files: asked?.files ?? false,
+      plan: asked?.plan,
+      again: asked?.again,
       onConfirm: (restoreFiles: boolean) => void confirm(restoreFiles),
       onClose: () => setOpen(false),
     },

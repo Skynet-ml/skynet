@@ -3,7 +3,9 @@
 ``GET /local/cli-sessions?path=`` lists the sessions of Claude Code, Codex and Pi for a folder that
 the user picked. With ``&provider=`` it starts that one ACP CLI and lists its sessions.
 ``POST /local/cli-sessions/import`` makes one chat from each picked session. The chat holds the
-messages and the CLI's own session id, so the next message with that CLI continues the same session. Both exist only in local mode, and neither changes a file of a CLI.
+messages and the CLI's own session id, so the next message with that CLI continues the same session. ``GET /local/cli-sessions/history/{id}`` says whether a chat of the engine continues the
+session of its old messages, and ``POST /local/cli-sessions/links`` adds a row for each chat that only
+the engine has. All exist only in local mode, and none changes a file of a CLI.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from uuid import uuid4
 
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -26,6 +29,9 @@ from ...local import cli_accounts
 from ...local.chat_providers import acp_registry, registry
 from ...local.chat_providers.acp import AcpError
 from ...local.session_import import MAX_SESSIONS, CliSession, list_acp_sessions, list_sessions
+from ...local.t3 import history
+from ...local.t3.client import T3EngineError
+from ...local.t3.engine import get_engine
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, cli_session_key, read_cli_file
 from ...storage.models import AgentConversationModel, AgentMessageModel
@@ -144,6 +150,23 @@ def _add_chat(db: Session, username: str, folder: Path, session: CliSession) -> 
     return row.id
 
 
+def _link_chats(engine: Any, username: str, chats: list[dict[str, Any]]) -> int:
+    """Store a row for each chat that only the local engine has.
+
+    Args:
+        engine: The database engine.
+        username: The signed-in user.
+        chats: The engine's chats.
+
+    Returns:
+        The number of new rows.
+    """
+    with _import_lock, Session(engine) as db:
+        added = history.link_chats(db, username, chats)
+        db.commit()
+    return added
+
+
 def create_local_session_import_router(*, job_store: Any) -> APIRouter:
     """Build the router that lists and imports the sessions of the local CLIs.
 
@@ -225,5 +248,44 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
                     shutil.rmtree(local_workspace(chat_id), ignore_errors=True)
                 raise
         return {"imported": added}
+
+    @router.get(
+        "/local/cli-sessions/history/{conversation_id}",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    def read_old_history(user: AuthenticatedUserDep, conversation_id: str) -> dict[str, Any]:
+        """Tell whether the engine's chat continues the CLI session of its old messages.
+
+        Args:
+            user: The signed-in user.
+            conversation_id: The chat.
+
+        Returns:
+            ``resumed``: null for a chat with no old messages, or that is not the user's.
+        """
+        with Session(job_store.engine) as db:
+            row = db.get(AgentConversationModel, conversation_id)
+            own = row is not None and row.username == user.username
+        return {"resumed": history.was_resumed(conversation_id) if own else None}
+
+    @router.post("/local/cli-sessions/links", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def link_engine_chats(user: AuthenticatedUserDep) -> dict[str, int]:
+        """Add a row for each chat of the engine that has none.
+
+        Args:
+            user: The signed-in user.
+
+        Returns:
+            ``added``: how many rows are new.
+
+        Raises:
+            HTTPException: 503 when the engine does not answer.
+        """
+        try:
+            chats = await get_engine().client().call("threads", "list")
+        except T3EngineError as error:
+            raise HTTPException(status_code=503, detail=error.message) from error
+        return {"added": await run_in_threadpool(_link_chats, job_store.engine, user.username, chats)}
 
     return router

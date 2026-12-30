@@ -47,6 +47,7 @@ from ...local.cli_commands import hook_listing, listing
 from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
+from ...local.t3.commands import engine_commands
 from ...service_gateway.agents.skills import discover_skills
 from ...service_gateway.optimization.blackbox.container_sandbox import container_status
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -680,7 +681,9 @@ def create_local_runtime_router() -> APIRouter:
             env = folder_env(provider, account)
         except AccountError:
             return {"label": factory.label, "commands": [], "more": False}
-        commands, more = await listing(factory, Path(folder) if folder else None, env)
+        where = Path(folder) if folder else None
+        # The engine runs the chat, so its list counts. Without the engine the CLI gives the list.
+        commands, more = await engine_commands(provider, account, where) or await listing(factory, where, env)
         return {"label": factory.label, "commands": commands, "more": more}
 
     @router.get("/local/host-cli/hooks", include_in_schema=False, dependencies=[Depends(require_local_mode)])

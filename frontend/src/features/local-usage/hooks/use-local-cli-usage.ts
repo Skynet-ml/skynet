@@ -4,10 +4,13 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
+import { engineCall } from "@/features/local-engine";
 import type { UsageCli } from "@/shared/lib/cli-providers";
 import {
   ACCOUNT_NAMES_CHANGED_EVENT,
   ACCOUNTS_CHANGED_EVENT,
+  engineAccountId,
+  engineReady,
   FIRST_ACCOUNT,
   noteSignIn,
 } from "@/features/local-runtime";
@@ -18,6 +21,7 @@ import type {
   CliResetResult,
 } from "../lib/cli-usage";
 import { isRefreshing, mergeLoadingQuotas } from "../lib/cli-usage";
+import { type EngineLimit, lacksLimits, withEngineLimits } from "../lib/engine-limits";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
@@ -26,6 +30,7 @@ const CLI_USAGE_POLL_MS = 30_000;
 // While a CLI read runs in the backend, read again this soon: the answer then comes from its cache.
 const CLI_USAGE_REFRESH_MS = 1_000;
 const STORED_REPORT_KEY = "skynet.localCliUsage";
+const ENGINE_LIMITS_EVENT = "skynet:engine-limits-changed";
 
 // The last report, kept across mounts and app starts, so a panel that opens
 // shows it at once while the next read runs.
@@ -78,7 +83,24 @@ async function fetchCliUsage(): Promise<CliUsageReport> {
     method: "GET",
   });
   if (!res.ok) throw new Error(`local cli usage ${res.status}`);
-  return (await res.json()) as CliUsageReport;
+  const report = (await res.json()) as CliUsageReport;
+  if (lacksLimits(report)) void readEngineLimits();
+  return withEngineLimits(report, engineLimits, engineAccountId);
+}
+
+let engineLimits: readonly EngineLimit[] = [];
+
+/** Read the engine's limits. The report does not wait for them: a change shows with the read after it. */
+async function readEngineLimits(): Promise<void> {
+  if (!(await engineReady())) return;
+  try {
+    const limits = await engineCall<EngineLimit[]>("usage", "limits");
+    if (JSON.stringify(limits) === JSON.stringify(engineLimits)) return;
+    engineLimits = limits;
+    window.dispatchEvent(new Event(ENGINE_LIMITS_EVENT));
+  } catch {
+    // Without the engine, the report has what Skynet's own readers found.
+  }
 }
 
 function subscribeReport(listener: () => void): () => void {
@@ -218,12 +240,14 @@ export function useLocalCliUsage(): {
     window.addEventListener("focus", onVisible);
     // An added, renamed, removed or signed-in account changes the list of limits.
     window.addEventListener(ACCOUNTS_CHANGED_EVENT, load);
+    window.addEventListener(ENGINE_LIMITS_EVENT, load);
     window.addEventListener(ACCOUNT_NAMES_CHANGED_EVENT, load);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
       window.removeEventListener(ACCOUNTS_CHANGED_EVENT, load);
+      window.removeEventListener(ENGINE_LIMITS_EVENT, load);
       window.removeEventListener(ACCOUNT_NAMES_CHANGED_EVENT, load);
       // Drop an answer that arrives after unmount.
       request.current += 1;

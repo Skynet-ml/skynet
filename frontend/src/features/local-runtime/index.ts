@@ -50,6 +50,7 @@ export { CliSettingsTab } from "./components/CliSettingsTab";
 export {
   cliAccountName,
   cliAccountNumber,
+  loadAccounts,
   turnAccountName,
   useChatCliAccount,
   useChatCliAccounts,
@@ -66,4 +67,8 @@ export {
 } from "./lib/cli-accounts";
 export { PROVIDERS_CHANGED_EVENT, providerName } from "./lib/add-provider";
 export { useHostCliProviders } from "./hooks/use-host-cli-providers";
+export { engineAccountId, engineReady, signOutEverywhere } from "./lib/engine-accounts";
+export { engineModelChoice } from "./lib/engine-models";
+export { useEngineChatSettings } from "./hooks/use-engine-chat-settings";
+export { useEngineSuggestion } from "./hooks/use-engine-suggestion";
 export { useCliCommands } from "./hooks/use-cli-commands";

@@ -33,6 +33,7 @@ import { TextBone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import type { HostCliProvider } from "../lib/add-provider";
+import { readEngineLists, withEngineModels } from "../lib/engine-models";
 import { ANTIGRAVITY, type HostCliModel } from "../lib/local-models";
 import { announceChange } from "./ProviderSetup";
 
@@ -49,11 +50,13 @@ interface ModelRow {
 async function listModels(cli: string): Promise<ModelRow[]> {
   // A request for Antigravity alone starts its sign-in, so its rows come from the list of every CLI.
   const search = cli === ANTIGRAVITY ? "" : `?${new URLSearchParams({ provider: cli })}`;
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, {
-    method: "GET",
-  });
+  const [res, engine] = await Promise.all([
+    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, { method: "GET" }),
+    readEngineLists(),
+  ]);
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
-  const { models } = (await res.json()) as { models: HostCliModel[] };
+  const body = (await res.json()) as { models: HostCliModel[] };
+  const models = withEngineModels(body.models, engine, () => null);
   noteCliModels(models);
   return models.filter((row) => row.value.startsWith(`${cli}/`));
 }

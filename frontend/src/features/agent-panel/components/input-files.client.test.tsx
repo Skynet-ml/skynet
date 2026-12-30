@@ -182,7 +182,7 @@ async function mount(asked: UserInputRequestPayload, { open = true, late = false
 
 const image = (name: string) => new File([new Uint8Array(3)], name, { type: "image/png" });
 const text = (name: string) => new File(["hello"], name, { type: "text/plain" });
-const SUBMIT = msg("agent.input.submit_one");
+const submitLabel = () => msg("agent.input.submit_one");
 
 void test("a pasted image and a file go with the answer once both are stored", async () => {
   hold.add("notes.txt");
@@ -191,14 +191,14 @@ void test("a pasted image and a file go with the answer once both are stored", a
   await wait();
   assert.ok(view.container.textContent?.includes("notes.txt"));
   assert.ok(view.container.textContent?.includes(msg("agent.media.uploading")));
-  assert.equal(view.button(SUBMIT)?.disabled, true);
+  assert.equal(view.button(submitLabel())?.disabled, true);
   // A pick waits for the user to send it with the files.
   await view.click("Yes1");
   await wait(260);
   assert.deepEqual(view.sent, []);
   held.get("notes.txt")!();
   await wait();
-  await view.click(SUBMIT);
+  await view.click(submitLabel());
   assert.deepEqual(view.sent, [
     { answers: [{ picks: ["Yes"], other: "" }], attachments: { a: ["id-shot.png", "id-notes.txt"] } },
   ]);
@@ -214,9 +214,9 @@ void test("a failed upload shows, holds the answer and keeps the pick until it i
   await view.click("Yes1");
   assert.ok(view.container.textContent?.includes(msg("agent.media.upload_failed", { name: "bad.txt" })));
   assert.ok(view.container.textContent?.includes(msg("agent.media.remove_failed")));
-  assert.equal(view.button(SUBMIT)?.disabled, true);
+  assert.equal(view.button(submitLabel())?.disabled, true);
   await React.act(async () => view.files().removeCard(0));
-  await view.click(SUBMIT);
+  await view.click(submitLabel());
   assert.deepEqual(view.sent, [
     { answers: [{ picks: ["Yes"], other: "" }], attachments: { a: ["id-good.txt"] } },
   ]);

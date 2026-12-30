@@ -9,6 +9,7 @@ import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
   type ChatListShape,
+  EVERY_USER_TURN,
   forkConversation,
   groupConversationsByRecency,
   inWorktree,
@@ -25,6 +26,7 @@ import {
   workspaceKey,
   workspaceShortName,
 } from "@/features/agent-panel";
+import { useForkPlace } from "@/features/local-engine/fork-place";
 import {
   Archive,
   ArrowCounterClockwise,
@@ -143,8 +145,6 @@ import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 
 const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
-// The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
-const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
 
 const CHAT_VIEW_KEY = "app.sidebar.chats.view";
 // The manual order has its own key and stays in this browser, as the Codex chat list keeps it.
@@ -570,6 +570,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     onNavigate?.();
   };
   const { removeChat, question: worktreeQuestion } = useWorktreeQuestion();
+  const { askForkPlace, forkPlaceQuestion } = useForkPlace();
 
   const remove = React.useCallback(
     async (id: string) => {
@@ -628,7 +629,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       if (forkingRef.current) return;
       forkingRef.current = true;
       try {
-        const forked = await forkConversation(id, EVERY_USER_TURN);
+        const forked = await forkConversation(id, EVERY_USER_TURN, askForkPlace);
+        if (forked === undefined) return;
         if (!forked) {
           toast.error(msg("agent.fork.failed"));
           return;
@@ -641,7 +643,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         forkingRef.current = false;
       }
     },
-    [store, pick],
+    [store, pick, askForkPlace],
   );
 
   // The view can hide every chat; then the empty text must not say that no chat exists.
@@ -1099,6 +1101,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         }}
       />
       {worktreeQuestion}
+      {forkPlaceQuestion}
       {main && <RecentChatSwitcher chats={conversations} activeId={activeId} onPick={pick} />}
     </>
   );

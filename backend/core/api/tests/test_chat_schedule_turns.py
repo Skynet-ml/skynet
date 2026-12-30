@@ -21,13 +21,14 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import SecretStr
 from sqlalchemy import create_engine, func, select, update
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.local.t3.tests.fake_turns import CUT, DONE, FakeTurns, failed
 from core.local.tests.test_cli_accounts import drop, pause
 
 from ...constants import TOKEN_SOURCE_BYOK
@@ -1920,6 +1921,7 @@ async def test_a_scheduled_run_moves_the_chats_saved_time_with_each_write(
             The response.
         """
         response = await start(run, on_event)
+        assert isinstance(response, StreamingResponse)
         body = response.body_iterator
 
         async def tee() -> AsyncGenerator[Any]:
@@ -2452,3 +2454,56 @@ async def test_a_declined_chat_does_not_start(world: _World) -> None:
     )
     answer.cancel()
     assert world.rows() == []
+
+
+@pytest.mark.parametrize(
+    ("events", "busy", "outcome", "error", "reason"),
+    [
+        (DONE, False, "ok", None, None),
+        (failed("provider_error"), False, "failed", "It broke.", None),
+        (failed("usage_limit"), False, "usage_limit", "It broke.", "usage_limit"),
+        (CUT, False, "interrupted", "interrupted", None),
+        ([], True, None, None, "busy"),
+    ],
+)
+async def test_a_run_of_an_engine_chat_goes_to_the_engine_only(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[dict[str, Any]],
+    busy: bool,
+    outcome: str | None,
+    error: str | None,
+    reason: str | None,
+) -> None:
+    """The engine gets the run once, its end is the end of the run, and Skynet's own agent does not start."""
+    chat = await _loop_chat(world)
+    engine, old = FakeTurns(events, busy=busy), len(world.models)
+    monkeypatch.setattr(agent_mod, "open_backend_turn", engine)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    world.now += timedelta(minutes=10)
+    assert await world.sweep() == 1
+
+    [call] = engine.calls
+    assert (call["username"], call["chat_id"], call["trust_mode"]) == (_ALICE, chat, "full_access")
+    assert "Check the build." in call["text"]
+    assert len(world.models) == old
+    row = world.rows()[0]
+    assert (row.status, row.reason, row.last_error, row.lease_token) == ("active", reason, error, None)
+    with Session(world.engine) as session:
+        assert list(session.scalars(select(ScheduleRunModel.outcome))) == ([] if busy else [outcome])
+    for closed in engine.closed:
+        closed.assert_awaited_once()
+
+
+async def test_a_new_chat_of_a_schedule_names_its_home_chat(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine takes the account and the options of the new chat from the chat that holds the schedule."""
+    answer = asyncio.create_task(_answer_cards(True))
+    await world.say("New chat", ("start_chat", {"title": "Side job", "prompt": "Check the docs."}), "Started.")
+    answer.cancel()
+    engine = FakeTurns(DONE)
+    monkeypatch.setattr(agent_mod, "open_backend_turn", engine)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    world.now += timedelta(seconds=5)
+    assert await world.sweep() == 1
+    [call] = engine.calls
+    assert (call["chat_id"], call["home_id"]) == (None, world.rows()[0].conversation_id)

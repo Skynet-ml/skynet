@@ -1,0 +1,214 @@
+"""The life of the engine process: start, restart, fatal exit codes and stop."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ....config import settings
+from .. import accounts
+from ..client import T3Client, T3DisconnectedError
+from ..engine import T3Engine
+
+Noted = Callable[[str], list[dict[str, Any]]]
+
+
+async def _until(check: Callable[[], bool]) -> None:
+    """Wait for a condition.
+
+    Args:
+        check: The condition.
+    """
+    async with asyncio.timeout(20):
+        while not check():  # noqa: ASYNC110 -- the state has no event
+            await asyncio.sleep(0.01)
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process runs.
+
+    Args:
+        pid: Its id.
+
+    Returns:
+        True when it runs.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def test_starts_calls_and_stops(engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine becomes ready, gets a clean environment, answers a call and ends."""
+    monkeypatch.setenv("SKYNET_TEST_SECRET", "do-not-pass")
+    engine = T3Engine()
+    with pytest.raises(T3DisconnectedError) as refused:
+        engine.client()
+    assert refused.value.reason == "off"
+    await engine.start()
+    await engine.start()
+    assert engine.status()["state"] == "starting"
+    await _until(lambda: engine.status()["state"] == "ready")
+    assert await engine.client().call("threads", "get", "c1") == {"path": "/v1/threads/get", "args": ["c1"]}
+    (start,) = noted("starts")
+    assert "SKYNET_TEST_SECRET" not in start["env"]
+    assert start["settings"]["token"] not in str(start["env"])
+    assert len(start["settings"]["token"]) >= 32
+    assert start["settings"]["t3"]["baseDir"] == str(engine_data)
+    await engine.stop()
+    assert engine.status()["state"] == "off"
+    assert not _alive(start["pid"])
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    await engine.stop()
+
+
+async def test_a_lost_engine_comes_back_with_a_new_token(noted: Noted) -> None:
+    """After a crash the state is clear, and a new process with a new token takes over."""
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    os.kill(noted("starts")[0]["pid"], signal.SIGKILL)
+    await _until(lambda: engine.status()["state"] == "starting")
+    assert engine.status()["message"]
+    with pytest.raises(T3DisconnectedError):
+        engine.client()
+    await _until(lambda: engine.status()["state"] == "ready")
+    first, second = noted("starts")
+    assert first["settings"]["token"] != second["settings"]["token"]
+    await engine.stop()
+
+
+async def test_each_start_gives_the_engine_the_accounts_once(noted: Noted, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A restarted engine is a new one, so it gets the accounts again."""
+    synced: list[T3Client] = []
+
+    async def sync(client: T3Client) -> None:
+        """Note the client.
+
+        Args:
+            client: The client of the engine.
+        """
+        synced.append(client)
+
+    monkeypatch.setattr(accounts, "sync", sync)
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: len(synced) == 1)
+    assert synced == [engine.client()]
+    os.kill(noted("starts")[0]["pid"], signal.SIGKILL)
+    await _until(lambda: len(synced) == 2)
+    assert synced[1] is engine.client()
+    await asyncio.sleep(0.1)
+    assert len(synced) == len(noted("starts")) == 2
+    await engine.stop()
+
+
+async def test_a_failed_account_sync_leaves_the_engine_ready(
+    noted: Noted, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log tells the kind of the error, but not its text, which can name an account."""
+
+    async def sync(_client: T3Client) -> None:
+        """Fail.
+
+        Args:
+            _client: The client of the engine.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("someone's account")
+
+    monkeypatch.setattr(accounts, "sync", sync)
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: "did not get the accounts: RuntimeError" in caplog.text)
+    assert "someone" not in caplog.text
+    assert engine.status() == {"state": "ready", "message": None}
+    assert await engine.client().call("threads", "get", "c1")
+    assert len(noted("starts")) == 1
+    await engine.stop()
+
+
+async def test_a_stop_during_the_account_sync_ends_it(noted: Noted, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sync that hangs does not hold back the stop."""
+    states: list[str] = []
+
+    async def sync(_client: T3Client) -> None:
+        """Wait without an end.
+
+        Args:
+            _client: The client of the engine.
+        """
+        states.append("started")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            states.append("ended")
+
+    monkeypatch.setattr(accounts, "sync", sync)
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: states == ["started"])
+    await engine.stop()
+    assert states == ["started", "ended"]
+    assert not _alive(noted("starts")[0]["pid"])
+
+
+@pytest.mark.parametrize("code", [76, 77, 78])
+async def test_a_fatal_exit_code_does_not_start_again(engine_data: Path, noted: Noted, code: int) -> None:
+    """Another start would end the same way, so the engine stays failed and says why."""
+    (engine_data / "exit-code").write_text(str(code))
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "failed")
+    await asyncio.sleep(0.2)
+    assert len(noted("starts")) == 1
+    with pytest.raises(T3DisconnectedError) as refused:
+        engine.client()
+    assert refused.value.reason == "failed"
+    assert refused.value.message == engine.status()["message"]
+    await engine.stop()
+
+
+async def test_another_exit_code_starts_again(engine_data: Path, noted: Noted) -> None:
+    """A start that fails for another reason gets a new try, and the retry can work."""
+    (engine_data / "exit-code").write_text("1")
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: len(noted("starts")) >= 2)
+    (engine_data / "exit-code").unlink()
+    await _until(lambda: engine.status()["state"] == "ready")
+    await engine.stop()
+
+
+async def test_a_stop_during_the_start_leaves_no_process(noted: Noted) -> None:
+    """A stop before the ready line also ends the process."""
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: bool(noted("starts")))
+    await engine.stop()
+    assert not _alive(noted("starts")[0]["pid"])
+
+
+@pytest.mark.parametrize("missing", ["engine_node", "engine_entry", "engine_t3_entry", "engine_data_dir"])
+async def test_a_missing_path_turns_the_engine_off(
+    engine_data: Path, noted: Noted, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """The backend still starts, and the state names what is missing."""
+    monkeypatch.setattr(settings, missing, "")
+    engine = T3Engine()
+    await engine.start()
+    assert engine.status()["state"] == "off"
+    assert missing.upper() in str(engine.status()["message"])
+    assert not noted("starts")
+    await engine.stop()

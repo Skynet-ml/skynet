@@ -5,6 +5,14 @@ import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { HostCliProvider, RegistryAgent } from "../lib/add-provider";
+import {
+  cancelEngineSignIn,
+  engineSignInState,
+  isEngineSignIn,
+  readEngineSignIn,
+  sendEngineSignIn,
+  startEngineSignIn,
+} from "../lib/engine-sign-in";
 
 const BASE = "/local/host-cli/providers";
 
@@ -190,11 +198,13 @@ const loginPath = (id: string) => `${BASE}/${encodeURIComponent(id)}/login`;
 
 /** Read the shell output after `since`; the backend waits up to 10 s for new output. */
 export function readHostLoginOutput(id: string, since: number): Promise<HostLoginOutput> {
+  if (isEngineSignIn(id)) return readEngineSignIn(id, since);
   return call<HostLoginOutput>(`${loginPath(id)}/output?since=${since}`);
 }
 
 /** Send keys to the shell, as the terminal gives them. */
 export function sendHostLogin(id: string, data: string): Promise<HostLogin> {
+  if (isEngineSignIn(id)) return sendEngineSignIn(id, data);
   return call<HostLogin>(`${loginPath(id)}/input`, {
     method: "POST",
     body: JSON.stringify({ data }),
@@ -203,6 +213,7 @@ export function sendHostLogin(id: string, data: string): Promise<HostLogin> {
 
 /** Give the shell the terminal's size in cells. */
 export function resizeHostLogin(id: string, cols: number, rows: number): Promise<HostLogin> {
+  if (isEngineSignIn(id)) return Promise.resolve(engineSignInState(id));
   return call<HostLogin>(`${loginPath(id)}/resize`, {
     method: "POST",
     body: JSON.stringify({ cols, rows }),
@@ -221,6 +232,7 @@ export function getLoginStatus(
 
 /** Stop the sign-in. */
 export async function cancelHostLogin(id: string): Promise<void> {
+  if (isEngineSignIn(id)) return cancelEngineSignIn(id);
   await call<{ cancelled: boolean }>(loginPath(id), { method: "DELETE" });
 }
 
@@ -232,6 +244,10 @@ export async function startHostLogin(
   id: string,
   kind: HostLogin["kind"] = "login",
 ): Promise<HostLogin | { refused: string }> {
+  if (kind === "login") {
+    const login = await startEngineSignIn(id);
+    if (login) return login;
+  }
   const path = `${BASE}/${encodeURIComponent(id)}/${kind}`;
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${path}`, {
     method: "POST",

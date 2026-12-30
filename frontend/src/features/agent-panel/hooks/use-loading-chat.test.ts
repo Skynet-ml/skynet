@@ -313,7 +313,7 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
       isLocalMode: () => true,
     };
     for (const part of parts) context[part] = part;
-    const free = ["worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed"];
+    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed"];
     for (const name of free) context[name] = undefined;
     const node = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
     const names: unknown[] = [];

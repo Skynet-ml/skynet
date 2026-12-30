@@ -12,6 +12,17 @@ import {
   PathLabel,
   type DiffLine,
 } from "@/features/submit";
+import { EngineError } from "@/features/local-engine";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
+import {
+  engineBranches,
+  engineChanges,
+  engineCommits,
+  EngineGitCard,
+  engineMsg,
+  WHOLE_CHAT,
+  type EngineCommit,
+} from "@/features/local-engine/files";
 import {
   ApiError,
   getChatBranches,
@@ -27,7 +38,7 @@ import { holdsQuery } from "@/shared/ui/agent/chat-find";
 import { ChatFind } from "@/shared/ui/agent/chat-find-bar";
 import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
-import { Paragraph } from "@/shared/ui/icons";
+import { Columns, Paragraph, Rows } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import {
@@ -71,15 +82,24 @@ interface View {
   against: string;
   /** Only the changes of this turn. */
   turn: number | null;
+  /** Only the changes of this commit. */
+  commit: EngineCommit | null;
   ignoreSpace: boolean;
 }
 
-const START: View = { against: "", turn: null, ignoreSpace: false };
-const isStart = (view: View) => !view.against && view.turn === null && !view.ignoreSpace;
+const START: View = { against: "", turn: null, commit: null, ignoreSpace: false };
+/** A turn and a commit have the lines of their own time, not of now. */
+const isPast = (view: View) => view.turn !== null || view.commit !== null;
+const isStart = (view: View) => !view.against && !isPast(view) && !view.ignoreSpace;
+/** The value of a commit in the list; a turn is a number there. */
+const commitValue = ({ repository, sha }: EngineCommit) => `${repository}:${sha}`;
 
 /** Two views can compare with one commit and show other lines, so each has its own name for it. */
-const commitOf = (commit: string | null, { turn, ignoreSpace }: View) =>
-  commit && [commit, turn !== null && `turn ${turn}`, ignoreSpace && "no space"].filter(Boolean).join(" ");
+const commitOf = (commit: string | null, { turn, commit: picked, ignoreSpace }: View) =>
+  commit &&
+  [commit, turn !== null && `turn ${turn}`, picked && "commit", ignoreSpace && "no space"]
+    .filter(Boolean)
+    .join(" ");
 
 const lineCount = (file: ChatChangedFile) =>
   file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
@@ -122,6 +142,7 @@ function ChangedFileSection({
   startOpen,
   comments,
   query,
+  mode,
 }: {
   file: ChatChangedFile;
   /** Where the agent finds the file's repository; the comments name the file with it. */
@@ -130,6 +151,7 @@ function ChangedFileSection({
   comments: Comments;
   /** The text to find; a closed file that holds it opens. */
   query: string;
+  mode: "unified" | "split";
 }) {
   const [open, setOpen] = React.useState(startOpen);
   const parts = React.useMemo(
@@ -199,6 +221,7 @@ function ChangedFileSection({
                   file={part.file}
                   lines={part.lines}
                   ranges
+                  mode={mode}
                   comments={shown}
                   onComment={(comment) => comments.add(comment, file)}
                   onRemoveComment={(id) => {
@@ -339,20 +362,26 @@ export function WorkspaceChanges({
     [setViewChanges],
   );
 
-  return repositories.map(({ repository }, n) => (
-    <WorkspaceChangesCard
-      key={keys[n]}
-      id={keys[n]!}
-      chatId={chatId}
-      repository={repository}
-      own={n === 0}
-      named={repositories.length > 1}
-      busy={busy}
-      local={local}
-      register={register}
-      remember={remember}
-    />
-  ));
+  const { id } = parseSourceKey(chatId);
+  return (
+    <>
+      {repositories.map(({ repository }, n) => (
+        <WorkspaceChangesCard
+          key={keys[n]}
+          id={keys[n]!}
+          chatId={chatId}
+          repository={repository}
+          own={n === 0}
+          named={repositories.length > 1}
+          busy={busy}
+          local={local}
+          register={register}
+          remember={remember}
+        />
+      ))}
+      {local && isKnownEngineChat(id) && <EngineGitCard chatId={id} />}
+    </>
+  );
 }
 
 /** Load the branches of a local chat's folder each time the dialog opens; an agent can make new ones. */
@@ -366,12 +395,31 @@ function useFolderBranches(chatId: string, active: boolean) {
     if (!active) return;
     let gone = false;
     const { source, id } = parseSourceKey(chatId);
-    getChatBranches(id, source)
+    (source === "local" && isKnownEngineChat(id) ? engineBranches(id) : getChatBranches(id, source))
       .then((found) => {
         if (!gone) setList({ names: found.branches.map((each) => each.name), main: found.base });
       })
       .catch(() => {
         if (!gone) setList({ names: [], main: null, failed: true });
+      });
+    return () => {
+      gone = true;
+    };
+  }, [chatId, active]);
+  return list;
+}
+
+/** Load the commits of an engine chat's branch each time the dialog opens. A failed read shows none. */
+function useCommits(chatId: string, active: boolean) {
+  const [list, setList] = React.useState<readonly EngineCommit[]>([]);
+  React.useEffect(() => {
+    const { source, id } = parseSourceKey(chatId);
+    if (!active || source !== "local" || !isKnownEngineChat(id)) return;
+    let gone = false;
+    engineCommits(id)
+      .catch(() => [])
+      .then((found) => {
+        if (!gone) setList(found);
       });
     return () => {
       gone = true;
@@ -423,15 +471,17 @@ function WorkspaceChangesCard({
   const [loading, setLoading] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [view, setView] = React.useState(START);
-  const { against, turn, ignoreSpace } = view;
+  const { against, turn, commit, ignoreSpace } = view;
+  const [mode, setMode] = React.useState<"unified" | "split">("unified");
   const [query, setQuery] = React.useState("");
   const repositoryBranches = useBranches(local ? null : repository, open);
   const folderBranches = useFolderBranches(chatId, local && open);
   const branches = local ? folderBranches : repositoryBranches;
+  const commits = useCommits(chatId, local && open);
   const wait = useWait({
     key: "chat-changes",
     active: open && loading,
-    subject: `${against}|${turn ?? ""}`,
+    subject: `${against}|${turn ?? ""}|${commit?.sha ?? ""}`,
     // A read that goes on behind the closed dialog does not say how long one takes.
     failed: !open || error !== null,
   });
@@ -476,8 +526,8 @@ function WorkspaceChangesCard({
       const now = { ...changes, commit, state: state.current };
       answers.current.set(now.commit, now);
       const prefix = pathPrefix(own, now);
-      // The lines of an old turn say nothing about where a line is now.
-      if (view.turn === null)
+      // The lines of an old turn or a commit say nothing about where a line is now.
+      if (!isPast(view))
         placeComments.current?.((comment) =>
           placeDraft(comment, { card: cardId, prefix, now, before }),
         );
@@ -499,21 +549,25 @@ function WorkspaceChangesCard({
       const { source, id } = parseSourceKey(chatId);
       let apply: () => void;
       try {
-        const changes = await getChatChanges(
-          id,
-          local ? "" : repository,
-          view.against,
-          source,
-          read.signal,
-          view,
-        );
+        const changes =
+          local && isKnownEngineChat(id)
+            ? await engineChanges(id, view)
+            : await getChatChanges(
+                id,
+                local ? "" : repository,
+                view.against,
+                source,
+                read.signal,
+                view,
+              );
         apply = () => show(changes, view);
       } catch (failure) {
         apply = () => {
           // Lines of another branch must not stay under the new branch's name.
           setShown(null);
           setError(
-            failure instanceof ApiError && failure.status === 409
+            (failure instanceof ApiError && failure.status === 409) ||
+              (failure instanceof EngineError && failure.code === "refused")
               ? failure.message
               : msg("agent.changes.load_failed"),
           );
@@ -594,18 +648,19 @@ function WorkspaceChangesCard({
     setTarget(null);
   }, [open, shown, loading, target]);
 
+  const past = isPast(view);
   const comments = React.useMemo<Comments>(
     () => ({
-      // A turn has the line numbers of its own time, so it shows only the comments made on it.
+      // A turn or a commit has the line numbers of its own time, so it shows only the comments made on it.
       list: (wizard?.lineComments ?? []).filter(
-        (comment) => turn === null || comment.origin?.commit === shown?.commit,
+        (comment) => !past || comment.origin?.commit === shown?.commit,
       ),
       add: (comment, file) =>
         shown && wizard?.addLineComment(withOrigin(comment, { card: cardId, answer: shown, file })),
       remove: (comment) => wizard?.removeLineComment(comment),
       edit: (comment, text) => wizard?.updateLineComment(comment, text),
     }),
-    [wizard, shown, cardId, turn],
+    [wizard, shown, cardId, past],
   );
 
   if (!available) return null;
@@ -613,6 +668,13 @@ function WorkspaceChangesCard({
   const current = against || ownBranch;
   const count = (changes: ChatChanges) =>
     formatMsg("agent.changes.files", { count: changes.file_count });
+  // The button names the layout that it gives.
+  const ModeIcon = mode === "unified" ? Columns : Rows;
+  const modeLabel = msg(
+    mode === "unified"
+      ? "submit.agentic_ide.review.split_diff"
+      : "submit.agentic_ide.review.unified_diff",
+  );
   const firstBranch = branches?.main ?? branches?.names[0] ?? "";
   return (
     <div className="px-4 py-1">
@@ -675,13 +737,23 @@ function WorkspaceChangesCard({
             </bdi>
             {local && (
               <Select
-                value={turn !== null ? `${turn}` : against ? "branch" : "uncommitted"}
-                onValueChange={(next) =>
+                value={
+                  commit
+                    ? commitValue(commit)
+                    : turn !== null
+                      ? `${turn}`
+                      : against
+                        ? "branch"
+                        : "uncommitted"
+                }
+                onValueChange={(next) => {
+                  const picked = commits.find((each) => commitValue(each) === next) ?? null;
                   pick({
                     against: next === "branch" ? firstBranch : "",
-                    turn: next === "branch" || next === "uncommitted" ? null : Number(next),
-                  })
-                }
+                    turn: picked || next === "branch" || next === "uncommitted" ? null : Number(next),
+                    commit: picked,
+                  });
+                }}
               >
                 <SelectTrigger
                   size="sm"
@@ -695,9 +767,23 @@ function WorkspaceChangesCard({
                   <SelectItem value="branch" disabled={!firstBranch}>
                     {msg("agent.changes.against_branch")}
                   </SelectItem>
+                  {turns.length > 1 && isKnownEngineChat(parseSourceKey(chatId).id) && (
+                    <SelectItem value={`${WHOLE_CHAT}`}>
+                      {engineMsg("local_engine.changes.whole_chat")}
+                    </SelectItem>
+                  )}
                   {[...turns].reverse().map((each) => (
                     <SelectItem key={each} value={`${each}`}>
                       {formatMsg("agent.changes.turn", { turn: each })}
+                    </SelectItem>
+                  ))}
+                  {commits.map((each) => (
+                    <SelectItem key={commitValue(each)} value={commitValue(each)}>
+                      <bdi className="block max-w-72 truncate">
+                        {[each.repository, each.sha.slice(0, 7), each.subject]
+                          .filter(Boolean)
+                          .join(" ")}
+                      </bdi>
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -728,6 +814,16 @@ function WorkspaceChangesCard({
                 )}
               >
                 <Paragraph className="size-3.5" aria-hidden="true" />
+              </button>
+            </TooltipButton>
+            <TooltipButton tooltip={modeLabel}>
+              <button
+                type="button"
+                aria-label={modeLabel}
+                onClick={() => setMode(mode === "unified" ? "split" : "unified")}
+                className="grid size-7 place-items-center transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <ModeIcon className="size-3.5" aria-hidden="true" />
               </button>
             </TooltipButton>
             {loading && shown && (
@@ -794,6 +890,7 @@ function WorkspaceChangesCard({
                         startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
                         comments={comments}
                         query={query}
+                        mode={mode}
                       />
                     ))}
                   </CommentBoxes.Provider>

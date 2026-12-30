@@ -1,0 +1,55 @@
+/** OpenCode asks about a tool by its name only. A card of a Skynet tool must name the exact call, or stay the CLI's own card. */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ChatStreamFrame } from "../src/chat-stream.ts";
+import { FrameBuilder } from "../src/frames.ts";
+import { serverName } from "../src/mcp.ts";
+import { DateTime, type T3Projection } from "../src/t3.ts";
+
+const OWN = serverName("chat");
+const at = DateTime.makeUnsafe(1);
+
+const call = (id: string, toolName: string, change: object = {}) => ({
+  id, toolName, runId: "run", nodeId: id, type: "dynamic_tool", status: "running", input: { name: id }, title: null, parentItemId: null,
+  nativeItemRef: { driver: "opencode", nativeId: `part_${id}`, strength: "strong" }, startedAt: at, completedAt: null, ...change,
+});
+
+function project(calls: ReadonlyArray<object>, asked?: string) {
+  const ask = { id: "row", runId: "run", nodeId: "asks", type: "approval_request", status: "waiting", requestId: "request", requestKind: "command", prompt: "*", title: asked, parentItemId: null, nativeItemRef: null, startedAt: at, completedAt: null };
+  const items = asked === undefined ? calls : [...calls, ask];
+  return {
+    visibleTurnItems: items.map((item) => ({ item })), turnItems: items, nodes: [], providerTurns: [], messages: [], attempts: [],
+    runs: [{ id: "run", status: "running", activeAttemptId: null, startedAt: at, completedAt: null, modelSelection: { model: "m" } }],
+    runtimeRequests: asked === undefined ? [] : [{ id: "request", nodeId: "asks", kind: "command", status: "pending", nativeRequestRef: { nativeId: "per_1" }, responseCapability: { type: "live" }, createdAt: at, resolvedAt: null }],
+    providerThreads: [{ id: "native", goal: null }], thread: { id: "chat", activeProviderThreadId: "native", modelSelection: { instanceId: "opencode", model: "m" } },
+  } as unknown as T3Projection;
+}
+
+function card(calls: ReadonlyArray<object>, asked: string) {
+  const frames = new FrameBuilder().next(project(calls, asked)).map(({ frame }) => frame);
+  const found = frames.find((frame): frame is Extract<ChatStreamFrame, { event: "pending_approval" }> => frame.event === "pending_approval");
+  assert.ok(found);
+  return { tool: found.data.tool, kind: found.data.kind, arguments: found.data.arguments };
+}
+const PLAIN = { tool: "command", kind: "command", arguments: {} };
+
+test("a card for a Skynet tool names the one call that runs", () => {
+  assert.deepEqual(card([call("a", `${OWN}_make_file`), call("b", `${OWN}_list`)], `${OWN}_make_file`), { tool: `${OWN}.make_file`, kind: "mcp_tool", arguments: { name: "a" } });
+});
+
+test("two calls of the tool, another server and another chat keep the CLI's card", () => {
+  const own = `${OWN}_make_file`;
+  assert.deepEqual(card([call("a", own), call("b", own)], own), PLAIN);
+  assert.deepEqual(card([call("a", own, { status: "completed", completedAt: at })], own), PLAIN);
+  assert.deepEqual(card([call("a", own)], `${OWN}_make`), PLAIN);
+  for (const name of ["skynet-x_make_file", `${OWN}x_make_file`, `${serverName("other")}_make_file`]) assert.deepEqual(card([call("a", name)], name), PLAIN);
+});
+
+test("a call starts when its arguments are there", () => {
+  const builder = new FrameBuilder();
+  const starts = (input: object, status: string) => builder.next(project([call("a", `${OWN}_make_file`, { input, status })])).flatMap(({ frame }) => (frame.event === "tool_start" ? [frame.data.arguments] : []));
+  assert.deepEqual(starts({}, "pending"), []);
+  assert.deepEqual(starts({ name: "x" }, "running"), [{ name: "x" }]);
+  assert.deepEqual(starts({ name: "x" }, "running"), []);
+  assert.deepEqual(card([call("a", `${OWN}_make_file`, { input: {}, status: "pending" })], `${OWN}_make_file`), PLAIN);
+});

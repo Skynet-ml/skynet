@@ -77,14 +77,16 @@ _LOCAL_RULES = (
     "merged or closed. This message does not approve a merge."
 )
 _LEFT_OUT = "(Skynet left out a text of the pull request here.)"
-# The wallet is empty, or the user's own key has no credit.
-_BUDGET_CODES = frozenset({"billing.insufficient_funds", "provider_quota"})
+# The wallet is empty, the user's own key has no credit, or the account of a local CLI reached its limit.
+_BUDGET_CODES = frozenset({"billing.insufficient_funds", "provider_quota", "usage_limit"})
 
 
 class TurnResponse(Protocol):
     """The part of the chat router's response that a run reads."""
 
-    body_iterator: AsyncIterable[Any]
+    @property
+    def body_iterator(self) -> AsyncIterable[Any]:
+        """The turn's stream."""
 
     async def close(self) -> None:
         """Free what the turn holds."""

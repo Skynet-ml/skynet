@@ -7,6 +7,7 @@ const {
   effortFill,
   fillMotion,
   liveEffort,
+  seedEffort,
   sentFastMode,
   sliderStops,
   stepEffort,
@@ -94,6 +95,9 @@ test("a CLI model that lists ultra shows and runs it, apart from Max", () => {
 
 test("only a model that lists persistent runs it", () => {
   assert.equal(liveEffort("persistent", ["max", "ultra", "persistent"]), "persistent");
+  assert.equal(liveEffort("ultrathink", ["high", "ultrathink"]), "ultrathink");
+  assert.equal(liveEffort("ultrathink"), "max");
+  assert.equal(cliEffort("max", ["low", "high", "ultrathink"]), "high");
   assert.equal(liveEffort("persistent", ["max", "ultra"]), "max");
   assert.equal(cliEffort("persistent", ["low", "high"]), "high");
 });
@@ -153,4 +157,14 @@ test("reduced motion keeps the color ramp and drops every effect", () => {
     assert.equal(still.heat, effortCharge(claude, level, false).heat);
     assert.deepEqual([still.sparks, still.pulse, still.spray], [0, false, 0]);
   }
+});
+
+test("a new composer keeps a CLI's own saved level, and a hosted model reads it as Max", () => {
+  for (const level of ["ultrathink", "ultracode", "ultra", "persistent"]) {
+    assert.equal(seedEffort(level, true), level);
+    assert.equal(seedEffort(level, false), "max");
+  }
+  assert.equal(seedEffort("none", true), null);
+  assert.equal(seedEffort("high", false), "high");
+  assert.equal(seedEffort(null, true), null);
 });

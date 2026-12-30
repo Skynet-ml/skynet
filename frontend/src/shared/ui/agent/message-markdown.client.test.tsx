@@ -126,7 +126,7 @@ createRequire(import.meta.url).cache[RUNTIME] = {
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
 const { drawnType } = await import("./file-actions");
-const { FileLinkContext } = await import("./markdown-media");
+const { FileLinkContext, LocalImageContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
 const { AgentBubble } = await import("./agent-bubble");
@@ -239,6 +239,28 @@ void test("leaves a remote image that the link check rejects out of the viewer",
   await React.act(async () => zoom.click());
   assert.ok(document.querySelector('[role="dialog"]'), document.body.innerHTML);
   assert.ok(button(document, "Next") === null, "the viewer offers the rejected image");
+  await unmount();
+});
+
+void test("shows an image file of this computer only where the chat can read it", async () => {
+  const text = "![a](/shop/one%20two.png) ![b](file:///shop/b.png) ![c](gone.png)";
+  const plain = await mount(text);
+  assert.equal(plain.container.querySelectorAll("img").length, 0);
+  await plain.unmount();
+  const asked: string[] = [];
+  const load = async (path: string) => {
+    asked.push(path);
+    if (path === "gone.png") throw new Error("gone");
+    return "data:image/png;base64,iVBORw0KGgo=";
+  };
+  const { container, unmount } = await mount(text, undefined, (node) => (
+    <LocalImageContext.Provider value={load}>{node}</LocalImageContext.Provider>
+  ));
+  assert.deepEqual(asked, ["/shop/one two.png", "/shop/b.png", "gone.png"]);
+  assert.equal(container.querySelectorAll('img[src^="data:"]').length, 2);
+  assert.match(container.textContent ?? "", /Image unavailable/);
+  await React.act(async () => button(container, "Open a")!.click());
+  assert.ok(document.querySelector('[role="dialog"]'));
   await unmount();
 });
 

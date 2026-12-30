@@ -99,3 +99,16 @@ export function subscriptionFromPick(value: string | null | undefined): Subscrip
     : null;
   return SUBSCRIPTION_CLIS.find((known) => known === cli) ?? null;
 }
+
+/** The host CLI provider id of a `<provider id>/<model>` id, else null. */
+export function hostCliProvider(model: string | null | undefined): string | null {
+  const slash = model?.indexOf("/") ?? -1;
+  if (!model || slash < 1 || slash === model.length - 1) return null;
+  const id = model.slice(0, slash);
+  return Object.hasOwn(HOST_CLI_PROVIDERS, id) || /^acp:./.test(id) ? id : null;
+}
+
+/** Whether `model` is a `<provider id>/<model>` id that one of the Mac's own CLIs runs. */
+export function isHostCliModelId(model: string | null | undefined): boolean {
+  return hostCliProvider(model) !== null;
+}

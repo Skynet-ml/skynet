@@ -7,6 +7,8 @@
  */
 import {
   HOST_CLI_PROVIDERS,
+  hostCliProvider,
+  isHostCliModelId,
   SUBSCRIPTION_CLIS,
   type SubscriptionCli,
   subscriptionFromPick,
@@ -25,6 +27,8 @@ import type {
 } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 import type { ModelMention } from "@/shared/ui/agent/file-mentions";
+
+export { hostCliProvider, isHostCliModelId };
 
 /**
  * The effort an agent request sends with `sent`, the model it resolved for the
@@ -105,19 +109,6 @@ export function webAgentModel(
 export const ANTIGRAVITY = "antigravity";
 // The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
 export const ANTIGRAVITY_DEFAULT = "antigravity/default";
-
-/** The host CLI provider id of a `<provider id>/<model>` id, else null. */
-export function hostCliProvider(model: string | null | undefined): string | null {
-  const slash = model?.indexOf("/") ?? -1;
-  if (!model || slash < 1 || slash === model.length - 1) return null;
-  const id = model.slice(0, slash);
-  return Object.hasOwn(HOST_CLI_PROVIDERS, id) || /^acp:./.test(id) ? id : null;
-}
-
-/** Whether `model` is a `<provider id>/<model>` id that one of the Mac's own CLIs runs. */
-export function isHostCliModelId(model: string | null | undefined): boolean {
-  return hostCliProvider(model) !== null;
-}
 
 /** Sort `rows` by CLI as the backend lists them; the ACP registry agents stay last, in their own order. */
 export function inCliOrder<T extends { value: string }>(rows: readonly T[]): T[] {

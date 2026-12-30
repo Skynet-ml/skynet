@@ -96,6 +96,8 @@ Object.assign(globalThis, {
 // An API call that a test does not answer fails as a network drop: /chat must still render.
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  // The chat list of the local engine is one long answer; a refusal would start a retry that never ends.
+  if (String(input).includes("/local/engine/v1/threads/watch")) return new Promise(() => {});
   const body = await answer(String(input), init);
   if (body === undefined) throw new TypeError("offline");
   if (body instanceof Response) return body;
@@ -250,6 +252,45 @@ let hooks: () => unknown = () => ({ hooks: [], failed: false });
 const to = (path: string, method = "GET") =>
   calls.filter((c) => c.path.endsWith(path) && c.method === method);
 
+/** The chat's update stream of the local engine. */
+let updates: ReadableStreamDefaultController<Uint8Array> | undefined;
+const emit = (...lines: unknown[]) =>
+  updates!.enqueue(new TextEncoder().encode(lines.map((line) => `${JSON.stringify(line)}\n`).join("")));
+/** What the engine knows of chat "a" after its last turn, which runs on `account` when that is not the one asked for. */
+function engineSnapshot(account?: string) {
+  const turn = to("/local/engine/turns", "POST").at(-1)!.body;
+  const turnId = `turn-${String(turn.messageId)}`;
+  const message = { turnId, createdAt: at, frames: [] };
+  return {
+    chat: { id: "a", folder: "/work/app", title: "Chat a", status: "running", model: { ...(turn.model as object), ...(account && { account }) } },
+    activeTurnId: turnId,
+    queued: [],
+    checkpoints: [],
+    hasEarlier: false,
+    steer: null,
+    messages: [{ ...message, id: turn.messageId, role: "user", text: turn.text }],
+  };
+}
+
+/** The local engine, for the calls that a turn makes. */
+function engine(path: string): unknown {
+  const missing = () =>
+    new Response(JSON.stringify({ code: "not_found", message: "no chat" }), { status: 404 });
+  if (path.endsWith("/engine/turns")) return { chatId: "a" };
+  if (path.endsWith("/threads/get"))
+    return to("/local/engine/turns", "POST").length ? { result: engineSnapshot() } : missing();
+  if (path.endsWith("/stream/open"))
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          updates = controller;
+        },
+      }),
+    );
+  if (path.endsWith("/media/attachments")) return { result: [] };
+  return undefined;
+}
+
 const server: typeof answer = (url, init) => {
   const { pathname: path, searchParams: query } = new URL(url, "http://api.test");
   const method = init?.method ?? "GET";
@@ -257,6 +298,7 @@ const server: typeof answer = (url, init) => {
   calls.push({ method, path, query, body });
   if (path.endsWith("/subagent-stop")) return { outcome: "cancelled" };
   if (method === "DELETE") return {};
+  if (method === "POST" && path.startsWith("/local/engine/")) return engine(path);
   if (method !== "GET") return undefined;
   const account = { id: "first", name: "First", default: true, paused: false };
   if (path === "/local/host-cli/accounts")
@@ -349,7 +391,12 @@ async function codexChat(caps: string[] = ["plan_mode"], toolCalls: unknown[] = 
     });
     await wait(100);
   };
-  const turns = () => to("/optimizations/generalist-agent", "POST").map((c) => c.body);
+  const turns = () =>
+    to("/local/engine/turns", "POST").map(({ body }) => ({
+      user_message: body.text,
+      interaction_mode: body.interactionMode,
+      account: (body.model as { account: string }).account,
+    }));
   return { container, show, said, send, turns };
 }
 
@@ -536,8 +583,6 @@ void test("/theme opens the settings, /pwd names the folder, and /archive says t
   assert.equal(chat.turns().length, 0);
 });
 
-let stream: ReadableStreamDefaultController<Uint8Array>;
-
 /** Chat "a" with three Codex accounts and a turn that runs on the first one. */
 async function workingChat(before?: (chat: { container: HTMLElement }) => Promise<void>) {
   const chat = await codexChat();
@@ -558,14 +603,7 @@ async function workingChat(before?: (chat: { container: HTMLElement }) => Promis
     const asked = /\/accounts\/codex-cli\/(\w+)\/status$/.exec(path)?.[1];
     if (asked)
       return { signed_in: true, name: `${asked}@example.test` };
-    const rest = server(url, init);
-    if (!path.endsWith("/optimizations/generalist-agent")) return rest;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        stream = controller;
-      },
-    });
-    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    return server(url, init);
   };
   await React.act(async () => {
     window.dispatchEvent(new window.Event(ACCOUNTS_CHANGED_EVENT));
@@ -579,18 +617,26 @@ async function workingChat(before?: (chat: { container: HTMLElement }) => Promis
     chat
       .turns()
       .slice(1)
-      .map((turn) => `${String(turn.user_message)} @ ${String(turn.cli_account)}`);
+      .map((turn) => `${String(turn.user_message)} @ ${turn.account}`);
   return { ...chat, next };
 }
 
-/** The backend moves the turn from account a0 to another one, and the turn ends there. */
-async function switchAccount(to: string) {
-  const emit = (event: string, data: unknown) =>
-    stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+/** The engine runs the turn on another account than a0, as its chat says, and the turn ends there. */
+async function switchAccount(id: string) {
+  const snapshot = engineSnapshot(`codex-${id}`);
+  const frame = (sequence: number, event: string, data: unknown) => ({
+    type: "frame",
+    turnId: snapshot.activeTurnId,
+    sequence,
+    frame: { event, data },
+  });
   await React.act(async () => {
-    emit("account_switched", { provider: "codex-cli", from: "a0", to });
-    emit("done", { assistant_message: "done", tool_calls: [], model: codex });
-    stream.close();
+    emit(
+      { type: "snapshot", snapshot },
+      frame(1, "message_patch", { chunk: "done" }),
+      frame(2, "done", { model: "gpt-test" }),
+      frame(3, "turn_end", {}),
+    );
   });
   await wait(300);
 }
@@ -625,13 +671,13 @@ void test("a switch by the backend says so one time, and the chat stays on the n
   );
   assert.deepEqual(chat.next(), [], "the backend continues the turn, so the chat sends nothing");
   await chat.send("go on");
-  assert.deepEqual(chat.next(), ["go on @ a1"]);
+  assert.deepEqual(chat.next(), ["go on @ codex-a1"]);
 });
 
 void test("a switch replaces an earlier pick of the account with no quota", async () => {
   const chat = await workingChat(({ container }) => pickAccount(container, "a0"));
-  assert.equal(chat.turns()[0]!.cli_account, "a0");
+  assert.equal(chat.turns()[0]!.account, "codex-a0");
   await switchAccount("a2");
   await chat.send("go on");
-  assert.deepEqual(chat.next(), ["go on @ a2"]);
+  assert.deepEqual(chat.next(), ["go on @ codex-a2"]);
 });

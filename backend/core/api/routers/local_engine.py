@@ -1,0 +1,430 @@
+"""The local chat engine for the desktop app's own pages.
+
+* ``GET  /local/engine/status`` — whether the engine runs.
+* ``POST /local/engine/v1/{group}/{method}`` — one method of the engine; a streamed method answers with lines of JSON.
+* ``POST /local/engine/sessions/{id}/{action}`` — an action on an open sign-in or terminal.
+* ``POST /local/engine/turns`` — send a message; the chat is created when it does not exist.
+* ``POST /local/engine/fork`` — copy a chat.
+
+Only the desktop app has these routes, and only for its one user: the engine works with the CLIs and accounts of that
+person. The browser never gets the engine's address or token, and none of its headers go to the engine. The pass-through
+does not take the methods that carry Skynet's tool server, because its token stays in the backend.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends
+from fastapi import Path as PathParam
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic.alias_generators import to_camel
+
+from ...config import settings
+from ...local import worktrees
+from ...local.picked_folders import is_picked
+from ...local.t3.client import T3Client, T3EngineError
+from ...local.t3.engine import get_engine
+from ...local.t3.tools import tool_server_for
+from ...local.t3.turns import EngineTurn, start_turn
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
+from .local_runtime import require_local_mode
+
+# Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
+# They carry a tool server, or need one.
+_CALLS = {
+    "threads": {"list", "get", "loadEarlier", "rename", "setArchived", "setPinned", "delete", "search"},
+    "stream": {"loadEarlier"},
+    "turns": {
+        "stop",
+        "stopSubagent",
+        "resumeQueue",
+        "cancelQueued",
+        "editQueued",
+        "promoteQueued",
+        "reorderQueued",
+        "setModel",
+        "setPermissionMode",
+        "setInteractionMode",
+    },
+    "approvals": {"answerApproval", "answerQuestion", "dismissQuestion"},
+    "checkpoints": {"list", "diff", "rewindOptions", "rewind"},
+    "worktrees": {"listRefs", "create", "remove", "info", "move", "fastCheckout"},
+    "chatSettings": {"get", "change"},
+    "models": {"list", "listClis", "preferences", "setFavorite", "setDefault"},
+    "providers": {"list", "refresh", "save", "remove", "searchRegistry", "signOut", "setUsageAccess"},
+    "usage": {"limits", "accounts", "context"},
+    "suggestions": {"enabled"},
+    "import": {"scan", "import"},
+    "changes": {"turns", "repositories", "preview", "commits"},
+    "git": {"createBranch", "switchBranch", "pull", "init"},
+    "pullRequests": {"link", "unlink", "setWatching", "resolve", "prepare"},
+    "files": {"list", "find", "searchText", "read", "save"},
+    "media": {"readFile", "attachments", "readAttachment"},
+    "mcp": {"failures", "signIn", "signInFinished"},
+}
+_Opened = AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]
+_STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
+    ("stream", "open"): lambda client, chat_id: client.stream(chat_id),
+    ("threads", "watch"): lambda client: client.watch("threads"),
+    ("providers", "watch"): lambda client: client.watch("providers"),
+    ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
+    ("suggestions", "watch"): lambda client, chat_id: client.watch("suggestions", chat_id),
+    ("git", "watchStatus"): lambda client, chat_id: client.watch("git", chat_id),
+    ("pullRequests", "watchLinks"): lambda client, chat_id: client.watch("pullRequests", chat_id),
+    ("git", "run"): lambda client, *args: client.open_session("git", "run", *args),
+    ("providers", "signIn"): lambda client, *args: client.open_session("providers", "signIn", *args),
+    ("terminal", "open"): lambda client, *args: client.open_session("terminal", "open", *args),
+}
+# These take a folder, or an object with one, in the place of a chat.
+_FOLDER_METHODS = {
+    ("worktrees", "listRefs"),
+    ("worktrees", "create"),
+    ("worktrees", "remove"),
+    ("pullRequests", "resolve"),
+    ("pullRequests", "prepare"),
+}
+_STATUS = {
+    "invalid": 400,
+    "unauthorized": 502,
+    "forbidden": 502,
+    "not_found": 404,
+    "refused": 409,
+    "too_large": 413,
+    "unsupported": 422,
+    "not_implemented": 501,
+    "disconnected": 503,
+}
+# A line on a quiet stream shows a closed page, so its sign-in or terminal ends too.
+_HEARTBEAT_SECONDS = 15.0
+
+_ChatId = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+# The arguments of one method, in the order of the engine's own API.
+class EngineCall(BaseModel):
+    args: list[Any] = []
+
+
+# ``data`` is base64.
+class EngineAttachment(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    name: str
+    mime_type: str
+    data: str
+
+
+class EngineTurnRequest(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    chat_id: _ChatId
+    message_id: _ChatId
+    text: str
+    model: dict[str, Any]
+    permission_mode: str
+    interaction_mode: str | None = None
+    folder: Annotated[str, StringConstraints(max_length=4096)]
+    workspace: dict[str, Any] | None = None
+    title: str
+    attachments: list[EngineAttachment] = []
+    delivery: Literal["queue", "steer", "restart"] | None = None
+
+
+class EngineForkRequest(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    chat_id: _ChatId
+    new_chat_id: _ChatId
+    after_turn_id: str | None = None
+    title: str | None = None
+    workspace: dict[str, Any] | None = None
+
+
+def _local_user(user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)]) -> AuthenticatedUser:
+    """Let only the person of this desktop app in.
+
+    Args:
+        user: The signed-in caller.
+
+    Returns:
+        The caller.
+
+    Raises:
+        DomainError: 403 ``local.not_available`` for another account.
+    """
+    if user.username != settings.local_user_email.strip().lower():
+        raise DomainError("local.not_available", status=403)
+    return user
+
+
+LocalUserDep = Annotated[AuthenticatedUser, Depends(_local_user)]
+
+
+def _error_body(error: T3EngineError) -> dict[str, str | None]:
+    """Describe an engine error for the page.
+
+    Args:
+        error: The error.
+
+    Returns:
+        ``{"code", "message", "reason"}``.
+    """
+    return {"code": error.code, "message": error.message, "reason": error.reason}
+
+
+def _refusal(error: T3EngineError) -> JSONResponse:
+    """Answer a request with an engine error.
+
+    Args:
+        error: The error.
+
+    Returns:
+        The answer with the engine's own status.
+    """
+    return JSONResponse(_error_body(error), status_code=_STATUS.get(error.code, 500))
+
+
+def _not_a_method() -> T3EngineError:
+    """Build the error for a method that the page may not call.
+
+    Returns:
+        The error.
+    """
+    return T3EngineError("not_found", "The chat engine does not have this method.")
+
+
+def _check_folder(folder: Any) -> None:
+    """Refuse a folder that the user did not pick in the app.
+
+    Args:
+        folder: The folder from the request.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked``.
+    """
+    if not isinstance(folder, str) or not is_picked(folder, settings.local_state_dir):
+        raise DomainError("local.folder_not_picked", status=403)
+
+
+def _check_worktree(folder: str, workspace: dict[str, Any] | None) -> None:
+    """Refuse an existing worktree that does not belong to the project.
+
+    Args:
+        folder: The project folder of the chat.
+        workspace: The place where the chat works, if the page chose one.
+
+    Raises:
+        DomainError: 403 ``local.folder_not_picked``.
+    """
+    if (
+        workspace is not None
+        and workspace.get("type") == "existing-worktree"
+        and worktrees.find_reusable(folder, str(workspace.get("path"))) is None
+    ):
+        raise DomainError("local.folder_not_picked", status=403)
+
+
+async def _lines(opened: _Opened) -> AsyncGenerator[bytes, None]:
+    """Give a stream of the engine as lines of JSON. The first item is empty: it only shows that the stream is open.
+
+    Args:
+        opened: The stream, not yet open.
+
+    Yields:
+        The lines. An engine error after the start is the last line.
+
+    Raises:
+        T3EngineError: The stream did not open.
+    """
+    async with opened as updates:
+        yield b""
+        pending: asyncio.Future[dict[str, Any] | None] | None = None
+        try:
+            while True:
+                pending = pending or asyncio.ensure_future(anext(updates, None))
+                # Not ``wait_for``: its cancel would lose a line.
+                done, _ = await asyncio.wait({pending}, timeout=_HEARTBEAT_SECONDS)
+                if not done:
+                    yield b'{"type":"heartbeat"}\n'
+                    continue
+                line = pending.result()
+                pending = None
+                if line is None:
+                    return
+                yield json.dumps(line, ensure_ascii=False).encode() + b"\n"
+        except T3EngineError as error:
+            yield json.dumps({"type": "error", "error": _error_body(error)}, ensure_ascii=False).encode() + b"\n"
+        finally:
+            if pending is not None:
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError, T3EngineError):
+                    await pending
+
+
+async def _streamed(client: T3Client, group: str, method: str, args: list[Any]) -> Response:
+    """Open a streamed method. An error before the first line keeps its own status.
+
+    Args:
+        client: The engine's client.
+        group: The method's group.
+        method: The method.
+        args: The arguments.
+
+    Returns:
+        The streamed answer.
+
+    Raises:
+        T3EngineError: The arguments do not fit, or the engine refused.
+    """
+    try:
+        opened = _STREAMS[group, method](client, *args)
+    except TypeError:
+        raise T3EngineError("invalid", "The arguments do not fit this method.") from None
+    lines = _lines(opened)
+    await anext(lines)
+    return StreamingResponse(lines, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+
+def create_local_engine_router() -> APIRouter:
+    """Build the routes of the local chat engine.
+
+    Returns:
+        The router.
+    """
+    router = APIRouter(
+        prefix="/local/engine",
+        # Before the sign-in, so the routes do not exist outside the desktop app.
+        dependencies=[Depends(require_local_mode)],
+        include_in_schema=False,
+    )
+
+    @router.get("/status")
+    async def status(user: LocalUserDep) -> dict[str, str | None]:
+        """Tell whether the engine runs.
+
+        Args:
+            user: The person of this app.
+
+        Returns:
+            ``{"state", "message"}``.
+        """
+        return get_engine().status()
+
+    @router.post("/v1/{group}/{method}")
+    async def call(group: str, method: str, body: EngineCall, user: LocalUserDep) -> Response:
+        """Call one method of the engine.
+
+        Args:
+            group: The method's group.
+            method: The method.
+            body: The arguments.
+            user: The person of this app.
+
+        Returns:
+            ``{"result"}``, the lines of a streamed method, or the engine's error.
+        """
+        if (group, method) in _FOLDER_METHODS:
+            first = body.args[0] if body.args else None
+            await asyncio.to_thread(_check_folder, first.get("folder") if isinstance(first, dict) else first)
+        try:
+            if (group, method) in _STREAMS:
+                return await _streamed(get_engine().client(), group, method, body.args)
+            if method not in _CALLS.get(group, ()):
+                raise _not_a_method()
+            return JSONResponse({"result": await get_engine().client().call(group, method, *body.args)})
+        except T3EngineError as error:
+            return _refusal(error)
+
+    @router.post("/sessions/{session_id}/{action}")
+    async def session_action(
+        # The id becomes a part of the engine's path.
+        session_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9-]{1,100}$")],
+        action: Literal["reply", "cancel", "write", "resize", "close"],
+        body: EngineCall,
+        user: LocalUserDep,
+    ) -> Response:
+        """Act on an open sign-in or terminal.
+
+        Args:
+            session_id: The id from the first line of the session's stream.
+            action: The action.
+            body: The arguments.
+            user: The person of this app.
+
+        Returns:
+            ``{"result": null}`` or the engine's error.
+        """
+        try:
+            await get_engine().client().call_session(session_id, action, *body.args)
+        except T3EngineError as error:
+            return _refusal(error)
+        return JSONResponse({"result": None})
+
+    @router.post("/turns")
+    async def send_turn(body: EngineTurnRequest, user: LocalUserDep) -> Response:
+        """Send one message of the user.
+
+        Args:
+            body: The message and the chat's choices.
+            user: The person of this app.
+
+        Returns:
+            ``{"chatId"}`` or the engine's error.
+        """
+        # An empty folder is a chat without a project.
+        if body.folder:
+            await asyncio.to_thread(_check_folder, body.folder)
+        await asyncio.to_thread(_check_worktree, body.folder, body.workspace)
+        turn = EngineTurn(
+            chat_id=body.chat_id,
+            message_id=body.message_id,
+            text=body.text,
+            model=body.model,
+            permission_mode=body.permission_mode,
+            interaction_mode=body.interaction_mode,
+            folder=body.folder,
+            workspace=body.workspace,
+            title=body.title,
+            attachments=[item.model_dump(by_alias=True) for item in body.attachments],
+            delivery=body.delivery,
+            unattended=False,
+        )
+        try:
+            return JSONResponse({"chatId": await start_turn(user.username, turn)})
+        except T3EngineError as error:
+            return _refusal(error)
+
+    @router.post("/fork")
+    async def fork(body: EngineForkRequest, user: LocalUserDep) -> Response:
+        """Copy a chat and give the copy its own tool server.
+
+        Args:
+            body: The chat, the new id and the turn where the copy ends.
+            user: The person of this app.
+
+        Returns:
+            ``{"result"}`` with the new chat, or the engine's error.
+        """
+        try:
+            client = get_engine().client()
+            if body.workspace is not None:
+                chats = await client.call("threads", "list")
+                folder = next((chat["folder"] for chat in chats if chat["id"] == body.chat_id), "")
+                await asyncio.to_thread(_check_worktree, folder, body.workspace)
+            request = body.model_dump(by_alias=True, exclude_none=True)
+            tool_server = await tool_server_for(body.new_chat_id, user.username)
+            if tool_server is not None:
+                request["toolServer"] = tool_server
+            return JSONResponse({"result": await client.call("threads", "fork", request)})
+        except T3EngineError as error:
+            return _refusal(error)
+
+    return router

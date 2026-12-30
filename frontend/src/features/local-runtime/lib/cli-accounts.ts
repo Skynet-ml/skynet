@@ -63,6 +63,14 @@ const LOGIN_PROVIDERS: Readonly<Record<string, string>> = {
   droid: "acp:factory-droid",
 };
 
+type EngineUpdate = (provider?: string, account?: string | null) => Promise<boolean>;
+let updateEngine: EngineUpdate | null = null;
+
+/** Set by engine-accounts.ts. An import of that file here makes a circle, and this file loads without the app in tests. */
+export function onEngineUpdate(update: EngineUpdate): void {
+  updateEngine = update;
+}
+
 /**
  * Tell every open list about a change that the app made, and keep the state it left `login` in.
  * The event's detail is the CLI that changed, so that the model list asks only that one.
@@ -70,7 +78,12 @@ const LOGIN_PROVIDERS: Readonly<Record<string, string>> = {
 export function tellAccountsChanged(login?: string, usable?: boolean, provider = login?.split("@")[0]): void {
   if (login) keepSignIn(login, usable);
   const detail = provider && Object.hasOwn(LOGIN_PROVIDERS, provider) ? LOGIN_PROVIDERS[provider] : provider;
-  window.dispatchEvent(new CustomEvent(ACCOUNTS_CHANGED_EVENT, { detail }));
+  const tell = () => window.dispatchEvent(new CustomEvent(ACCOUNTS_CHANGED_EVENT, { detail }));
+  tell();
+  // The model list also comes from the engine, which reads the change after this.
+  void updateEngine?.(detail, login && (login.split("@")[1] ?? null)).then((updated) => {
+    if (updated) tell();
+  });
 }
 
 /**

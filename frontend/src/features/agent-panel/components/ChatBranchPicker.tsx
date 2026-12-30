@@ -3,6 +3,12 @@
 import * as React from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
+import { isKnownEngineChat } from "@/features/local-engine/chats";
+import {
+  engineBranches,
+  moveEngineChat,
+  switchEngineBranch,
+} from "@/features/local-engine/files";
 import {
   getChatBranches,
   switchChatBranch,
@@ -57,7 +63,10 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
     const mine = ++latest.current;
     const { source, id } = parseSourceKey(chatId);
     try {
-      const found = await getChatBranches(id, source);
+      const found =
+        source === "local" && isKnownEngineChat(id)
+          ? await engineBranches(id)
+          : await getChatBranches(id, source);
       if (mine === latest.current) setState(found);
     } catch {
       // A chat with no folder on this computer has no branch to show.
@@ -79,14 +88,20 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
   const blocked = busy || state.busy_chats.length > 0;
   const label = state.current ?? msg("agent.branch.detached");
 
-  const change = async (name: string, create: boolean) => {
+  const { source, id } = parseSourceKey(chatId);
+  const engine = source === "local" && isKnownEngineChat(id);
+
+  const change = async (name: string, create: boolean, worktree: string | null = null) => {
     if (saving || blocked) return;
     const mine = ++latest.current;
-    const { source, id } = parseSourceKey(chatId);
     setSaving(true);
     setError(null);
     try {
-      const next = await switchChatBranch(id, name, create, source);
+      const next = !engine
+        ? await switchChatBranch(id, name, create, source)
+        : worktree
+          ? await moveEngineChat(id, worktree)
+          : await switchEngineBranch(id, name, create);
       if (mine !== latest.current) return;
       setState(next);
       setOpen(false);
@@ -97,8 +112,9 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
       setSaving(false);
     }
   };
+  // Git keeps a branch in one folder. An engine chat can move to that folder.
   const canPick = (branch: WorktreeBranch) =>
-    !blocked && !saving && !branch.current && !branch.worktree_path;
+    !blocked && !saving && !branch.current && (engine || !branch.worktree_path);
 
   return (
     <PopoverPrimitive.Root
@@ -152,7 +168,7 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
                 event.preventDefault();
                 // Enter never makes a branch: a typing error would make a wrong one.
                 const first = exact ?? shown[0];
-                if (needle && first && canPick(first)) void change(first.name, false);
+                if (needle && first && canPick(first)) void change(first.name, false, first.worktree_path);
               }}
               placeholder={msg("agent.branch.search")}
               aria-label={msg("agent.branch.search")}
@@ -172,7 +188,7 @@ export function ChatBranchPicker({ chatId, busy }: { chatId: string; busy: boole
                   type="button"
                   aria-current={branch.current || undefined}
                   disabled={!canPick(branch)}
-                  onClick={() => void change(branch.name, false)}
+                  onClick={() => void change(branch.name, false, branch.worktree_path)}
                   className={cn(COMPACT_POPOVER_ITEM_CLASS, "disabled:cursor-default")}
                 >
                   <GitBranch className={COMPACT_POPOVER_ICON_CLASS} />

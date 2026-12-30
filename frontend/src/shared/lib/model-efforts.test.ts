@@ -46,6 +46,7 @@ test("a default-on thinker runs its catalog default, and a non-thinker runs none
 
 test("ultra has its own name, and a retired level reads as Max", () => {
   assert.equal(effortLabel("ultra"), "agent.model_menu.effort_ultra");
+  assert.equal(effortLabel("ultrathink"), "agent.model_menu.effort_ultrathink");
   assert.equal(effortLabel("persistent"), "agent.model_menu.effort_persistent");
   assert.equal(effortLabel("ultracode"), "agent.model_menu.effort_max");
 });

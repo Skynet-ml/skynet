@@ -7,7 +7,16 @@ const stubs: Record<string, string> = {
   "@/shared/ui/agent/message-time": "export const parseMessageTime = () => undefined;",
   "@/shared/ui/agent/turn-stats": "export const parseTurnStats = () => undefined;",
   "@/shared/lib/thinking-segments": "export const parseThinkingRows = () => undefined;",
-  "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({});",
+  "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({}); export const isLocalMode = () => false;",
+  "@/features/local-engine": "export class EngineError extends Error {} export const forkEngineChat = 0;",
+  // No chat is in the local engine here; `conversation-api.engine.test.ts` has those.
+  "@/features/local-engine/chats":
+    "export const isKnownEngineChat = () => false;" +
+    ["deleteEngineChat", "engineChatResumed", "engineSummary", "followEngineChats", "knownEngineChat", "knownEngineChats", "linkEngineChats", "mergeEngineChats", "noteEngineChat", "patchEngineChat", "planRewind", "readEngineChat", "runRewind", "searchEngineChats", "turnAfter"]
+      .map((name) => `export const ${name} = 0;`)
+      .join(""),
+  "./engine-history": "export const engineRows = 0;",
+  "./engine-media": "export const engineMedia = 0;",
   "@/shared/lib/messages": "export const msg = (key) => key;",
   "@/shared/lib/api":
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = (...a) => fetch(...a);" +

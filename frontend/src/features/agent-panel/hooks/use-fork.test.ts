@@ -8,6 +8,8 @@ const stubs: Record<string, string> = {
   "react-toastify":
     "export const toast = { info: (k) => globalThis.forkTestToasts.push(k), error: (k) => globalThis.forkTestToasts.push(k) };",
   "@/shared/lib/messages": "export const msg = (k) => k;",
+  "@/features/local-engine/fork-place":
+    "export const useForkPlace = () => ({ askForkPlace: async () => null, forkPlaceQuestion: null });",
   "../lib/conversation-api":
     "export const forkConversation = (id, turns) => new Promise((resolve) =>" +
     " globalThis.forkTestCalls.push({ id, turns, resolve }));" +

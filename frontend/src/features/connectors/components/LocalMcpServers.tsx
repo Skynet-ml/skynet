@@ -30,6 +30,7 @@ import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { RemovableRow } from "@/shared/ui/list-motion";
+import type { McpFailure } from "@/features/local-engine";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, isSignInError, NAME_RE } from "../lib/mcp-servers";
 import { shownApproval, shownCommand, shownUrl } from "../lib/shown-command";
@@ -59,6 +60,25 @@ const SOURCE_SLUGS: Record<string, string> = {
   Antigravity: "antigravity",
   OpenCode: "opencode",
 };
+
+// The engine's name for each of those CLIs that reports a server that did not start.
+const FAILURE_SOURCES: Record<string, string> = {
+  claudeAgent: "Claude Code",
+  codex: "Codex",
+  githubCopilot: "Copilot",
+};
+
+/** The failure of the CLI's own copy of this server, which Skynet's status does not show. */
+export function cliFailure(
+  server: LocalMcpServer,
+  failures: readonly McpFailure[] | null,
+): McpFailure | undefined {
+  return failures?.find(
+    (failure) =>
+      FAILURE_SOURCES[failure.driver] === server.source &&
+      failure.server === (server.cli_name ?? server.name),
+  );
+}
 
 type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending";
 
@@ -152,13 +172,20 @@ function LocalToolApprovals({
 export function LocalServerRow({
   server,
   busy,
+  failure,
+  cliSigningIn = false,
   onConnect,
+  onCliSignIn,
   onMove,
   onChange,
   onRemoved,
 }: {
   server: LocalMcpServer;
   busy: boolean;
+  /** The CLI that this server came from could not start its own copy. */
+  failure?: McpFailure;
+  cliSigningIn?: boolean;
+  onCliSignIn?: (failure: McpFailure) => Promise<void>;
   onConnect: () => void;
   /** Move the server to the account; absent for one that only this Mac can use. */
   onMove?: () => void;
@@ -243,6 +270,13 @@ export function LocalServerRow({
           {server.enabled && !connected && (
             <ConnectAction name={server.name} busy={busy} onClick={onConnect} />
           )}
+          {connected && failure?.signIn && onCliSignIn && (
+            <ConnectAction
+              name={server.name}
+              busy={cliSigningIn}
+              onClick={() => void run(() => onCliSignIn(failure))}
+            />
+          )}
           {connected && (
             <RowAction
               label={formatMsg("connectors.mcp.tools", { name: server.name })}
@@ -290,6 +324,13 @@ export function LocalServerRow({
       {errorText && (
         <p role="alert" className="mt-1.5 text-xs text-destructive">
           {errorText}
+        </p>
+      )}
+      {server.enabled && failure && (
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
+          {formatMsg(failure.signIn ? "local_engine.mcp.sign_in" : "local_engine.mcp.failed", {
+            cli: server.source ?? "",
+          })}
         </p>
       )}
       <ToolsReveal show={toolsOpen && connected}>

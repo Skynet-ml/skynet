@@ -1,0 +1,150 @@
+/** Starts and stops one unmodified T3 server that belongs to this process. */
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import type { Writable } from "node:stream";
+import type { DesktopBackendBootstrap } from "./t3.ts";
+
+/** T3 exit codes after which a restart cannot help. */
+export const FATAL_EXIT_CODES: Record<number, string> = {
+  76: "This T3 build cannot read the existing database.",
+  77: "A managed policy on this computer refused the T3 server.",
+  78: "Another T3 server already uses this base folder.",
+};
+
+export interface SidecarOptions {
+  /** T3's `apps/server/dist/bin.mjs`, or the same file from an official release archive. */
+  readonly entry: string;
+  /** Skynet's own T3 folder. Never `~/.t3`. */
+  readonly baseDir: string;
+  /** Node >= 26.15 (or ^24.24). */
+  readonly nodePath: string;
+  /** The full environment of the server. The CLIs that T3 starts inherit it. */
+  readonly env: Readonly<Record<string, string>>;
+  readonly port?: number;
+  readonly startTimeoutMs?: number;
+  /** Written only when the base folder has no settings yet. */
+  readonly initialSettings?: Readonly<Record<string, unknown>>;
+  /** Command placed in front of Node, for example `sandbox-exec -f profile`. Tests use it. */
+  readonly wrapper?: ReadonlyArray<string>;
+}
+
+export interface Sidecar {
+  readonly httpBaseUrl: string;
+  readonly port: number;
+  readonly pid: number;
+  /** Secret. Exchange it with `connect()`; valid for this server start only. */
+  readonly bootstrapToken: string;
+  readonly logPath: string;
+  readonly exited: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
+  stop(): Promise<void>;
+}
+
+/** Update checks, update installs and the model manifest download are off. */
+export const QUIET_SETTINGS = { autoUpdateProviders: false, enableProviderUpdateChecks: false } as const;
+
+export const QUIET_ENV = {
+  T3CODE_TELEMETRY_ENABLED: "false",
+  T3CODE_TELEMETRY_TIER: "off",
+  T3CODE_OTEL_SDK_DISABLED: "true",
+  DO_NOT_TRACK: "1",
+} as const;
+
+/** The server ended before it was ready. */
+export class SidecarStartError extends Error {
+  readonly code: number | null;
+  constructor(message: string, code: number | null) {
+    super(message);
+    this.name = "SidecarStartError";
+    this.code = code;
+  }
+}
+
+export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
+  mkdirSync(join(options.baseDir, "userdata"), { recursive: true, mode: 0o700 });
+  const settingsPath = join(options.baseDir, "userdata", "settings.json");
+  if (!existsSync(settingsPath)) {
+    const temporary = `${settingsPath}.${process.pid}`;
+    writeFileSync(temporary, JSON.stringify({ ...QUIET_SETTINGS, ...options.initialSettings }, null, 2), { mode: 0o600 });
+    renameSync(temporary, settingsPath);
+  }
+  const port = options.port ?? (await freePort());
+  const bootstrapToken = randomBytes(32).toString("hex");
+  const envelope: DesktopBackendBootstrap = {
+    mode: "desktop",
+    noBrowser: true,
+    port,
+    host: "127.0.0.1",
+    t3Home: options.baseDir,
+    desktopBootstrapToken: bootstrapToken,
+    shellEnvironmentPrepared: true,
+    tailscaleServeEnabled: false,
+    tailscaleServePort: 443,
+  };
+  const logPath = join(options.baseDir, "sidecar.log");
+  const log = openSync(logPath, "a", 0o600);
+  const [command, ...args] = [...(options.wrapper ?? []), options.nodePath, options.entry, "--bootstrap-fd", "3"];
+  const child = spawn(command!, args, {
+    cwd: options.baseDir,
+    env: { ...options.env, ...QUIET_ENV },
+    stdio: ["ignore", log, log, "pipe"],
+  });
+  closeSync(log);
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+    child.once("error", () => resolve({ code: null, signal: null }));
+  });
+  const pipe = child.stdio[3] as Writable;
+  pipe.on("error", () => {}); // The exit result below explains a server that died early.
+  pipe.end(`${JSON.stringify(envelope)}\n`);
+
+  const httpBaseUrl = `http://127.0.0.1:${port}`;
+  try {
+    await waitUntilReady(httpBaseUrl, exited, logPath, options.startTimeoutMs ?? 60_000);
+  } catch (error) {
+    await stopChild(child, exited);
+    throw error;
+  }
+  return { httpBaseUrl, port, pid: child.pid!, bootstrapToken, logPath, exited, stop: () => stopChild(child, exited) };
+}
+
+async function waitUntilReady(base: string, exited: Sidecar["exited"], logPath: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let ended: Awaited<Sidecar["exited"]> | undefined;
+  void exited.then((result) => (ended = result));
+  while (Date.now() < deadline) {
+    if (ended) {
+      const reason = FATAL_EXIT_CODES[ended.code ?? -1] ?? readFileSync(logPath, "utf8").slice(-1500);
+      throw new SidecarStartError(`T3 server stopped during start (code ${ended.code}). ${reason}`, ended.code);
+    }
+    try {
+      const response = await fetch(`${base}/.well-known/t3/environment`, { signal: AbortSignal.timeout(2000) });
+      if (response.ok) return;
+    } catch {
+      // Not listening yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`T3 server was not ready after ${timeoutMs} ms. Log: ${logPath}`);
+}
+
+async function stopChild(child: ChildProcess, exited: Sidecar["exited"]): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+  await exited;
+  clearTimeout(timer);
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address ? resolve(address.port) : reject(new Error("No port"))));
+    });
+  });
+}

@@ -127,6 +127,7 @@ async function mount(
       own = { signed_in: false, ready: false, sign_out: own.sign_out };
       return json({ signed_in: false });
     }
+    if (path === "/local/engine/status") return json({ state: "off", message: null });
     if (path.endsWith("/status")) {
       await gate;
       const id = path.split("/").at(-2)!;

@@ -1,0 +1,81 @@
+/** Models of each CLI account, and what the CLI can do. */
+import type { Context } from "./context.ts";
+import { fromModelSelection, toModelSelection } from "./ids.ts";
+import { hasPlanMode } from "./plan-mode.ts";
+import { id, WS_METHODS, type ServerProvider } from "./t3.ts";
+import { LocalChatError, type CliInfo, type ModelInfo, type ModelsApi } from "./types.ts";
+
+type Capabilities = Pick<CliInfo, "steer" | "images" | "replySuggestions">;
+
+/**
+ * T3 sends these facts only for a session that runs (`ChatSnapshot.steer`), so before that they come from its
+ * adapters: `supportsActiveSteering`, `supportsImagePrompts` and `prompt_suggestion.updated`. Check them again
+ * after each T3 update. `null`: the CLI says it when a session starts. T3's shared ACP adapter passes on the
+ * suggestions that such a CLI sends.
+ */
+const CAPABILITIES: Readonly<Record<string, Capabilities>> = {
+  claudeAgent: { steer: true, images: true, replySuggestions: true },
+  codex: { steer: true, images: true, replySuggestions: true },
+  githubCopilot: { steer: true, images: true, replySuggestions: false },
+  opencode: { steer: true, images: true, replySuggestions: false },
+  cursor: { steer: true, images: true, replySuggestions: false },
+  muse: { steer: true, images: true, replySuggestions: false },
+  pi: { steer: true, images: true, replySuggestions: true },
+  kiro: { steer: true, images: null, replySuggestions: null },
+  antigravity: { steer: null, images: true, replySuggestions: null },
+  fx: { steer: null, images: null, replySuggestions: null },
+  acpRegistry: { steer: null, images: null, replySuggestions: null },
+};
+const UNKNOWN: Capabilities = { steer: null, images: null, replySuggestions: null };
+
+function toModel(model: ServerProvider["models"][number]): ModelInfo {
+  return {
+    id: model.slug,
+    name: model.name,
+    isDefault: model.isDefault === true,
+    options: (model.capabilities?.optionDescriptors ?? []).map((option) => ({
+      id: option.id,
+      label: option.label,
+      type: option.type,
+      choices: option.type === "select" ? option.options.map((choice) => ({ id: choice.id, label: choice.label, isDefault: choice.isDefault === true })) : [],
+      ...(option.currentValue === undefined ? {} : { current: option.currentValue }),
+      ...(option.role === undefined ? {} : { role: option.role }),
+    })),
+  };
+}
+
+export function createModels({ connection }: Context): ModelsApi {
+  const providers = async () => (await connection.call(WS_METHODS.serverGetConfig, {})).providers;
+  return {
+    async list(account) {
+      const provider = (await providers()).find((entry) => entry.instanceId === account);
+      if (!provider) throw new LocalChatError("not_found", `There is no account ${account}.`);
+      return provider.models.map(toModel);
+    },
+    async listClis() {
+      return (await providers()).map((provider) => ({
+        account: provider.instanceId,
+        driver: provider.driver,
+        name: provider.displayName ?? provider.instanceId,
+        enabled: provider.enabled,
+        installed: provider.installed,
+        ...(CAPABILITIES[provider.driver] ?? UNKNOWN),
+        planMode: hasPlanMode(provider),
+        models: provider.models.map(toModel),
+      }));
+    },
+    async preferences() {
+      const { favorites, defaultModelSelection } = await connection.call(WS_METHODS.serverGetSettings, {});
+      return {
+        favorites: (favorites ?? []).map(({ provider, model }) => ({ account: provider, model })),
+        defaultModel: defaultModelSelection && fromModelSelection(defaultModelSelection),
+      };
+    },
+    async setFavorite(account, model, favorite) {
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { setModelFavorites: [{ provider: id(account), model, favorite }] } });
+    },
+    async setDefault(model) {
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultModelSelection: model ? toModelSelection(model) : null } });
+    },
+  };
+}

@@ -18,6 +18,7 @@ from ...local.chat_providers.acp import AcpError
 from ...local.cli_accounts import FIRST
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.session_import import CliSession, SessionMessage
+from ...local.t3.client import T3DisconnectedError
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, read_session_start
 from ...storage.models import AgentConversationModel, AgentMessageModel
@@ -290,3 +291,49 @@ def test_an_acp_cli_that_fails_gives_a_clear_error(folder: Path, monkeypatch: py
     ):
         assert response.status_code == 502
         assert response.json()["detail"] == "Grok Build could not give its sessions."
+
+
+def test_the_engines_chats_get_rows(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat that only the engine has gets a row, and an engine that is off gives 503.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+    """
+    http, store = _app()
+    at = "2026-01-04T00:00:00.000Z"
+    chat: dict[str, object] = {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "title": "New",
+        "folder": str(folder),
+        "pinned": False,
+        "createdAt": at,
+        "updatedAt": at,
+    }
+
+    async def call(*_call: str) -> list[dict[str, object]]:
+        """Give the engine's chat list.
+
+        Returns:
+            The list.
+        """
+        return [chat]
+
+    engine = SimpleNamespace(client=lambda: SimpleNamespace(call=call))
+    monkeypatch.setattr(local_session_import, "get_engine", lambda: engine)
+    assert http.post("/local/cli-sessions/links").json() == {"added": 1}
+    with store._session_factory() as db:
+        [row] = db.query(AgentConversationModel).all()
+        assert (row.id, row.username, row.title) == (chat["id"], "alice", "New")
+    assert http.get(f"/local/cli-sessions/history/{chat['id']}").json() == {"resumed": None}
+
+    def off() -> None:
+        """Fail as an engine that does not run.
+
+        Raises:
+            T3DisconnectedError: Always.
+        """
+        raise T3DisconnectedError("disconnected", "off")
+
+    engine.client = off
+    assert http.post("/local/cli-sessions/links").status_code == 503

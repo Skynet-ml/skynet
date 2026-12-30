@@ -1,0 +1,96 @@
+/** The chat list: an archived chat stays in it, also after a new connection and a reconnect. */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { openLocalChat, startSidecar, type LocalChat, type Sidecar } from "../src/index.ts";
+import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions } from "./harness.ts";
+import { T3Connection } from "../src/connection.ts";
+import { createMcp } from "../src/mcp.ts";
+import { Shell } from "../src/shell.ts";
+import { ORCHESTRATION } from "../src/t3.ts";
+import { createThreads } from "../src/threads.ts";
+
+const model = { account: FAKE_ACCOUNT, model: "default" };
+const connect = (sidecar: Sidecar) => openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
+const until = async (check: () => boolean, what: string) => {
+  for (let tries = 0; !check(); tries++) {
+    assert.ok(tries < 400, `No ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+};
+
+test("archive keeps the chat in the list; restore, rename, restart and delete show the right state", async () => {
+  const baseDir = makeBaseDir();
+  const folder = join(baseDir, "project");
+  mkdirSync(folder);
+  let sidecar = await startSidecar(sidecarOptions(baseDir));
+  const chat = await connect(sidecar);
+  let next: LocalChat | undefined;
+  const entry = async (from = chat) => (await from.threads.list()).find((item) => item.id === "kept");
+  try {
+    await chat.threads.create({ id: "kept", folder, title: "Kept", model, permissionMode: "approval-required" });
+    await chat.threads.setArchived("kept", true);
+    assert.equal((await entry())?.archived, true);
+
+    // Restore works at once, and the thread update clears the local archive time.
+    await chat.threads.setArchived("kept", false);
+    assert.equal((await entry())?.archived, false);
+    await chat.threads.setArchived("kept", true);
+
+    // The same connection after a restart of T3.
+    const { port } = sidecar;
+    await sidecar.stop();
+    sidecar = await startSidecar({ ...sidecarOptions(baseDir), port });
+    await until(() => chat.connectionState === "connected", "reconnect");
+    assert.equal((await entry())?.archived, true);
+
+    // A restart of the engine with T3 still alive: a second sign-in with the same token.
+    next = await connect(sidecar);
+    assert.equal((await entry(next))?.archived, true);
+    await until(() => chat.connectionState === "closed", "end of the older client");
+    await assert.rejects(chat.turns.stop("kept"), { code: "refused", message: /Another client/ });
+
+    await next.threads.setArchived("kept", false);
+    assert.equal((await entry(next))?.archived, false);
+    await next.threads.setArchived("kept", true);
+    await next.threads.delete("kept");
+    assert.equal(await entry(next), undefined);
+  } finally {
+    await next?.close();
+    await chat.close();
+    await sidecar.stop();
+  }
+});
+
+test("the git identity of a folder does not empty the list", async () => {
+  const baseDir = makeBaseDir();
+  const plain = join(baseDir, "plain");
+  const git = join(baseDir, "git");
+  mkdirSync(plain);
+  mkdirSync(git);
+  for (const args of [["init", "-q"], ["remote", "add", "origin", "https://example.invalid/owner/repo.git"]])
+    execFileSync("/usr/bin/git", args, { cwd: git, env: sidecarOptions(baseDir).env });
+  const sidecar = await startSidecar(sidecarOptions(baseDir));
+  const raw = await T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
+  const shell = new Shell(raw);
+  try {
+    let identity: () => void = () => {};
+    const arrived = new Promise<void>((resolve) => (identity = resolve));
+    raw.subscribe(ORCHESTRATION.subscribeShell, () => ({}), (item) => {
+      if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots?.includes(git)) identity();
+    }, assert.fail);
+    const threads = createThreads({ connection: raw, shell }, createMcp({ connection: raw, shell }));
+    await threads.create({ id: "in-plain", folder: plain, title: "Plain", model, permissionMode: "approval-required" });
+    await threads.create({ id: "in-git", folder: git, title: "Git", model, permissionMode: "approval-required" });
+    await arrived;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual((await threads.list()).map((entry) => [entry.id, entry.folder]).sort(), [["in-git", git], ["in-plain", plain]]);
+  } finally {
+    shell.close();
+    await raw.close();
+    await sidecar.stop();
+  }
+});

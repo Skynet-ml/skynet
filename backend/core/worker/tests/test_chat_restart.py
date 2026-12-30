@@ -11,13 +11,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from ...api.routers import generalist_agent
 from ...config import settings
+from ...local.t3.tests.fake_turns import DONE, FakeTurns, failed
 from ...service_gateway.agents.chat_stop import TurnEnd
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base
 from .. import chat_restart
@@ -239,3 +242,47 @@ def test_stop_ends_the_turn_as_closed_by_the_app(engine: Engine) -> None:
         return end
 
     assert asyncio.run(run()).cause == "app_closed"
+
+
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize(
+    ("events", "busy"), [(DONE, False), (failed("provider_error"), False), (failed("usage_limit"), False), ([], True)]
+)
+def test_a_cut_turn_goes_to_the_engine_only(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]], busy: bool, known: bool
+) -> None:
+    """The engine continues its own chats itself. Another chat goes to it once, and the old agent does not start."""
+    turns, old = FakeTurns(events, busy=busy), MagicMock()
+    monkeypatch.setattr(generalist_agent, "engine_started", AsyncMock())
+    monkeypatch.setattr(generalist_agent, "chat_summary", AsyncMock(return_value={"id": "c1"} if known else None))
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", turns)
+    monkeypatch.setattr(generalist_agent, "run_generalist_agent", old)
+    picks = {"contextWindow": "200k"}
+    bundle = {"cli_account": "second", "fast_mode": True, "interaction_mode": "plan"}
+    RestartContinuer(engine).note_start("c1", "alice", 1, {**_OPTIONS, "model_options": picks, **bundle})
+
+    async def run() -> RestartContinuer:
+        """Run one start of the app.
+
+        Returns:
+            Its continuer.
+        """
+        continuer = RestartContinuer(engine)
+        generalist_agent.create_generalist_agent_router(
+            job_store=SimpleNamespace(engine=engine), restart_continuer=continuer
+        )
+        continuer.start()
+        if continuer._task is not None:
+            await continuer._task
+        return continuer
+
+    for _ in range(2):
+        continuer = asyncio.run(run())
+        assert (continuer._ends, continuer._chains) == (set(), {})
+    expected: dict[str, Any] = {"username": "alice", "text": CONTINUE_PROMPT, "chat_id": "c1", "pick": _PICK}
+    expected |= {"effort": None, "trust_mode": "ask", "options": picks}
+    expected |= {"account_id": "second", "fast": True, "interaction_mode": "plan"}
+    assert turns.calls == ([] if known else [expected])
+    assert [closed.await_count for closed in turns.closed] == ([] if known or busy else [1])
+    assert list(chat_restart._journal().glob("*.json")) == []
+    old.assert_not_called()

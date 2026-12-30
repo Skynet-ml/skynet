@@ -176,6 +176,19 @@ describe("job VMs", () => {
     expect(calls().at(-1)).toMatch(/^container delete --force job-1 box-2 /);
   });
 
+  it("removes only the VMs of its own copy", async () => {
+    const list = [
+      { configuration: { id: "normal", labels: { skynet: "sandbox", "skynet.job": "a" } } },
+      { configuration: { id: "two", labels: { skynet: "sandbox", "skynet.job": "b", "skynet.app": "two" } } },
+      { configuration: { id: "three", labels: { skynet: "sandbox", "skynet.app": "three" } } },
+    ];
+    fs.writeFileSync(path.join(dir, "list.json"), JSON.stringify(list));
+    await removeSandboxes(ctx);
+    expect(calls().at(-1)).toMatch(/^container delete --force normal /);
+    await removeSandboxes({ ...ctx, appName: "two" });
+    expect(calls().at(-1)).toMatch(/^container delete --force two /);
+  });
+
   it("returns no ids for unreadable output", async () => {
     fs.writeFileSync(path.join(dir, "list.json"), "not json");
     expect(await listSandboxes(ctx)).toEqual([]);

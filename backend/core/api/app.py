@@ -77,6 +77,7 @@ from ..local.cli_auto_update import CliAutoUpdater
 from ..local.cli_probe import probe_env
 from ..local.skills_sync import SkillsSyncTimer
 from ..local.storage_cleanup import StorageCleanupTimer
+from ..local.t3.engine import get_engine as get_chat_engine
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -179,6 +180,7 @@ from .routers.local_chat_secrets import create_local_chat_secrets_router
 from .routers.local_cli_mcp import create_local_cli_mcp_router
 from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_dictation import create_local_dictation_router
+from .routers.local_engine import create_local_engine_router
 from .routers.local_host_status import create_local_host_status_router
 from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
@@ -675,6 +677,8 @@ def _local_stop_handler(
     lose_turns()
     for end in (app_terminal.close_all, quit_commands):
         loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
+    # The end of its open streams lets uvicorn finish their requests.
+    loop.call_soon_threadsafe(get_chat_engine().request_stop)
     loop.call_soon_threadsafe(close_schedules)
     if callable(original_handler):
         original_handler(signum, frame)
@@ -889,7 +893,7 @@ class UnstorableTextMiddleware:
 
 
 class _SSEFriendlyGZipResponder(GZipResponder):
-    """GZip responder that forwards ``text/event-stream`` bodies verbatim.
+    """GZip responder that forwards ``text/event-stream`` and ``application/x-ndjson`` bodies verbatim.
 
     Starlette's stock responder compresses streaming bodies chunk-by-chunk,
     which would buffer every SSE flush. This bypasses compression entirely once
@@ -907,7 +911,7 @@ class _SSEFriendlyGZipResponder(GZipResponder):
         super().__init__(app, minimum_size, compresslevel=compresslevel)
         self._passthrough = False
 
-    async def send_with_gzip(self, message: Message) -> None:
+    async def send_with_compression(self, message: Message) -> None:
         """Forward SSE responses raw; defer everything else to the gzip path.
 
         Args:
@@ -915,11 +919,11 @@ class _SSEFriendlyGZipResponder(GZipResponder):
         """
         if message["type"] == "http.response.start":
             content_type = Headers(raw=message["headers"]).get("content-type", "")
-            self._passthrough = content_type.startswith("text/event-stream")
+            self._passthrough = content_type.startswith(("text/event-stream", "application/x-ndjson"))
         if self._passthrough:
             await self.send(message)
             return
-        await super().send_with_gzip(message)
+        await super().send_with_compression(message)
 
 
 class SSEFriendlyGZipMiddleware(GZipMiddleware):
@@ -1090,6 +1094,7 @@ def create_app(
         schedule_runner.start()
         if settings.local_mode:
             restart_continuer.start()
+            await get_chat_engine().start()
         follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
@@ -1173,6 +1178,7 @@ def create_app(
                     signal.signal(sig, original_handler)
             # Also here, for a server that stops without the signal.
             end_detached_turns()
+            engine_stop = loop.create_task(get_chat_engine().stop())
             stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(stop_at):
@@ -1202,7 +1208,7 @@ def create_app(
             # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
             runners = (schedule_runner, follow_up_runner, restart_continuer)
             runner_stops = {loop.create_task(runner.stop()) for runner in runners}
-            await asyncio.wait({*runner_stops, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
+            await asyncio.wait({*runner_stops, *closing_tasks, engine_stop}, timeout=max(0.0, stop_at - loop.time()))
             for sweeper in (
                 queue_metrics_refresher,
                 orphan_sweeper,
@@ -1766,6 +1772,7 @@ def create_app(
     app.include_router(create_local_terminal_router(job_store=job_store))
     app.include_router(create_local_project_actions_router())
     app.include_router(create_local_worktrees_router(job_store=job_store))
+    app.include_router(create_local_engine_router())
     app.include_router(create_local_upkeep_router(job_store=job_store))
     app.include_router(create_local_pasted_secrets_router())
     app.include_router(create_local_activity_router(job_store=job_store), tags=["Auth"])

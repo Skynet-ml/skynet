@@ -1,0 +1,193 @@
+"""Tests for the engine's copy of Skynet's accounts, with a fake engine and a temporary HOME."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import shlex
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.config import settings
+from core.local import cli_accounts, cli_settings
+from core.local.chat_providers import registry
+from core.local.t3 import accounts
+from core.local.t3.client import T3InvalidError
+
+
+class FakeEngine:
+    """Keep the accounts that a sync saves."""
+
+    def __init__(self, rows: dict[str, Any] | None = None, refuse: str | None = None) -> None:
+        """Create the engine.
+
+        Args:
+            rows: Its accounts by id.
+            refuse: The id of an account whose settings it refuses.
+        """
+        self.rows = dict(rows or {})
+        self.refuse = refuse
+        self.calls: list[tuple[str, Any]] = []
+
+    async def call(self, group: str, method: str, *args: Any) -> Any:
+        """Answer one ``providers`` call.
+
+        Args:
+            group: The group.
+            method: The method.
+            *args: Its arguments.
+
+        Returns:
+            The accounts for ``list``, else nothing.
+        """
+        assert group == "providers"
+        if method == "list":
+            return [{"account": name} for name in self.rows]
+        self.calls.append((method, args[0]))
+        if method == "save":
+            if args[0]["account"] == self.refuse:
+                raise T3InvalidError("invalid", "no")
+            self.rows[args[0]["account"]] = args[0]
+        elif method == "remove":
+            del self.rows[args[0]]
+        else:
+            assert method == "setOrder"
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Use an empty HOME and data folder, and three CLIs.
+
+    Args:
+        tmp_path: The folder.
+        monkeypatch: The patcher.
+
+    Yields:
+        Nothing.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "data"))
+
+    async def provider_list() -> list[dict[str, Any]]:
+        """List the CLIs of this test.
+
+        Returns:
+            The rows.
+        """
+        names = ["claude-code", "pi", "copilot", "acp:kimi"]
+        return [{"id": name, "name": name, "label": None, "enabled": name != "copilot"} for name in names]
+
+    monkeypatch.setattr(registry, "provider_list", provider_list)
+    accounts._Saved.client = None
+    yield
+    accounts._Saved.client = None
+
+
+def test_engine_account_ids_are_valid_and_different() -> None:
+    """Every id passes the engine's rule, and each account has its own."""
+    added = "0123456789abcdef" * 2
+    names = ["claude-code", "codex-cli", "copilot", "acp:factory-droid", "acp:" + "a.b" * 40]
+    ids = [accounts.engine_account(name, account) for name in names for account in ("first", added)]
+    assert len(set(ids)) == len(ids)
+    assert all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", name) for name in ids)
+    assert ids[0] == "claudeAgent"
+    with pytest.raises(ValueError):
+        accounts.engine_account("openai")
+
+
+def test_sync_names_the_folder_of_each_account() -> None:
+    """The second account of a CLI gets its own folder, and the first keeps the CLI's own."""
+    claude = cli_accounts.add("claude-code").id
+    pi = cli_accounts.add("pi").id
+    engine = FakeEngine()
+    kept = asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert [(row.provider_id, row.account_id) for row in kept] == [
+        ("claude-code", "first"),
+        ("claude-code", claude),
+        ("pi", "first"),
+        ("pi", pi),
+        ("copilot", "first"),
+        ("acp:kimi", "first"),
+    ]
+    assert "homePath" not in engine.rows["claudeAgent"]["config"]
+    folder = cli_accounts.folder_env("claude-code", claude)["CLAUDE_CONFIG_DIR"]
+    assert engine.rows[f"claudeAgent-{claude}"]["config"]["homePath"] == folder
+    assert engine.rows["pi"]["environment"] == []
+    assert {row["name"]: row["value"] for row in engine.rows[f"pi-{pi}"]["environment"]} == cli_accounts.folder_env(
+        "pi", pi
+    )
+    assert engine.rows["githubCopilot"]["enabled"] is False
+    assert engine.rows["acp-kimi"]["driver"] == "acpRegistry"
+    assert engine.rows["acp-kimi"]["config"] == {"source": "registry", "agentId": "kimi", "customModels": []}
+
+
+def test_sync_saves_only_changes_and_removes_only_its_own() -> None:
+    """A second sync saves nothing, a changed setting saves one CLI, and only accounts that Skynet made go."""
+    gone = "claudeAgent-" + "a" * 32
+    engine = FakeEngine({"codex": {}, "mine": {}, gone: {}, "acp-old": {}})
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert {"codex", "mine"} <= set(engine.rows)
+    assert not {gone, "acp-old"} & set(engine.rows)
+    engine.calls.clear()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.calls == []
+    cli_settings.save_settings("claude-code", {"values": {"autoCompactTokens": 200000}})
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert [(name, spec["account"]) for name, spec in engine.calls] == [("save", "claudeAgent")]
+    assert engine.rows["claudeAgent"]["config"]["autoCompactWindow"] == "200000"
+
+
+def test_sync_sends_the_users_order_only_when_it_changes() -> None:
+    """The engine gets the accounts in the user's order, and again after a new order."""
+    second = cli_accounts.add("claude-code").id
+    engine = FakeEngine()
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.calls[-1] == ("setOrder", ["claudeAgent", f"claudeAgent-{second}", "pi", "githubCopilot", "acp-kimi"])
+    engine.calls.clear()
+    cli_accounts.reorder("claude-code", [second, "first"])
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.calls == [
+        ("setOrder", [f"claudeAgent-{second}", "claudeAgent", "pi", "githubCopilot", "acp-kimi"]),
+    ]
+
+
+def test_claude_folders_and_chrome_become_launch_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user's flags stay first, a folder that is gone is left out, and the user's own Chrome flag wins."""
+    folder = tmp_path / "it's here"
+    folder.mkdir()
+    values = {"extraFolders": [str(folder), str(tmp_path / "gone")], "chrome": False, "launchFlags": "--verbose"}
+    monkeypatch.setattr(cli_settings, "settings_for", lambda _id: cli_settings.CliSettings(None, {}, values))
+    config = accounts._config("claude-code", "first")
+    assert config is not None
+    assert shlex.split(config["launchArgs"]) == ["--verbose", f"--add-dir={folder}", "--no-chrome"]
+    assert config["autoCompactWindow"] == "400000"
+    values["launchFlags"] = "--chrome"
+    config = accounts._config("claude-code", "first")
+    assert config is not None
+    assert "--no-chrome" not in config["launchArgs"]
+
+
+def test_a_registry_agent_runs_the_users_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine gets the path of the user's own program, and still the agent of the registry."""
+    monkeypatch.setattr(cli_settings, "own_program", lambda _id: "/opt/kimi")
+    assert accounts._config("acp:kimi", "first") == {
+        "source": "registry",
+        "agentId": "kimi",
+        "commandPath": "/opt/kimi",
+        "customModels": [],
+    }
+
+
+def test_a_refused_account_does_not_stop_the_others() -> None:
+    """The refused account is not in the answer, and the next sync tries it again."""
+    engine = FakeEngine(refuse="claudeAgent")
+    kept = asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert [row.engine_id for row in kept] == ["pi", "githubCopilot", "acp-kimi"]
+    engine.refuse = None
+    assert len(asyncio.run(accounts.sync(engine))) == 4  # ty: ignore[invalid-argument-type]

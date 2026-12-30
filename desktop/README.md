@@ -216,6 +216,9 @@ These variables are for development and tests:
 | `SKYNET_DESKTOP_THEME` | `light` or `dark` |
 | `SKYNET_DESKTOP_NO_UPDATE` | `1` turns off the update check |
 | `SKYNET_DESKTOP_PG_VOLUME` | Use this `container` volume for Postgres instead of `skynet-local-pgdata`, so a test run does not touch your data. Only a plain volume name is accepted |
+| `SKYNET_DESKTOP_ENGINE_DIR` | Not in a packaged app. Use the chat engine in this folder. See `docs/local-engine.md` |
+| `SKYNET_DESKTOP_DEV_NAME` | Not in a packaged app. A short name, for example `two`, that makes a second copy beside another Skynet: app `Skynet two`, its own data folder, Postgres container, volume and database (`skynet_two`), and links `skynet-two://`. A hosted sign-in cannot return to this copy. An app version without the `skynet.app` label still removes the sandbox VMs of this copy |
+| `SKYNET_DESKTOP_PORT_BASE` | The first of the 57 ports of the named copy. The default is 48200 |
 
 ## Releases
 

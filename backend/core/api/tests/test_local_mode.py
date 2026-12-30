@@ -253,6 +253,25 @@ def test_cli_commands_list_the_chat_folder_commands(
     assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [row], "more": True}
     assert asked == [("kiro", repo)]
 
+    async def engine_commands(provider: str, account: str, folder: Path | None) -> Any:
+        """Answer as a ready engine.
+
+        Args:
+            provider: The provider id.
+            account: The account id.
+            folder: The chat's folder.
+
+        Returns:
+            No commands, which is also an answer.
+        """
+        asked.append((f"engine {provider} {account}", folder))
+        return [], False
+
+    monkeypatch.setattr("core.api.routers.local_runtime.engine_commands", engine_commands)
+    assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [], "more": False}
+    assert get(provider="kiro", folder=str(tmp_path / "other")).status_code == 403
+    assert asked[1:] == [("engine kiro first", repo)]
+
 
 def test_cli_hooks_need_a_picked_folder_and_a_cli_that_lists_them(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

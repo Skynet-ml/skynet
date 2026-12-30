@@ -97,6 +97,8 @@ Object.assign(globalThis, {
 // An API call that a test does not answer fails as a network drop: /chat must still render.
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  // The chat list of the local engine is one long answer; a refusal would start a retry that never ends.
+  if (String(input).includes("/local/engine/v1/threads/watch")) return new Promise(() => {});
   const body = await answer(String(input), init);
   if (body === undefined) {
     // A chat on this Mac sends nothing until it knows the CLI accounts.

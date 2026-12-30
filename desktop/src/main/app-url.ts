@@ -10,9 +10,15 @@ let scheme: string = APP_SCHEMES.production;
 /**
  * Pick this build's URL scheme from its hosted target stamp, with the same rule
  * as app_callback_uri in backend/core/local/hosted_link.py. No stamp means a
- * release build, so it keeps skynet://.
+ * release build, so it keeps skynet://. A named development copy gets its own
+ * scheme, so it never takes the links of the installed app. The hosted pages
+ * do not know that scheme, so a hosted sign-in cannot return to such a copy.
  */
-export function useAppScheme(stamp: string | null): void {
+export function useAppScheme(stamp: string | null, devName?: string): void {
+  if (devName) {
+    scheme = `${APP_SCHEMES.production}-${devName}`;
+    return;
+  }
   scheme = stamp?.trim().toLowerCase() === "staging" ? APP_SCHEMES.staging : APP_SCHEMES.production;
 }
 

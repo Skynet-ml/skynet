@@ -41,6 +41,7 @@ import {
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 import { ACCOUNT_CLIS, ACCOUNTS_CHANGED_EVENT, listAccountsOf } from "../lib/cli-accounts";
+import { engineHasAntigravity, readEngineLists, withEngineModels } from "../lib/engine-models";
 import { loadAccounts } from "./use-cli-accounts";
 
 /** Whether the CLI rows of a chat's accounts are known, still load, or did not load. */
@@ -98,15 +99,19 @@ const ACCOUNT_PARAMS = {
   "acp:factory-droid": "droid_account",
 } as const;
 
+/** The account of `cli` that the query `accounts` names; null for its default one. */
+const accountIn = (cli: string, accounts: string): string | null =>
+  Object.hasOwn(ACCOUNT_PARAMS, cli)
+    ? new URLSearchParams(accounts).get(ACCOUNT_PARAMS[cli as keyof typeof ACCOUNT_PARAMS])
+    : null;
+
 /**
  * The key of a CLI's record: the CLI and, for a CLI with accounts, the account that `accounts` names.
  * OpenCode's models also depend on the folder. It is escaped, so it adds no other "@" or "?".
  */
 function recordKey(cli: string, accounts: string): string {
   const query = new URLSearchParams(accounts);
-  const account = Object.hasOwn(ACCOUNT_PARAMS, cli)
-    ? query.get(ACCOUNT_PARAMS[cli as keyof typeof ACCOUNT_PARAMS])
-    : null;
+  const account = accountIn(cli, accounts);
   const folder = cli === "opencode" ? query.get("folder") : null;
   return `${cli}@${account ?? ""}${folder ? `?${encodeURIComponent(folder)}` : ""}`;
 }
@@ -139,9 +144,10 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
   const query = new URLSearchParams(accounts);
   if (only) query.set("provider", only);
   const search = query.size ? `?${query}` : "";
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, {
-    method: "GET",
-  });
+  const [res, engine] = await Promise.all([
+    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, { method: "GET" }),
+    readEngineLists(),
+  ]);
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
   const body = (await res.json()) as {
     models: HostCliModel[];
@@ -149,6 +155,7 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
     failed?: boolean;
   };
   if (body.failed) throw new Error(`host CLI models: ${only} did not list them`);
+  body.models = withEngineModels(body.models, engine, (cli) => accountIn(cli, accounts));
   // Its sign-in can take minutes. A list of every CLI in that time has only Antigravity's default.
   if (only === ANTIGRAVITY) load = ++hostCliNumber;
   const signedOut = body.signed_out ?? [];
@@ -305,7 +312,7 @@ const antigravityFailed = () =>
  * browser sign-in when nobody is signed in, so no other list starts it.
  */
 export function listPickedCli(model: string | null): void {
-  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY) listAntigravity();
+  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY && !engineHasAntigravity()) listAntigravity();
 }
 
 /** The lists that a turn's model came from: their accounts, and the last load or new record before the turn. */

@@ -159,6 +159,8 @@ import {
   useLocalAgentMenuModels,
   useCliCommands,
   useLocalSkills,
+  useEngineChatSettings,
+  useEngineSuggestion,
 } from "@/features/local-runtime";
 import {
   SETTINGS_TABS,
@@ -209,6 +211,7 @@ import {
   type SpentKeys,
 } from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
+import { PERMISSION_MODES } from "../lib/engine-turn-input";
 import { idleCompactAt } from "../lib/idle-compact";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -1018,6 +1021,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         agent.openConversation(id, hideKickoffs(detail.messages), {
           savedAt: detail.updatedAt,
           keyPick: detail.keyPick,
+          goal: detail.goal,
         });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
@@ -1618,6 +1622,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             messages: hideKickoffs(detail.messages),
             updatedAt: detail.updatedAt,
             keyPick: detail.keyPick,
+            goal: detail.goal,
           }
         );
       });
@@ -1813,7 +1818,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const [deletingChat, setDeletingChat] = React.useState<string | null>(null);
   const { removeChat, question: worktreeQuestion } = useWorktreeQuestion();
   const chatMedia = useChatMedia(draftId);
-  const { forking, handleFork } = useFork({
+  const { forking, handleFork, forkPlaceQuestion } = useFork({
     agent,
     store,
     liveChatRef,
@@ -2937,6 +2942,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onConfirm={() => void confirmDelete()}
       />
       {worktreeQuestion}
+      {forkPlaceQuestion}
     </>
   );
   const runSlash = React.useCallback(
@@ -3182,7 +3188,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       blocked: rewinding ? "turn" : contextCompact.blocked,
     };
   }, [cliProvider, cliCompacts, contextCompact, agentSend, rewinding]);
-  const { compactIdle } = useDevicePrefs();
+  const { compactIdle, suggestions } = useDevicePrefs();
+  const engineSuggestion = useEngineSuggestion(agentConversationId, suggestions);
+  useEngineChatSettings(agentConversationId, PERMISSION_MODES[savedMode], compactIdle);
   const usedTokens = agent.contextUsage?.usedTokens ?? null;
   // Only Claude Code: the 70 minutes are the life of Claude's prompt cache. With messages in the tray
   // a new one goes before them, and one behind a compaction could not.
@@ -3290,6 +3298,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <RewindDialog
         open={rewindDialog.open}
         files={rewindDialog.files}
+        changes={rewindDialog.plan}
+        again={rewindDialog.again}
         onConfirm={rewindDialog.onConfirm}
         onClose={rewindDialog.onClose}
       />
@@ -3345,6 +3355,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   <SkillsContext.Provider value={shownSkills}>
                     <UiActionsContext.Provider value={uiActions}>
                       <ChatFileLinks
+                        chatId={agentConversationId}
                         folder={webChat ? null : localFolder}
                         messages={agent.messages}
                       >
@@ -3692,7 +3703,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                   model: agent.model,
                   chatId: agent.conversationId,
                   // T3 Code shows a local CLI's prompt suggestion as the composer's ghost hint.
-                  provided: agent.promptSuggestions[0] ?? null,
+                  provided: agent.promptSuggestions[0] ?? engineSuggestion.text,
+                  agentSuggests: engineSuggestion.inEngine,
                 }
           }
           barStart={

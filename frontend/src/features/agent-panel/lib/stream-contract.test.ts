@@ -12,6 +12,15 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import type { useGeneralistAgent as Hook } from "../hooks/use-generalist-agent";
 
 const stubs: Record<string, string> = {
+  "../lib/engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => false; export const isEngineTurn = () => false;",
+  "./engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => false; export const isEngineTurn = () => false;" +
+    ["answerEngineApproval", "answerEngineQuestion", "engineChatOf", "joinEngineTurn", "runEngineTurn", "stopEngineSubagent", "stopEngineTurn"]
+      .map((name) => `export const ${name} = () => null;`)
+      .join(""),
   "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
@@ -42,7 +51,7 @@ const stubs: Record<string, string> = {
     " const stream = globalThis.contractStreams.shift();" +
     " return stream ? new Response(stream) : new Response(null, { status: 410 }); };",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
-  "../lib/chat-media": "export const deleteChatMedia = async () => {};",
+  "../lib/chat-media": "export const deleteChatMedia = async () => {}; export const knownMedia = (id) => ({ id, name: `${id}.txt`, kind: 'document' });",
 };
 const src = new URL("../../../", import.meta.url);
 registerHooks({

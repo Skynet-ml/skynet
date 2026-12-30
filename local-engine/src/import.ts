@@ -1,0 +1,123 @@
+/** Old sessions of the CLIs. T3 reads Claude, Codex and Pi files itself, and asks ACP agents for their list. */
+import type { Context } from "./context.ts";
+import type { PendingImports } from "./pending-imports.ts";
+import { projectFor } from "./project.ts";
+import { ORCHESTRATION, WS_METHODS, id, type RpcInput } from "./t3.ts";
+import { LocalChatError, type ImportApi } from "./types.ts";
+
+type Entry = Awaited<ReturnType<ImportApi["scan"]>>[number];
+type Result = Awaited<ReturnType<ImportApi["import"]>>[number];
+type AcpSession = RpcInput<typeof WS_METHODS.serverImportAcpRegistrySession>;
+
+/** Without `pending`, a folder import is refused: a stop in the middle could leave its chats on full access. */
+export function createImport(context: Context, pending?: PendingImports): ImportApi {
+  const { connection, shell } = context;
+  /** How to import each entry of the last scan. */
+  let found = new Map<string, () => Promise<ReadonlyArray<string>>>();
+
+  /** T3 has no call for the projects alone. The first item of the list stream has them all. */
+  async function projects() {
+    let stop = () => {};
+    try {
+      return await new Promise<ReadonlyArray<{ readonly id: AcpSession["projectId"]; readonly workspaceRoot: string }>>((resolve, reject) => {
+        stop = connection.subscribe(
+          ORCHESTRATION.subscribeShell,
+          () => ({}),
+          (item) => {
+            if (item.kind === "snapshot") resolve(item.snapshot.projects);
+          },
+          reject,
+        );
+      });
+    } finally {
+      stop();
+    }
+  }
+
+  async function importFolder(folder: string): Promise<ReadonlyArray<string>> {
+    if (!pending) throw new LocalChatError("unsupported", "A folder import needs a state file (`stateFile`) for its permission modes.");
+    const projectId = await projectFor(context, folder);
+    const imported = () => shell.summaries().filter((chat) => chat.id.startsWith("import:") && shell.thread(chat.id).projectId === projectId);
+    const before = new Set(imported().map((chat) => chat.id));
+    pending.begin(projectId);
+    const { importedCount } = await connection.call(WS_METHODS.agentSessionsImport, { projectId: id(projectId), expectedWorkspaceRoot: folder });
+    const ids = await shell.until(() => {
+      const added = imported().filter((chat) => !before.has(chat.id));
+      return added.length >= importedCount ? added.map((chat) => chat.id) : undefined;
+    });
+    // T3 gives these chats full access. Nobody chose that, so they ask first.
+    await Promise.all(ids.map((chatId) => pending.secure(chatId)));
+    return ids;
+  }
+
+  async function importAcp(session: AcpSession): Promise<ReadonlyArray<string>> {
+    const { threadId } = await connection.call(WS_METHODS.serverImportAcpRegistrySession, session);
+    await shell.until(() => shell.summaries().find((chat) => chat.id === threadId));
+    return [threadId];
+  }
+
+  return {
+    async scan() {
+      await shell.ready();
+      const next = new Map<string, () => Promise<ReadonlyArray<string>>>();
+      const entries: Entry[] = [];
+      const { candidates } = await connection.call(WS_METHODS.agentSessionsScan, {});
+      for (const { path, title, sources, threadCount, lastActiveAt } of candidates) {
+        const entryId = `folder:${path}`;
+        next.set(entryId, () => importFolder(path));
+        entries.push({ id: entryId, driver: sources.join(", "), title, folder: path, updatedAt: lastActiveAt ?? "", chats: threadCount });
+      }
+
+      const { providers } = await connection.call(WS_METHODS.serverGetConfig, {});
+      const accounts = providers.filter((provider) => provider.enabled && provider.nativeSessions?.canList);
+      for (const project of accounts.length ? await projects() : []) {
+        for (const { instanceId, driver } of accounts) {
+          let cursor: string | undefined;
+          try {
+            do {
+              const page = await connection.call(WS_METHODS.serverListAcpRegistrySessions, {
+                instanceId,
+                projectId: project.id,
+                ...(cursor ? { cursor: id(cursor) } : {}),
+              });
+              for (const session of page.sessions) {
+                // T3 runs an imported session in the project's folder, so a session of another folder does not belong to it.
+                if (session.cwd !== project.workspaceRoot || (session.importedThreadId && !session.nativeHistoryPending)) continue;
+                const entryId = `${instanceId}:${session.sessionId}`;
+                if (next.has(entryId)) continue;
+                const title = session.title?.trim() || null;
+                const updatedAt = session.updatedAt?.trim() || null;
+                next.set(entryId, () => importAcp({ instanceId, projectId: project.id, sessionId: session.sessionId, title: title && id(title), updatedAt: updatedAt && id(updatedAt) }));
+                entries.push({ id: entryId, driver, title: title ?? session.sessionId, folder: session.cwd, updatedAt: updatedAt ?? "" });
+              }
+              cursor = page.longNextCursor ?? page.nextCursor ?? undefined;
+            } while (cursor);
+          } catch (error) {
+            entries.push({ id: `error:${instanceId}:${project.id}`, driver, title: instanceId, folder: project.workspaceRoot, updatedAt: "", error: (error as Error).message });
+          }
+        }
+      }
+      found = next;
+      return entries;
+    },
+
+    async import(sessionIds) {
+      const results: Result[] = [];
+      for (const sessionId of sessionIds) {
+        const run = found.get(sessionId);
+        if (!run) {
+          results.push({ sessionId, chatId: null, error: "This session is not in the last scan. Scan again." });
+          continue;
+        }
+        try {
+          const chatIds = await run();
+          if (chatIds.length === 0) results.push({ sessionId, chatId: null, error: "T3 found nothing new to import in this folder." });
+          for (const chatId of chatIds) results.push({ sessionId, chatId, error: null });
+        } catch (error) {
+          results.push({ sessionId, chatId: null, error: (error as Error).message });
+        }
+      }
+      return results;
+    },
+  };
+}

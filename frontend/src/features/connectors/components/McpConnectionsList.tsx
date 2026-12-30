@@ -86,6 +86,7 @@ import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { SpotlightMask } from "@/features/experience/spotlight";
+import { useMcpFailures } from "@/features/local-engine";
 import {
   CONNECTORS_CHANGED_EVENT,
   mcpClientApp,
@@ -114,6 +115,7 @@ import {
 import { ConnectorPage } from "./ConnectorPage";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
 import {
+  cliFailure,
   CommandServerForm,
   DEFAULT_MODE,
   LocalServerRow,
@@ -1235,6 +1237,7 @@ export function McpConnectionsList({
     useMcpConnections();
   const links = useConnectors();
   const mac = useLocalMcpServers();
+  const cliServers = useMcpFailures();
   const local = isLocalMode();
   const account = useLinkedAccount();
   // On the Mac, remote servers live on the linked hosted account, so an unlinked Mac adds none.
@@ -2179,18 +2182,27 @@ export function McpConnectionsList({
               )}
             </DatasetLinkRow>
           ))}
-          {foundMac.map((server) => (
-            <LocalServerRow
-              key={`mac:${server.name}`}
-              server={server}
-              busy={mac.busy.has(server.name) || starting === server.name}
-              onConnect={() => void mac.connect(server.name)}
-              onMove={canMove(server) ? () => moveToAccount(server) : undefined}
-              onChange={(next) => mac.update(server.name, next)}
-              onRemoved={() => mac.update(server.name, null)}
-            />
-          ))}
+          {foundMac.map((server) => {
+            const failure = cliFailure(server, cliServers.failures);
+            return (
+              <LocalServerRow
+                key={`mac:${server.name}`}
+                server={server}
+                busy={mac.busy.has(server.name) || starting === server.name}
+                failure={failure}
+                cliSigningIn={!!failure && cliServers.signingIn === failure}
+                onConnect={() => void mac.connect(server.name)}
+                onCliSignIn={cliServers.signIn}
+                onMove={canMove(server) ? () => moveToAccount(server) : undefined}
+                onChange={(next) => mac.update(server.name, next)}
+                onRemoved={() => mac.update(server.name, null)}
+              />
+            );
+          })}
         </RowList>
+      )}
+      {cliServers.failures && foundCount > 0 && (
+        <p className="text-xs text-muted-foreground">{msg("local_engine.mcp.no_tools")}</p>
       )}
 
       {adding && (

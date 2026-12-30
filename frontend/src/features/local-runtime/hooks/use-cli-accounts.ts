@@ -18,6 +18,7 @@ import {
   noteSignIn,
   tellAccountsChanged,
 } from "../lib/cli-accounts";
+import { signOutEverywhere } from "../lib/engine-accounts";
 import { hostCliProvider } from "../lib/local-models";
 import { getLoginStatus } from "./use-host-cli-providers";
 
@@ -135,11 +136,8 @@ export async function orderCliAccounts(provider: string, ids: string[]): Promise
 
 /** Sign an account out through its CLI. */
 export async function signOutCliAccount(provider: string, id: string): Promise<void> {
-  await change(
-    provider,
-    `${accountPath(provider, id)}/logout`,
-    { method: "POST" },
-    accountLogin(provider, id),
+  await signOutEverywhere(provider, id, () =>
+    change(provider, `${accountPath(provider, id)}/logout`, { method: "POST" }, accountLogin(provider, id)),
   );
 }
 
@@ -187,11 +185,8 @@ export async function providerSignIn(
 
 /** Sign out a CLI that keeps one account. */
 export async function signOutProvider(provider: string): Promise<void> {
-  await change(
-    provider,
-    `/local/host-cli/providers/${encodeURIComponent(provider)}/logout`,
-    { method: "POST" },
-    provider,
+  await signOutEverywhere(provider, null, () =>
+    change(provider, `/local/host-cli/providers/${encodeURIComponent(provider)}/logout`, { method: "POST" }, provider),
   );
 }
 

@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...config import settings
+from ...local.cli_catalog import RetiredEffort
 from ...service_gateway.agents.chat_pull_requests import others_could_write, turn_on
 from ...storage.models import AgentConversationModel, ChatPullRequestModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -41,7 +42,7 @@ class ChatPullRequests(BaseModel):
 class FollowUpRequest(BaseModel):
     follow_up: bool
     model: str | None = Field(default=None, max_length=255)
-    reasoning_effort: ReasoningEffort | None = None
+    reasoning_effort: ReasoningEffort | RetiredEffort | Literal["persistent"] | None = None
     locale: str | None = Field(default=None, max_length=16)
     trust_mode: Literal["supervised", "auto_accept_edits", "auto", "full_access"] | None = None
 

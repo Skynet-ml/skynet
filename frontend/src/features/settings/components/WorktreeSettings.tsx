@@ -8,6 +8,7 @@ import {
   listConversations,
   WORKTREE_SETTINGS_EVENT,
 } from "@/features/agent-panel";
+import { engineCall } from "@/features/local-engine";
 import {
   getProjectWorktreeSettings,
   getWorktreeSettings,
@@ -24,6 +25,7 @@ import {
   Folders,
   GearSix,
   GitBranch,
+  Lightning,
   Terminal,
   type Icon,
 } from "@/shared/ui/icons";
@@ -145,6 +147,30 @@ async function localProjects(): Promise<string[]> {
   return [...new Set(paths)];
 }
 
+/** Clone a new worktree from a kept checkout. Nothing without the engine. */
+function FastCheckoutRow() {
+  const [on, setOn, change] = useSaved<boolean>();
+  React.useEffect(() => {
+    let gone = false;
+    engineCall<boolean>("worktrees", "fastCheckout")
+      .then((read) => !gone && setOn(read))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [setOn]);
+  if (on === null) return null;
+  return (
+    <PrefSwitch
+      icon={Lightning}
+      label={msg("local_engine.worktree.fast_checkout")}
+      description={msg("local_engine.worktree.fast_checkout.description")}
+      checked={on}
+      onChange={(next) => change(next, () => engineCall<boolean>("worktrees", "fastCheckout", next))}
+    />
+  );
+}
+
 /** Where new local chats start, for all projects and for one. Nothing without worktree support. */
 export function WorktreeSettings() {
   const [settings, setSettings, change] = useSaved<Settings>();
@@ -192,6 +218,7 @@ export function WorktreeSettings() {
         checked={settings.start_from_origin}
         onChange={(on) => save({ start_from_origin: on })}
       />
+      <FastCheckoutRow />
       <TextRow
         icon={Folders}
         label={msg("settings.worktrees.folder")}

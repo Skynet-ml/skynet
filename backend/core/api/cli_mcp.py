@@ -13,6 +13,9 @@ The user grants a permission mode with the sign-in. It is a hard ceiling: no
 turn of an agent runs above it, and a chat above it refuses the agent's
 messages. The app does not store a chat's mode. A chat counts as looser than
 every limit when its newest message did not come through this server.
+
+The chat engine keeps the chats of the CLIs that it runs. For those the tools
+ask the engine, which also knows each chat's real mode.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -48,6 +51,22 @@ from ..constants import WAKE_MARK
 from ..local import cli_accounts, cli_mcp_state
 from ..local.cli_catalog import CLI_PROVIDER_IDS
 from ..local.picked_folders import PICKED_FOLDERS_FILE, is_picked
+from ..local.t3.client import T3EngineError
+from ..local.t3.engine import get_engine
+from ..local.t3.tools import CHAT_MODES, WORKING
+from ..local.t3.turns import PERMISSION_MODES as ENGINE_MODES
+from ..local.t3.turns import (
+    ChatBusyError,
+    EngineRun,
+    EngineTurn,
+    composer_choice,
+    engine_model,
+    engine_started,
+    keeps_model,
+    kept_account,
+    open_turn,
+    uses_engine,
+)
 from ..service_gateway.agents.attachment_sandbox import local_workspace
 from ..service_gateway.agents.schedule_tools import SCHEDULE_CALL_PREFIX
 from ..storage.models import AgentConversationModel, AgentMessageModel, McpGrantModel
@@ -70,7 +89,7 @@ from .mcp_oauth import (
 from .mcp_relay import ALLOWED
 from .remote_mcp import _PRINCIPAL_STATE_KEY, _principal, _send_json
 from .remote_mcp_routes import session_token
-from .routers.agent_history import is_steer, row_activity, turn_may_run
+from .routers.agent_history import MAX_LIST, is_steer, row_activity, turn_may_run
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +148,8 @@ class _Turn:
     steers: dict[str, str] = field(default_factory=dict)
     undelivered: list[str] = field(default_factory=list)
     task: asyncio.Task[None] | None = None
+    # Only for a chat of the engine.
+    run: EngineRun | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +165,8 @@ class _Chat:
     effort: str | None
     # The newest message that asked for work, for which ``mode`` holds.
     asked: int | None
+    # The engine's summary, for a chat that the engine has.
+    engine: dict[str, Any] | None = None
 
 
 def _cut(text: Any, limit: int) -> str:
@@ -282,6 +305,47 @@ def _may_answer(request: dict[str, Any], turn: _Turn, principal: McpPrincipal) -
     if request["type"] == "question" and not any(question["permission"] for question in request["questions"]):
         return True
     return _ceiling(principal) == LOOSEST_MODE and not request.get("user_only")
+
+
+def _time(value: Any) -> datetime:
+    """Read a time of the app or of the engine.
+
+    Args:
+        value: The ISO text.
+
+    Returns:
+        The time in UTC, or the oldest one for an unknown time.
+    """
+    try:
+        found = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=UTC)
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Return a message of the engine in the form of the chat route.
+
+    Args:
+        message: The engine's ``ChatMessage``.
+
+    Returns:
+        The message.
+    """
+    calls: dict[str, dict[str, Any]] = {}
+    for frame in message.get("frames") or []:
+        data = frame.get("data") or {}
+        if frame["event"] == "tool_start":
+            calls[str(data.get("id"))] = {"tool": data.get("tool"), "status": "running"}
+        elif frame["event"] == "tool_end" and str(data.get("id")) in calls:
+            calls[str(data["id"])]["status"] = data.get("status") or "done"
+    return {
+        "id": message["id"],
+        "role": message["role"],
+        "content": message["text"],
+        "created_at": message["createdAt"],
+        "tool_calls": list(calls.values()),
+    }
 
 
 def list_project_folders() -> list[dict[str, str]]:
@@ -429,9 +493,213 @@ class ChatControl:
             ToolError: When the user has no such chat.
         """
         found = await asyncio.to_thread(self._read_chat, principal.username, chat_id)
+        rows = await self.engine_chats(principal)
+        row = next((row for row in rows or [] if row["id"] == chat_id), None)
+        if row is not None and (found is not None or not await asyncio.to_thread(self._is_stored, chat_id)):
+            return _Chat(
+                id=chat_id,
+                title=row["title"],
+                activity="waiting" if row["status"] == "waiting" else "working" if row["status"] in WORKING else "idle",
+                busy=row["status"] in WORKING,
+                mode=CHAT_MODES[row["permissionMode"]].value,
+                model=None,
+                effort=None,
+                asked=None,
+                engine=row,
+            )
         if found is None:
             raise ToolError("chat_not_found: the user has no chat with this id. Use list_chats.")
         return found
+
+    def _is_stored(self, chat_id: str) -> bool:
+        """Tell whether Skynet has a row of the chat, of any user.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The answer.
+        """
+        with Session(self.engine) as session:
+            return session.get(AgentConversationModel, chat_id) is not None
+
+    def has_engine(self, principal: McpPrincipal) -> bool:
+        """Tell whether the user's chats run in the chat engine.
+
+        Args:
+            principal: The agent's sign-in.
+
+        Returns:
+            False for another account than the one of this desktop app, and for an app without the engine.
+        """
+        return (
+            principal.username == settings.local_user_email.strip().lower() and get_engine().status()["state"] != "off"
+        )
+
+    async def ask_engine(self, group: str, method: str, *args: Any) -> Any:
+        """Call the engine.
+
+        Args:
+            group: The group of the method.
+            method: The method.
+            *args: Its arguments.
+
+        Returns:
+            The answer.
+
+        Raises:
+            ToolError: When the engine refuses the call or does not run.
+        """
+        try:
+            await engine_started()
+            return await get_engine().client().call(group, method, *args)
+        except T3EngineError as error:
+            raise ToolError(_cut(f"{error.code}: {error.message}", 500)) from error
+        except ChatBusyError as error:
+            raise ToolError("engine_starting: Skynet still starts. Try again in a moment.") from error
+
+    async def engine_chats(self, principal: McpPrincipal) -> list[dict[str, Any]] | None:
+        """List the engine's chats.
+
+        Args:
+            principal: The agent's sign-in.
+
+        Returns:
+            The summaries, or ``None`` when the user's chats do not run in the engine.
+        """
+        return await self.ask_engine("threads", "list") if self.has_engine(principal) else None
+
+    async def model_choice(self, pick: str, effort: str | None, chat: _Chat | None = None) -> dict[str, Any]:
+        """Return the engine's form of a model.
+
+        Args:
+            pick: The model id.
+            effort: The reasoning effort, or ``None``.
+            chat: The chat that gets the model.
+
+        Returns:
+            The ``ModelChoice``. A chat that keeps its CLI also keeps its account.
+
+        Raises:
+            ToolError: When the engine cannot use the model.
+        """
+        try:
+            client = get_engine().client()
+            own = chat.engine["model"] if chat is not None and chat.engine is not None else {}
+            current = (await composer_choice(client, own))[0] if own else None
+            kept = dict(own.get("options") or {}) if keeps_model(current, pick) else {}
+            # Ultracode is part of the effort here, so the new effort replaces it.
+            kept.pop("ultracode", None)
+            choice = await engine_model(
+                client,
+                pick,
+                effort,
+                chat_id=chat.id if chat else None,
+                engine_id=kept_account(own, current, pick),
+                options=kept,
+            )
+        except T3EngineError as error:
+            raise ToolError(_cut(f"{error.code}: {error.message}", 500)) from error
+        return choice
+
+    async def with_model(self, chat: _Chat) -> _Chat:
+        """Add the model and effort to a chat of the engine.
+
+        Args:
+            chat: The chat.
+
+        Returns:
+            The complete chat.
+        """
+        if chat.engine is None:
+            return chat
+        try:
+            model, effort = await composer_choice(get_engine().client(), chat.engine["model"])
+        except T3EngineError as error:
+            raise ToolError(_cut(f"{error.code}: {error.message}", 500)) from error
+        return replace(chat, model=model, effort=effort)
+
+    async def messages(
+        self, principal: McpPrincipal, chat: _Chat, limit: int, before_id: int | str | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Read one page of a chat.
+
+        Args:
+            principal: The agent's sign-in.
+            chat: The chat.
+            limit: The most messages.
+            before_id: The message after the page, or ``None`` for the newest page.
+
+        Returns:
+            The messages, oldest first, and whether there are older ones.
+
+        Raises:
+            ToolError: When the chat has no message ``before_id``.
+        """
+        if chat.engine is None:
+            params = {"limit": limit} | ({"before_id": before_id} if before_id is not None else {})
+            page = await self.call(principal, "GET", f"/agent/conversations/{chat.id}", params=params)
+            return page["messages"], bool(page.get("has_more"))
+        rows = (await self.ask_engine("threads", "get", chat.id))["messages"]
+        end = len(rows)
+        if before_id is not None:
+            end = next((index for index, row in enumerate(rows) if row["id"] == str(before_id)), -1)
+            if end < 0:
+                raise ToolError("unknown_message: this chat has no message with this id.")
+        start = max(0, end - limit)
+        return [_engine_message(row) for row in rows[start:end]], start > 0
+
+    async def list_chats(
+        self, principal: McpPrincipal, query: str | None, limit: int, offset: int
+    ) -> list[dict[str, Any]]:
+        """List the chats of the app and of the engine, newest first.
+
+        Args:
+            principal: The agent's sign-in.
+            query: A text of the titles and messages, or ``None``.
+            limit: The most chats.
+            offset: How many newer chats to skip.
+
+        Returns:
+            The chats in the form of the app's route.
+        """
+        search = {"q": query} if query else {}
+        path = "/agent/conversations"
+        summaries = await self.engine_chats(principal)
+        if summaries is None:
+            return await self.call(principal, "GET", path, params={"limit": limit, "offset": offset, **search})
+        known = {row["id"] for row in summaries}
+        found: dict[str, str] = {}
+        if query:
+            found = {row["chatId"]: row["snippet"] for row in await self.ask_engine("threads", "search", query)}
+        rows = [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "workspace": {"repo_path": row["folder"]},
+                "activity": "waiting"
+                if row["status"] == "waiting"
+                else "working"
+                if row["status"] in WORKING
+                else "idle",
+                "archived_at": row["updatedAt"] if row["archived"] else None,
+                "updated_at": row["updatedAt"],
+                "preview": found.get(row["id"]),
+            }
+            for row in summaries
+            if not query or row["id"] in found or query.lower() in row["title"].lower()
+        ]
+        # The app also has a row of each chat of the engine, with an old title and state.
+        stored: list[dict[str, Any]] = []
+        read = 0
+        while len(stored) < offset + limit:
+            page = await self.call(principal, "GET", path, params={"limit": MAX_LIST, "offset": read, **search})
+            stored += [row for row in page if row["id"] not in known]
+            read += len(page)
+            if len(page) < MAX_LIST:
+                break
+        rows = sorted(rows + stored, key=lambda row: _time(row.get("updated_at")), reverse=True)
+        return rows[offset : offset + limit]
 
     def live(self, chat_id: str) -> list[_Turn]:
         """List the unfinished turns of a chat that came through this server.
@@ -582,6 +850,60 @@ class ChatControl:
             turn.started.set()
         await self._take_back_steers(turn, headers)
 
+    async def _run_engine(self, turn: _Turn, message: EngineTurn) -> None:
+        """Send one message to the engine and follow its turn to the end.
+
+        Args:
+            turn: The turn.
+            message: The message for the engine.
+        """
+        try:
+            if await self._has_message(message):
+                # A repeated request after a restart of the app starts no second turn.
+                turn.conversation_id = message.chat_id
+                turn.accepted = True
+                return
+            turn.run = await open_turn(turn.username, message)
+            async for event in turn.run.events():
+                if event["event"] == "conversation_meta":
+                    turn.conversation_id = message.chat_id
+                    turn.accepted = True
+                    turn.started.set()
+                    continue
+                _apply_event(turn, event["event"], event["data"])
+                request = turn.pending.get(str(event["data"].get("id", "")))
+                if (
+                    request is not None
+                    and event["event"] == "pending_approval"
+                    and request["request_id"] in turn.run.cards
+                ):
+                    # The CLI asks this itself, so it is not one of Skynet's protected actions.
+                    request["user_only"] = False
+        except T3EngineError as error:
+            turn.error = _cut(f"{error.code}: {error.message}", _DETAIL_CHARS)
+        except Exception:
+            logger.exception("A turn of the CLI-control server failed")
+            turn.error = "The turn failed in Skynet."
+        finally:
+            turn.pending.clear()
+            turn.finished = True
+            turn.started.set()
+
+    async def _has_message(self, message: EngineTurn) -> bool:
+        """Tell whether the engine already has a message.
+
+        Args:
+            message: The message.
+
+        Returns:
+            The answer.
+        """
+        client = get_engine().client()
+        if all(row["id"] != message.chat_id for row in await client.call("threads", "list")):
+            return False
+        snapshot = await client.call("threads", "get", message.chat_id)
+        return any(row["id"] == message.message_id for row in snapshot["messages"])
+
     async def _follow(self, turn: _Turn, block: bytes) -> None:
         """Read one event of a turn's stream.
 
@@ -633,7 +955,7 @@ class ChatControl:
         principal: McpPrincipal,
         key: str,
         turn: _Turn,
-        body: dict[str, Any],
+        body: dict[str, Any] | EngineTurn,
         seconds: float,
     ) -> _Turn:
         """Start a turn once, and wait for its first news.
@@ -642,7 +964,7 @@ class ChatControl:
             principal: The agent's sign-in.
             key: The id that a repeated request has too.
             turn: The new turn.
-            body: The message and its workspace.
+            body: The message and its workspace, or the message for the engine.
             seconds: The longest wait.
 
         Returns:
@@ -653,20 +975,23 @@ class ChatControl:
         """
         known = self.turns.get(key)
         if known is None or (known.finished and not known.accepted):
-            request = {
-                "history": "stored",
-                "trust_mode": turn.mode,
-                "model": turn.model,
-                "reasoning_effort": turn.effort,
-                "steer_key": turn.steer_key,
-                "client_turn_id": key,
-                "locale": "en",
-                **body,
-            }
-            headers = self._headers(principal.username, _TURN_TOKEN_SECONDS)
+            if isinstance(body, EngineTurn):
+                work = self._run_engine(turn, body)
+            else:
+                request = {
+                    "history": "stored",
+                    "trust_mode": turn.mode,
+                    "model": turn.model,
+                    "reasoning_effort": turn.effort,
+                    "steer_key": turn.steer_key,
+                    "client_turn_id": key,
+                    "locale": "en",
+                    **body,
+                }
+                work = self._run(turn, self._headers(principal.username, _TURN_TOKEN_SECONDS), request)
             self.turns[key] = known = turn
             # An own context: the turn must not see the agent's request as the current one.
-            turn.task = asyncio.create_task(self._run(turn, headers, request), context=contextvars.Context())
+            turn.task = asyncio.create_task(work, context=contextvars.Context())
             self._forget_old_turns()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(known.started.wait(), seconds)
@@ -760,8 +1085,8 @@ class ChatControl:
             reply["error"] = mine[-1].error
         if mine and mine[-1].undelivered:
             reply["undelivered_messages"] = [_cut(text, _MESSAGE_CHARS) for text in mine[-1].undelivered]
-        page = await self.call(principal, "GET", f"/agent/conversations/{chat.id}", params={"limit": 10})
-        answer = next((m for m in reversed(page["messages"]) if m["role"] == "assistant"), None)
+        messages, _ = await self.messages(principal, chat, 10)
+        answer = next((m for m in reversed(messages) if m["role"] == "assistant"), None)
         if answer is not None:
             reply["last_answer"] = {"message_id": answer["id"], "text": _cut(answer["content"], _ANSWER_CHARS)}
         return reply
@@ -799,6 +1124,18 @@ def _turn_key(principal: McpPrincipal, *parts: str) -> str:
         64 characters that the chat route accepts as ``client_turn_id``.
     """
     return hashlib.sha256("\0".join((principal.username, principal.grant_id, *parts)).encode()).hexdigest()
+
+
+def _engine_id(key: str) -> str:
+    """Return the engine's id for a repeated request.
+
+    Args:
+        key: The request's own key.
+
+    Returns:
+        A UUID that is always the same for the key.
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, key))
 
 
 def _message_view(message: dict[str, Any]) -> dict[str, Any]:
@@ -915,14 +1252,28 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
         if project not in [folder["path"] for folder in folders]:
             raise ToolError("unknown_project: use a path from list_projects. The user adds projects in Skynet.")
         await control.check_model(principal, model, permission_mode, effort)
-        workspace: dict[str, Any] = {"repo_provider": "local", "repo_path": project}
-        if new_worktree:
-            workspace |= {"env_mode": "worktree", "worktree_base": worktree_base}
+        key = _turn_key(principal, "start", client_request_id)
+        body: dict[str, Any] | EngineTurn
+        if control.has_engine(principal) and await asyncio.to_thread(uses_engine, model):
+            body = EngineTurn(
+                chat_id=_engine_id(key),
+                message_id=_engine_id(f"{key} message"),
+                text=message,
+                model=await control.model_choice(model, effort),
+                permission_mode=ENGINE_MODES[permission_mode],
+                folder=project,
+                workspace={"type": "new-worktree", "baseRef": worktree_base or "HEAD"} if new_worktree else None,
+            )
+        else:
+            workspace: dict[str, Any] = {"repo_provider": "local", "repo_path": project}
+            if new_worktree:
+                workspace |= {"env_mode": "worktree", "worktree_base": worktree_base}
+            body = {"user_message": message, "workspace": workspace}
         turn = await control.submit(
             principal,
-            _turn_key(principal, "start", client_request_id),
+            key,
             _Turn(username=principal.username, mode=permission_mode, model=model, effort=effort),
-            {"user_message": message, "workspace": workspace},
+            body,
             _START_SECONDS,
         )
         if turn.conversation_id is None:
@@ -950,7 +1301,27 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
         turns = control.live(chat.id)
         control.check_chat_mode(chat, principal)
         mode = chat.mode or STRICTEST_MODE
-        row = await control.check_model(principal, chat.model, mode, chat.effort)
+        if chat.engine is not None:
+            if delivery == "steer":
+                if not any(turn.run is not None and not turn.finished for turn in turns):
+                    raise ToolError("no_turn_to_steer: no turn of this server runs in the chat. Use delivery 'queue'.")
+                steer = {"messageId": _engine_id(key), "text": message, "delivery": "steer"}
+                await control.ask_engine("turns", "send", chat.id, steer)
+                return {"chat_id": chat.id, "status": "steered", "next": _WAIT_HINT}
+            turn = await control.submit(
+                principal,
+                key,
+                _Turn(username=principal.username, mode=mode, model="", effort=None, conversation_id=chat.id),
+                EngineTurn(
+                    chat_id=chat.id, message_id=_engine_id(key), text=message, permission_mode=ENGINE_MODES[mode]
+                ),
+                _QUEUE_SECONDS,
+            )
+            started = turn.started.is_set() and not chat.busy
+            return {"chat_id": chat.id, "status": "started" if started else "queued", "next": _WAIT_HINT}
+        # An older chat moves to the engine with its next message, and the engine takes its saved effort.
+        to_engine = control.has_engine(principal) and await asyncio.to_thread(uses_engine, chat.model)
+        row = await control.check_model(principal, chat.model, mode, None if to_engine else chat.effort)
         if delivery == "steer":
             running = next((turn for turn in turns if turn.started.is_set() and not turn.finished), None)
             if running is None:
@@ -965,14 +1336,25 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
             )
             running.steers[sent["id"]] = message
             return {"chat_id": chat.id, "status": "steered", "next": _WAIT_HINT}
-        picks = await asyncio.to_thread(lambda: cli_accounts.subagent_picks(local_workspace(chat.id)))
+        body: dict[str, Any] | EngineTurn
+        if to_engine:
+            body = EngineTurn(
+                chat_id=chat.id,
+                message_id=_engine_id(key),
+                text=message,
+                model=await control.model_choice(row["value"], chat.effort, chat),
+                permission_mode=ENGINE_MODES[mode],
+            )
+        else:
+            picks = await asyncio.to_thread(lambda: cli_accounts.subagent_picks(local_workspace(chat.id)))
+            body = {"user_message": message, "conversation_id": chat.id, "subagent_accounts": picks}
         turn = await control.submit(
             principal,
             key,
             _Turn(
                 username=principal.username, mode=mode, model=row["value"], effort=chat.effort, conversation_id=chat.id
             ),
-            {"user_message": message, "conversation_id": chat.id, "subagent_accounts": picks},
+            body,
             _QUEUE_SECONDS,
         )
         return {
@@ -996,23 +1378,22 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
     async def read_chat(
         chat_id: ChatId,
         limit: Annotated[int, Field(ge=1, le=50, description="The most messages.")] = 20,
-        before_id: Annotated[int | None, Field(description="Read the messages before this message id.")] = None,
+        before_id: Annotated[int | str | None, Field(description="Read the messages before this message id.")] = None,
     ) -> dict[str, Any]:
         """Read a chat's messages, newest page first. Each page is in time order. Long texts are cut."""
         principal = _scoped(SCOPE_CHATS_READ)
-        chat = await control.chat(principal, chat_id)
-        params = {"limit": limit} | ({"before_id": before_id} if before_id is not None else {})
-        page = await control.call(principal, "GET", f"/agent/conversations/{chat.id}", params=params)
+        chat = await control.with_model(await control.chat(principal, chat_id))
+        messages, older = await control.messages(principal, chat, limit, before_id)
         kept: list[dict[str, Any]] = []
         room = _READ_CHARS
-        for message in reversed(page["messages"]):
+        for message in reversed(messages):
             view = _message_view(message)
             room -= len(view["text"])
             if room < 0 and kept:
                 break
             kept.append(view)
         kept.reverse()
-        more = bool(page.get("has_more")) or len(kept) < len(page["messages"])
+        more = older or len(kept) < len(messages)
         return {
             "chat_id": chat.id,
             "title": chat.title,
@@ -1032,8 +1413,7 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
     ) -> dict[str, Any]:
         """List or search the user's chats, newest first."""
         principal = _scoped(SCOPE_CHATS_READ)
-        params = {"limit": limit, "offset": offset} | ({"q": query} if query else {})
-        rows = await control.call(principal, "GET", "/agent/conversations", params=params)
+        rows = await control.list_chats(principal, query, limit, offset)
         return {
             "chats": [
                 {
@@ -1060,6 +1440,13 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 raise ToolError("not_yours: the user started this work in Skynet. Only the user can stop it there.")
             return {"chat_id": chat.id, "stopped": 0}
         # The waiting messages go first, so none of them starts when the running turn ends.
+        if chat.engine is not None:
+            for turn in reversed(turns):
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(turn.started.wait(), _QUEUE_SECONDS)
+                if turn.run is not None:
+                    await turn.run.stop()
+            return {"chat_id": chat.id, "stopped": len(turns)}
         for turn in turns:
             if not turn.started.is_set() and turn.task is not None:
                 turn.task.cancel()
@@ -1079,7 +1466,7 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
     ) -> dict[str, Any]:
         """Change the model, effort or permission mode of your next messages in a chat."""
         principal = _scoped(SCOPE_CHATS_CONTROL)
-        chat = await control.chat(principal, chat_id)
+        chat = await control.with_model(await control.chat(principal, chat_id))
         control.check_chat_mode(chat, principal)
         if permission_mode is not None:
             _check_mode(permission_mode, principal)
@@ -1089,8 +1476,21 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
             # An effort of the old model may not exist on the new one.
             "effort": effort if effort is not None or model is not None else chat.effort,
         }
-        await control.check_model(principal, chosen["model"], chosen["mode"], chosen["effort"])
-        await asyncio.to_thread(lambda: cli_mcp_state.update_chat(chat.id, **chosen, message_id=chat.asked))
+        # The engine gave the chat its effort, and Skynet's own list may not have it.
+        checked = chosen["effort"] if chat.engine is None else effort
+        await control.check_model(principal, chosen["model"], chosen["mode"], checked)
+        if chat.engine is None:
+            await asyncio.to_thread(lambda: cli_mcp_state.update_chat(chat.id, **chosen, message_id=chat.asked))
+        elif chat.busy:
+            raise ToolError("chat_busy: the choices belong to the whole chat. Wait until it is idle.")
+        else:
+            if (chosen["model"], chosen["effort"]) != (chat.model, chat.effort):
+                if chosen["model"] is None:
+                    raise ToolError("unknown_model: name the model too. Use a model id from list_clis.")
+                choice = await control.model_choice(chosen["model"], chosen["effort"], chat)
+                await control.ask_engine("turns", "setModel", chat.id, choice)
+            if chosen["mode"] != chat.mode:
+                await control.ask_engine("turns", "setPermissionMode", chat.id, ENGINE_MODES[chosen["mode"]])
         return {
             "chat_id": chat.id,
             "model": chosen["model"],
@@ -1112,7 +1512,7 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
     @mcp.tool(name="answer_request", annotations=works)
     async def answer_request(
         chat_id: ChatId,
-        request_id: Annotated[str, Field(min_length=1, max_length=64, description="An id from list_requests.")],
+        request_id: Annotated[str, Field(min_length=1, max_length=200, description="An id from list_requests.")],
         decision: Annotated[
             Literal["approve", "deny"] | None, Field(description="For a permission. It counts for this one time.")
         ] = None,
@@ -1145,7 +1545,16 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 raise ToolError("Give answers for the question ids of this request.")
             path = "/optimizations/generalist-agent/input"
             body = {"call_id": request_id, "answers": answers}
-        await control.call(principal, "POST", path, json=body)
+        if turn.run is None or request_id not in turn.run.cards:
+            await control.call(principal, "POST", path, json=body)
+        elif answers is None or request["type"] == "permission":
+            reply = {"requestId": request_id, "decision": "accept" if decision == "approve" else "decline"}
+            await control.ask_engine("approvals", "answerApproval", chat.id, reply)
+        else:
+            chosen = {key: value[0] if len(value) == 1 else value for key, value in answers.items()}
+            await control.ask_engine(
+                "approvals", "answerQuestion", chat.id, {"requestId": request_id, "answers": chosen}
+            )
         turn.pending.pop(request_id, None)
         return {"chat_id": chat.id, "status": "answered", "next": _WAIT_HINT}
 
@@ -1156,7 +1565,10 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
         """Rename a chat."""
         principal = _scoped(SCOPE_CHATS_CONTROL)
         chat = await control.chat(principal, chat_id)
-        await control.call(principal, "PATCH", f"/agent/conversations/{chat.id}", json={"title": title})
+        if chat.engine is not None:
+            await control.ask_engine("threads", "rename", chat.id, title)
+        else:
+            await control.call(principal, "PATCH", f"/agent/conversations/{chat.id}", json={"title": title})
         return {"chat_id": chat.id, "title": title}
 
     @mcp.tool(name="archive_chat", annotations=changes)
@@ -1168,7 +1580,10 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
         chat = await control.chat(principal, chat_id)
         if archived and (control.live(chat.id) or chat.busy):
             raise ToolError("chat_busy: the chat still works. Wait for it, or interrupt it first.")
-        await control.call(principal, "PUT" if archived else "DELETE", f"/agent/conversations/{chat.id}/archive")
+        if chat.engine is not None:
+            await control.ask_engine("threads", "setArchived", chat.id, archived)
+        else:
+            await control.call(principal, "PUT" if archived else "DELETE", f"/agent/conversations/{chat.id}/archive")
         return {"chat_id": chat.id, "archived": archived}
 
     return mcp

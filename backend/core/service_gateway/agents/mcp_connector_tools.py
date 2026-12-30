@@ -326,6 +326,7 @@ def _local_servers(
     plugins: bool = True,
     cli: tuple[str, Mapping[str, str]] | None = None,
     project: Path | None = None,
+    engine_mode: str | None = None,
 ) -> list[Connection]:
     """Read the enabled servers of this Mac's own list.
 
@@ -335,6 +336,7 @@ def _local_servers(
         plugins: False to leave out the servers of the CLIs' plugins.
         cli: The provider and the account variables of the CLI whose own servers stay out.
         project: The chat's folder, whose servers that CLI can load too.
+        engine_mode: The local engine's permission mode of the chat, or ``None`` outside that engine.
 
     Returns:
         The servers; empty on hosted, and when the list cannot be read.
@@ -347,7 +349,9 @@ def _local_servers(
         urls = [connection.server_url for connection in account if connection.status == STATUS_CONNECTED]
         return [
             Connection("", name, True, STATUS_CONNECTED, manager.tool_approvals(name), kind=KIND_LOCAL)
-            for name in manager.run_server_names(plugins=plugins, account_urls=urls, cli=cli, project=project)
+            for name in manager.run_server_names(
+                plugins=plugins, account_urls=urls, cli=cli, project=project, engine_mode=engine_mode
+            )
             if name not in taken
         ]
     except Exception:
@@ -1439,6 +1443,7 @@ async def account_connector_tools(
     plugins: bool = True,
     cli: tuple[str, Mapping[str, str]] | None = None,
     project: Path | None = None,
+    engine_mode: str | None = None,
 ) -> ConnectorToolset:
     """Build the turn's tools: the in-process dataset tools, then each enabled connection's tools, listed at once.
 
@@ -1449,6 +1454,7 @@ async def account_connector_tools(
         plugins: False for a turn on the user's CLI, which loads the servers of its plugins itself.
         cli: The provider and the account variables of that CLI, which also loads the servers of its own config.
         project: The chat's folder, whose servers that CLI can load too.
+        engine_mode: The local engine's permission mode of the chat, or ``None`` outside that engine.
 
     Returns:
         The dataset and import tools of each provider whose credential this
@@ -1484,7 +1490,7 @@ async def account_connector_tools(
         for provider, modes in served.items()
     ]
     # Read off the event loop: the list is a file.
-    own_servers = await asyncio.to_thread(_local_servers, listed or [], plugins, cli, project)
+    own_servers = await asyncio.to_thread(_local_servers, listed or [], plugins, cli, project, engine_mode)
     local_brokers: list[LocalStdioBroker | LocalHttpBroker] = []
     connections = [
         connection

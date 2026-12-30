@@ -50,15 +50,24 @@ MAX_RUNS_AT_ONCE = 10
 CLOSE_SECONDS = 60.0
 BUSY_CODE = "agent.schedule.busy"
 _BALANCE_CODE = "billing.insufficient_funds"
-_LIMIT_CODES = frozenset({"provider_quota", "capacity"})
+# The local engine reports the limit of a CLI account as "usage_limit".
+_LIMIT_CODES = frozenset({"provider_quota", "capacity", "usage_limit"})
 
 
 class TurnResponse(Protocol):
     """The part of the chat router's response that a run reads."""
 
-    body_iterator: AsyncIterable[Any]
-    conversation_id: str | None
-    turn_end: TurnEnd
+    @property
+    def body_iterator(self) -> AsyncIterable[Any]:
+        """The turn's stream."""
+
+    @property
+    def conversation_id(self) -> str | None:
+        """The chat of the turn."""
+
+    @property
+    def turn_end(self) -> TurnEnd:
+        """Why the turn ended."""
 
     async def close(self) -> None:
         """Free what the turn holds."""
@@ -441,6 +450,9 @@ class ChatScheduleRunner:
                 await response.close()
             if delete.cancelled_caught:
                 # The user deleted this run's chat. A loop that opens a new chat for each run goes on.
+                result.end("interrupted")
+            elif result.outcome == "failed" and result.error is None:
+                # The local engine ends a turn that the user stopped in the chat with no answer and no error.
                 result.end("interrupted")
         except DomainError as error:
             code = str(error.code)

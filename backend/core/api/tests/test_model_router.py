@@ -137,7 +137,7 @@ def test_agent_model_id_prefers_configured_then_cached_default(monkeypatch: pyte
     assert model_catalog.agent_model_id(" openai/gpt-5.5 ") == "openai/gpt-5.5"
 
 
-@pytest.mark.parametrize("effort", ["ultra", "ultracode"])
+@pytest.mark.parametrize("effort", ["ultra", "ultrathink", "ultracode"])
 def test_effective_reasoning_effort_runs_a_retired_level_at_max_on_a_hosted_model(
     monkeypatch: pytest.MonkeyPatch, effort: str
 ) -> None:

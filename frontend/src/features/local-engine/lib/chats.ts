@@ -1,0 +1,208 @@
+/** The engine's chats in Skynet's own chat list: one row for each chat, in one order. */
+import type { ConversationSummary } from "@/features/agent-panel";
+import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import type { ChatSnapshot, ChatSummary } from "../types";
+import { isEngineChat, watchEngineChats } from "./active";
+import { engineCall } from "./client";
+import { ownSnippet } from "./search-snippet";
+
+/** Every list in the window reads again on it; `use-conversation-store.ts` listens. */
+const CHATS_CHANGED = "skynet:conversations-changed";
+const SAVED_KEY = "skynet.engine.chats";
+
+let live: readonly ChatSummary[] | null = null;
+let saved: readonly ChatSummary[] | null = null;
+let listening = false;
+const linked = new Set<string>();
+
+function savedChats(): readonly ChatSummary[] {
+  if (saved) return saved;
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(SAVED_KEY) ?? "[]");
+    saved = Array.isArray(value) ? (value as ChatSummary[]) : [];
+  } catch {
+    saved = [];
+  }
+  return saved;
+}
+
+function keep(chats: readonly ChatSummary[]): void {
+  const before = live && JSON.stringify(live);
+  const now = JSON.stringify(chats);
+  live = chats;
+  // A new list costs a read of the server's list, so only a real change asks for one.
+  if (before === now) return;
+  try {
+    window.localStorage.setItem(SAVED_KEY, now);
+  } catch {
+    // Without the copy, the next start of the app shows these chats a moment later.
+  }
+  window.dispatchEvent(new Event(CHATS_CHANGED));
+}
+
+/** The engine's chats. Until its first list arrives, the list from the last time, so no row jumps in later. */
+export function knownEngineChats(): readonly ChatSummary[] {
+  return live ?? savedChats();
+}
+
+export function knownEngineChat(id: string): ChatSummary | undefined {
+  return knownEngineChats().find((chat) => chat.id === id);
+}
+
+/** As `isEngineChat`, but it also knows the chats of the last time before the first list arrives. */
+export function isKnownEngineChat(id: string | null | undefined): boolean {
+  return !!id && (isEngineChat(id) || knownEngineChat(id) !== undefined);
+}
+
+/** Holds a changed or new chat until the engine's next list. */
+export function noteEngineChat(chat: ChatSummary): void {
+  const others = knownEngineChats().filter((each) => each.id !== chat.id);
+  keep([...others, chat]);
+}
+
+function forgetEngineChat(id: string): void {
+  keep(knownEngineChats().filter((chat) => chat.id !== id));
+}
+
+/** Follows the engine's list for as long as the window lives. Call it at each list read. */
+export function followEngineChats(): void {
+  if (!listening) {
+    listening = true;
+    watchEngineChats(keep);
+    return;
+  }
+  // A watch that ended for good starts again only when somebody new listens.
+  watchEngineChats(() => {})();
+}
+
+function activityOf(chat: ChatSummary): ConversationSummary["activity"] {
+  if (chat.needsAnswer || chat.status === "waiting") return "waiting";
+  return chat.status === "starting" || chat.status === "running" || chat.status === "queued" ? "working" : "idle";
+}
+
+/** One list row. The engine gives the state of the chat; Skynet's row gives what only Skynet knows. */
+export function engineSummary(chat: ChatSummary, row?: ConversationSummary | null): ConversationSummary {
+  return {
+    preview: null,
+    lastSeenAt: chat.updatedAt,
+    ...row,
+    id: chat.id,
+    title: chat.title,
+    pinned: chat.pinned,
+    archivedAt: chat.archived ? chat.updatedAt : null,
+    createdAt: row?.createdAt ?? chat.createdAt,
+    updatedAt: chat.updatedAt,
+    activity: activityOf(chat),
+    workspace: {
+      provider: "local",
+      repository: null,
+      path: row?.workspace?.path ?? chat.folder,
+      envMode: chat.worktreePath ? "worktree" : "local",
+      ...(chat.worktreePath ? { worktreePath: chat.worktreePath } : {}),
+      ...(chat.worktreePath && chat.branch ? { worktreeBranch: chat.branch } : {}),
+    },
+  };
+}
+
+function byOrder(a: ConversationSummary, b: ConversationSummary): number {
+  return (
+    Number(b.pinned) - Number(a.pinned) ||
+    new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime() ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+/**
+ * Puts the engine's chats into a list that Skynet's server gave.
+ *
+ * `found` holds the chats that match a search, with the text around the match; null without a search.
+ */
+export function mergeEngineChats(
+  rows: readonly ConversationSummary[],
+  chats: readonly ChatSummary[],
+  { pinned, found = null }: { pinned?: boolean; found?: ReadonlyMap<string, string | null> | null } = {},
+): ConversationSummary[] {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const merged = new Map(byId);
+  for (const chat of chats) {
+    const row = byId.get(chat.id);
+    if (!row && found && !found.has(chat.id)) continue;
+    const summary = engineSummary(chat, row);
+    merged.set(chat.id, { ...summary, preview: summary.preview ?? found?.get(chat.id) ?? null });
+  }
+  return [...merged.values()].filter((row) => pinned === undefined || row.pinned === pinned).sort(byOrder);
+}
+
+/** The chats whose title or text has `query`. A failed text search leaves the title matches. */
+export async function searchEngineChats(query: string): Promise<Map<string, string | null>> {
+  const wanted = query.trim().toLowerCase();
+  const found = new Map<string, string | null>();
+  for (const chat of knownEngineChats()) if (chat.title.toLowerCase().includes(wanted)) found.set(chat.id, null);
+  try {
+    const hits = await engineCall<ReadonlyArray<{ chatId: string; snippet: string }>>("threads", "search", query);
+    for (const { chatId, snippet } of hits) {
+      const own = ownSnippet(snippet, query);
+      if (own !== null && !found.get(chatId)) found.set(chatId, own);
+    }
+  } catch {
+    // The title matches stay.
+  }
+  return found;
+}
+
+/** Asks the server to make its row for each chat that has none, once per chat: the read mark needs the row. */
+export function linkEngineChats(rows: readonly ConversationSummary[]): void {
+  const known = new Set(rows.map((row) => row.id));
+  const missing = (live ?? []).map((chat) => chat.id).filter((id) => !known.has(id) && !linked.has(id));
+  if (missing.length === 0) return;
+  for (const id of missing) linked.add(id);
+  void fetchWithAuthRetry(apiUrl("/local/cli-sessions/links", "local"), { method: "POST" })
+    .then((response) => {
+      if (!response.ok) throw new Error();
+    })
+    .catch(() => {
+      for (const id of missing) linked.delete(id);
+    });
+}
+
+/** Changes the engine's own fields of a chat, and gives the changed chat. */
+export async function patchEngineChat(
+  chatId: string,
+  patch: { title?: string; pinned?: boolean; archived?: boolean },
+): Promise<ChatSummary> {
+  if (patch.title !== undefined) await engineCall("threads", "rename", chatId, patch.title);
+  if (patch.pinned !== undefined) await engineCall("threads", "setPinned", chatId, patch.pinned);
+  if (patch.archived !== undefined) await engineCall("threads", "setArchived", chatId, patch.archived);
+  const chat = { ...(knownEngineChat(chatId) ?? (await engineCall<ChatSnapshot>("threads", "get", chatId)).chat), ...patch };
+  noteEngineChat(chat);
+  return chat;
+}
+
+/** Deletes a chat in the engine. A chat that is gone already counts as deleted. */
+export async function deleteEngineChat(chatId: string): Promise<void> {
+  try {
+    await engineCall("threads", "delete", chatId);
+  } catch (error) {
+    if ((error as { code?: string }).code !== "not_found") throw error;
+  }
+  forgetEngineChat(chatId);
+}
+
+/** Reads a chat with all its earlier messages. */
+export async function readEngineChat(chatId: string): Promise<ChatSnapshot> {
+  let snapshot = await engineCall<ChatSnapshot>("threads", "get", chatId);
+  while (snapshot.hasEarlier) {
+    const { length } = snapshot.messages;
+    snapshot = await engineCall<ChatSnapshot>("threads", "loadEarlier", chatId);
+    if (snapshot.messages.length <= length) break;
+  }
+  return snapshot;
+}
+
+/** Whether the engine's chat goes on from the old CLI session; null when the chat has no such note. */
+export async function engineChatResumed(chatId: string): Promise<boolean | null> {
+  const path = `/local/cli-sessions/history/${encodeURIComponent(chatId)}`;
+  const response = await fetchWithAuthRetry(apiUrl(path, "local"), {}).catch(() => null);
+  if (!response?.ok) return null;
+  return ((await response.json()) as { resumed: boolean | null }).resumed;
+}

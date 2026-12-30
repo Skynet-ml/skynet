@@ -9,6 +9,7 @@
 
 import * as React from "react";
 
+import { parseFileHref } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { Image as ImageIcon } from "@/shared/ui/icons";
 import { FileLinkMenu, type FileTarget } from "./file-actions";
@@ -39,10 +40,72 @@ export interface ImageGallery {
 
 export const ImageGalleryContext = React.createContext<ImageGallery | null>(null);
 
+/** Reads an image file of this computer as a data URL; the chat panel sets it when it can read them. */
+export const LocalImageContext = React.createContext<((path: string) => Promise<string>) | null>(null);
+
+/** The path in an image source that names a file, or null for a web address. */
+export function localImagePath(src: string): string | null {
+  return parseFileHref(src.replace(/^file:\/\/(?=\/)/i, ""))?.path ?? null;
+}
+
+/** An image file of this computer. A click opens it in the viewer. */
+function LocalImage({
+  path,
+  alt,
+  load,
+}: {
+  path: string;
+  alt: string;
+  load: (path: string) => Promise<string>;
+}) {
+  // An empty URL keeps the loading frame; null shows the failure.
+  const [url, setUrl] = React.useState<string | null>("");
+  const [open, setOpen] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    let gone = false;
+    load(path)
+      .catch(() => null)
+      .then((read) => !gone && setUrl(read));
+    return () => {
+      gone = true;
+    };
+  }, [path, load]);
+  const name = alt || msg("shared.agent.media_preview_image");
+  return (
+    <>
+      <ChatImage
+        media={{
+          id: path,
+          name,
+          kind: "image",
+          url: url ?? "",
+          problem: msg("shared.agent.image_unavailable"),
+          ...(url === null ? { status: "failed" as const } : {}),
+        }}
+        size="large"
+        alt={alt}
+        onOpen={(e) => {
+          e.preventDefault();
+          setOpen(0);
+        }}
+      />
+      {url && (
+        <MediaViewer
+          media={[{ id: path, name, kind: "image", url }]}
+          index={open}
+          onIndex={setOpen}
+          onClose={() => setOpen(null)}
+        />
+      )}
+    </>
+  );
+}
+
 /**
  * One Markdown image. A data image shows at once. An https image waits for a
- * click on a button that names its host, then loads with no referrer. Any
- * other source, and an image that fails, shows "Image unavailable".
+ * click on a button that names its host, then loads with no referrer. A file
+ * of this computer shows where the chat can read it. Any other source, and an
+ * image that fails, shows "Image unavailable".
  *
  * Args:
  *   src: The image URL from the Markdown.
@@ -51,6 +114,7 @@ export const ImageGalleryContext = React.createContext<ImageGallery | null>(null
  */
 export function MarkdownImage({ src, alt, index }: { src: string; alt: string; index?: number }) {
   const gallery = React.useContext(ImageGalleryContext);
+  const loadLocal = React.useContext(LocalImageContext);
   const host = isInlineImageSrc(src) ? null : remoteImageHost(src);
   const shown = React.useSyncExternalStore(
     subscribeImages,
@@ -77,6 +141,8 @@ export function MarkdownImage({ src, alt, index }: { src: string; alt: string; i
     );
   }
   const blocked = !isInlineImageSrc(src) && host === null;
+  const path = blocked && loadLocal ? localImagePath(src) : null;
+  if (path && loadLocal) return <LocalImage key={path} path={path} alt={alt} load={loadLocal} />;
   return (
     <ChatImage
       key={src}

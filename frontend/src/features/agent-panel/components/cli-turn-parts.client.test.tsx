@@ -161,6 +161,16 @@ void test("a notice that code mode did not start reads in the user's language", 
   await unmount();
 });
 
+void test("a new session of the CLI reads in the user's language", async () => {
+  const notice = { level: "info" as const, kind: "handoff", message: "engine text", retryInS: null, at: 100 };
+  const message: AgentMessage = { role: "assistant", content: "Done.", notices: [notice] };
+  const { container, unmount } = await mount(<parts.CliTurnParts message={message} />);
+  const row = container.querySelector("[data-kind=handoff]");
+  assert.ok(row?.textContent, container.innerHTML);
+  assert.doesNotMatch(row.textContent, /engine text/);
+  await unmount();
+});
+
 void test("a proposed plan shows as a card titled by its heading, folded when long", async () => {
   const plan = [
     "# Fix the parser",

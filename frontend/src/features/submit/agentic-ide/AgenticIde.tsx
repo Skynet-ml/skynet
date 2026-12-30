@@ -24,6 +24,7 @@ import {
   type PaneTabs,
   type PaneTabsSnapshot,
 } from "@/features/artifacts";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { useWait } from "@/shared/hooks/use-wait";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { parseSourceKey } from "@/shared/lib/api-route";
@@ -865,7 +866,16 @@ export function AgenticIde({
     />
   );
   const files =
-    browseLocal && folder ? <LocalFilesView folder={folder}>{review}</LocalFilesView> : review;
+    browseLocal && folder ? (
+      <LocalFilesView
+        folder={folder}
+        engineChatId={conversationId && isKnownEngineChat(conversationId) ? conversationId : null}
+      >
+        {review}
+      </LocalFilesView>
+    ) : (
+      review
+    );
   const renderPicker = React.useCallback(
     (props: FilePickerProps) => (
       <OpenFilePicker files={paneFiles} treeLoading={treeLoading} treeWait={treeWait} {...props} />

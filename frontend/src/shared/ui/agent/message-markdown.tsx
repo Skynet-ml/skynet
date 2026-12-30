@@ -61,6 +61,7 @@ import {
   HexSwatch,
   ImageGalleryContext,
   ImageViewer,
+  localImagePath,
   MarkdownImage,
   type ImageGallery,
 } from "./markdown-media";
@@ -936,7 +937,8 @@ function FileCode({
 const FILE_LINE_HREF = /^[^/?#:]*[^/?#:]\.[a-z]\w*:\d+(?:[-:]\d+)?(?:#.*)?$/i;
 
 const urlTransform: UrlTransform = (url, key, node) => {
-  if (key === "src" && node.tagName === "img" && isInlineImageSrc(url)) return url;
+  // MarkdownImage never uses a file's path as an address.
+  if (key === "src" && node.tagName === "img" && (isInlineImageSrc(url) || localImagePath(url))) return url;
   // `setup.py:` reads as an unknown scheme, which the default blocks; `./` makes it a path.
   if (key === "href" && FILE_LINE_HREF.test(url)) return `./${url}`;
   // `C:` reads as a scheme too. MarkdownLink opens this path as a file and never as an address.

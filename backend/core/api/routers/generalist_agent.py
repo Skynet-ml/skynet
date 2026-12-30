@@ -105,6 +105,8 @@ from ...local.chat_providers.kept_clis import (
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...local.managed_models import HOSTED_INFERENCE_KEY
+from ...local.t3 import tools as engine_tools
+from ...local.t3.turns import ChatBusyError, EngineRun, chat_summary, engine_started, open_backend_turn
 from ...local.worktrees import WorktreeError
 from ...models import ModelConfig
 from ...notifications.catalog import APPROVAL_NEEDED, QUESTION
@@ -446,7 +448,7 @@ ModelOptions = dict[_OptionText, StrictBool | _OptionText]
 class ModelTag(BaseModel):
     value: str = Field(..., min_length=1, max_length=200, description="The model id, as the model picker sends it.")
     label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
-    effort: ReasoningEffort | Literal["ultra", "persistent"] | None = Field(
+    effort: ReasoningEffort | RetiredEffort | Literal["persistent"] | None = Field(
         default=None,
         description="The reasoning effort the user chose for the model, or null for the model's default.",
     )
@@ -706,8 +708,8 @@ class GeneralistAgentRequest(BaseModel):
         default=None,
         description=(
             "Explicit reasoning-effort level for the chosen model; absent keeps the model's default. "
-            "A hosted model runs ``ultra``, ``ultracode`` and ``persistent`` at its top level; a local CLI gets a "
-            "level that it offers."
+            "A hosted model runs ``ultra``, ``ultrathink``, ``ultracode`` and ``persistent`` at its top level; a local "
+            "CLI gets a level that it offers."
         ),
     )
     fast_mode: bool = Field(
@@ -6263,6 +6265,10 @@ def create_generalist_agent_router(
         # The Mac app's stop route stops a subagent in process, so the database read each second is waste.
         if not settings.local_mode:
             get_pi_subagent_stops().bind_engine(engine)
+        else:
+            engine_tools.configure(
+                engine, lambda name: _wake_authorization(name, None, seconds=engine_tools.AUTHORIZATION_SECONDS)
+            )
 
     async def _turn_model_config(
         username: str,
@@ -7857,7 +7863,7 @@ def create_generalist_agent_router(
             },
         )
 
-    async def _start_scheduled_turn(run: ClaimedRun, on_event: OnEvent) -> _TurnStreamingResponse:
+    async def _start_scheduled_turn(run: ClaimedRun, on_event: OnEvent) -> _TurnStreamingResponse | EngineRun:
         """Start a claimed run as the chat's next turn, or as the first turn of a new chat.
 
         Args:
@@ -7919,6 +7925,23 @@ def create_generalist_agent_router(
                 req, user, _wake_authorization(run.username, None), [], schedule=ScheduledTurn(run, on_event)
             )
 
+        if settings.local_mode:
+            try:
+                engine_turn = await open_backend_turn(
+                    run.username,
+                    run.prompt,
+                    chat_id=run.conversation_id,
+                    pick=run.model,
+                    effort=run.reasoning_effort,
+                    trust_mode=run.trust_mode,
+                    home_id=run.home_conversation_id,
+                    title=run.title,
+                    on_event=on_event,
+                )
+            except ChatBusyError as exc:
+                raise DomainError(BUSY_CODE, status=409) from exc
+            if engine_turn is not None:
+                return engine_turn
         if not settings.local_mode or run.conversation_id is None:
             return await start()
         order = _turn_order_lock(run.conversation_id)
@@ -8394,7 +8417,7 @@ def create_generalist_agent_router(
         suggestion = await asyncio.to_thread(next_prompt_suggestion, job_store, current_user.username, req)
         return NextPromptResponse(suggestion=suggestion)
 
-    async def _start_follow_up_turn(pull: FollowedPull, message: str) -> _TurnStreamingResponse:
+    async def _start_follow_up_turn(pull: FollowedPull, message: str) -> _TurnStreamingResponse | EngineRun:
         """Start the turn for a followed pull request's new events, as the chat's owner.
 
         Args:
@@ -8444,6 +8467,19 @@ def create_generalist_agent_router(
 
         if not settings.local_mode:
             return await start()
+        try:
+            engine_turn = await open_backend_turn(
+                pull.username,
+                message,
+                chat_id=pull.conversation_id,
+                pick=pull.options.get("model"),
+                effort=pull.options.get("reasoning_effort"),
+                trust_mode=pull.options.get("trust_mode"),
+            )
+        except ChatBusyError as exc:
+            raise DomainError("agent.follow_up.busy", status=409) from exc
+        if engine_turn is not None:
+            return engine_turn
         order = _turn_order_lock(pull.conversation_id)
         # The runner keeps the events after this code and tries again at its next sweep.
         if order.locked() or _cli_began_a_turn(pull.conversation_id):
@@ -8454,7 +8490,7 @@ def create_generalist_agent_router(
     if follow_up_runner is not None:
         follow_up_runner.start_turn = _start_follow_up_turn
 
-    async def _start_cut_turn(turn: RunningTurn, message: str) -> _TurnStreamingResponse:
+    async def _start_cut_turn(turn: RunningTurn, message: str) -> _TurnStreamingResponse | EngineRun:
         """Start the turn that continues one an app restart cut, as the chat's owner.
 
         Args:
@@ -8477,6 +8513,27 @@ def create_generalist_agent_router(
             with Session(engine) as session:
                 return stored_window(session, turn.conversation_id)
 
+        # The engine continues its own turns after a crash, so a turn from here would run the work twice.
+        try:
+            await engine_started()
+            if await chat_summary(turn.conversation_id) is not None:
+                raise DomainError(BUSY_CODE, status=409)
+            engine_turn = await open_backend_turn(
+                turn.username,
+                message,
+                chat_id=turn.conversation_id,
+                pick=turn.options.get("model"),
+                effort=turn.options.get("reasoning_effort"),
+                trust_mode=turn.options.get("trust_mode"),
+                options=turn.options.get("model_options"),
+                account_id=turn.options.get("cli_account"),
+                fast=bool(turn.options.get("fast_mode")),
+                interaction_mode=turn.options.get("interaction_mode"),
+            )
+        except ChatBusyError as exc:
+            raise DomainError(BUSY_CODE, status=409) from exc
+        if engine_turn is not None:
+            return engine_turn
         order = _turn_order_lock(turn.conversation_id)
         if order.locked() or _cli_began_a_turn(turn.conversation_id):
             raise DomainError(BUSY_CODE, status=409)

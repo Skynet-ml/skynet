@@ -1,0 +1,395 @@
+/** CLI accounts and sign-in. */
+import { createHash, randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
+import type { Context } from "./context.ts";
+import { openPty, type PtyOutput } from "./pty.ts";
+import { id, WS_METHODS, type RpcStreamValue, type ServerConfig, type ServerProvider } from "./t3.ts";
+import { LocalChatError, type AccountInfo, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
+
+interface Login {
+  readonly binary: string;
+  readonly login: string;
+  /** Absent: T3 signs this CLI out itself. */
+  readonly logout?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  /** The CLI waits for Enter before it opens the browser. */
+  readonly pressEnter?: true;
+  /** Typed into the CLI's own screen, because it has no login command. */
+  readonly typed?: string;
+}
+
+/**
+ * Each CLI's own login command. T3's `provider.auth.*` offers these CLIs a browser page, a code or a form, and
+ * nothing at all for the last five, so their sign-in never uses it. ACP agents have T3's terminal sign-in.
+ */
+const LOGINS: Readonly<Record<string, Login>> = {
+  claudeAgent: { binary: "claude", login: "auth login" },
+  codex: { binary: "codex", login: "login" },
+  githubCopilot: { binary: "copilot", login: "login" },
+  antigravity: { binary: "agy", login: "" },
+  opencode: { binary: "opencode", login: "auth login" },
+  fx: { binary: "fx", login: "login", logout: "logout", pressEnter: true },
+  kiro: { binary: "kiro-cli", login: "login --use-device-flow", logout: "logout", env: { KIRO_NO_AUTO_UPDATE: "1" } },
+  muse: { binary: "muse", login: "login", logout: "logout", env: { MUSE_NO_AUTO_UPDATE: "1" }, pressEnter: true },
+  pi: { binary: "pi", login: "", typed: "/login\r", pressEnter: true },
+};
+const NEEDS_VENDOR_NAME = new Set(["opencode", "pi"]);
+
+const SIGN_IN_MS = 300_000;
+const SIGN_OUT_MS = 30_000;
+const METHODS_MS = 35_000;
+const SHELL_QUIET_MS = 300;
+const SHELL_START_MS = 5_000;
+const TYPED_AFTER_MS = 1_500;
+const COLUMNS = 120;
+const ROWS = 32;
+const ENTER_PROMPT = /enter\s+to\s+open\s+(?:(?:it|this)\s+in\s+)?(?:your\s+)?browser/i;
+
+const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+function toAccount(provider: ServerProvider): AccountInfo {
+  return {
+    account: provider.instanceId,
+    driver: provider.driver,
+    name: provider.displayName ?? provider.instanceId,
+    enabled: provider.enabled,
+    installed: provider.installed,
+    version: provider.version,
+    signIn: provider.auth.status === "authenticated" ? "signed_in" : provider.auth.status === "unauthenticated" ? "signed_out" : "unknown",
+    email: provider.auth.email ?? null,
+    status: provider.status,
+    message: provider.message ?? null,
+    permissionModes: provider.supportedRuntimeModes ?? ["approval-required", "auto-accept-edits", "auto", "full-access"],
+  };
+}
+
+/**
+ * T3 keeps each Antigravity sign-in in a private profile and gives it only to its own processes, not to its
+ * terminals (`antigravityAuthSupport.ts:206-262`, `terminal/Manager.ts:2272`). A login without it signs in elsewhere.
+ */
+function antigravity(config: ServerConfig, account: string): { login: string; env: Record<string, string> } {
+  const profile = join(dirname(config.keybindingsConfigPath), "providers", "antigravity", createHash("sha256").update(account).digest("hex"));
+  return {
+    login: `acp --gemini-dir ${quote(profile)} --app-data-dir antigravity-acp --login`,
+    env: {
+      GEMINI_HOME: profile,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+    },
+  };
+}
+
+export function createProviders(context: Context): ProvidersApi {
+  const { connection } = context;
+  const readConfig = () => connection.call(WS_METHODS.serverGetConfig, {});
+  const list = async () => (await readConfig()).providers.map(toAccount);
+  const refresh = async (account?: string) => {
+    await connection.call(WS_METHODS.serverRefreshProviders, { fresh: true, ...(account === undefined ? {} : { instanceId: id(account) }) });
+  };
+  const find = (config: ServerConfig, account: string) => {
+    const provider = config.providers.find((entry) => entry.instanceId === account);
+    if (!provider) throw new LocalChatError("not_found", `There is no account ${account}.`);
+    return provider;
+  };
+
+  /** Types one CLI command into the user's login shell, which has the user's PATH, and reports how it ended. */
+  async function runInShell(
+    config: ServerConfig,
+    account: string,
+    cli: Login,
+    args: string,
+    limitMs: number,
+    onData: (data: string) => void,
+    onEnd: (error: string | null) => void,
+  ): Promise<TerminalSession> {
+    const settings = config.settings.providerInstances[id<never>(account)]?.config as { binaryPath?: unknown } | undefined;
+    const binary = typeof settings?.binaryPath === "string" && settings.binaryPath !== "" ? settings.binaryPath : cli.binary;
+    let pty: TerminalSession | undefined;
+    let ended = false;
+    let userTyped = false;
+    let started = false;
+    let printed = "";
+    const timers = new Set<NodeJS.Timeout>();
+    const after = (ms: number, run: () => void) => {
+      const timer = setTimeout(run, ms);
+      timers.add(timer);
+      return timer;
+    };
+    const end = (error: string | null) => {
+      if (ended) return;
+      ended = true;
+      for (const timer of timers) clearTimeout(timer);
+      pty?.detach();
+      // Also removes T3's copy of the output: it can hold a sign-in link or a code.
+      void pty?.close().catch(() => {});
+      onEnd(error);
+    };
+    const type = (data: string) => void pty?.write(data).catch((cause: unknown) => end(cause instanceof Error ? cause.message : String(cause)));
+    const start = () => {
+      if (started || ended || !pty) return;
+      started = true;
+      type(`${quote(binary)}${args === "" ? "" : ` ${args}`}; exit\r`);
+      if (cli.typed !== undefined && args === cli.login) after(TYPED_AFTER_MS, () => !userTyped && type(cli.typed!));
+    };
+    let quiet: NodeJS.Timeout | undefined;
+    const onOutput = (output: PtyOutput) => {
+      if (ended) return;
+      if (output.type === "exit") {
+        end(output.code === 0 ? null : output.code === null ? "The terminal closed before the command ended." : `The command ended with code ${output.code}.`);
+        return;
+      }
+      if (!started) {
+        clearTimeout(quiet);
+        quiet = after(SHELL_QUIET_MS, start);
+      } else if (cli.pressEnter && !userTyped && ENTER_PROMPT.test((printed = (printed + output.data).slice(-2_000)))) {
+        userTyped = true;
+        after(SHELL_QUIET_MS, () => type("\r"));
+      }
+      onData(output.data);
+    };
+    pty = await openPty(
+      connection,
+      { threadId: `skynet-sign-in:${account}`, terminalId: randomUUID(), cwd: config.cwd, columns: COLUMNS, rows: ROWS, account, ...(cli.env ? { env: cli.env } : {}) },
+      onOutput,
+    );
+    after(SHELL_START_MS, start);
+    after(limitMs, () => end("The command took too long."));
+    return {
+      ...pty,
+      async write(data) {
+        userTyped = true;
+        await pty.write(data);
+      },
+      async close() {
+        end("Cancelled.");
+      },
+    };
+  }
+
+  async function signInWithCommand(config: ServerConfig, provider: ServerProvider, cli: Login, onStep: (step: SignInStep) => void): Promise<SignInSession> {
+    const account = provider.instanceId;
+    const finish = async (error: string | null) => {
+      if (error !== null) return onStep({ type: "failed", message: error });
+      await refresh(account);
+      // Some CLIs end without an error when the user leaves the login.
+      const signedOut = find(await readConfig(), account).auth.status === "unauthenticated";
+      onStep(signedOut ? { type: "failed", message: "The CLI is still signed out." } : { type: "done" });
+    };
+    const pty = await runInShell(config, account, cli, cli.login, SIGN_IN_MS, (output) => onStep({ type: "terminal", output }), (error) => {
+      finish(error).catch((cause: unknown) => onStep({ type: "failed", message: cause instanceof Error ? cause.message : String(cause) }));
+    });
+    return {
+      async reply({ terminal }) {
+        if (terminal === undefined) throw new LocalChatError("invalid", "A sign-in takes terminal text only.");
+        await pty.write(terminal);
+      },
+      cancel: () => pty.close(),
+    };
+  }
+
+  /** An ACP agent names its own terminal login, and T3 runs it. */
+  async function signInWithAgent(account: string, onStep: (step: SignInStep) => void): Promise<SignInSession> {
+    type AuthState = RpcStreamValue<typeof WS_METHODS.providerAuthSubscribe>;
+    const instanceId = id<never>(account);
+    let flowId: string | null = null;
+    let interactionId: string | null = null;
+    let seen = 0;
+    let ended = false;
+    let stop = () => {};
+    const end = (step: SignInStep) => {
+      if (ended) return;
+      ended = true;
+      stop();
+      onStep(step);
+    };
+    const cancel = async () => {
+      if (ended || flowId === null) return;
+      const running = flowId;
+      end({ type: "failed", message: "Cancelled." });
+      await connection.call(WS_METHODS.providerAuthCancel, { instanceId, flowId: running });
+    };
+    const onState = (state: AuthState) => {
+      if (ended || flowId === null || state.flowId !== flowId) return;
+      const { interaction } = state;
+      if (interaction?.type === "terminal") {
+        interactionId = interaction.id;
+        // T3 sends the end of the whole output each time, and the offset of its last character.
+        const offset = interaction.outputOffset ?? interaction.output.length;
+        const fresh = Math.min(offset - seen, interaction.output.length);
+        seen = offset;
+        if (fresh > 0) onStep({ type: "terminal", output: interaction.output.slice(-fresh) });
+      }
+      if (state.phase === "succeeded") end({ type: "done" });
+      if (state.phase === "failed" || state.phase === "cancelled") end({ type: "failed", message: state.message ?? "The sign-in ended." });
+    };
+
+    const methods = await new Promise<NonNullable<AuthState["methods"]>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new LocalChatError("refused", "The agent did not list its sign-in methods.")), METHODS_MS);
+      stop = connection.subscribe(
+        WS_METHODS.providerAuthSubscribe,
+        () => ({ instanceId }),
+        (state) => {
+          if (state.methods !== undefined) {
+            clearTimeout(timer);
+            resolve(state.methods);
+          }
+          onState(state);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+          if (flowId !== null) end({ type: "failed", message: error.message });
+        },
+      );
+    }).catch((error: unknown) => {
+      stop();
+      throw error;
+    });
+    const method = methods.find((entry) => entry.type === "terminal");
+    if (!method) {
+      stop();
+      throw new LocalChatError("unsupported", `${account} has no terminal sign-in. Sign in with the CLI itself, then refresh the account.`);
+    }
+    try {
+      const state = await connection.call(WS_METHODS.providerAuthStart, { instanceId, methodId: method.id });
+      flowId = state.flowId;
+      onState(state);
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    return {
+      async reply({ terminal }) {
+        if (terminal === undefined) throw new LocalChatError("invalid", "A sign-in takes terminal text only.");
+        if (ended || flowId === null || interactionId === null) throw new LocalChatError("refused", "The sign-in terminal is not open.");
+        await connection.call(WS_METHODS.providerAuthRespond, { instanceId, flowId, interactionId, response: { type: "terminal", data: terminal } });
+      },
+      cancel,
+    };
+  }
+
+  return {
+    list,
+    refresh,
+
+    watch(onChange, onError) {
+      let last = "";
+      let reading = false;
+      let again = false;
+      let stopped = false;
+      const read = async () => {
+        again = true;
+        if (reading) return;
+        reading = true;
+        try {
+          while (again && !stopped) {
+            again = false;
+            const accounts = await list();
+            const now = JSON.stringify(accounts);
+            if (now === last || stopped) continue;
+            last = now;
+            onChange(accounts);
+          }
+        } catch (error) {
+          // The stream starts again after a reconnect, and its first event reads the list again.
+          if (!(error instanceof LocalChatError && error.code === "disconnected")) throw error;
+        } finally {
+          reading = false;
+        }
+      };
+      const fail = (error: LocalChatError) => {
+        if (!stopped) onError(error);
+      };
+      const stop = connection.subscribe(WS_METHODS.subscribeServerConfig, () => ({}), () => void read().catch(fail), fail);
+      return () => {
+        stopped = true;
+        stop();
+      };
+    },
+
+    async save({ account, driver, name, enabled, environment, config }) {
+      const { providerInstances } = await connection.call(WS_METHODS.serverGetSettings, {});
+      // What the caller leaves out stays, so a new name or a switch does not lose the account's folder or secrets.
+      const stored = providerInstances[id<never>(account)];
+      if (stored && stored.driver !== driver) throw new LocalChatError("invalid", `${account} is an account of ${stored.driver}.`);
+      await connection.call(WS_METHODS.serverUpdateSettings, {
+        patch: {},
+        providerInstanceMutation: {
+          operation: "upsert",
+          instanceId: id(account),
+          instance: {
+            ...stored,
+            driver: id(driver),
+            enabled,
+            ...(name === undefined ? {} : { displayName: name }),
+            ...(environment === undefined
+              ? {}
+              : { environment: environment.map((entry) => ({ name: id(entry.name), value: entry.value, sensitive: entry.secret })) }),
+            ...(config === undefined ? {} : { config }),
+          },
+        },
+      });
+    },
+
+    async remove(account) {
+      find(await readConfig(), account);
+      await connection.call(WS_METHODS.serverUpdateSettings, {
+        patch: {},
+        providerInstanceMutation: { operation: "remove", instanceId: id(account) },
+      });
+    },
+
+    async setUsageAccess(account, access) {
+      if (access !== "allowed" && access !== "denied") throw new LocalChatError("invalid", `Usage access is allowed or denied, not ${JSON.stringify(access)}.`);
+      const config = await readConfig();
+      const { driver } = find(config, account);
+      const stored = config.settings.providerInstances[id<never>(account)];
+      await connection.call(WS_METHODS.serverUpdateSettings, {
+        patch: {},
+        providerInstanceMutation: { operation: "upsert", instanceId: id(account), instance: { ...(stored ?? { driver }), usageAccess: access } },
+      });
+    },
+
+    async setOrder(accounts) {
+      context.accountOrder = accounts;
+    },
+
+    async searchRegistry(query) {
+      const { agents } = await connection.call(WS_METHODS.serverSearchAcpRegistry, { query });
+      return agents.map(({ id, name, version, description }) => ({ id, name, version, description }));
+    },
+
+    async signIn(account, onStep) {
+      const config = await readConfig();
+      const provider = find(config, account);
+      if (provider.driver === "acpRegistry") return signInWithAgent(account, onStep);
+      const cli = LOGINS[provider.driver];
+      if (!cli) {
+        throw new LocalChatError("unsupported", `${provider.driver} has no terminal sign-in: T3 reads only its own browser sign-in or a key in the account's environment.`);
+      }
+      return signInWithCommand(config, provider, provider.driver === "antigravity" ? { ...cli, ...antigravity(config, account) } : cli, onStep);
+    },
+
+    async signOut(account) {
+      const config = await readConfig();
+      const provider = find(config, account);
+      if (NEEDS_VENDOR_NAME.has(provider.driver)) {
+        throw new LocalChatError("unsupported", `${provider.driver} signs out of one model vendor at a time, and T3 does not say which ones are signed in.`);
+      }
+      const cli = LOGINS[provider.driver];
+      if (cli?.logout === undefined) {
+        await connection.call(WS_METHODS.providerAuthLogout, { instanceId: id(account) });
+        return;
+      }
+      const { logout } = cli;
+      await new Promise<void>((resolve, reject) => {
+        runInShell(config, account, cli, logout, SIGN_OUT_MS, () => {}, (error) =>
+          error === null ? resolve() : reject(new LocalChatError("refused", `The sign-out failed. ${error}`)),
+        ).catch(reject);
+      });
+      await refresh(account);
+    },
+  };
+}

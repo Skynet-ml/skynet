@@ -17,6 +17,9 @@ from pydantic import BaseModel
 
 from ...local import cli_accounts, cli_quota, cli_sign_out, host_login, run_clis
 from ...local.chat_providers import registry
+from ...local.t3 import accounts as engine_accounts
+from ...local.t3.client import T3EngineError
+from ...local.t3.engine import get_engine
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -148,6 +151,31 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             return {"account": _rows([cli_accounts.add(body.provider)])[0]}
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
+
+    @router.post("/local/host-cli/accounts/engine", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    async def sync_engine_accounts(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Give the present accounts and CLI settings to the chat engine.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{accounts: [{provider, account, engine}]}``, where ``engine`` is the account's id in the engine.
+
+        Raises:
+            HTTPException: 409 ``unreadable`` for a damaged list, 503 when the engine does not answer.
+        """
+        try:
+            rows = await engine_accounts.sync(get_engine().client())
+        except cli_accounts.AccountError as error:
+            raise _refused(error) from error
+        except T3EngineError as error:
+            raise HTTPException(status_code=503, detail="engine_unavailable") from error
+        return {
+            "accounts": [
+                {"provider": row.provider_id, "account": row.account_id, "engine": row.engine_id} for row in rows
+            ]
+        }
 
     @router.put("/local/host-cli/accounts/{provider_id}/order", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def order_accounts(provider_id: str, body: AccountOrder, user: AuthenticatedUserDep) -> dict[str, Any]:

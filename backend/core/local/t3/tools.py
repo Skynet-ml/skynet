@@ -1,0 +1,892 @@
+"""Skynet's own tools in an engine chat: one address and one token for the chat's whole life.
+
+One loopback listener serves every chat, each at its own path. The tokens and the port are in one private file, so
+both stay the same after a restart of the app. A chat's tool list is built at its first request, and again after
+each message that Skynet sends to the chat. The approval gate around each tool is the one of Skynet's other chats.
+"""
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import dspy
+import uvicorn
+from mcp import types
+from starlette.types import Receive, Scope, Send
+
+from ...config import settings
+from ...connectors.saved_secrets import SavedSecretStore
+from ...service_gateway.agents.agent_program import AgentProgram
+from ...service_gateway.agents.artifact_manage import delete_artifacts_tool
+from ...service_gateway.agents.attachment_sandbox import local_workspace
+from ...service_gateway.agents.browser_tools import browser_needs_approval, browser_tools, read_control
+from ...service_gateway.agents.cli_turn import _ToolServer
+from ...service_gateway.agents.computer_tools import computer_available, computer_needs_approval, computer_tools
+from ...service_gateway.agents.docs_tools import build_docs_tools
+from ...service_gateway.agents.feedback import FeedbackTarget, send_feedback_tool
+from ...service_gateway.agents.generalist import (
+    WizardState,
+    _ApprovalGatedTool,
+    _mcp_session,
+    _never_ask,
+    _TurnAuthoringFlag,
+    _wrap_tool_with_approval,
+    ask_user_tool,
+    get_approval_registry,
+    scope_artifact_tool,
+    scope_wizard_tool,
+    screen_tools,
+    tools_for,
+)
+from ...service_gateway.agents.github_mcp import tool_from_mcp
+from ...service_gateway.agents.local_chat_tools import add_mcp_server_tool, send_to_user_tool
+from ...service_gateway.agents.local_secret_request import ChatSecretScope, local_secret_request_tool
+from ...service_gateway.agents.mcp_connector_tools import account_connector_tools
+from ...service_gateway.agents.other_chats import other_chat_tools
+from ...service_gateway.agents.pi_bridge import _LoopbackServer
+from ...service_gateway.agents.pull_request_watch import pull_request_watch_tools
+from ...service_gateway.agents.secret_manage import secret_current_hosts, secret_manage_tools, secret_save_hosts
+from ...service_gateway.agents.skills import discover_skills, listed_skills, skill_tool
+from ...storage.artifacts import ArtifactStore
+from ..chat_providers import registry
+from ..chat_providers.base import ChatMode, turn_mode
+from ..chat_providers.claude import PROVIDER_ID as CLAUDE
+from ..chat_secrets import get_chat_secrets
+from ..cli_accounts import AccountError, account_env
+from ..installed_skills import own_skill_names
+from ..picked_folders import is_picked
+from .accounts import sync
+from .client import T3Client, T3EngineError
+from .engine import get_engine
+
+logger = logging.getLogger(__name__)
+
+STATE_FILE = "engine-chat-tools.json"
+# The statuses of a chat that does work now.
+WORKING = frozenset({"starting", "running", "waiting", "queued"})
+CHAT_MODES = {
+    "approval-required": ChatMode.SUPERVISED,
+    "auto-accept-edits": ChatMode.AUTO_ACCEPT_EDITS,
+    "auto": ChatMode.AUTO,
+    "full-access": ChatMode.FULL_ACCESS,
+}
+# A chat can work for hours after its last message. Each message makes a new header.
+AUTHORIZATION_SECONDS = 24 * 60 * 60
+_PATH = re.compile(r"/chats/([^/]+)/mcp/?")
+_CLOSE_SECONDS = 10
+_UNCHECKED = "Skynet cannot check this chat now, so the tool did not run."
+_LENT = (
+    "This chat's tools are closed while an agent that this chat started does its first work, because that agent "
+    "holds the same key. Try again when it is done."
+)
+# A card or a question opens with the first event and ends with one of the others.
+_OPENS = {"pending_approval": "id", "user_input_request": "request_id"}
+_CLOSES = {"approval_resolved": "id", "user_input_resolved": "request_id"}
+
+
+@dataclass(frozen=True)
+class ChatTools:
+    """What the tools of one chat are built from."""
+
+    chat_id: str
+    username: str
+    provider_id: str
+    account_id: str | None
+    model: str
+    folder: str
+    mode: ChatMode
+    away: bool
+    allowed: set[str]
+    emit: Callable[[dict[str, Any]], None]
+    # The engine's own mode. ``mode`` is Supervised in plan mode, but the engine still loads what this mode allows.
+    engine_mode: str = ""
+
+
+@dataclass
+class _Chat:
+    """The state of one chat in this process."""
+
+    away: bool = False
+    # The "allow for this chat" answers; they outlive one build of the tool list.
+    allowed: set[str] = field(default_factory=set)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    session: "_Session | None" = None
+    open_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
+    readers: set[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=set)
+
+
+Builder = Callable[[ChatTools, AsyncExitStack], Any]
+
+
+class _Backend:
+    """What the API gives this module at its start."""
+
+    engine: Any = None
+    authorization: Callable[[str], str | None] | None = None
+
+
+def configure(engine: Any, authorization: Callable[[str], str | None]) -> None:
+    """Set the database and the signer of the platform tools' header.
+
+    Args:
+        engine: The database engine.
+        authorization: Makes the ``Authorization`` header of an account.
+    """
+    _Backend.engine = engine
+    _Backend.authorization = authorization
+
+
+def server_name(chat_id: str) -> str:
+    """Return the name of a chat's tool server in the engine. It must match ``serverName`` of the engine adapter.
+
+    Args:
+        chat_id: The chat.
+
+    Returns:
+        The name.
+    """
+    return f"skynet-{hashlib.sha256(chat_id.encode()).hexdigest()[:16]}"
+
+
+def chat_mode(chat: Mapping[str, Any]) -> ChatMode:
+    """Return the mode that Skynet's gate uses for an engine chat now.
+
+    Args:
+        chat: The engine's summary of the chat.
+
+    Returns:
+        The mode. Plan mode asks as Supervised does.
+    """
+    mode = CHAT_MODES.get(str(chat.get("permissionMode")), ChatMode.SUPERVISED)
+    return turn_mode(mode, "plan" if chat.get("interactionMode") == "plan" else "default")
+
+
+def lent(chat_id: str, chats: Iterable[Mapping[str, Any]], owners: Iterable[str]) -> bool:
+    """Tell whether another agent can hold this chat's token now.
+
+    T3 gives a chat that an agent starts the tools of the parent chat, until its first turn ends.
+
+    Args:
+        chat_id: The chat whose token came in.
+        chats: The engine's chats.
+        owners: The chats that Skynet gave a token of their own, such as forks.
+
+    Returns:
+        True while a chat with no token of its own works below this chat.
+    """
+    own = set(owners)
+    children: dict[Any, list[Mapping[str, Any]]] = {}
+    for chat in chats:
+        if chat["id"] not in own:
+            children.setdefault(chat.get("parentId"), []).append(chat)
+    below, seen = [chat_id], {chat_id}
+    while below:
+        for child in children.get(below.pop(), []):
+            if child["id"] in seen:
+                continue
+            if child.get("status") in WORKING:
+                return True
+            seen.add(child["id"])
+            below.append(child["id"])
+    return False
+
+
+def _unattributed(chats: Iterable[Mapping[str, Any]], owners: Iterable[str]) -> bool:
+    """Tell whether a chat works that an agent started and whose parent the engine does not name.
+
+    T3 names no parent for a chat from its tool ``create_threads``. Only the form of the id shows its origin.
+
+    Args:
+        chats: The engine's chats.
+        owners: The chats that Skynet gave a token of their own.
+
+    Returns:
+        True while one works.
+    """
+    own = set(owners)
+    return any(
+        str(chat["id"]).startswith("thread:")
+        and chat["id"] not in own
+        and chat.get("parentId") is None
+        and chat.get("status") in WORKING
+        for chat in chats
+    )
+
+
+def _started_chats(snapshot: Mapping[str, Any]) -> bool:
+    """Tell whether the agent of a chat used T3's own tools, so another chat can hold this chat's token.
+
+    Args:
+        snapshot: The engine's copy of the chat.
+
+    Returns:
+        True after such a call, also while it still runs.
+    """
+    for message in snapshot.get("messages") or []:
+        for frame in message.get("frames") or []:
+            data = frame.get("data") or {}
+            if data.get("kind") == "thread_created" or "t3-code" in str(data.get("tool") or ""):
+                return True
+    return False
+
+
+class _ChatServer(_ToolServer):
+    """The tool server of one chat, which reads the chat's state in the engine before each call."""
+
+    def __init__(self, program: AgentProgram, token: str, *, tool_search: bool, check: Callable[[], Any]) -> None:
+        """Bind the server to one chat.
+
+        Args:
+            program: The chat's tools.
+            token: The chat's token.
+            tool_search: Whether the CLI searches for tools itself.
+            check: Returns why the call must not run, or ``None``.
+        """
+        super().__init__(program, token, tool_search=tool_search)
+        self._check = check
+
+    async def _run_tool(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
+        """Run one tool call when the chat may use its tools now.
+
+        Args:
+            name: The tool.
+            args: The arguments.
+
+        Returns:
+            The result.
+        """
+        if refusal := await self._check():
+            return types.CallToolResult(content=[types.TextContent(type="text", text=refusal)], isError=True)
+        return await super()._run_tool(name, args)
+
+
+class _Session:
+    """One build of a chat's tool list, in a task that owns its connections."""
+
+    def __init__(self, chat: ChatTools, token: str, build: Builder, check: Callable[[dict[str, Any]], Any]) -> None:
+        """Store what the build needs.
+
+        Args:
+            chat: What the tools are built from.
+            token: The chat's token.
+            build: Makes the tools.
+            check: Returns why a call must not run, or ``None``; it gets the tools.
+        """
+        self._chat, self._token, self._build, self._check = chat, token, build, check
+        self.tools: dict[str, dspy.Tool] = {}
+        self._closing = asyncio.Event()
+        self._ready: asyncio.Future[_ChatServer] = asyncio.get_running_loop().create_future()
+        # The connections must close in the task that opened them.
+        self._task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        """Build the tools and keep their connections until :meth:`close`."""
+        server = None
+        try:
+            async with AsyncExitStack() as stack:
+                self.tools = tools = {str(tool.name): tool for tool in await self._build(self._chat, stack)}
+                server = _ChatServer(
+                    AgentProgram("request -> answer", list(tools.values())),
+                    self._token,
+                    tool_search=self._chat.provider_id == CLAUDE,
+                    check=partial(self._check, tools),
+                )
+                async with server.manager.run():
+                    self._ready.set_result(server)
+                    await self._closing.wait()
+                    server.stop.set()
+        except Exception as error:
+            if self._ready.done():
+                logger.warning("The tools of an engine chat did not close cleanly: %r", error)
+            else:
+                self._ready.set_exception(error)
+        finally:
+            if not self._ready.done():
+                self._ready.cancel()
+
+    async def server(self) -> _ChatServer:
+        """Wait for the tools.
+
+        Returns:
+            The server.
+        """
+        return await asyncio.shield(self._ready)
+
+    def outdated(self, engine_mode: str) -> bool:
+        """Tell whether a new mode of the chat needs another tool list now.
+
+        A message that waits behind a running turn gets no new list from :meth:`ChatToolServers.before_turn`. Only
+        Cursor's list depends on the mode, because the engine loads its project servers only with full access.
+
+        Args:
+            engine_mode: The chat's present mode in the engine.
+
+        Returns:
+            True when the mode changed and no call runs that a new list would end.
+        """
+        if self._chat.provider_id != "acp:cursor" or self._chat.engine_mode == engine_mode:
+            return False
+        ready = self._ready.done() and not self._ready.cancelled() and self._ready.exception() is None
+        return ready and not self._ready.result()._requests
+
+    async def close(self) -> None:
+        """End the calls and close the connections."""
+        self._closing.set()
+        _done, running = await asyncio.wait({self._task}, timeout=_CLOSE_SECONDS)
+        for task in running:
+            task.cancel()
+        if self._ready.done() and not self._ready.cancelled():
+            # Mark the error as read. The request that waited for the tools reported it.
+            self._ready.exception()
+
+
+class ChatToolServers:
+    """The tool servers of all engine chats."""
+
+    def __init__(
+        self, state_dir: str, *, build: Builder | None = None, client: Callable[[], T3Client] | None = None
+    ) -> None:
+        """Read the stored tokens.
+
+        Args:
+            state_dir: The folder of the token file.
+            build: Makes a chat's tools.
+            client: Returns the client of the engine that runs now.
+        """
+        self._file = Path(state_dir) / STATE_FILE
+        self._build: Builder = build or build_tools
+        self._client = client or (lambda: get_engine().client())
+        self._chats: dict[str, _Chat] = {}
+        self._start = asyncio.Lock()
+        self._server: _LoopbackServer | None = None
+        self._serving: asyncio.Task[None] | None = None
+        self._port = 0
+        self._owners: dict[str, dict[str, str]] = {}
+        with contextlib.suppress(FileNotFoundError):
+            try:
+                stored = json.loads(self._file.read_text(encoding="utf-8"))
+                self._port, self._owners = int(stored["port"]), dict(stored["chats"])
+            except (ValueError, KeyError, TypeError):
+                # The chats get new tokens before their next message.
+                logger.warning("The token file of the engine chats is damaged.")
+
+    def _save(self) -> None:
+        """Store the port and the tokens where only this user can read them."""
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._file.with_suffix(f".{secrets.token_hex(4)}.tmp")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            json.dump({"port": self._port, "chats": self._owners}, file)
+        temporary.replace(self._file)
+
+    async def resume(self) -> None:
+        """Listen again after a restart of the app, because the engine can continue a turn by itself."""
+        if self._owners:
+            await self._listen()
+
+    async def _listen(self) -> None:
+        """Start the listener at the port of the last time, or at a new one when another program has it."""
+        async with self._start:
+            if self._serving is not None and not self._serving.done():
+                return
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", self._port))
+            except OSError:
+                sock.bind(("127.0.0.1", 0))
+            if self._port != sock.getsockname()[1]:
+                self._port = sock.getsockname()[1]
+                self._save()
+            config = uvicorn.Config(
+                self.asgi, interface="asgi3", lifespan="off", log_config=None, access_log=False, log_level="warning"
+            )
+            self._server = _LoopbackServer(config)
+            self._serving = asyncio.ensure_future(self._server.serve(sockets=[sock]))
+            # uvicorn has no event for its start, only this flag.
+            while not self._server.started and not self._serving.done():  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+
+    async def stop(self) -> None:
+        """Close every chat's tools and the listener. The tokens stay valid for the next start."""
+        for state in self._chats.values():
+            for reader in state.readers:
+                reader.put_nowait(None)
+        await asyncio.gather(*(self._close(state) for state in self._chats.values()))
+        if self._server is not None and self._serving is not None:
+            self._server.should_exit = self._server.force_exit = True
+            await self._serving
+        self._server = self._serving = None
+
+    async def server_for(self, chat_id: str, username: str) -> dict[str, str]:
+        """Return the address and the token of a chat, and make them the first time.
+
+        Args:
+            chat_id: The chat.
+            username: The chat's owner.
+
+        Returns:
+            The engine's ``ChatToolServer``.
+        """
+        await self._listen()
+        if chat_id not in self._owners:
+            self._owners[chat_id] = {"token": secrets.token_urlsafe(32), "username": username}
+            self._save()
+        return {"url": f"http://127.0.0.1:{self._port}/chats/{chat_id}/mcp", "token": self._owners[chat_id]["token"]}
+
+    async def before_turn(self, client: T3Client, chat: Mapping[str, Any], *, away: bool) -> None:
+        """Make an existing chat's tools ready for a message.
+
+        Args:
+            client: The engine's client.
+            chat: The engine's summary of the chat.
+            away: Whether nobody can answer a card in this turn.
+        """
+        chat_id = str(chat["id"])
+        owner = self._owners.get(chat_id)
+        if owner is None or chat.get("status") in WORKING:
+            # A running turn keeps its tools and its rule about cards.
+            return
+        server = await self.server_for(chat_id, owner["username"])
+        if owner.get("url") != server["url"]:
+            await client.call("mcp", "register", chat_id, server)
+            owner["url"] = server["url"]
+            self._save()
+        await self.renew(chat_id, away=away)
+
+    def created(self, chat_id: str) -> None:
+        """Note that the engine made the chat with its present address.
+
+        Args:
+            chat_id: The chat.
+        """
+        self._owners[chat_id]["url"] = f"http://127.0.0.1:{self._port}/chats/{chat_id}/mcp"
+        self._save()
+
+    async def renew(self, chat_id: str, *, away: bool) -> None:
+        """Drop the tool list, so the next request builds it with the settings of now.
+
+        Args:
+            chat_id: The chat.
+            away: Whether nobody can answer a card.
+        """
+        state = self._chats.setdefault(chat_id, _Chat())
+        state.away = away
+        await self._close(state)
+
+    async def _close(self, state: _Chat) -> None:
+        """Close the present tool list of a chat.
+
+        Args:
+            state: The chat's state.
+        """
+        async with state.lock:
+            session, state.session = state.session, None
+            if session is not None:
+                await session.close()
+
+    async def forget(self, chat_id: str) -> None:
+        """End a deleted chat's token.
+
+        Args:
+            chat_id: The chat.
+        """
+        if self._owners.pop(chat_id, None) is not None:
+            self._save()
+        state = self._chats.pop(chat_id, None)
+        if state is not None:
+            for reader in state.readers:
+                reader.put_nowait(None)
+            await self._close(state)
+
+    async def _summary(self, chat_id: str) -> tuple[Mapping[str, Any] | None, list[dict[str, Any]]]:
+        """Read a chat in the engine.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            Its summary, or ``None`` for a deleted chat, and all chats.
+
+        Raises:
+            T3EngineError: The engine does not answer.
+        """
+        chats = await self._client().call("threads", "list")
+        return next((chat for chat in chats if chat["id"] == chat_id), None), chats
+
+    async def _refusal(self, chat_id: str, tools: Mapping[str, dspy.Tool]) -> str | None:
+        """Check a call, and give the gates the chat's present mode.
+
+        Args:
+            chat_id: The chat.
+            tools: The chat's tools.
+
+        Returns:
+            Why the call must not run, or ``None``.
+        """
+        try:
+            chat, chats = await self._summary(chat_id)
+            stray = _unattributed(chats, self._owners) and _started_chats(
+                await self._client().call("threads", "get", chat_id)
+            )
+        except T3EngineError:
+            return _UNCHECKED
+        if chat is None or chat_id not in self._owners:
+            return "This chat does not exist."
+        if stray or lent(chat_id, chats, self._owners):
+            return _LENT
+        mode = chat_mode(chat)
+        for tool in tools.values():
+            # The user can change the mode while the turn runs.
+            if isinstance(tool.func, _ApprovalGatedTool):
+                tool.func._trust_mode = mode.value
+        return None
+
+    async def _tools(self, chat_id: str, chat: Mapping[str, Any]) -> _ChatServer:
+        """Return the chat's tools, and build them when there are none.
+
+        Args:
+            chat_id: The chat.
+            chat: The engine's summary of the chat.
+
+        Returns:
+            The server.
+        """
+        state = self._chats.setdefault(chat_id, _Chat())
+        owner = self._owners[chat_id]
+        engine_mode = str(chat.get("permissionMode") or "")
+        async with state.lock:
+            if state.session is not None and state.session.outdated(engine_mode):
+                session, state.session = state.session, None
+                await session.close()
+            if state.session is None:
+                choice = chat.get("model") or {}
+                engine_id = str(choice.get("account") or "")
+                try:
+                    accounts = await sync(self._client())
+                except AccountError:
+                    accounts = []
+                account = next((entry for entry in accounts if entry.engine_id == engine_id), None)
+                state.session = _Session(
+                    ChatTools(
+                        chat_id=chat_id,
+                        username=owner["username"],
+                        provider_id=account.provider_id if account else "",
+                        account_id=account.account_id if account else None,
+                        model=str(choice.get("model") or ""),
+                        folder=str(chat.get("worktreePath") or chat.get("folder") or ""),
+                        mode=chat_mode(chat),
+                        away=state.away,
+                        allowed=state.allowed,
+                        emit=partial(self._emit, state),
+                        engine_mode=engine_mode,
+                    ),
+                    owner["token"],
+                    self._build,
+                    partial(self._refusal, chat_id),
+                )
+            try:
+                return await state.session.server()
+            except Exception:
+                state.session = None
+                raise
+
+    async def decides(self, chat_id: str, name: str, arguments: Mapping[str, Any]) -> bool:
+        """Tell whether Skynet's own gate decides about a call that the engine asks the user about.
+
+        The engine may then let the call go on, because the user answers Skynet's card.
+
+        Args:
+            chat_id: The chat.
+            name: The tool as the CLI names it: ``mcp__<server>__<tool>`` or ``<server>.<tool>``.
+            arguments: The call's arguments.
+
+        Returns:
+            True only for a tool of this chat's own server whose gate asks about this call. The user can name a
+            server ``skynet-x``, so the whole name must match.
+        """
+        server = server_name(chat_id)
+        prefix = next((start for start in (f"mcp__{server}__", f"{server}.") if name.startswith(start)), None)
+        if prefix is None or chat_id not in self._owners:
+            return False
+        chat, _chats = await self._summary(chat_id)
+        if chat is None:
+            return False
+        await self._tools(chat_id, chat)
+        session = self._chats[chat_id].session
+        tool = session.tools.get(name.removeprefix(prefix)) if session else None
+        if session is None or tool is None or not isinstance(tool.func, _ApprovalGatedTool):
+            return False
+        # This also gives the gate the chat's present mode.
+        return await self._refusal(chat_id, session.tools) is None and await tool.func.decides(arguments)
+
+    async def asgi(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve one request of a CLI.
+
+        Args:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+        """
+        if scope["type"] != "http":
+            return
+        path = _PATH.fullmatch(scope["path"])
+        owner = self._owners.get(path.group(1)) if path else None
+        header = dict(scope.get("headers") or []).get(b"authorization", b"")
+        # Compare also for an unknown chat, so the time does not tell which chats exist.
+        expected = f"Bearer {owner['token'] if owner else secrets.token_urlsafe(32)}".encode()
+        if not secrets.compare_digest(header, expected) or path is None:
+            await _answer(send, 401)
+            return
+        chat_id = path.group(1)
+        try:
+            chat, _chats = await self._summary(chat_id)
+            if chat is None:
+                await self.forget(chat_id)
+                await _answer(send, 401)
+                return
+            server = await self._tools(chat_id, chat)
+        except Exception as error:
+            logger.warning("The tools of an engine chat are not available: %r", error)
+            await _answer(send, 503)
+            return
+        await server.asgi(scope, receive, send)
+
+    def _emit(self, state: _Chat, event: dict[str, Any]) -> None:
+        """Give one event of a tool to the readers of the chat.
+
+        Args:
+            state: The chat's state.
+            event: The event, ``{"event", "data"}``.
+        """
+        name, data = event["event"], event["data"]
+        if name in _OPENS:
+            state.open_cards[str(data[_OPENS[name]])] = event
+        elif name in _CLOSES:
+            state.open_cards.pop(str(data.get(_CLOSES[name])), None)
+        for reader in state.readers:
+            reader.put_nowait(event)
+
+    def open_cards(self, chat_id: str) -> list[str]:
+        """Return the ids of the cards and questions of a chat that wait for an answer.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The ids.
+        """
+        state = self._chats.get(chat_id)
+        return list(state.open_cards) if state else []
+
+    @contextlib.asynccontextmanager
+    async def events(self, chat_id: str) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
+        """Follow the cards and the calls of a chat's Skynet tools.
+
+        Args:
+            chat_id: The chat.
+
+        Yields:
+            The events: first each card that waits for an answer, then each new event. It ends with the chat.
+        """
+        state = self._chats.setdefault(chat_id, _Chat())
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        for card in state.open_cards.values():
+            queue.put_nowait(card)
+        state.readers.add(queue)
+
+        async def read() -> AsyncIterator[dict[str, Any]]:
+            """Read the queue.
+
+            Yields:
+                Each event.
+            """
+            while (event := await queue.get()) is not None:
+                yield event
+
+        try:
+            yield read()
+        finally:
+            state.readers.discard(queue)
+
+
+async def _answer(send: Send, status: int) -> None:
+    """Send an answer with no body.
+
+    Args:
+        send: The ASGI send channel.
+        status: The HTTP status.
+    """
+    await send({"type": "http.response.start", "status": status, "headers": []})
+    await send({"type": "http.response.body", "body": b""})
+
+
+async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]:
+    """Build Skynet's tools for a local chat, each behind the approval gate.
+
+    The CLI has its own shell, file, todo and subagent tools, so those are not here.
+
+    Args:
+        chat: What the tools are built from.
+        stack: Closes the connections.
+
+    Returns:
+        The tools.
+    """
+    engine, username, chat_id = _Backend.engine, chat.username, chat.chat_id
+    if engine is None or _Backend.authorization is None:
+        raise RuntimeError("configure() did not run")
+    state: WizardState = {"repo_provider": "local", "repo_path": chat.folder} if chat.folder else {}
+    folder = Path(chat.folder) if chat.folder else None
+    secret_store = SavedSecretStore(engine)
+    flag = _TurnAuthoringFlag()
+    flag.away = chat.away
+    flag.chat_allowed = chat.allowed
+    flag.chat_secrets = ChatSecretScope(get_chat_secrets(), username, chat_id)
+    flag.secret_current_hosts = partial(secret_current_hosts, secret_store, username)
+    flag.secret_save_hosts = partial(secret_save_hosts, secret_store, username)
+    loop = asyncio.get_running_loop()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Send one event from a tool's thread.
+
+        Args:
+            event: The event.
+        """
+        loop.call_soon_threadsafe(chat.emit, event)
+
+    wrap = partial(
+        _wrap_tool_with_approval,
+        trust_mode=chat.mode.value,
+        registry=get_approval_registry(),
+        emit=emit,
+        outer_loop=loop,
+        wizard_state=state,
+        authoring_flag=flag,
+        approval_owner=username,
+    )
+    session = await stack.enter_async_context(
+        _mcp_session(settings.generalist_agent_mcp_url, auth_header=_Backend.authorization(username))
+    )
+    allowed = screen_tools(tools_for(state), state)
+    tools = [
+        wrap(scope_artifact_tool(scope_wizard_tool(tool_from_mcp(session, spec), state), chat_id, None))
+        for spec in (await session.list_tools()).tools
+        if spec.name in allowed
+    ]
+    own = [
+        *build_docs_tools(),
+        local_secret_request_tool(),
+        *secret_manage_tools(secret_store, username),
+        *([delete_artifacts_tool(ArtifactStore(engine), username)] if "delete_artifact" in allowed else []),
+        *other_chat_tools(engine, username, chat_id),
+        add_mcp_server_tool(flag.chat_secrets),
+        send_feedback_tool(FeedbackTarget(engine, username, chat_id, None), agent="generalist"),
+        ask_user_tool(flag),
+    ]
+    if chat.provider_id and not chat.away:
+        # A watch starts a later turn with nobody there, so such a turn cannot make another one.
+        options = {"model": f"{chat.provider_id}/{chat.model}", "trust_mode": chat.mode.value}
+        own += pull_request_watch_tools(engine, chat_id, options)
+    if chat.provider_id == CLAUDE:
+        # Only Claude shortens the text that it writes before a tool call.
+        own.append(send_to_user_tool())
+    tools += [wrap(tool) for tool in own]
+    try:
+        env = (
+            await asyncio.to_thread(account_env, chat.provider_id, chat.account_id, local_workspace(chat_id))
+            if chat.provider_id
+            else {}
+        )
+    except AccountError:
+        # The CLI itself tells the user.
+        env = {}
+    connectors = await account_connector_tools(
+        engine,
+        username,
+        chat_id,
+        plugins=False,
+        cli=(chat.provider_id, env) if chat.provider_id else None,
+        project=folder,
+        engine_mode=chat.engine_mode,
+    )
+    stack.callback(connectors.close)
+    tools += [wrap(tool, needs_approval=connectors.needs_approval) for tool in connectors.tools]
+    tools += [wrap(tool, needs_approval=_never_ask) for tool in await _skill_tools(chat, folder, env)]
+    if await asyncio.to_thread(read_control, settings.local_state_dir):
+        browser = browser_tools(settings.local_state_dir, chat_id)
+        tools += [wrap(tool, needs_approval=browser_needs_approval) for tool in browser]
+    if await asyncio.to_thread(computer_available, settings.local_state_dir):
+        computer = computer_tools(settings.local_state_dir, chat_id)
+        tools += [wrap(tool, needs_approval=computer_needs_approval) for tool in computer]
+    return tools
+
+
+async def _skill_tools(chat: ChatTools, folder: Path | None, env: Mapping[str, str]) -> list[dspy.Tool]:
+    """Build the skill tool for the skills that the CLI does not find itself.
+
+    Args:
+        chat: What the tools are built from.
+        folder: The chat's folder.
+        env: The variables of the CLI's account.
+
+    Returns:
+        One tool, or none.
+    """
+    provider = registry.PROVIDERS.get(chat.provider_id)
+    if provider is None or "own_skills" in provider.capabilities:
+        return []
+    # A folder that the user did not pick must not load its skills into the chat.
+    if folder is not None and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+        folder = None
+    found = await asyncio.to_thread(discover_skills, str(folder) if folder else None, environ=os.environ)
+    names = await asyncio.to_thread(own_skill_names, chat.provider_id, folder, environ={**os.environ, **env})
+    skills = listed_skills(skill for skill in found if skill.name not in names)
+    return [skill_tool(skills, chat.chat_id)] if skills else []
+
+
+class _Shared:
+    """The servers of this process."""
+
+    servers: ChatToolServers | None = None
+
+
+def get_chat_tools() -> ChatToolServers:
+    """Return the tool servers of this process.
+
+    Returns:
+        The servers.
+    """
+    if _Shared.servers is None:
+        _Shared.servers = ChatToolServers(settings.local_state_dir)
+    return _Shared.servers
+
+
+async def tool_server_for(chat_id: str, username: str) -> dict[str, str] | None:
+    """Return the tool server of a chat, for ``threads.create`` and ``threads.fork``.
+
+    Args:
+        chat_id: The chat.
+        username: The chat's owner.
+
+    Returns:
+        ``{"url", "token"}``, or ``None`` when this backend has no state folder.
+    """
+    if not settings.local_state_dir:
+        return None
+    servers = get_chat_tools()
+    server = await servers.server_for(chat_id, username)
+    servers.created(chat_id)
+    return server

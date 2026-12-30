@@ -124,6 +124,7 @@ export function effortHint(level: string | null): string {
     case "xhigh":
       return msg("agent.model_menu.effort_xhigh_hint");
     case "max":
+    case "ultrathink":
     case "ultra":
     case "persistent":
       return msg("agent.model_menu.effort_max_hint");

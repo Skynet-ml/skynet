@@ -15,9 +15,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
+from ...api.routers import generalist_agent
 from ...config import settings
 from ...connectors.github_follow_up import GitHubReader
 from ...connectors.transport import label
+from ...local.t3.tests.fake_turns import CUT, DONE, FakeTurns, failed
 from ...service_gateway.agents import generalist, pull_request_watch
 from ...service_gateway.agents.chat_pull_requests import FollowedPull
 from ...service_gateway.agents.feedback import FeedbackTarget
@@ -396,3 +398,43 @@ async def test_only_a_turn_of_the_user_at_the_mac_can_start_a_watch(
     )
     assert (seen & set(WATCH_TOOLS) == set(WATCH_TOOLS)) is offered
     assert offered or not seen & set(WATCH_TOOLS)
+
+
+@pytest.mark.parametrize(
+    ("events", "stopped"),
+    [(DONE, None), (failed("provider_error"), None), (failed("usage_limit"), "budget"), (CUT, None)],
+)
+def test_a_wake_of_an_engine_chat_goes_to_the_engine_only(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]], stopped: str | None
+) -> None:
+    """The engine gets the event once, only a spent account ends the watch, and the old agent does not start."""
+    engine = FakeTurns(events)
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", engine)
+    mac.hub.runner = mac.hub.server()
+    mac.call(WATCH_PULL_REQUEST_TOOL)
+    mac.fail(2)
+    mac.hub.check()
+    mac.hub.check()
+
+    [call] = engine.calls
+    assert call["chat_id"] == "chat-1"
+    assert "AssertionError: 1 != 2" in call["text"]
+    assert mac.hub.turns == []
+    assert [row.stopped for row in mac.rows] == [stopped]
+    engine.closed[0].assert_awaited_once()
+
+
+def test_a_busy_engine_chat_gets_the_event_later(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The event waits while the chat works, and the old agent does not take it."""
+    engine = FakeTurns(DONE, busy=True)
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", engine)
+    mac.hub.runner = mac.hub.server()
+    mac.call(WATCH_PULL_REQUEST_TOOL)
+    mac.fail(2)
+    mac.hub.check()
+    assert (len(engine.calls), engine.closed) == (1, [])
+    engine.busy = False
+    mac.hub.check()
+    mac.hub.check()
+    assert (len(engine.calls), len(engine.closed)) == (2, 1)
+    assert mac.hub.turns == []

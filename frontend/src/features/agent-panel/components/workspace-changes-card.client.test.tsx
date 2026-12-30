@@ -79,6 +79,7 @@ const { placeDraft, withOrigin } = await import("../lib/place-draft");
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { WizardStateProvider, useWizardStateOptional } = await import("../hooks/use-wizard-state");
+const { noteEngineChat } = await import("@/features/local-engine/lib/chats");
 const { WorkspaceChanges } = await import("./WorkspaceChangesCard");
 const { joinLineComments, splitLineComments } = await import("@/shared/ui/agent/line-comments");
 
@@ -1358,6 +1359,46 @@ void test("the white space button asks for a diff without it", async () => {
   await click(toggle);
   assert.equal(queries().at(-1)?.get("ignore_space"), "true");
   assert.equal(toggle?.getAttribute("aria-pressed"), "true");
+});
+
+void test("a button puts the old and the new lines side by side", async () => {
+  await openLocal();
+  const numbers = () => dialog()?.textContent?.match(/keep/g)?.length;
+  assert.equal(numbers(), 1);
+  await click(button(dialog(), "Split diff"));
+  assert.equal(numbers(), 2);
+  await click(button(dialog(), "Unified diff"));
+  assert.equal(numbers(), 1);
+});
+
+void test("an engine chat shows one commit of its branch", async () => {
+  noteEngineChat({ id: "engine-1", folder: "/shop", worktreePath: null, status: "idle" } as never);
+  const patch =
+    "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-one\n+two\n";
+  const previews: Array<{ source: string; commitSha?: string }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { args } = JSON.parse(String(init?.body ?? "{}")) as { args: unknown[] };
+    const method = String(input).split("/v1/")[1];
+    if (method === "changes/preview") previews.push(args[1] as (typeof previews)[number]);
+    const results: Record<string, unknown> = {
+      "changes/preview": { patch, truncated: false, headRef: "dev", commit: "abc" },
+      "changes/commits": { commits: [{ sha: "c0ffee12345", subject: "Fix the shop" }] },
+    };
+    return new Response(JSON.stringify({ result: results[method ?? ""] ?? [] }), {
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  const view = await mount();
+  await view.render({ local: true, chatId: "engine-1" });
+  await click(card());
+  await pickScope(2);
+  assert.deepEqual(previews.at(-1), {
+    source: "commit",
+    commitSha: "c0ffee12345",
+    repository: "",
+    ignoreWhitespace: false,
+  });
+  assert.match(dialog()?.querySelector("[role=combobox]")?.textContent ?? "", /c0ffee1 Fix the shop/);
 });
 
 void test("a pull over the add buttons comments on all those lines", async () => {

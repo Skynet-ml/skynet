@@ -4690,6 +4690,8 @@ export interface LocalMcpServer {
   enabled: boolean;
   /** The CLI on this Mac that the server came from, or null for one the user added. */
   source?: string | null;
+  /** The server's name in that CLI's config, when it differs from ``name``. */
+  cli_name?: string | null;
   /** The plugin that brings the server, and the server's name in it; null for the user's own. */
   plugin?: string | null;
   plugin_server?: string | null;

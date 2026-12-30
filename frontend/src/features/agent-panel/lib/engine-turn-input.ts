@@ -1,0 +1,135 @@
+/** Makes the message of the local chat engine from the request of the setup chat. */
+import { EngineError, engineCall, type EngineTurnInput } from "@/features/local-engine";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
+import { toEngineWorkspace } from "@/features/local-engine/files";
+import { engineMsg, type ReplacedMessage } from "@/features/local-engine/turns";
+import type { ChatSnapshot, ModelChoice, PermissionMode, Workspace } from "@/features/local-engine/types";
+import { engineAccountId, engineModelChoice, hostCliProvider, loadAccounts, turnAccount } from "@/features/local-runtime";
+import { msg } from "@/shared/lib/messages";
+import { fetchChatMedia, knownMedia } from "./chat-media";
+import type { RawWorkspace } from "./chat-workspace";
+import type { GeneralistAgentRequest } from "./stream";
+import type { ChatMode } from "./types";
+
+export const PERMISSION_MODES: Readonly<Record<ChatMode, PermissionMode>> = {
+  supervised: "approval-required",
+  auto_accept_edits: "auto-accept-edits",
+  auto: "auto",
+  full_access: "full-access",
+};
+const MAX_TITLE = 80;
+const BASE64_STEP = 0x8000;
+
+export interface EngineTurn {
+  readonly input: EngineTurnInput;
+  /** The message starts the chat. */
+  readonly isNew: boolean;
+  readonly replaced: ReplacedMessage | null;
+  /** A chat from before the engine, which the engine gets with this message. */
+  readonly moves: boolean;
+}
+
+function firstTitle(text: string): string {
+  const line = text.split(/\s+/).filter(Boolean).join(" ");
+  return line.length <= MAX_TITLE ? line : `${line.slice(0, MAX_TITLE - 1)}…`;
+}
+
+async function base64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += BASE64_STEP) binary += String.fromCharCode(...bytes.subarray(at, at + BASE64_STEP));
+  return btoa(binary);
+}
+
+/** The stored files as the engine takes them. */
+export function engineFiles(ids: readonly string[]): Promise<NonNullable<EngineTurnInput["attachments"]>> {
+  return Promise.all(
+    ids.map(async (id) => {
+      const blob = await fetchChatMedia(id);
+      const mimeType = blob.type.split(";")[0] || "application/octet-stream";
+      return { name: knownMedia(id)?.name ?? `file.${mimeType.split("/")[1]}`, mimeType, data: await base64(blob) };
+    }),
+  );
+}
+
+/** The model of the chat in the engine; null for a chat that the engine does not have yet. */
+async function currentModel(chatId: string): Promise<ModelChoice | null> {
+  try {
+    return (await engineCall<ChatSnapshot>("threads", "get", chatId)).chat.model;
+  } catch (error) {
+    if (error instanceof EngineError && error.code === "not_found") return null;
+    throw error;
+  }
+}
+
+/** Skynet's id of an engine account; null when it is an account of another CLI. */
+export function accountOf(provider: string, engineAccount: string): string | null {
+  const first = engineAccountId(provider);
+  if (engineAccount === first) return "first";
+  const start = engineAccountId(provider, "x").slice(0, -1);
+  return engineAccount.startsWith(start) ? engineAccount.slice(start.length) : null;
+}
+
+/** The CLI, account, model and options of a turn: the user's pick, then the chat's account, then the default one. */
+async function turnModel(req: GeneralistAgentRequest): Promise<ModelChoice> {
+  const { model, conversation_id: chatId } = req;
+  const provider = hostCliProvider(model);
+  if (!model || !provider) {
+    const current = !model && chatId ? await currentModel(chatId) : null;
+    if (current) return current;
+    throw new EngineError("invalid", engineMsg("local_engine.turn.cli_model_only"));
+  }
+  let account = req.cli_account ?? null;
+  if (!account && chatId) {
+    const current = await currentModel(chatId);
+    account = current && accountOf(provider, current.account);
+  }
+  account ??= turnAccount((await loadAccounts(chatId ?? null)).data, model, {});
+  if (account === null) throw new EngineError("invalid", msg("cli_accounts.unknown"));
+  return engineModelChoice(model, {
+    account,
+    effort: req.reasoning_effort ?? null,
+    options: req.model_options ?? {},
+  });
+}
+
+/** Where a new chat works. The engine keeps the place of a chat, so a later message sends none. */
+function place(workspace: RawWorkspace | undefined): { folder: string; workspace?: Workspace } {
+  if (!workspace?.repo_path || workspace.repo_provider !== "local") return { folder: "" };
+  return {
+    folder: workspace.repo_path,
+    workspace: toEngineWorkspace({
+      envMode: workspace.env_mode ?? undefined,
+      worktreePath: workspace.worktree_path ?? undefined,
+      worktreeBranch: workspace.worktree_branch ?? undefined,
+      worktreeBase: workspace.worktree_base ?? workspace.repo_branch ?? undefined,
+      worktreeFromOrigin: workspace.worktree_from_origin ?? undefined,
+    }),
+  };
+}
+
+export async function engineTurn(req: GeneralistAgentRequest): Promise<EngineTurn> {
+  const chatId = req.conversation_id || null;
+  const [model, attachments] = await Promise.all([turnModel(req), engineFiles(req.media_ids ?? [])]);
+  const moves = chatId !== null && !isKnownEngineChat(chatId) && (await currentModel(chatId)) === null;
+  const edited = req.edit_user_text;
+  return {
+    isNew: !chatId,
+    moves,
+    replaced:
+      chatId && (edited !== undefined || req.regenerate)
+        ? { text: edited ?? null, occurrence: req.edit_user_occurrence ?? 0 }
+        : null,
+    input: {
+      chatId: chatId ?? crypto.randomUUID(),
+      messageId: req.steer_key ?? crypto.randomUUID(),
+      text: req.user_message,
+      model,
+      permissionMode: PERMISSION_MODES[req.trust_mode],
+      interactionMode: req.interaction_mode ?? "default",
+      ...(chatId ? { folder: "" } : place(req.workspace)),
+      title: firstTitle(req.user_message),
+      ...(attachments.length ? { attachments } : {}),
+    },
+  };
+}

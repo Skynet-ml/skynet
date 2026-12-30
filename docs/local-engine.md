@@ -1,0 +1,72 @@
+# The local chat engine
+
+The desktop app runs coding agents on the user's computer through T3 Code, an open source (MIT) chat server.
+Skynet does not change T3's files. A small adapter in `local-engine/` talks to it.
+
+## How it works
+
+```text
+desktop app -> Python backend -> node engine.mjs (adapter) -> T3 server -> claude, codex and other CLIs
+```
+
+- The desktop app only passes four paths to the backend: `SKYNET_ENGINE_NODE`, `SKYNET_ENGINE_ENTRY`,
+  `SKYNET_ENGINE_T3_ENTRY` and `SKYNET_ENGINE_DATA_DIR`. When a file is missing, the engine is off.
+- The backend starts the engine and holds its stdin pipe open. When the pipe closes, the engine stops T3 and the CLIs.
+- The engine has its own Node, because T3 needs a newer Node than Electron has.
+- `desktop/engine/pin.json` holds the T3 commit, the Node version and the native Mac files to sign.
+
+## Build
+
+1. Get T3 at the commit in `pin.json`. Run `pnpm install --frozen-lockfile`, then `pnpm run build:bundle` in `apps/server`.
+2. Unpack the official Node release of `pin.json` for your system.
+3. In `local-engine/`, run `sh scripts/link-t3.sh <T3 checkout>`.
+4. In `desktop/`, run:
+
+```sh
+SKYNET_ENGINE_BUILD_T3=<T3 checkout> SKYNET_ENGINE_BUILD_NODE=<Node folder> npm run bundle:engine
+```
+
+`npm run bundle:stack` does the same step. Without the two variables it makes an app with no engine and says so.
+Build on the system that the app is for: Mac on a Mac, Windows on Windows.
+
+For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
+(`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
+
+The bundle leaves out these optional T3 packages, so these functions are off: `@cursor/sdk` (Cursor chats; its terms
+do not allow us to ship it), `playwright-core` (browser preview in the server), `transcribe-cpp` and
+`onnxruntime-node` (local speech), `speech-rule-engine` (reads mathematics aloud), `koffi` and `t3-resource-monitor`.
+
+## Update every 2 to 4 weeks
+
+```sh
+cd desktop && npm run update:engine -- --workspace <folder> --commit <new T3 commit>
+```
+
+The workspace holds `t3/repo.git` (a T3 clone), `node/` (Node, and pnpm in `tools/bin/`) and an empty `home/`.
+The command puts the new T3 in its own folder, builds it, and runs the feature check, the types and the adapter tests.
+It does not change the version that the app ships.
+
+- **It stops:** read the list. For each NEW, CHANGED or REMOVED feature, decide what Skynet does and record it
+  with `parity/accept.ts`. Fix the adapter. Run the command again.
+- **It passes:** put the commit in `pin.json`. If T3 needs a newer Node, change `nodeVersion` too. Build and test the app.
+
+T3 changes its database, and an older T3 does not always refuse the changed one. So the backend compares the T3 version of
+the bundle (`engine.json`) with the version in the data folder (`skynet-version.json`) before each start:
+
+- The bundle is newer: the backend copies the data folder to `engine-backup` beside it, then starts. It keeps one copy,
+  without `worktrees/` and `caches/`.
+- The data is newer: the engine does not start, and its status says so. To go back to the old app, quit the app and put
+  `engine-backup` in the place of `engine`. Keep the old `engine` folder until the chats are correct.
+
+The order is the date of the T3 commit. Never ship a T3 commit that is older than the one users have.
+A development workspace has no `engine.json`, so this check is off there.
+
+## What stops an update on purpose
+
+- T3 has a new, changed or removed feature without a decision.
+- The adapter does not match T3's types, or an adapter test fails.
+- The checkout is not at the pinned commit or has local changes, or Node has another version.
+- The bundle contains `@cursor/sdk` or a native file for another system.
+- The list of native Mac files changed. Update `machO` in `pin.json`, so that `mac-gate.sh` checks each signature.
+
+`licenses/OPEN-POINTS.txt` in the bundle lists each package whose licence a person must still settle. It does not stop the build.

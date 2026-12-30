@@ -245,6 +245,8 @@ interface ComposerProps {
     fetcher?: SuggestFetcher;
     /** A suggestion the agent sent itself (a local CLI's); it shows instead of a fetched one. */
     provided?: string | null;
+    /** The agent can still send its own suggestion after the turn, so a fetch waits longer. */
+    agentSuggests?: boolean;
   };
   /** False hides the + attach button and turns off file paste. The upload
    *  and transcribe endpoints need sign-in, so public pages (the docs) opt out. */
@@ -637,6 +639,7 @@ export function Composer({
     chatId: suggest?.chatId,
     fetcher: suggest?.fetcher,
     provided: suggest?.provided,
+    agentSuggests: suggest?.agentSuggests,
     draft: value,
     streaming: Boolean(streaming),
     // A picker empties the draft for its filter; a suggestion there would

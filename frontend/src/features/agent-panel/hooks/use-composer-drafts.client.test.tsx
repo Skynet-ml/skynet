@@ -52,6 +52,8 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+// The provider icons need these when they load.
+Object.assign(globalThis, { matchMedia: dom.window.matchMedia, customElements: dom.window.customElements });
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 // ProseMirror measures the caret; jsdom has no layout, so every box is empty.
 const emptyRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });

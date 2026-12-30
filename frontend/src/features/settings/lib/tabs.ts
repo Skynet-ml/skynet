@@ -178,6 +178,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.worktrees.title",
       "settings.worktrees.default",
       "agent.worktree.from_origin",
+      "local_engine.worktree.fast_checkout",
       "settings.worktrees.folder",
       "settings.worktrees.project",
       "settings.worktrees.setup",

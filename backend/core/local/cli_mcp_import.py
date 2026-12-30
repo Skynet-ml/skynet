@@ -3,7 +3,8 @@
 Each CLI keeps its user-level servers in one config file with its own field
 names. This module reads those files and gives every server in the shape of the
 Mac's own list (:mod:`core.local.local_mcp`). It starts no CLI and changes no
-CLI file. Project-level servers stay out, because they belong to one folder.
+CLI file. Project-level servers do not come in, because they belong to one folder;
+:func:`project_servers` reads them so that a chat there gets no server twice.
 
 The values of environment variables and headers can be keys, so they come back
 apart from the config fields. The caller keeps them in the Keychain, and no
@@ -22,7 +23,7 @@ import json
 import logging
 import re
 import tomllib
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -491,21 +492,37 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
     return CliServers(list(found.values()), names, unread)
 
 
-def own_servers(source: str, path: Path, environ: Mapping[str, str]) -> list[FoundServer]:
+def own_servers(
+    source: str,
+    path: Path,
+    environ: Mapping[str, str],
+    keys: Sequence[str] = ("mcpServers",),
+    limits: Sequence[object] = (),
+) -> list[FoundServer]:
     """Read the servers of one CLI file, also of a CLI whose servers the import does not take.
 
     Args:
         source: The CLI name.
-        path: The file, with its servers under ``mcpServers``.
+        path: The file.
         environ: The app's environment.
+        keys: The path of keys to the servers in the file.
+        limits: The content of the other files that can turn a server off.
 
     Returns:
         The servers that Skynet can read.
     """
     servers = []
-    for name, raw in _table(_table(_load(source, path)).get("mcpServers")).items():
+    data = found = _table(_load(source, path))
+    for key in keys:
+        found = _table(found.get(key))
+    if source == "OpenCode":
+        # The current form has one more level than the old one.
+        found = {**found, **_table(found.get("servers"))}
+    for name, raw in found.items():
         try:
             server = _read_server(source, name, raw, environ) if isinstance(raw, dict) else None
+            if server and any(_limited_elsewhere(source, name, raw, data, limit) for limit in limits):
+                server = replace(server, off=True)
         except Exception as error:
             # The message can hold a value, so only the type goes out.
             logger.info("An MCP server of %s cannot be read and is skipped: %s", source, type(error).__name__)
@@ -513,6 +530,54 @@ def own_servers(source: str, path: Path, environ: Mapping[str, str]) -> list[Fou
         if server is not None:
             servers.append(server)
     return servers
+
+
+def project_servers(source: str, home: Path, environ: Mapping[str, str], folder: Path) -> list[FoundServer]:
+    """Read the servers that a CLI loads from the files of a chat's folder.
+
+    Args:
+        source: The CLI name.
+        home: The user's home folder.
+        environ: The app's environment.
+        folder: The chat's folder.
+
+    Returns:
+        The servers, the ones that win a name used twice last. Empty for a CLI whose rule Skynet cannot check:
+        Copilot loads the files of a trusted folder only, and does not document where it keeps that trust.
+    """
+    folder = folder.resolve()
+    parents = [folder, *folder.parents]
+    root = next((at for at in parents if (at / ".git").exists()), folder)
+    folders = parents[parents.index(root) :: -1]
+    files = [(path, second) for name, path, _, second in config_files(home, environ) if name == source]
+    if source == "Claude Code":
+        state, settings = files[0]
+        own = folder / ".claude"
+        limits = [
+            _load(source, path) for path in (settings, own / "settings.json", own / "settings.local.json") if path
+        ]
+        # Without a terminal Claude Code does not ask about these servers: it loads each one that no file rejects.
+        rejected = {name for limit in limits for name in _strings(_table(limit).get("disabledMcpjsonServers"))}
+        here = _table(_table(_table(_load(source, state)).get("projects")).get(str(folder)))
+        off = {_server_name(name) for name in _strings(here.get("disabledMcpServers"))}
+        shared = own_servers(source, folder / ".mcp.json", environ, limits=limits)
+        private = own_servers(source, state, environ, ("projects", str(folder), "mcpServers"), limits)
+        return [
+            *(replace(s, off=s.off or s.config["name"] in off | {*map(_server_name, rejected)}) for s in shared),
+            *(replace(s, off=s.off or s.config["name"] in off) for s in private),
+        ]
+    if source == "Codex":
+        projects = _table(_table(_load(source, files[0][0])).get("projects"))
+        levels = (_table(projects.get(str(at))).get("trust_level") for at in (folder, root))
+        if next(filter(None, levels), None) != "trusted":
+            return []
+        return [s for at in folders for s in own_servers(source, at / ".codex/config.toml", environ, ("mcp_servers",))]
+    if source == "OpenCode":
+        names = ("opencode.json", "opencode.jsonc", ".opencode/opencode.json", ".opencode/opencode.jsonc")
+        paths = [at / name for at in folders for name in names]
+        limits = [_load(source, path) for path in [*paths, *(path for path, _ in files)]]
+        return [s for path in paths for s in own_servers(source, path, environ, ("mcp",), limits)]
+    return []
 
 
 def _expand(text: str, environ: Mapping[str, str], *, widen: bool) -> str | None:

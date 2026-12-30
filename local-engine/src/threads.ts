@@ -1,0 +1,346 @@
+/** Create, list and manage chats. */
+import type { Context } from "./context.ts";
+import { FrameBuilder } from "./frames.ts";
+import { newCommandId, origin, requirePermissionMode, toModelSelection, toSummary } from "./ids.ts";
+import type { PendingImports } from "./pending-imports.ts";
+import { projectFor } from "./project.ts";
+import { addEarlierPage, readDetails, toChatView, toMessages, type LoadedState } from "./snapshot.ts";
+import {
+  ORCHESTRATION,
+  WS_METHODS,
+  applyThreadStreamItem,
+  id,
+  initialThreadStreamState,
+  type T3Projection,
+} from "./t3.ts";
+import { LocalChatError, type ChatSnapshot, type CreateChatInput, type McpApi, type ThreadsApi, type Workspace } from "./types.ts";
+
+/** A fetch and a checkout of a large repository take time. */
+const WORKTREE_TIMEOUT_MS = 10 * 60_000;
+
+/** T3 gives no session list for these CLIs, so it cannot tell if a session exists. */
+const UNLISTED_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
+
+export function createThreads(context: Context, mcp: McpApi, pending?: PendingImports): ThreadsApi {
+  const { connection, shell } = context;
+  /** How many older pages the UI loaded for each chat. */
+  const loadedPages = new Map<string, number>();
+
+  const summary = (chatId: string) => {
+    const thread = shell.thread(chatId);
+    return toSummary(thread, shell.folderPath(thread.projectId));
+  };
+  const find = (chatId: string) => shell.summaries().find((chat) => chat.id === chatId);
+
+  async function requireNew(chatId: string): Promise<void> {
+    await shell.ready();
+    if (find(chatId)) throw new LocalChatError("invalid", `The chat ${chatId} already exists.`);
+  }
+
+  async function requireChat(chatId: string) {
+    await shell.ready();
+    return shell.thread(chatId);
+  }
+
+  /** T3's current state of one chat, with a window of the newest turns. */
+  async function readState(chatId: string): Promise<LoadedState> {
+    await requireChat(chatId);
+    let stop = () => {};
+    try {
+      return await new Promise<LoadedState>((resolve, reject) => {
+        stop = connection.subscribe(
+          ORCHESTRATION.subscribeThread,
+          () => ({ threadId: id<T3Projection["thread"]["id"]>(chatId), acceptBoundedSnapshot: true }),
+          (item) => {
+            const state = applyThreadStreamItem(initialThreadStreamState, item);
+            if (state.projection) resolve({ ...state, projection: state.projection });
+          },
+          reject,
+        );
+      });
+    } finally {
+      stop();
+    }
+  }
+
+  async function open(chatId: string, pages: number): Promise<ChatSnapshot> {
+    let state = await readState(chatId);
+    for (let page = 0; page < pages && state.historyCursor !== null; page++) {
+      state = await addEarlierPage(connection, state);
+    }
+    loadedPages.set(chatId, pages);
+    const builder = new FrameBuilder();
+    const messages = toMessages(state.projection, builder, await readDetails(connection, state.projection, builder));
+    return { ...toChatView(context, state), messages };
+  }
+
+  /** T3 runs a "new worktree" chat in the plain folder when there is no git repository, and says nothing. */
+  async function requireRepository(workspace: Workspace, folder: string): Promise<void> {
+    if (workspace.type !== "new-worktree") return;
+    const { isRepo } = await connection.call(WS_METHODS.vcsListRefs, { cwd: folder, limit: 1 });
+    if (!isRepo) throw new LocalChatError("invalid", `${folder} is not a git repository, so it cannot have a worktree.`);
+  }
+
+  /**
+   * The old CLI session for a new chat. T3 stores any id without a check, and a second chat of one
+   * session silently takes it from the first chat. So all checks happen here, before the chat exists.
+   */
+  async function sessionToResume(input: CreateChatInput, workspace: Workspace, projectId: string) {
+    const sessionId = input.resume?.sessionId.trim();
+    if (!sessionId) throw new LocalChatError("invalid", "The id of the old session is empty.");
+    if (workspace.type === "new-worktree") throw new LocalChatError("invalid", "An old session continues in its own folder, not in a new worktree.");
+    const { account } = input.model;
+    const { providers } = await connection.call(WS_METHODS.serverGetConfig, {});
+    const provider = providers.find((entry) => entry.instanceId === account);
+    if (!provider) throw new LocalChatError("not_found", `There is no account ${account}.`);
+    const { driver, instanceId } = provider;
+    let owner: string | null | undefined;
+    if (provider.nativeSessions?.canList) {
+      let session;
+      let cursor: string | undefined;
+      do {
+        const page = await connection.call(WS_METHODS.serverListAcpRegistrySessions, { instanceId, projectId: id(projectId), ...(cursor ? { cursor: id(cursor) } : {}) });
+        session = page.sessions.find((entry) => entry.sessionId === sessionId);
+        cursor = page.longNextCursor ?? page.nextCursor ?? undefined;
+      } while (!session && cursor);
+      if (!session) throw new LocalChatError("not_found", `The account ${account} has no session ${sessionId} for this folder.`);
+      const folder = workspace.type === "existing-worktree" ? workspace.path : input.folder;
+      if (session.cwd !== folder) throw new LocalChatError("invalid", `The session ${sessionId} belongs to the folder ${session.cwd}.`);
+      owner = session.importedThreadId;
+    } else if (UNLISTED_DRIVERS.has(driver)) {
+      for (const chat of shell.summaries()) {
+        if (shell.thread(chat.id).projectId !== projectId) continue;
+        const { providerThreads } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chat.id) });
+        if (providerThreads.some((entry) => entry.providerInstanceId === instanceId && entry.nativeThreadRef?.nativeId === sessionId)) owner = chat.id;
+      }
+    } else {
+      throw new LocalChatError("unsupported", `T3 has no session list for the account ${account}, so it cannot check the session ${sessionId}.`);
+    }
+    if (owner) throw new LocalChatError("invalid", `The chat ${owner} already continues the session ${sessionId}.`);
+    return {
+      ref: { driver, nativeId: id<never>(sessionId), strength: "strong" as const },
+      // T3's own import of a listed session sets this too.
+      ...(provider.nativeSessions?.canList ? { metadata: { itemIdentityVersion: 2 as const } } : {}),
+    };
+  }
+
+  /** Moves a chat with no messages into its own new worktree, as T3's client does for a first message. */
+  async function moveToNewWorktree(chatId: string, workspace: Extract<Workspace, { type: "new-worktree" }>): Promise<void> {
+    const thread = shell.thread(chatId);
+    const before = thread.worktreePath;
+    await connection.call(ORCHESTRATION.launchThread, {
+      commandId: newCommandId(),
+      threadId: thread.id,
+      reuseExistingThread: true,
+      projectId: thread.projectId,
+      title: thread.title,
+      modelSelection: thread.modelSelection,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      workspaceStrategy: {
+        type: "worktree",
+        baseRef: id(workspace.baseRef),
+        ...(workspace.branch ? { branch: id(workspace.branch) } : {}),
+        ...(workspace.fromOrigin === undefined ? {} : { startFromOrigin: workspace.fromOrigin }),
+      },
+    });
+    let stop = () => {};
+    const failed = new Promise<never>((_, reject) => {
+      stop = connection.subscribe(
+        WS_METHODS.subscribeWorktreeSetup,
+        () => ({ threadId: thread.id }),
+        (setup) => {
+          if (setup?.phase === "failed" || setup?.phase === "cancelled") {
+            reject(new LocalChatError("refused", setup.error ?? `The worktree setup ${setup.phase}.`));
+          }
+        },
+        reject,
+      );
+    });
+    try {
+      const moved = () => {
+        const path = find(chatId)?.worktreePath;
+        return path && path !== before ? true : undefined;
+      };
+      await Promise.race([shell.until(moved, WORKTREE_TIMEOUT_MS), failed]);
+    } finally {
+      stop();
+    }
+  }
+
+  /** Removes a chat that could not be completed. It throws only when the chat stays behind. */
+  async function discard(chatId: string): Promise<void> {
+    try {
+      await connection.command({ type: "thread.delete", commandId: newCommandId(), threadId: id(chatId) });
+      await shell.until(() => (find(chatId) ? undefined : true));
+      await mcp.unregister(chatId);
+    } catch (cause) {
+      throw new LocalChatError("disconnected", `The chat ${chatId} is not complete and T3 did not remove it. Delete it; do not use it.`, { cause });
+    }
+  }
+
+  return {
+    async list() {
+      await shell.ready();
+      return shell.summaries();
+    },
+
+    watch(onChange, onError) {
+      const send = () => onChange(shell.summaries());
+      let stopped = false;
+      void shell.ready().then(() => !stopped && send(), () => {});
+      const stop = shell.onChange(send, onError);
+      return () => {
+        stopped = true;
+        stop();
+      };
+    },
+
+    async create(input: CreateChatInput) {
+      const permissionMode = requirePermissionMode(input.permissionMode);
+      const workspace = input.workspace ?? { type: "folder" };
+      await requireNew(input.id);
+      await requireRepository(workspace, input.folder);
+      const projectId = await projectFor(context, input.folder);
+      const importedNativeThread = input.resume && (await sessionToResume(input, workspace, projectId));
+      const server = input.toolServer ? await mcp.register(input.id, input.toolServer) : undefined;
+      try {
+        // The chat exists before its worktree: `launchThread` cannot carry the tool switch.
+        await connection.command({
+          type: "thread.create",
+          ...origin,
+          commandId: newCommandId(),
+          threadId: id(input.id),
+          projectId: id(projectId),
+          title: input.title,
+          modelSelection: toModelSelection(input.model),
+          runtimeMode: permissionMode,
+          interactionMode: input.interactionMode ?? "default",
+          branch: workspace.type === "existing-worktree" && workspace.branch ? id(workspace.branch) : null,
+          worktreePath: workspace.type === "existing-worktree" ? workspace.path : null,
+          ...(server ? { toolOverrides: { mcpServers: { [server]: true } } } : {}),
+          ...(importedNativeThread ? { importedNativeThread } : {}),
+        });
+      } catch (error) {
+        // A lost answer can hide a chat that exists, so only a clear refusal removes its tools.
+        if (server && error instanceof LocalChatError && error.code === "refused") await mcp.unregister(input.id);
+        throw error;
+      }
+      await shell.until(() => find(input.id));
+      if (workspace.type === "new-worktree") {
+        try {
+          await moveToNewWorktree(input.id, workspace);
+        } catch (error) {
+          await discard(input.id);
+          throw error;
+        }
+      }
+      return summary(input.id);
+    },
+
+    get: (chatId) => open(chatId, 0),
+    loadEarlier: (chatId) => open(chatId, (loadedPages.get(chatId) ?? 0) + 1),
+
+    async rename(chatId, title) {
+      await requireChat(chatId);
+      if (!title.trim()) throw new LocalChatError("invalid", "A chat title cannot be empty.");
+      await connection.command({ type: "thread.metadata.update", commandId: newCommandId(), threadId: id(chatId), title: title.trim() });
+      await shell.until(() => (find(chatId)?.title === title.trim() ? true : undefined));
+    },
+
+    async setArchived(chatId, archived) {
+      await requireChat(chatId);
+      if (summary(chatId).archived === archived) return;
+      await connection.command({ type: archived ? "thread.archive" : "thread.unarchive", commandId: newCommandId(), threadId: id(chatId) });
+      await shell.until(() => (find(chatId)?.archived === archived ? true : undefined));
+    },
+
+    async setPinned(chatId, pinned) {
+      await requireChat(chatId);
+      if (summary(chatId).pinned === pinned) return;
+      await connection.command({ type: pinned ? "thread.pin" : "thread.unpin", commandId: newCommandId(), threadId: id(chatId) });
+      await shell.until(() => (find(chatId)?.pinned === pinned ? true : undefined));
+    },
+
+    async delete(chatId) {
+      await requireChat(chatId);
+      await connection.command({ type: "thread.delete", commandId: newCommandId(), threadId: id(chatId) });
+      await shell.until(() => (find(chatId) ? undefined : true));
+      loadedPages.delete(chatId);
+      await mcp.unregister(chatId);
+    },
+
+    async fork(input) {
+      // The fork copies the permission mode of its source.
+      await pending?.check(input.chatId);
+      const source = await requireChat(input.chatId);
+      await requireNew(input.newChatId);
+      const workspace = input.workspace;
+      if (workspace) await requireRepository(workspace, shell.folderPath(source.projectId));
+      const { mcpServers = {}, ...otherSwitches } = source.toolOverrides ?? {};
+      const sharedServers = Object.fromEntries(Object.entries(mcpServers).filter(([name]) => !name.startsWith("skynet-")));
+      const hasOwnServer = Object.entries(mcpServers).some(([name, on]) => on && name.startsWith("skynet-"));
+      if (hasOwnServer && !input.toolServer) {
+        throw new LocalChatError("invalid", "The source chat has its own tool server, so the fork needs one too.");
+      }
+      const server = input.toolServer ? await mcp.register(input.newChatId, input.toolServer) : undefined;
+      try {
+        await connection.command({
+          type: "thread.fork",
+          ...origin,
+          commandId: newCommandId(),
+          sourceThreadId: source.id,
+          targetThreadId: id(input.newChatId),
+          sourcePoint: input.afterTurnId ? { type: "run", runId: id(input.afterTurnId) } : { type: "latest_stable" },
+          ...(input.title ? { title: input.title } : {}),
+        });
+      } catch (error) {
+        if (server && error instanceof LocalChatError && error.code === "refused") await mcp.unregister(input.newChatId);
+        throw error;
+      }
+      try {
+        // T3 copied the source's switches. This replaces all of them before any message can start the CLI.
+        await connection.command({
+          type: "thread.tool-overrides.set",
+          commandId: newCommandId(),
+          threadId: id(input.newChatId),
+          toolOverrides: { ...otherSwitches, mcpServers: { ...sharedServers, ...(server ? { [server]: true } : {}) } },
+        });
+        await shell.until(() => find(input.newChatId));
+        if (workspace?.type === "new-worktree") {
+          await moveToNewWorktree(input.newChatId, workspace);
+        } else if (workspace) {
+          const path = workspace.type === "existing-worktree" ? workspace.path : null;
+          const branch = workspace.type === "existing-worktree" && workspace.branch ? workspace.branch : null;
+          await connection.command({
+            type: "thread.metadata.update",
+            commandId: newCommandId(),
+            threadId: id(input.newChatId),
+            worktreePath: path,
+            branch: branch === null ? null : id(branch),
+          });
+          await shell.until(() => (find(input.newChatId)?.worktreePath === path ? true : undefined));
+        }
+      } catch (error) {
+        // A half-made fork could still reach the tools of the source chat.
+        await discard(input.newChatId);
+        throw error;
+      }
+      return summary(input.newChatId);
+    },
+
+    async search(query) {
+      await shell.ready();
+      // T3 searches messages only and wants 2 to 200 characters. Titles come from the list.
+      const text = query.trim().slice(0, 200);
+      if (!text) return [];
+      const results = new Map<string, string>();
+      for (const chat of shell.summaries()) if (chat.title.toLowerCase().includes(text.toLowerCase())) results.set(chat.id, chat.title);
+      if (text.length >= 2) {
+        const { matches } = await connection.call(ORCHESTRATION.searchThreads, { query: text, limit: 50 });
+        for (const match of matches) if (!results.has(match.threadId)) results.set(match.threadId, match.snippet);
+      }
+      return [...results].map(([chatId, snippet]) => ({ chatId, snippet }));
+    },
+  };
+}

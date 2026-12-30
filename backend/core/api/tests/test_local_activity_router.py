@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -16,6 +20,7 @@ from ...config import settings
 from ...local.chat_providers import kept_clis
 from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers import local_activity
 from ..routers.local_activity import create_local_activity_router
 
 _USER = "local@skynet.local"
@@ -93,3 +98,49 @@ def test_the_route_is_404_outside_local_mode(harness, monkeypatch: pytest.Monkey
     """
     monkeypatch.setattr(settings, "local_mode", False)
     assert harness[0].get("/local/agent-activity").status_code == 404
+
+
+def test_a_working_chat_of_the_engine_is_work(harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac stays awake while a CLI works in the engine.
+
+    Args:
+        harness: The client and its engine.
+        monkeypatch: pytest's ``MonkeyPatch`` fixture.
+    """
+    monkeypatch.setattr(local_activity, "any_working", AsyncMock(return_value=True))
+    assert harness[0].get("/local/agent-activity").json() == {"working": True}
+
+
+def test_only_the_local_user_follows_the_cards(harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream opens for the chat's user, and another account gets the answer of an unknown chat.
+
+    Args:
+        harness: The client and its engine.
+        monkeypatch: pytest's ``MonkeyPatch`` fixture.
+    """
+
+    @asynccontextmanager
+    async def events(chat_id: str) -> AsyncGenerator[AsyncIterator[dict[str, Any]]]:
+        """Give one card."""
+
+        async def read() -> AsyncIterator[dict[str, Any]]:
+            """Return the card."""
+            yield {"event": "pending_approval", "data": {"id": "card"}}
+
+        yield read()
+
+    monkeypatch.setattr(
+        local_activity,
+        "get_chat_tools",
+        lambda: SimpleNamespace(events=events, open_cards=lambda _: ["card"], decides=AsyncMock(return_value=True)),
+    )
+    monkeypatch.setattr(local_activity, "chat_summary", AsyncMock(return_value={"id": "c1"}))
+    monkeypatch.setattr(settings, "local_user_email", _USER)
+    path = "/local/engine/chats/c1/tool-events"
+    opened = ': open\n\nevent: open_cards\ndata: {"ids": ["card"]}\n\n'
+    assert harness[0].get(path).text == f'{opened}event: pending_approval\ndata: {{"id": "card"}}\n\n'
+    gate = "/local/engine/chats/c1/tool-gate"
+    assert harness[0].post(gate, json={"tool": "x.y"}).json() == {"decides": True}
+    monkeypatch.setattr(settings, "local_user_email", "other@example.test")
+    assert harness[0].get(path).status_code == 404
+    assert harness[0].post(gate, json={"tool": "x.y"}).status_code == 404

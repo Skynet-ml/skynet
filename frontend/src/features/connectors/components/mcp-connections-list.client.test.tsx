@@ -139,6 +139,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
     hosted,
   };
+  // The chat engine is off here; local-mcp-servers.client.test.tsx covers it.
+  if (call.path.startsWith("/local/engine/"))
+    return new Response(JSON.stringify({ code: "disconnected", reason: "off" }), { status: 503 });
   calls.push(call);
   const reply = (body: unknown, status = 200) =>
     new Response(status === 204 ? null : JSON.stringify(body), {

@@ -1,0 +1,295 @@
+"""Start, watch and stop the local chat engine process.
+
+The engine is one Node process that this backend starts in local mode. It gets its settings, with a new token each time,
+on stdin, and the open pipe keeps it alive: when this process dies, the engine stops by itself. The engine restarts its
+own chat server after a crash, so this module starts it again only when the engine process itself ended.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import secrets
+import time
+from asyncio.subprocess import PIPE, Process
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from core.platform_compat import new_group_kwargs
+
+from ...config import settings
+from ..cli_probe import cli_env
+from . import accounts
+from .client import T3Client, T3DisconnectedError
+from .data_guard import DataGuardError, Version, bundle_version, mark_ready, prepare
+
+logger = logging.getLogger(__name__)
+
+# Another start gives the same result for these exit codes of the engine.
+_FATAL = {
+    76: "The chat engine cannot read its data. A newer version of the app may have changed it.",
+    77: "A policy on this computer does not let the chat engine run.",
+    78: "Another app already uses the data folder of the chat engine.",
+}
+# The engine itself waits 60 s for its chat server.
+_READY_SECONDS = 90.0
+_FIRST_WAIT_SECONDS = 1.0
+_LONGEST_WAIT_SECONDS = 30.0
+# An engine that ran this long was healthy, so the next wait is short again.
+_HEALTHY_SECONDS = 60.0
+# The Mac app kills the backend 15 s after the stop signal, and uvicorn may use 5 s of it.
+_STOP_SECONDS = 8.0
+
+
+class T3Engine:
+    """The one engine process of this backend and the client to it."""
+
+    def __init__(self, t3_options: Mapping[str, Any] | None = None) -> None:
+        """Create the engine without a start.
+
+        Args:
+            t3_options: More ``t3`` settings for the engine, such as the ``wrapper`` and ``env`` of a test.
+        """
+        self._t3_options = dict(t3_options or {})
+        self._state = "off"
+        self._message: str | None = "The chat engine is not started."
+        self._client: T3Client | None = None
+        self._process: Process | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._stopping = False
+
+    async def start(self) -> None:
+        """Start the engine in the background. It never fails: :meth:`status` tells what is wrong."""
+        if self._task is not None:
+            return
+        self._stopping = False
+        problem = _missing_path()
+        if problem is not None:
+            self._set("off", problem)
+            logger.warning("Chat engine is off: %s", problem)
+            return
+        self._set("starting", None)
+        self._task = asyncio.create_task(self._supervise())
+
+    def request_stop(self) -> None:
+        """Tell the engine to stop and do not wait. Its open streams end, so they do not hold back the server's stop."""
+        self._stopping = True
+        if self._process is not None and self._process.stdin is not None:
+            self._process.stdin.close()
+
+    async def stop(self) -> None:
+        """Stop the engine and wait for its end, for a limited time."""
+        task, self._task = self._task, None
+        if task is None:
+            return
+        self.request_stop()
+        process = self._process
+        if process is not None:
+            try:
+                await asyncio.wait_for(process.wait(), _STOP_SECONDS)
+            except TimeoutError:
+                # Its chat server sees the end of this process and stops by itself.
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        self._set("off", "The chat engine is stopped.")
+
+    def status(self) -> dict[str, str | None]:
+        """Return the state for the user interface.
+
+        Returns:
+            ``{"state": "off" | "starting" | "ready" | "failed", "message": str | None}``.
+        """
+        return {"state": self._state, "message": self._message}
+
+    def client(self) -> T3Client:
+        """Return the client of the running engine. Do not keep it: a restarted engine has a new one.
+
+        Returns:
+            The open client.
+
+        Raises:
+            T3DisconnectedError: The engine is not ready. ``reason`` is the state.
+        """
+        if self._client is None:
+            message = self._message or "The chat engine starts. Try again in a moment."
+            raise T3DisconnectedError("disconnected", message, reason=self._state)
+        return self._client
+
+    def _set(self, state: str, message: str | None) -> None:
+        """Store the state.
+
+        Args:
+            state: The new state.
+            message: The text for the user, if any.
+        """
+        self._state = state
+        self._message = message
+
+    async def _supervise(self) -> None:
+        """Run the engine again each time its process ends, but not after a stop or a fatal exit code."""
+        version = await asyncio.to_thread(bundle_version, settings.engine_entry)
+        if version is None:
+            logger.warning("Chat engine has no version, so its data is not protected from an older one")
+        else:
+            try:
+                await asyncio.to_thread(prepare, Path(settings.engine_data_dir), version)
+            except DataGuardError as error:
+                logger.warning("Chat engine does not start: %s", error)
+                self._set("failed", str(error))
+                return
+        wait = _FIRST_WAIT_SECONDS
+        while not self._stopping:
+            started = time.monotonic()
+            try:
+                code = await self._run_once(version)
+            except (OSError, ValueError, TimeoutError) as error:
+                # Not the text of a ValueError: it can quote a line of the engine.
+                logger.warning("Chat engine did not start: %s", type(error).__name__)
+                code = None
+            if self._stopping:
+                return
+            if code in _FATAL:
+                logger.error("Chat engine ended with code %s and does not start again", code)
+                self._set("failed", _FATAL[code])
+                return
+            if time.monotonic() - started >= _HEALTHY_SECONDS:
+                wait = _FIRST_WAIT_SECONDS
+            logger.warning("Chat engine ended with code %s; next start in %.0f s", code, wait)
+            self._set("starting", "The chat engine stopped. It starts again.")
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, _LONGEST_WAIT_SECONDS)
+
+    async def _run_once(self, version: Version | None) -> int:
+        """Run one engine process to its end.
+
+        Args:
+            version: The version of the bundle, if it has one.
+
+        Returns:
+            The exit code.
+
+        Raises:
+            TimeoutError: The engine did not become ready.
+            ValueError: The engine ended or wrote something else before its ready line.
+        """
+        # It can wait for the login shell of the user.
+        env = await asyncio.to_thread(cli_env)
+        data_dir = settings.engine_data_dir
+        await asyncio.to_thread(os.makedirs, data_dir, mode=0o700, exist_ok=True)
+        token = secrets.token_urlsafe(32)
+        t3 = {
+            "entry": settings.engine_t3_entry,
+            "baseDir": data_dir,
+            "nodePath": settings.engine_node,
+            "env": env,
+            **self._t3_options,
+        }
+        process = await asyncio.create_subprocess_exec(
+            settings.engine_node,
+            settings.engine_entry,
+            stdin=PIPE,
+            stdout=PIPE,
+            stderr=PIPE,
+            # This process's own environment holds Skynet's keys, so the engine gets only the variables for the CLIs.
+            env=env,
+            **new_group_kwargs(),
+        )
+        self._process = process
+        log = asyncio.create_task(_log_lines(process))
+        client: T3Client | None = None
+        sync: asyncio.Task[None] | None = None
+        try:
+            assert process.stdin is not None
+            assert process.stdout is not None
+            if self._stopping:
+                process.stdin.close()
+                return await process.wait()
+            process.stdin.write(json.dumps({"token": token, "t3": t3}).encode() + b"\n")
+            line = await asyncio.wait_for(process.stdout.readline(), _READY_SECONDS)
+            if not line:
+                return await process.wait()
+            port = json.loads(line)["port"]
+            client = self._client = T3Client(f"http://127.0.0.1:{port}", token)
+            self._set("ready", None)
+            logger.info("Chat engine is ready")
+            if version is not None:
+                await asyncio.to_thread(mark_ready, Path(data_dir), version)
+            sync = asyncio.create_task(_sync_accounts(client))
+            return await process.wait()
+        finally:
+            self._client = None
+            if sync is not None:
+                sync.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sync
+            if client is not None:
+                await client.close()
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+            self._process = None
+            await log
+
+
+async def _sync_accounts(client: T3Client) -> None:
+    """Give a new engine the user's accounts. A failure leaves the engine ready: the next account action tries again.
+
+    Args:
+        client: The client of the engine that just became ready.
+    """
+    try:
+        await accounts.sync(client)
+    except Exception as error:
+        # Only the type: the text can name an account.
+        logger.warning("The chat engine did not get the accounts: %s", type(error).__name__)
+
+
+async def _log_lines(process: Process) -> None:
+    """Copy the messages of the engine to the log. A full pipe would stop the engine.
+
+    Args:
+        process: The engine process.
+    """
+    assert process.stderr is not None
+    while chunk := await process.stderr.read(65536):
+        for line in chunk.decode(errors="replace").splitlines():
+            logger.info("%s", line)
+
+
+def _missing_path() -> str | None:
+    """Check the paths that the desktop app gives.
+
+    Returns:
+        The problem, or ``None`` when the engine can start.
+    """
+    paths = {
+        "SKYNET_ENGINE_NODE": settings.engine_node,
+        "SKYNET_ENGINE_ENTRY": settings.engine_entry,
+        "SKYNET_ENGINE_T3_ENTRY": settings.engine_t3_entry,
+    }
+    for name, path in {**paths, "SKYNET_ENGINE_DATA_DIR": settings.engine_data_dir}.items():
+        if not path:
+            return f"The chat engine is not part of this app: {name} is not set."
+        if name in paths and not Path(path).is_file():
+            return f"The chat engine is not complete: the file of {name} does not exist."
+    return None
+
+
+_engine = T3Engine()
+
+
+def get_engine() -> T3Engine:
+    """Return the one engine of this backend.
+
+    Returns:
+        The engine, also when it is off.
+    """
+    return _engine

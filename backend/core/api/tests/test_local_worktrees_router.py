@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from ...config import settings
 from ...local import app_terminal, chat_worktrees, worktrees
 from ...local.picked_folders import PICKED_FOLDERS_FILE, is_picked
+from ...local.t3 import worktree_folder
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatWorktreeModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -545,6 +546,59 @@ def test_the_terminal_opens_in_the_chats_worktree(app: _App, monkeypatch: pytest
     app.user = "mallory"
     assert app.http.post(f"/local/terminal/{chat}").status_code in {403, 404}
     assert folders == [folder]
+
+
+def test_the_terminal_opens_in_the_worktree_that_the_engine_made(app: _App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git's own list decides: another folder that the engine names opens nothing."""
+    folders: list[Path | None] = []
+
+    def start(*_args: Any, cwd: Path | None = None, **_kwargs: Any) -> SimpleNamespace:
+        """Note the folder instead of starting a shell.
+
+        Args:
+            *_args: Unused.
+            cwd: The shell's folder.
+            **_kwargs: Unused.
+
+        Returns:
+            A shell that already ended.
+        """
+        folders.append(cwd)
+        return SimpleNamespace(id="t", status="exited", exit_code=0)
+
+    tree = app.project.parent / "engine-tree"
+    _git(app.project, "worktree", "add", "-q", "-b", "topic", str(tree))
+    other = app.project.parent / "other"
+    other.mkdir()
+    with Session(app.engine) as session:
+        session.add(
+            AgentConversationModel(id="c1", username=app.user, repo_provider="local", repo_path=str(app.project))
+        )
+        session.commit()
+    row = {"id": "c1", "folder": str(app.project), "worktreePath": str(tree)}
+
+    async def call(*_args: Any) -> list[dict[str, Any]]:
+        """Answer the engine's chat list.
+
+        Args:
+            *_args: Unused.
+
+        Returns:
+            One chat.
+        """
+        return [row]
+
+    monkeypatch.setattr(app_terminal, "ensure", start)
+    monkeypatch.setattr(app_terminal, "state", lambda _terminal: {})
+    assert app.http.post("/local/terminal/c1").is_success
+    engine = SimpleNamespace(client=lambda: SimpleNamespace(call=call))
+    monkeypatch.setattr(worktree_folder, "get_engine", lambda: engine)
+    for path in (str(tree), None, str(other)):
+        row["worktreePath"] = path
+        assert app.http.post("/local/terminal/c1").is_success
+    assert folders == [app.project, tree, app.project, None]
+    assert is_picked(tree, settings.local_state_dir)
+    assert not is_picked(other, settings.local_state_dir)
 
 
 def test_a_project_that_is_not_a_repository_runs_in_its_folder(app: _App, tmp_path: Path) -> None:

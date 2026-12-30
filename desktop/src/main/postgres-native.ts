@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { executableName, isWindows, systemProgram } from "./platform";
 import { killTree, startOptions } from "./platform/process-control";
-import { canBind, findFreePort, POSTGRES_PORT_RANGE, type PortProbe } from "./ports";
+import { canBind, findFreePort, ownRange, POSTGRES_PORT_RANGE, type PortProbe } from "./ports";
 
 /**
  * Windows has no Apple container runtime, and the app must open without Docker.
@@ -140,7 +140,7 @@ export async function startNativePostgres(deps: NativePostgresDeps, stateDir: st
   const taken: number[] = [];
   const probe = deps.probe ?? canBind;
   for (;;) {
-    const port = await findFreePort(POSTGRES_PORT_RANGE, { taken, probe });
+    const port = await findFreePort(ownRange(POSTGRES_PORT_RANGE), { taken, probe });
     deps.signal?.throwIfAborted();
     // The command line wins over each config file, so no file can open the server to the network.
     const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= ${LOG_WITHOUT_DATA}`;

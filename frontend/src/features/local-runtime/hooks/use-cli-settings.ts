@@ -14,6 +14,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
+import { syncEngineAccounts } from "../lib/engine-accounts";
 
 /** Why the backend refused a change, with the variable, flag or field it is about. */
 export interface SettingsFailure {
@@ -91,6 +92,7 @@ export function useCliSettings(id: string): {
       last.current = request.catch(() => {});
       try {
         setSettings(await request);
+        await syncEngineAccounts();
       } catch (error) {
         return settingsFailure(error, field);
       }

@@ -51,6 +51,7 @@ import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { notifyCopied } from "@/shared/lib/notify";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { cn } from "@/shared/lib/utils";
 import { openInEditor } from "@/shared/ui/agent/file-actions";
 import { Spinner } from "@/shared/ui/spinner";
@@ -708,16 +709,19 @@ const ConversationRow = React.memo(function ConversationRow({
                 </span>
               </button>
             </PopoverPrimitive.Close>
-            <PopoverPrimitive.Close asChild>
-              <button
-                type="button"
-                onClick={() => actions.regenerateTitle(row.id)}
-                className={COMPACT_POPOVER_ITEM_CLASS}
-              >
-                <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-                <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
-              </button>
-            </PopoverPrimitive.Close>
+            {/* The server writes the title from its own messages, and an engine chat has none there. */}
+            {!isKnownEngineChat(row.id) && (
+              <PopoverPrimitive.Close asChild>
+                <button
+                  type="button"
+                  onClick={() => actions.regenerateTitle(row.id)}
+                  className={COMPACT_POPOVER_ITEM_CLASS}
+                >
+                  <ArrowsClockwise className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                  <span className="flex-1 text-start">{msg("sidebar.chats.regenerate_title")}</span>
+                </button>
+              </PopoverPrimitive.Close>
+            )}
             <PopoverPrimitive.Close asChild>
               <button type="button" onClick={onFork} className={COMPACT_POPOVER_ITEM_CLASS}>
                 <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />

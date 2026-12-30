@@ -233,7 +233,7 @@ async function chat(
           <WizardStateProvider>
             <AgenticIde
               chat={
-                <ChatFileLinks folder={folder} messages={messages}>
+                <ChatFileLinks chatId={null} folder={folder} messages={messages}>
                   <MessageMarkdown content={content} />
                 </ChatFileLinks>
               }

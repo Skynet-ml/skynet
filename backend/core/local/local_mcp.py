@@ -96,6 +96,7 @@ from .cli_mcp_import import (
     free_server_name,
     own_servers,
     place_mark,
+    project_servers,
     read_plugin_server,
 )
 from .cli_probe import cli_env, cli_folder_env
@@ -152,7 +153,11 @@ _CLI_FILES = {
     "acp:kimi-code": ("KIMI_CODE_HOME", ".kimi-code", "mcp.json"),
 }
 # The file of the same shape that a CLI also loads from the chat's folder.
-_CLI_PROJECT_FILES = {"acp:cursor": ".cursor/mcp.json"}
+_CLI_PROJECT_FILES = {
+    "acp:cursor": ".cursor/mcp.json",
+    "acp:factory-droid": ".factory/mcp.json",
+    "kiro": ".kiro/settings/mcp.json",
+}
 # The issue asks for 60 s; Codex refreshes 30 s before expiry.
 _REFRESH_LEAD_MS = 60_000
 _LOGIN_TIMEOUT_SECONDS = 300.0
@@ -3044,7 +3049,11 @@ class LocalMcpManager:
         return token
 
     def _loaded_by(
-        self, provider_id: str, account: Mapping[str, str], project: Path | None = None
+        self,
+        provider_id: str,
+        account: Mapping[str, str],
+        project: Path | None = None,
+        engine_mode: str | None = None,
     ) -> tuple[str, set[str], set[str]]:
         """Return the servers that a CLI loads from its own config.
 
@@ -3052,6 +3061,7 @@ class LocalMcpManager:
             provider_id: The CLI's chat provider.
             account: The variables of the CLI's account, which can move its config folder.
             project: The chat's folder, or ``None`` to read only the user's own config.
+            engine_mode: The engine's permission mode of the chat, or ``None`` when Skynet starts the CLI itself.
 
         Returns:
             The CLI's name in the import, or ``""``, the names of its servers and their :func:`place_mark`. All are
@@ -3065,13 +3075,22 @@ class LocalMcpManager:
             variable, folder, file = _CLI_FILES[provider_id]
             path = Path(environ.get(variable) or self.cli_home / folder) / file
             found = own_servers(source or provider_id, path, environ)
-            if project is not None and provider_id in _CLI_PROJECT_FILES:
-                found = [*found, *own_servers(provider_id, project / _CLI_PROJECT_FILES[provider_id], environ)]
         elif source:
             found = [s for s in find_servers(self.cli_home, environ).servers if s.config["source"] == source]
         else:
             return "", set(), set()
-        own = [server.config for server in found if not server.off]
+        # The engine loads the project's Cursor config only with full access, as its ``cursorLoadsProjectConfig`` does.
+        loads_project = provider_id != "acp:cursor" or engine_mode in (None, "full-access")
+        if project is not None and loads_project:
+            file = _CLI_PROJECT_FILES.get(provider_id)
+            theirs = (
+                own_servers(source or provider_id, project / file, environ)
+                if file
+                else project_servers(source, self.cli_home, environ, project)
+            )
+            # The project wins a name used twice, but Droid keeps the user's on and off in the user's own file.
+            found = [*theirs, *found] if provider_id == "acp:factory-droid" else [*found, *theirs]
+        own = [server.config for server in {s.config["name"]: s for s in found}.values() if not server.off]
         return (
             source,
             {config["name"] for config in own},
@@ -3085,6 +3104,7 @@ class LocalMcpManager:
         account_urls: Iterable[str] = (),
         cli: tuple[str, Mapping[str, str]] | None = None,
         project: Path | None = None,
+        engine_mode: str | None = None,
     ) -> list[str]:
         """Return the enabled servers a local run gets.
 
@@ -3094,13 +3114,14 @@ class LocalMcpManager:
             cli: The provider and the account variables of the CLI that runs the turn. The servers that it
                 loads itself stay out.
             project: The chat's folder, whose servers ``cli`` can load too.
+            engine_mode: The engine's permission mode of the chat, or ``None`` when Skynet starts the CLI itself.
 
         Returns:
             The names.
         """
         self._sync_plugins()
         held = {server_key(url) for url in account_urls if url}
-        source, names, places = self._loaded_by(*cli, project) if cli else ("", set(), set())
+        source, names, places = self._loaded_by(*cli, project, engine_mode) if cli else ("", set(), set())
         return [
             server.name
             for server in self.store.read()

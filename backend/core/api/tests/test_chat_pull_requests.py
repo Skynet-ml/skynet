@@ -111,6 +111,14 @@ def test_a_new_pull_request_has_follow_up_off_until_the_user_turns_it_on(chat: R
     assert (off.json()["follow_up"], _row(chat).follow_up) == (False, False)
 
 
+@pytest.mark.parametrize("effort", ["ultra", "ultrathink", "ultracode", "persistent"])
+def test_the_switch_takes_an_effort_of_a_local_cli(chat: RepoChat, effort: str) -> None:
+    """The later turns keep a level that only a CLI has."""
+    switch = f"/agent/pull-requests/{_row(chat).id}/follow-up"
+    assert _client(chat).put(switch, json={"follow_up": True, "reasoning_effort": effort}).status_code == 200
+    assert _row(chat).options == {"reasoning_effort": effort}
+
+
 @pytest.mark.parametrize(
     ("username", "channel", "status"), [("bob", None, 404), ("alice", "api_token", 403), ("bob", "api_token", 403)]
 )

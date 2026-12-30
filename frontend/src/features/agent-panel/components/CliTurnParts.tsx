@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { CaretRight, CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
+import { engineMsg } from "@/features/local-engine/turns";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Reveal } from "@/shared/ui/agent/reveal";
@@ -229,7 +230,11 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
       <span className="min-w-0 [overflow-wrap:anywhere]">
         {recovered && <span className="me-1.5 font-medium">{msg("agent.cli.notice_recovered")}</span>}
         <span dir="auto" className={cn(notice.level !== "info" && !recovered && "font-medium")}>
-          {notice.kind === "code" ? msg("agent.code_run.unavailable") : notice.message}
+          {notice.kind === "code"
+            ? msg("agent.code_run.unavailable")
+            : notice.kind === "handoff"
+              ? engineMsg("local_engine.turn.handoff")
+              : notice.message}
         </span>
         {!recovered && notice.retryInS !== null && notice.retryInS > 0 && (
           <span className="ms-1.5 text-muted-foreground/80">

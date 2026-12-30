@@ -1,0 +1,11 @@
+{
+  "t3Commit": "3380463082c370298ea2629be3094dc1de3733db",
+  "nodeVersion": "26.15.1",
+  "machO": [
+    "node",
+    "t3/node_modules/@ff-labs/fff-bin-darwin-arm64/libfff_c.dylib",
+    "t3/node_modules/@yuuang/ffi-rs-darwin-arm64/ffi-rs.darwin-arm64.node",
+    "t3/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
+    "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"
+  ]
+}

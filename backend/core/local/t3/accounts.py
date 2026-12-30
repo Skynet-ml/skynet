@@ -1,0 +1,285 @@
+"""Give Skynet's CLI accounts and CLI settings to the local chat engine.
+
+Skynet keeps the list of CLIs, accounts and settings. The engine gets each account as one of its own accounts, which
+names the same CLI folder. So a present sign-in works in the engine, and nothing here reads or copies a sign-in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import re
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .. import cli_accounts, cli_settings
+from ..chat_providers import acp_registry, registry
+from ..cli_accounts import FIRST
+from ..cli_probe import cli_folder_env
+from .client import T3Client, T3InvalidError, T3NotFoundError
+
+logger = logging.getLogger(__name__)
+
+# The engine's driver of each built-in CLI. It is also the id of the CLI's own account, as in the engine's defaults.
+_DRIVERS = {
+    "claude-code": "claudeAgent",
+    "codex-cli": "codex",
+    "copilot": "githubCopilot",
+    "antigravity": "antigravity",
+    "opencode": "opencode",
+    "fx": "fx",
+    "kiro": "kiro",
+    "muse": "muse",
+    "pi": "pi",
+}
+_ACP_DRIVER = "acpRegistry"
+_ACP_ACCOUNT = "acp-"
+# These two take the account's folder as a setting; the other CLIs take it from the environment.
+_HOME_VARIABLES = {"claude-code": "CLAUDE_CONFIG_DIR", "codex-cli": "CODEX_HOME"}
+_MAX_ACCOUNT = 64
+_ADDED_ID = re.compile(r"[0-9a-f]{32}")
+
+
+@dataclass(frozen=True)
+class EngineAccount:
+    """One account of a CLI and its id in the engine."""
+
+    provider_id: str
+    account_id: str
+    engine_id: str
+
+
+class _Saved:
+    """What the engine of one client already has, so a sync saves only the changes."""
+
+    client: T3Client | None = None
+    specs: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+
+
+# One sync at a time: two would save the same account twice.
+_lock = asyncio.Lock()
+
+
+def engine_account(provider_id: str, account_id: str = FIRST) -> str:
+    """Return the engine's id of an account. The frontend builds the same id (``local-runtime/lib/engine-accounts.ts``).
+
+    Args:
+        provider_id: Skynet's provider id, such as ``claude-code`` or ``acp:factory-droid``.
+        account_id: Skynet's account id.
+
+    Returns:
+        The id, such as ``claudeAgent`` or ``codex-<account id>``.
+
+    Raises:
+        ValueError: For a provider that the engine does not have.
+    """
+    if provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        agent = provider_id.removeprefix(acp_registry.PROVIDER_ID_PREFIX)
+        base = _ACP_ACCOUNT + re.sub(r"[^a-zA-Z0-9_-]", "-", agent)
+    elif provider_id in _DRIVERS:
+        base = _DRIVERS[provider_id]
+    else:
+        raise ValueError(f"The engine has no provider {provider_id}.")
+    return base[:_MAX_ACCOUNT] if account_id == FIRST else f"{base[: _MAX_ACCOUNT - 33]}-{account_id}"
+
+
+def _is_ours(engine_id: str) -> bool:
+    """Tell whether Skynet made an engine account, so a sync may remove it.
+
+    Args:
+        engine_id: The engine's account id.
+
+    Returns:
+        Whether it is an added account or an ACP agent. The first account of a built-in CLI always stays.
+    """
+    return engine_id.startswith(_ACP_ACCOUNT) or bool(_ADDED_ID.fullmatch(engine_id.rpartition("-")[2]))
+
+
+def _acp_config(provider_id: str) -> dict[str, Any] | None:
+    """Return the engine's settings of an ACP agent.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The agent of the registry, or the command of the user's own agent; ``None`` for an unknown agent.
+    """
+    agent_id = provider_id.removeprefix(acp_registry.PROVIDER_ID_PREFIX)
+    if not agent_id.startswith(acp_registry.LOCAL_AGENT_PREFIX):
+        program = cli_settings.own_program(provider_id)
+        # The engine then runs the user's program with the arguments of the registry.
+        own = {} if program is None else {"commandPath": program}
+        return {"source": "registry", "agentId": agent_id, **own}
+    provider = registry.PROVIDERS.get(provider_id)
+    agent = provider.agent() if isinstance(provider, acp_registry.RegistryProviderFactory) else None
+    if agent is None:
+        return None
+    local = agent["distribution"]["local"]
+    return {
+        "source": "local",
+        "agentId": agent_id,
+        "commandPath": local["command"],
+        "commandArgs": list(local["args"]),
+    }
+
+
+def _claude_launch_args(saved: Mapping[str, Any]) -> str:
+    """Return the launch flags of Claude Code, with the settings that the engine takes only as flags.
+
+    Args:
+        saved: The user's settings of Claude Code.
+
+    Returns:
+        The user's flags, then the extra folders and the Chrome setting.
+    """
+    flags = cli_settings.launch_flags("claude-code")
+    extra = [f"--add-dir={folder}" for folder in saved.get("extraFolders") or [] if Path(folder).is_dir()]
+    chosen = {"--chrome", "--no-chrome"} & set(flags) or "CLAUDE_CODE_ENABLE_CFC" in cli_settings.user_env(
+        "claude-code"
+    )
+    # Without a flag the engine turns Chrome on by itself. The user's own flag or variable wins over the setting.
+    if saved.get("chrome") is False and not chosen:
+        extra.append("--no-chrome")
+    return " ".join([*filter(None, [saved.get("launchFlags")]), *map(shlex.quote, extra)])
+
+
+def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
+    """Return the engine's settings of one account.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The settings, or ``None`` when the engine cannot run the provider.
+    """
+    saved = cli_settings.settings_for(provider_id).values
+    config: dict[str, Any] = {"customModels": list(saved.get("customModels") or [])}
+    if provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        acp = _acp_config(provider_id)
+        return None if acp is None else {**acp, **config}
+    program = cli_settings.own_program(provider_id)
+    if program is not None:
+        config["binaryPath"] = program
+    variable = _HOME_VARIABLES.get(provider_id)
+    if variable is not None:
+        folders = cli_folder_env(variable) if account_id == FIRST else cli_accounts.folder_env(provider_id, account_id)
+        if folders.get(variable):
+            config["homePath"] = folders[variable]
+    launch_args = _claude_launch_args(saved) if provider_id == "claude-code" else saved.get("launchFlags")
+    if launch_args:
+        config["launchArgs"] = launch_args
+    if provider_id == "claude-code":
+        config["autoCompactWindow"] = str(saved.get("autoCompactTokens") or cli_settings.AUTO_COMPACT_DEFAULT)
+    if provider_id == "opencode" and saved.get("serverUrl"):
+        config["serverUrl"] = saved["serverUrl"]
+    if provider_id == "antigravity":
+        # The engine has no list of the user's own models for this CLI.
+        del config["customModels"]
+        names = {"signInType": "authMethod", "gcpProject": "gcpProject", "gcpLocation": "gcpLocation"}
+        config.update({name: saved[key] for key, name in names.items() if saved.get(key)})
+    return config
+
+
+def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> dict[str, Any] | None:
+    """Describe one account as the engine saves it.
+
+    Args:
+        provider: The provider's row of :func:`registry.provider_list`.
+        account: The account, or ``None`` for the one account of a CLI that has no list.
+
+    Returns:
+        The account, or ``None`` when the engine cannot run it.
+    """
+    provider_id = provider["id"]
+    account_id = account.id if account else FIRST
+    config = _config(provider_id, account_id)
+    if config is None:
+        return None
+    environment = cli_settings.user_env(provider_id)
+    if account is not None and provider_id not in _HOME_VARIABLES:
+        # The account's folder comes last: a variable of the user must not move the account to another sign-in.
+        environment.update(cli_accounts.folder_env(provider_id, account_id))
+    return {
+        "account": engine_account(provider_id, account_id),
+        "driver": _DRIVERS.get(provider_id, _ACP_DRIVER),
+        "name": provider.get("label") or provider["name"],
+        "enabled": bool(provider["enabled"]) and not (account and account.paused),
+        "config": config,
+        "environment": [{"name": name, "value": value, "secret": False} for name, value in environment.items()],
+    }
+
+
+def _specs(providers: list[dict[str, Any]]) -> list[tuple[EngineAccount, dict[str, Any]]]:
+    """Describe every account of the CLIs that the engine can run.
+
+    Args:
+        providers: The rows of :func:`registry.provider_list`.
+
+    Returns:
+        Each account with what the engine saves for it, in the user's order.
+
+    Raises:
+        AccountError: ``unreadable`` when the account list is damaged; then no account may change.
+    """
+    found = []
+    for provider in providers:
+        provider_id = provider["id"]
+        if provider_id not in _DRIVERS and not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+            continue
+        rows = cli_accounts.accounts(provider_id) if provider_id in cli_accounts.VENDORS else [None]
+        for row in rows:
+            spec = _spec(provider, row)
+            if spec is not None:
+                found.append((EngineAccount(provider_id, row.id if row else FIRST, spec["account"]), spec))
+    return found
+
+
+async def sync(client: T3Client) -> list[EngineAccount]:
+    """Make the engine's accounts the same as Skynet's.
+
+    It saves only what changed since the last sync of this client, so a call before each account action is cheap.
+
+    Args:
+        client: The client of the engine that runs now.
+
+    Returns:
+        Every account that the engine has. An account whose settings the engine refused is not in it.
+
+    Raises:
+        AccountError: When Skynet's account list is damaged. The engine's accounts then stay as they are.
+        T3EngineError: When the engine does not answer.
+    """
+    async with _lock:
+        wanted = await asyncio.to_thread(_specs, await registry.provider_list())
+        if _Saved.client is not client:
+            _Saved.client, _Saved.specs, _Saved.order = client, {}, []
+        kept = []
+        for account, spec in wanted:
+            if _Saved.specs.get(account.engine_id) != spec:
+                try:
+                    await client.call("providers", "save", spec)
+                except T3InvalidError as error:
+                    # One bad setting must not stop the other accounts.
+                    logger.warning("The chat engine refused the settings of %s: %s", account.engine_id, error.code)
+                    continue
+                _Saved.specs[account.engine_id] = spec
+            kept.append(account)
+        names = {account.engine_id for account, _spec_ in wanted}
+        for row in await client.call("providers", "list"):
+            if row["account"] in names or not _is_ours(row["account"]):
+                continue
+            with contextlib.suppress(T3NotFoundError):
+                await client.call("providers", "remove", row["account"])
+            _Saved.specs.pop(row["account"], None)
+        order = [account.engine_id for account in kept]
+        if order != _Saved.order:
+            # At a limit the engine moves a chat to the next account of this order.
+            await client.call("providers", "setOrder", order)
+            _Saved.order = order
+        return kept

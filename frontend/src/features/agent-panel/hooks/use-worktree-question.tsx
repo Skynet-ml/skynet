@@ -3,6 +3,13 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { EngineError } from "@/features/local-engine";
+import {
+  engineWorktree,
+  isKnownEngineChat,
+  removeEngineWorktree,
+  type EngineWorktree,
+} from "@/features/local-engine/chats";
 import {
   ApiError,
   conversationWorktree,
@@ -14,6 +21,29 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 
 import { isHostedConversation } from "../lib/conversation-api";
+
+/** The chat's worktree. `engine` is set when the local engine holds the chat, so the engine removes it. */
+type ChatWorktree = ConversationWorktree & { engine?: EngineWorktree };
+
+async function readWorktree(id: string): Promise<ChatWorktree | null> {
+  if (!isLocalMode() || isHostedConversation(id)) return null;
+  const saved = await conversationWorktree(id).catch(() => null);
+  if (!isKnownEngineChat(id)) return saved;
+  const engine = await engineWorktree(id).catch(() => null);
+  if (!engine) return null;
+  return {
+    worktree_path: engine.path,
+    branch: engine.branch,
+    // The engine does not know the older chats that only the server has.
+    only_chat: engine.onlyChat && saved?.only_chat !== false,
+    dirty: engine.dirty,
+    engine,
+  };
+}
+
+const isDirtyError = (error: unknown) =>
+  (error instanceof ApiError && error.code === "agent.worktree.dirty") ||
+  (error instanceof EngineError && error.reason === "dirty");
 
 interface Asked {
   path: string;
@@ -52,14 +82,16 @@ export function useWorktreeQuestion(): {
   }, []);
 
   const removeWorktree = React.useCallback(
-    async (id: string, { worktree_path: path, dirty }: ConversationWorktree) => {
+    async (id: string, { worktree_path: path, dirty, engine }: ChatWorktree) => {
+      const drop = (force: boolean): Promise<unknown> =>
+        engine ? removeEngineWorktree(engine, force) : deleteConversationWorktree(id, force);
       try {
         try {
-          await deleteConversationWorktree(id, dirty);
+          await drop(dirty);
         } catch (error) {
           // The worktree got changes after the question, so the user must hear of them.
-          if (!(error instanceof ApiError) || error.code !== "agent.worktree.dirty") throw error;
-          if (await ask(path, true)) await deleteConversationWorktree(id, true);
+          if (!isDirtyError(error)) throw error;
+          if (await ask(path, true)) await drop(true);
         }
       } catch (error) {
         toast.error(
@@ -76,10 +108,7 @@ export function useWorktreeQuestion(): {
   const removeChat = React.useCallback(
     async (id: string, remove: (id: string) => Promise<boolean>) => {
       // Read before the delete: the server finds the worktree through the chat.
-      const worktree =
-        isLocalMode() && !isHostedConversation(id)
-          ? await conversationWorktree(id).catch(() => null)
-          : null;
+      const worktree = await readWorktree(id);
       const both = worktree?.only_chat ? await ask(worktree.worktree_path, worktree.dirty) : false;
       if (!(await remove(id))) return false;
       if (worktree && both) await removeWorktree(id, worktree);

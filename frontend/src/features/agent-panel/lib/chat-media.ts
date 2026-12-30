@@ -26,6 +26,20 @@ export interface StoredMedia {
   kind: MediaAttachment["kind"];
 }
 
+// The read route sends no name, and a CLI needs one for a file in a message.
+const known = new Map<string, StoredMedia>();
+/** Files that Skynet does not store itself, by id. */
+const readers = new Map<string, () => Promise<Blob>>();
+
+/** A file that this page uploaded, or that `keepMedia` got. */
+export const knownMedia = (id: string): StoredMedia | undefined => known.get(id);
+
+/** Lets a file card show a file from another store, such as the local chat engine. */
+export function keepMedia(media: StoredMedia, read: () => Promise<Blob>): void {
+  known.set(media.id, media);
+  readers.set(media.id, read);
+}
+
 /** A failed media request; ``status`` is the HTTP status, 0 for a network failure. */
 export class ChatMediaError extends Error {
   constructor(readonly status: number) {
@@ -54,6 +68,7 @@ export async function uploadChatMedia(
   );
   if (!res?.ok) throw new ChatMediaError(res?.status ?? 0);
   const data = (await res.json()) as StoredMedia;
+  known.set(data.id, data);
   return { id: data.id, name: data.name, kind: data.kind };
 }
 
@@ -111,11 +126,7 @@ export function resolveChatMediaUrl(media: MediaAttachment): Promise<string> {
   if (liveUrls.has(media.url)) return Promise.resolve(media.url);
   let pending = fetched.get(media.id);
   if (!pending) {
-    const path = `/agent/media/${encodeURIComponent(media.id)}`;
-    pending = fetchWithAuthRetry(apiUrl(path), {}).then(async (res) => {
-      if (!res.ok) throw new ChatMediaError(res.status);
-      return localMediaUrl(await res.blob());
-    });
+    pending = fetchChatMedia(media.id).then(localMediaUrl);
     // A failed fetch is not cached, so a later render can try again.
     pending.catch(() => fetched.delete(media.id));
     fetched.set(media.id, pending);
@@ -148,6 +159,8 @@ export function sharedChatMediaResolver(
 
 /** Fetch a stored file's bytes, to upload them again as a new draft file. */
 export async function fetchChatMedia(id: string): Promise<Blob> {
+  const read = readers.get(id);
+  if (read) return read();
   const res = await fetchWithAuthRetry(apiUrl(`/agent/media/${encodeURIComponent(id)}`), {}).catch(
     () => null,
   );

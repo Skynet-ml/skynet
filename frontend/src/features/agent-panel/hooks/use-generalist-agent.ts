@@ -28,7 +28,7 @@ import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey, type ApiSource } from "@/shared/lib/api-route";
 import { supportedChatMode } from "@/shared/lib/chat-mode";
-import { liveEffort, sentFastMode } from "@/shared/lib/effort-slider";
+import { seedEffort, sentFastMode } from "@/shared/lib/effort-slider";
 import { isSavedKeyPick } from "@/shared/lib/model-catalog";
 import { modelHasServiceTier, readOptionPicks, turnModelOptions } from "@/shared/lib/model-options";
 import {
@@ -56,7 +56,7 @@ import {
   type Message,
   type ModelParts,
 } from "@/shared/ui/agent/model-parts";
-import { splitPastes } from "@/shared/ui/agent/pasted-text";
+import { joinPastes, splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
@@ -93,6 +93,8 @@ import {
 import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
 import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
+import { followToolCards, isToolCard } from "../lib/engine-tool-cards";
+import { engineSteerChannel, isEngineTurn, onEngine } from "../lib/engine-turns";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation, type ConversationDetail } from "../lib/conversation-api";
 import { noteTools } from "../lib/known-tools";
@@ -151,6 +153,7 @@ export interface SavedMessages {
   messages: AgentMessage[];
   updatedAt: string;
   keyPick?: string | null;
+  goal?: GoalUpdate | null;
 }
 
 export interface GeneralistAgentState {
@@ -383,6 +386,7 @@ interface OpenOptions {
   cliAccounts?: Record<string, string>;
   savedAt?: string;
   keyPick?: string | null;
+  goal?: GoalUpdate | null;
 }
 
 /** Per-session render state — everything the panel needs to draw one chat. */
@@ -586,6 +590,18 @@ function queuedTurn(m: Partial<QueuedTurn>): QueuedTurn | undefined {
     : undefined;
 }
 
+const isEngineChat = (chatId: string | null | undefined): boolean => {
+  if (!chatId) return false;
+  const { source, id } = parseSourceKey(chatId);
+  return onEngine(source, id);
+};
+
+/** The place of the message that started a turn. The local chat engine names a turn by its own id, and it is the last one. */
+const messageOf = (chatId: string | null, turnId: string, messages: readonly AgentMessage[]): number =>
+  isEngineChat(chatId)
+    ? messages.findLastIndex((m) => m.role === "user" && !m.steer)
+    : messages.findIndex((m) => m.role === "user" && String(m.id) === turnId);
+
 /** Whether a reply holds work of the agent, not only the start of its sandbox. */
 function hasWork(m: AgentMessage): boolean {
   return Boolean(m.content || m.toolCalls?.length || m.thinkingSegments?.length || m.plan);
@@ -746,9 +762,16 @@ interface InputEntry {
 /** The entries once the CLI stops waiting: an open question becomes late, or goes when `drop` is set. */
 function endInputs(inputs: InputEntry[], drop = false): InputEntry[] {
   return inputs
-    .filter((entry) => !drop || entry.state !== "open")
-    .map((entry) => (entry.state === "sending" ? { ...entry, expired: true } : { ...entry, state: "late" }));
+    .filter((entry) => !drop || entry.state !== "open" || isToolCard(entry.request.requestId))
+    .map((entry) => {
+      if (isToolCard(entry.request.requestId)) return entry;
+      return entry.state === "sending" ? { ...entry, expired: true } : { ...entry, state: "late" };
+    });
 }
+
+/** The approvals that a turn's start or end leaves open. */
+const openApprovals = (session: SessionView | undefined): PendingApprovalPayload[] =>
+  (session?.pendingApprovals ?? []).filter((pa) => isToolCard(pa.id));
 
 const requestsIn = (inputs: InputEntry[], state: InputEntry["state"]) =>
   inputs.filter((entry) => entry.state === state).map((entry) => entry.request);
@@ -877,8 +900,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const pickBeforeRef = React.useRef<{ model: string | null; effort: string | null } | null>(null);
   const [reasoningEffort, setReasoningEffortState] = React.useState<string | null>(() => {
     const { model: seeded, effort } = composerSeed(isLocalMode());
-    // A local CLI's model can list "ultra" and "persistent", and its levels are not known yet.
-    return liveEffort(effort, isHostCliModelId(seeded) ? ["ultra", "persistent"] : []);
+    return seedEffort(effort, isHostCliModelId(seeded));
   });
   const effortRef = React.useRef<string | null>(reasoningEffort);
   const setReasoningEffort = React.useCallback((next: string | null) => {
@@ -1286,7 +1308,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!rt.started) {
           connection.abort();
           // The server can have the request all the same, and nothing else would end that turn.
-          if (detached && !joined) void stopTurn(steerKey, source, true);
+          if ((detached && !joined) || isEngineTurn(steerKey)) void stopTurn(steerKey, source, true);
           return;
         }
         rt.leftTurn = rt.turnId;
@@ -1361,7 +1383,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (joined) {
           rt.started = true;
           // A read of the chat can move the message before the server answers.
-          const at = (sessionsRef.current.get(key)?.messages ?? []).findIndex((m) => String(m.id) === joined.turnId);
+          const at = messageOf(savedId, joined.turnId, sessionsRef.current.get(key)?.messages ?? []);
           if (at >= 0) run.userIndex = at;
           patchMessages(key, (prev) => [...prev.slice(0, run.userIndex + 1), { role: "assistant", content: "", toolCalls: [] }]);
         }
@@ -1373,12 +1395,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           ...(joined ? {} : { turnModel: turnPick.model ?? "" }),
           error: null,
           errorCode: null,
-          pendingApprovals: [],
+          pendingApprovals: openApprovals(sessionsRef.current.get(key)),
           inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? [], true),
         });
         patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
         steerQueue.openTurn({
-          ...agentSteerChannel(steerKey, applySteer, source),
+          ...engineSteerChannel(steerKey, agentSteerChannel(steerKey, applySteer, source)),
           plans: run.interactionMode === "plan",
         });
       };
@@ -1500,7 +1522,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               ? async (_request, handlers) => handlers.onError("", I18N_KEY.AGENT_CLI_NO_PLAN_MODE)
               : streamGeneralistAgent;
         return stream(
-          joined ? { turnId: joined.turnId } : {
+          joined ? { turnId: joined.turnId, conversationId: saved?.id, steerKey } : {
             user_message: run.message,
             chat_history: run.chatHistory,
             wizard_state: run.wizardState,
@@ -1670,7 +1692,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onPlan: (text) => {
               if (ended()) return;
               // The plan of a turn in plan mode is a proposal that the user can run.
-              const proposed = turnOptions.interaction_mode === "plan";
+              const proposed = (joined ? pickedMode : turnOptions.interaction_mode) === "plan";
               patchLast((last) => ({
                 ...last,
                 plan: text,
@@ -1943,7 +1965,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 statusLabel: "",
                 capacityFailures: 0,
                 // The stream that would act on an answer is over.
-                pendingApprovals: [],
+                pendingApprovals: openApprovals(sessionsRef.current.get(key)),
                 inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -2039,7 +2061,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     : 0,
                 reconnect: null,
                 // The stream that would act on the decision is gone.
-                pendingApprovals: [],
+                pendingApprovals: openApprovals(sessionsRef.current.get(key)),
                 inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
                 compacting: null,
                 // The composer hides the plan chip for this model, so the user could not turn the mode off.
@@ -2127,7 +2149,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       if (rt.controller || (rt.leftTurn === turnId && !goesOn)) return false;
       if (streamingKeysRef.current.size >= MAX_PARALLEL_STREAMS) return false;
-      const at = messages.findIndex((m) => m.role === "user" && String(m.id) === turnId);
+      const at = messageOf(conversationId, turnId, messages);
       // The events go to the end of the chat, so a message after the turn must stay.
       if (at < 0 || messages.slice(at + 1).some((m) => m.role === "user" && !m.steer)) return false;
       const window = chatWindow(messages.slice(0, at + 1));
@@ -2143,7 +2165,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           userIndex: at,
           wizardState: snapshotRef.current.wizardState,
           trustMode: snapshotRef.current.trustMode,
-          interactionMode: "default",
+          interactionMode: (isEngineChat(conversationId) && sessionsRef.current.get(key)?.interactionMode) || "default",
           regenerate: false,
           editUserTurn: null,
           seen: 0,
@@ -2171,13 +2193,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, {
         conversationId: saved.id,
         savedAt: saved.updatedAt,
+        ...(saved.goal !== undefined ? { goal: saved.goal } : {}),
         messages: hideKickoffs(saved.messages),
         status: "idle",
         statusLabel: "",
         error: null,
         errorCode: null,
         reconnect: null,
-        pendingApprovals: [],
+        pendingApprovals: openApprovals(session),
         inputs: endInputs(session.inputs),
         compacting: null,
       });
@@ -2313,7 +2336,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const replaced = sessionsRef.current.get(key)?.errorCode === CONNECTION_LOST ? rt.clientTurnId : null;
       // A lost turn can still run on the server, and this message takes its place.
-      if (replaced && replaced !== clientTurnId && (regenerate || editUserTurn) && !isLocalMode()) {
+      if (replaced && replaced !== clientTurnId && (regenerate || editUserTurn) && (!isLocalMode() || isEngineTurn(replaced))) {
         void stopTurn(replaced, rt.source, true);
       }
       rt.replyBuf = "";
@@ -2391,7 +2414,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           error: null,
           errorCode: null,
           reconnect: null,
-          pendingApprovals: [],
+          pendingApprovals: openApprovals(cur),
           inputs: endInputs(cur.inputs, true),
           promptSuggestions: [],
           compacting: null,
@@ -2655,11 +2678,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       return;
     }
     // The web app's turn goes on after a lost connection, so a retry takes that turn and starts no second one.
+    const lostChat = sessionsRef.current.get(key)?.conversationId;
     const lost =
-      failed && !isLocalMode() && sessionsRef.current.get(key)?.errorCode === CONNECTION_LOST
+      failed && (!isLocalMode() || isEngineChat(lostChat)) && sessionsRef.current.get(key)?.errorCode === CONNECTION_LOST
         ? runtimesRef.current.get(key)
         : undefined;
-    const lostChat = sessionsRef.current.get(key)?.conversationId;
     if (lost?.turnId && lostChat) {
       void loadConversation(lostChat).then(({ detail, missing }) => {
         const now = sessionsRef.current.get(key);
@@ -2714,7 +2737,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     abortSession(key);
     // The stopped stream can no longer act on an answer.
     const inputs = endInputs(sessionsRef.current.get(key)?.inputs ?? [], true);
-    patchSession(key, { status: "idle", statusLabel: "", reconnect: null, compacting: null, pendingApprovals: [], inputs });
+    const pendingApprovals = openApprovals(sessionsRef.current.get(key));
+    patchSession(key, { status: "idle", statusLabel: "", reconnect: null, compacting: null, pendingApprovals, inputs });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, cutTodos);
     patchMessages(key, (prev) => {
@@ -2761,6 +2785,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return;
       }
       if (session.compacting) return;
+      // The CLI compacts its own session, and `/compact` is its command for that.
+      if (isEngineChat(session.conversationId)) {
+        sendTurn(key, `/compact ${instructions}`.trim());
+        return;
+      }
       const sent = chatWindow(session.messages);
       if (!sent.turns.some((t, i) => i > 0 && t.role === "user")) {
         toast.info(msg("agent.compact.nothing"));
@@ -3050,6 +3079,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           ...blankSession(key),
           conversationId: id,
           savedAt: options?.savedAt ?? null,
+          goal: options?.goal ?? null,
           keyPick:
             options?.keyPick ??
             ((options?.moveQueue && draft.get(activeKeyRef.current)?.keyPick) || null),
@@ -3094,6 +3124,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchMessages(now.key, () => messages);
         patchSession(now.key, {
           savedAt: loaded.updatedAt,
+          ...(loaded.goal !== undefined ? { goal: loaded.goal } : {}),
           keyPick: loaded.keyPick ?? null,
           // The saved chat already holds the refused message, so Retry would send another turn again.
           ...(refused && messages === loaded.messages
@@ -3146,6 +3177,57 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   const active = sessions.get(activeKey) ?? blankSession(activeKey);
 
+  // Skynet's own tools ask on their own stream. Each stream holds a connection, so only the open chat has one.
+  const toolChat = isEngineChat(active.conversationId) ? parseSourceKey(active.conversationId!).id : null;
+  React.useEffect(() => {
+    if (!toolChat) return;
+    const key = activeKey;
+    const showWait = () => {
+      const session = sessionsRef.current.get(key);
+      if (session?.status !== "streaming") return;
+      const asks = session.inputs.some((entry) => entry.state === "open");
+      patchSession(key, {
+        statusLabel: session.pendingApprovals.length
+          ? msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.2")
+          : msg(asks ? "agent.input.waiting" : "auto.features.agent.panel.hooks.use.generalist.agent.literal.3"),
+      });
+    };
+    const closeApproval = (id: string) => {
+      patchApprovals(key, (prev) => prev.filter((pa) => pa.id !== id));
+      showWait();
+    };
+    return followToolCards(toolChat, {
+      onOpenCards: (ids) => {
+        const stays = (id: string) => !isToolCard(id) || ids.has(id);
+        patchApprovals(key, (prev) => prev.filter((pa) => stays(pa.id)));
+        patchInputs(key, (prev) => prev.filter((entry) => stays(entry.request.requestId)));
+        showWait();
+      },
+      onPendingApproval: (ev) => {
+        patchApprovals(key, (prev) => [...prev.filter((pa) => pa.id !== ev.id), ev]);
+        showWait();
+      },
+      onApprovalResolved: (ev) => {
+        if (ev.approved && ev.scope === "conversation") getRuntime(key).chatAllowedTools.add(ev.tool);
+        closeApproval(ev.id);
+      },
+      onApprovalExpired: closeApproval,
+      onUserInputRequest: (ev) => {
+        // An answer that is on its way keeps its state when the stream gives the question again.
+        patchInputs(key, (prev) =>
+          prev.some((entry) => entry.request.requestId === ev.requestId)
+            ? prev
+            : [...prev, { request: ev, state: "open" }],
+        );
+        showWait();
+      },
+      onUserInputResolved: (requestId) => {
+        patchInputs(key, (prev) => prev.filter((entry) => entry.request.requestId !== requestId));
+        showWait();
+      },
+    });
+  }, [activeKey, getRuntime, patchApprovals, patchInputs, patchSession, toolChat]);
+
   const activeSteerQueue = steerQueueFor(activeKey);
   const steerSnapshot = React.useSyncExternalStore(
     activeSteerQueue.subscribe,
@@ -3176,6 +3258,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       const pa = sessionsRef.current.get(key)?.pendingApprovals.find((p) => p.id === callId);
       if (!pa) return true;
+      const ofTool = isToolCard(callId);
       patchApprovals(key, (prev) => prev.filter((p) => p.id !== callId));
       const runtime = runtimesRef.current.get(key);
       const source = runtime?.source ?? "local";
@@ -3186,7 +3269,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // different replica) — silently dropping it leaves the tool hanging
         // with no feedback. Restore the card so the user can retry, while the same turn still runs.
         const session = sessionsRef.current.get(key);
-        if (!session || !isBusy(session) || !turn || runtimesRef.current.get(key)?.controller !== turn) return true;
+        const waits = ofTool
+          ? isToolCard(callId)
+          : session && isBusy(session) && turn && runtimesRef.current.get(key)?.controller === turn;
+        if (!waits) return true;
         patchApprovals(key, (prev) => (prev.some((p) => p.id === pa.id) ? prev : [...prev, pa]));
       }
       return resolved;
@@ -3403,7 +3489,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const own = { chat: null, picks: cliAccounts, folder: draftFolder };
     // With no known model there is nothing to start early; the send says why.
     void localAgentModel(model, false, false, own).catch(() => null).then((sent) => {
-      if (!current || !sent || !hostCliCapabilities(sent)) return;
+      // The local chat engine starts its CLIs by itself.
+      if (!current || !sent || !hostCliCapabilities(sent) || onEngine("local", null, sent)) return;
       void prewarmHostCli({
         model: sent,
         trust_mode: supportedChatMode(trustMode, hostCliChatModes(sent)),

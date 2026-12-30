@@ -33,6 +33,9 @@ Object.assign(globalThis, {
   MouseEvent: dom.window.MouseEvent,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   localStorage: dom.window.localStorage,
+  // The provider icons need these when they load.
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  customElements: dom.window.customElements,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });

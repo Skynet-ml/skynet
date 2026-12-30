@@ -21,6 +21,7 @@ export { SETUP_CHAT_KEY, legacySetupChatId } from "./lib/screen-agent";
 export {
   CONVERSATION_DELETED_EVENT,
   deleteConversation,
+  EVERY_USER_TURN,
   forkConversation,
   forkSharedChat,
   getConversation,
@@ -30,6 +31,7 @@ export {
   listConversations,
   listSharedChats,
   savePaneTabs,
+  type ConversationSummary,
   type SharedChat,
   type SharedChatItem,
 } from "./lib/conversation-api";

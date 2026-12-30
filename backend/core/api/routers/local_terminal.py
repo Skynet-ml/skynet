@@ -26,6 +26,7 @@ from ...config import settings
 from ...local import app_terminal, chat_worktrees
 from ...local.cli_accounts import AccountError
 from ...local.picked_folders import is_picked
+from ...local.t3.worktree_folder import open_worktree
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
 from ...storage.models import AgentConversationModel
@@ -211,7 +212,32 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         if not owns_chat(job_store.engine, user.username, chat_id):
             raise HTTPException(status_code=404, detail="No chat.")
 
-    def _work_folder(chat_id: str) -> Path | None:
+    def _saved_folder(chat_id: str) -> str | None:
+        """Read the folder of a chat from Skynet's own rows.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The chat's worktree or project folder, if it has one.
+        """
+        with Session(job_store.engine) as session:
+            chat = session.get(AgentConversationModel, chat_id)
+            return chat_worktrees.work_folder(session, chat) if chat is not None else None
+
+    def _usable(folder: str) -> Path | None:
+        """Check a chat's folder before a shell starts in it.
+
+        Args:
+            folder: The folder.
+
+        Returns:
+            The folder, or ``None`` when it is gone or not picked.
+        """
+        path = Path(folder)
+        return path if is_picked(path, settings.local_state_dir) and path.is_dir() else None
+
+    async def _work_folder(chat_id: str) -> Path | None:
         """Give the folder that a new shell starts in. The caller checked that the user owns the chat.
 
         Args:
@@ -222,20 +248,20 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         """
         if chat_id.startswith(DRAFT_PREFIX):
             return None
-        with Session(job_store.engine) as session:
-            chat = session.get(AgentConversationModel, chat_id.split("#", 1)[0])
-            folder = chat_worktrees.work_folder(session, chat) if chat is not None else None
-        if folder is None or not is_picked(folder, settings.local_state_dir) or not Path(folder).is_dir():
-            return None
-        return Path(folder)
+        saved_id = chat_id.split("#", 1)[0]
+        folder = await open_worktree(saved_id) or await asyncio.to_thread(_saved_folder, saved_id)
+        return await asyncio.to_thread(_usable, folder) if folder else None
 
-    def _running(chat_id: str, draft_owner: str | None, accounts: dict[str, str]) -> app_terminal.AppTerminal:
+    def _running(
+        chat_id: str, draft_owner: str | None, accounts: dict[str, str], cwd: Path | None
+    ) -> app_terminal.AppTerminal:
         """Return the chat's running shell, starting one when needed.
 
         Args:
             chat_id: The shell's key (:func:`app_terminal.key`).
             draft_owner: The caller, when the chat is a draft.
             accounts: The CLI accounts that the user picked, by provider id.
+            cwd: The folder that a new shell starts in.
 
         Returns:
             The shell.
@@ -249,7 +275,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
                 draft_owner=draft_owner,
                 chat_folder=_chat_folder(chat_id),
                 accounts=accounts,
-                cwd=_work_folder(chat_id),
+                cwd=cwd,
             )
         except AccountError as error:
             raise HTTPException(status_code=409, detail=error.reason) from error
@@ -274,7 +300,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         return found
 
     @router.post("/local/terminal/{chat_id}", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    def open_terminal(
+    async def open_terminal(
         chat_id: str, user: AuthenticatedUserDep, tab: TabQuery = 0, body: TerminalAccounts | None = None
     ) -> dict[str, Any]:
         """Start the chat's shell, or return the one that runs.
@@ -290,7 +316,9 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         """
         _owned(user, chat_id)
         accounts = body.accounts if body else {}
-        return app_terminal.state(_running(app_terminal.key(chat_id, tab), _draft_owner(user, chat_id), accounts))
+        key = app_terminal.key(chat_id, tab)
+        cwd = await _work_folder(key)
+        return app_terminal.state(await asyncio.to_thread(_running, key, _draft_owner(user, chat_id), accounts, cwd))
 
     @router.get("/local/terminal/{chat_id}/output", include_in_schema=False, dependencies=_LOCAL_ONLY)
     async def terminal_output(
@@ -354,7 +382,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             "user",
             _draft_owner(user, chat_id),
             body.accounts,
-            await asyncio.to_thread(_work_folder, chat_id),
+            await _work_folder(chat_id),
         )
         base = app_terminal.state(terminal) if terminal else {"id": None, "status": "failed", "exit_code": None}
         return {**base, "outcome": outcome, "detail": detail}
@@ -450,7 +478,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
                 req.conversation_id,
                 "agent",
                 chat_folder=_chat_folder(req.conversation_id),
-                cwd=await asyncio.to_thread(_work_folder, req.conversation_id),
+                cwd=await _work_folder(req.conversation_id),
             )
         except (OSError, AccountError):
             return {"status": "error", "code": "shell_not_started"}
@@ -530,7 +558,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             req.conversation_id,
             req.command,
             "agent",
-            cwd=await asyncio.to_thread(_work_folder, req.conversation_id),
+            cwd=await _work_folder(req.conversation_id),
         )
         if terminal is None:
             return {"status": "error", "code": outcome, **({"detail": detail} if detail else {})}

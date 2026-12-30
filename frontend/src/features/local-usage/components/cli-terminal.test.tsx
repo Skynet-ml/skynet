@@ -143,6 +143,7 @@ async function withSetup(
   const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.endsWith("/local/engine/status")) return json({ state: "off", message: null });
     if (url.endsWith("/local/cli-usage")) {
       return json({
         generated_at: "2026-12-14T12:00:00+00:00",

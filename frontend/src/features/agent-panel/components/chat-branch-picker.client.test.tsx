@@ -71,6 +71,7 @@ Object.assign(dom.window, { matchMedia });
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
+const { noteEngineChat } = await import("@/features/local-engine/lib/chats");
 const { ChatBranchPicker } = await import("./ChatBranchPicker");
 
 after(() => dom.window.close());
@@ -121,19 +122,23 @@ const BRANCHES = {
 };
 
 /** Show the picker; the switch route gives `answer`. */
-async function mount(state: unknown, answer: () => Response = () => json(state)) {
+async function mount(
+  state: unknown,
+  answer: () => Response = () => json(state),
+  engine?: typeof fetch,
+) {
   const sent: unknown[] = [];
-  globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = engine ?? ((async (_: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method !== "POST") return json(state);
     sent.push(JSON.parse(String(init.body)));
     return answer();
-  }) as typeof fetch;
+  }) as typeof fetch);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   React.act(() =>
     root.render(
       <SessionProvider session={null}>
-        <ChatBranchPicker chatId="chat-1" busy={false} />
+        <ChatBranchPicker chatId={engine ? "engine-1" : "chat-1"} busy={false} />
       </SessionProvider>,
     ),
   );
@@ -158,6 +163,26 @@ void test("a pick switches the branch, and a branch of another worktree stays cl
   await click(button("fix"));
   assert.deepEqual(sent, [{ branch: "fix", create: false }]);
   assert.match(host.textContent ?? "", /fix/);
+});
+
+void test("an engine chat moves to the worktree of a picked branch", async () => {
+  const chat = { id: "engine-1", title: "", folder: "/shop", worktreePath: null, status: "idle" };
+  noteEngineChat(chat as never);
+  const refs = [
+    { name: "main", isRemote: false, current: true, isDefault: true, worktreePath: null },
+    { name: "taken", isRemote: false, current: false, isDefault: false, worktreePath: "/tmp/taken" },
+  ];
+  const calls: unknown[] = [];
+  const { host } = await mount(null, undefined, (async (input, init) => {
+    const method = String(input).split("/v1/")[1];
+    if (method === "worktrees/move") calls.push(JSON.parse(String(init?.body)).args);
+    const moved = { ...chat, worktreePath: "/tmp/taken" };
+    return json({ result: method === "worktrees/listRefs" ? refs : { chat: moved } });
+  }) as typeof fetch);
+  await click(host.querySelector("button"));
+  await click(button("taken"));
+  assert.deepEqual(calls, [["engine-1", "/tmp/taken"]]);
+  assert.match(host.textContent ?? "", /taken/);
 });
 
 void test("a new name makes a branch only from its own button", async () => {

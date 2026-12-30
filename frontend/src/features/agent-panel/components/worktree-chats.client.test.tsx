@@ -94,6 +94,8 @@ let answers: (method: string, url: string, body: unknown) => Answer = () => ({ s
 const calls: Array<{ method: string; url: string; body: unknown }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
+  // The sidebar follows the local engine's chat list; this test has no engine.
+  if (url.includes("/local/engine/")) return new Promise(() => {});
   const method = init?.method ?? "GET";
   const sent: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
   calls.push({ method, url, body: sent });

@@ -15,7 +15,9 @@ import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck
 import { parseTheme, pickTheme, type Theme, titleBarOptions, titleBarOverlay } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
-import { allocatePorts, canBind, type PortPlan } from "./ports";
+import { devIdentity } from "./dev-identity";
+import { ENGINE_DIR_ENV, engineEnv } from "./engine";
+import { allocatePorts, canBind, usePortBase, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
 import { installSandboxLauncher } from "./sandbox-runtime";
 import { buildLogReport } from "./log-report";
@@ -64,6 +66,13 @@ import {
 } from "./updater";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
+// Before the first use of the data folder and of the single-instance lock: both follow the app name.
+const identity = devIdentity(process.env, app.isPackaged);
+if (identity) {
+  app.setName(identity.appName);
+  app.setPath("userData", path.join(app.getPath("appData"), identity.appName));
+  usePortBase(identity.portBase);
+}
 const dataDir = dataFolder(app.getPath("userData"));
 const runtimeDir = runtimeFolder(dataDir);
 const logsDir = path.join(dataDir, "logs");
@@ -87,8 +96,8 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 // productName), its own Postgres container and volume in the shared container system, and its own
 // skynet-staging:// URL scheme (SKY-1303).
 const buildStamp = readStamp(resourcesDir);
-usePostgresNames(buildStamp?.trim().toLowerCase() === "staging");
-useAppScheme(buildStamp);
+usePostgresNames(buildStamp?.trim().toLowerCase() === "staging", identity?.name);
+useAppScheme(buildStamp, identity?.name);
 if (isWindows()) app.setAppUserModelId(appUserModelId());
 const uvBin = path.join(resourcesDir, "uv", executableName("uv"));
 
@@ -375,7 +384,7 @@ async function check(): Promise<void> {
     const next = computeOnboardingState({ runtime });
     setState(next);
     if (next.kind !== "starting") return;
-    runtimeCtx = { bin: runtime.path as string, env, log };
+    runtimeCtx = { bin: runtime.path as string, env, log, appName: identity?.name };
     if (!sweptSandboxes) {
       // Job VMs from a crashed session are not removed by its quit path.
       sweptSandboxes = true;
@@ -465,8 +474,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     dbUrl = databaseUrl(secrets.pgPassword, socketDir);
 
     step("sandbox");
-    const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
-    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin, APP_LOCAL_SANDBOX_IMAGE: sandboxImage };
+    const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"), identity !== null);
+    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin, APP_LOCAL_SANDBOX_IMAGE: sandboxImage, APP_SANDBOX_APP_NAME: identity?.name ?? "" };
   }
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
@@ -483,6 +492,9 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
   // Windows has no build of the dictation library, and the web app hides the microphone without it.
   const dictationLib = path.join(resourcesDir, "tinyasr", "libtinyasr.dylib");
+  const engine = engineEnv({ resourcesDir, dataDir, devDir: app.isPackaged ? undefined : process.env[ENGINE_DIR_ENV] });
+  const missing = Object.entries(engine).filter(([, value]) => value === undefined).map(([name]) => name);
+  log(missing.length ? `chat engine: off, no file for ${missing.join(", ")}` : `chat engine: ${engine.SKYNET_ENGINE_ENTRY}`);
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
@@ -509,6 +521,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // /mcp/authorize consent page, so outside agents connect as on the web.
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
+    ...engine,
     ...sandboxEnv,
   });
 

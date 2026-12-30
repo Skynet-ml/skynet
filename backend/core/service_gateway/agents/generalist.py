@@ -1894,6 +1894,77 @@ class _ApprovalGatedTool:
         )
         return result
 
+    def _is_poll(self, kwargs: Mapping[str, Any]) -> bool:
+        """Tell whether a call only reads the output of a command that the user already let run.
+
+        Args:
+            kwargs: The call's arguments.
+
+        Returns:
+            True for a call that sends no input.
+        """
+        return self._tool_name == WRITE_STDIN_TOOL and not kwargs.get("chars")
+
+    def _policy_name(self, kwargs: Mapping[str, Any]) -> str:
+        """Return the tool name that the approval policy reads.
+
+        Args:
+            kwargs: The call's arguments.
+
+        Returns:
+            The name. A new browser tab with an address loads a page, so it asks when ``navigate`` does.
+        """
+        return "navigate" if self._tool_name == "tabs_create" and kwargs.get("url") else self._tool_name
+
+    def _gates(self, kwargs: dict[str, Any], save_hosts: Any, set_hosts_current: Any) -> bool:
+        """Tell whether a call needs the user's approval, before a chat rule or the auto-review.
+
+        Args:
+            kwargs: The call's arguments.
+            save_hosts: What :meth:`_secret_save_hosts` returned.
+            set_hosts_current: What :meth:`_secret_current_hosts` returned.
+
+        Returns:
+            True when it does.
+        """
+        gated = (
+            self._tool_name in _ALWAYS_CONFIRM_TOOLS
+            or save_hosts is None
+            or bool(save_hosts)
+            or (
+                self._tool_name == SET_SECRET_HOSTS_TOOL
+                and (set_hosts_current is None or secret_hosts_added(set_hosts_current, kwargs))
+            )
+            or self._needs_approval(self._policy_name(kwargs), self._trust_mode)
+            # Outside a managed web turn, no review takes the place of the user for these.
+            or (
+                self._trust_mode == ChatMode.AUTO
+                and (self._authoring_flag.auto_review is None or self._authoring_flag.auto_review.keeps_prompts)
+                and self._tool_name in self._authoring_flag.ask_without_review
+                and not self._is_poll(kwargs)
+            )
+        )
+        if gated and self._tool_name == EXEC_COMMAND_TOOL and self._authoring_flag.runs_in_sandbox is not None:
+            return not self._authoring_flag.runs_in_sandbox(kwargs)
+        return gated
+
+    async def decides(self, arguments: Mapping[str, Any]) -> bool:
+        """Tell whether this gate asks the user about a call, or the user's rule for the chat already answers it.
+
+        Args:
+            arguments: The arguments that the CLI wants to send.
+
+        Returns:
+            True when it does. False when the gate lets the call run without a question, and when a part of the
+            check has no answer now, because the same check can pass when the call runs.
+        """
+        kwargs = {key: value for key, value in arguments.items() if value is not None}
+        save_hosts = await self._secret_save_hosts(kwargs)
+        set_hosts_current = await self._secret_current_hosts(kwargs)
+        if save_hosts is None or (self._tool_name == SET_SECRET_HOSTS_TOOL and set_hosts_current is None):
+            return False
+        return self._gates(kwargs, save_hosts, set_hosts_current)
+
     async def _async_body(self, *args: Any, **kwargs: Any) -> Any:
         """Run the wrapped tool, emitting approval and lifecycle events.
 
@@ -2039,29 +2110,9 @@ class _ApprovalGatedTool:
             # settings action through.
             save_hosts = await self._secret_save_hosts(kwargs)
             set_hosts_current = await self._secret_current_hosts(kwargs)
-            # A poll sends no input: it only reads the output of a command that the user already let run.
-            poll = self._tool_name == WRITE_STDIN_TOOL and not kwargs.get("chars")
-            # A new browser tab with an address loads a page, so it asks when ``navigate`` does.
-            policy_name = "navigate" if self._tool_name == "tabs_create" and kwargs.get("url") else self._tool_name
-            gated = (
-                self._tool_name in _ALWAYS_CONFIRM_TOOLS
-                or save_hosts is None
-                or bool(save_hosts)
-                or (
-                    self._tool_name == SET_SECRET_HOSTS_TOOL
-                    and (set_hosts_current is None or secret_hosts_added(set_hosts_current, kwargs))
-                )
-                or self._needs_approval(policy_name, self._trust_mode)
-                # Outside a managed web turn, no review takes the place of the user for these.
-                or (
-                    self._trust_mode == ChatMode.AUTO
-                    and (self._authoring_flag.auto_review is None or self._authoring_flag.auto_review.keeps_prompts)
-                    and self._tool_name in self._authoring_flag.ask_without_review
-                    and not poll
-                )
-            )
-            if gated and self._tool_name == EXEC_COMMAND_TOOL and self._authoring_flag.runs_in_sandbox is not None:
-                gated = not self._authoring_flag.runs_in_sandbox(kwargs)
+            poll = self._is_poll(kwargs)
+            policy_name = self._policy_name(kwargs)
+            gated = self._gates(kwargs, save_hosts, set_hosts_current)
             denied = False
             # A chat rule is the user's own choice, so it also skips the auto-review.
             ruled = self._tool_name in self._authoring_flag.chat_allowed and self._rule_allowed()

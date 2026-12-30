@@ -1,0 +1,12 @@
+(version 1)
+(allow default)
+; Tests must not find, run or read anything of the real user.
+(deny process-exec (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "@HOME@") (subpath "/Applications"))
+(allow process-exec (subpath "@ROOT@") (subpath "@ADAPTER@"))
+(deny file-read-data (subpath "@HOME@"))
+(allow file-read-data (subpath "@ROOT@") (subpath "@ADAPTER@"))
+(deny file-write* (subpath "/"))
+(allow file-write* (subpath "@ROOT@") (subpath "/dev"))
+(deny network-outbound (remote ip "*:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))

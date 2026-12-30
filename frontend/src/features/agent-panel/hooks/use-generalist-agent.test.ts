@@ -14,6 +14,14 @@ import {
 } from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
+  "./engine-media": "export const engineMedia = async () => new Map();",
+  "../lib/engine-tool-cards":
+    "export const isToolCard = (id) => globalThis.toolCards?.has(id) ?? false;" +
+    "export const followToolCards = (chat, handlers) => { (globalThis.toolStreams ??= new Map()).set(chat, handlers);" +
+    " return () => globalThis.toolStreams.delete(chat); };",
+  "../lib/engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => globalThis.engineChats === true; export const isEngineTurn = () => globalThis.engineChats === true;",
   "./use-worktree-setup":
     "export const settledWorkspace = async (workspace) => (globalThis.settleWorkspace ? globalThis.settleWorkspace(workspace) : workspace);",
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
@@ -70,7 +78,7 @@ const stubs: Record<string, string> = {
   "../lib/conversation-api":
     "export const loadConversation = async () => { await globalThis.loadGate;" +
     " return { detail: globalThis.savedDetail ?? null, missing: globalThis.savedMissing === true }; };",
-  "../lib/chat-media": "export const deleteChatMedia = async () => {};",
+  "../lib/chat-media": "export const deleteChatMedia = async () => {}; export const knownMedia = (id) => ({ id, name: `${id}.txt`, kind: 'document' });",
 };
 const src = new URL("../../../", import.meta.url);
 registerHooks({
@@ -4956,7 +4964,7 @@ test("only the web app detaches its turns, and each message has an id of its own
     // The Mac app joins a turn that its server names: one that the CLI began can wait for the user's answer.
     noteRunningTurn("c1", "7");
     await local.act(() => local.agent().openConversation("c1", RUNNING));
-    assert.deepEqual(local.calls.slice(1).map(({ req }) => req), [{ turnId: "7" }]);
+    assert.deepEqual(local.calls.slice(1).map(({ req }) => req), [{ turnId: "7", conversationId: "c1", steerKey: "turn:7" }]);
   } finally {
     noteRunningTurn("c1", null);
     await local.unmount();
@@ -4967,7 +4975,7 @@ test("a chat that opens with a running turn shows it live, with nothing double",
   const { agent, act, texts, open, turnStarts, done: end } = await mountHosted();
   try {
     const { req, handlers } = await open();
-    assert.deepEqual(req, { turnId: "7" });
+    assert.deepEqual(req, { turnId: "7", conversationId: "c1", steerKey: "turn:7" });
     // The saved chat stays until the server answers.
     assert.equal(agent().status, "idle");
     assert.equal(agent().messages.length, 5);
@@ -5053,7 +5061,7 @@ test("a chat on view joins a turn that another tab starts", async () => {
         return { messages: RUNNING.slice(0, 3), updatedAt: "2026-01-02T00:00:00Z" };
       });
     });
-    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7" }]);
+    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7", conversationId: "c1", steerKey: "turn:7" }]);
   } finally {
     await end();
   }
@@ -5501,5 +5509,121 @@ test("a background start that fails before it has an id can come back on screen"
     assert.equal(agent().showSession("gone"), false);
   } finally {
     await unmount();
+  }
+});
+
+type ToolStream = Record<string, (arg: unknown) => void>;
+const engine = globalThis as {
+  engineChats?: boolean;
+  toolCards?: Set<string>;
+  toolStreams?: Map<string, ToolStream>;
+  approvalCalls?: unknown[][];
+  approvalOk?: boolean;
+  inputOutcome?: string;
+};
+
+/** Mount the hook with chats of the local engine. `stream` opens or closes a card as the tools' own stream does. */
+async function mountEngine() {
+  Object.assign(engine, { engineChats: true, toolCards: new Set(), toolStreams: new Map(), approvalCalls: [] });
+  const mounted = await mount();
+  const card = (id: string) => ({ id, tool: "submit_job", arguments: {} });
+  return {
+    ...mounted,
+    card,
+    ids: () => mounted.agent().pendingApprovals.map(({ id }) => id),
+    streams: () => [...engine.toolStreams!.keys()],
+    open: (chat: string) => mounted.act(() => mounted.agent().openConversation(chat, RUNNING.slice(0, 2))),
+    ask: (chat: string, id: string) =>
+      mounted.act(() => {
+        engine.toolCards!.add(id);
+        engine.toolStreams!.get(chat)!.onPendingApproval!(card(id));
+      }),
+    finish: async () => {
+      await mounted.unmount();
+      for (const key of ["engineChats", "toolCards", "toolStreams", "approvalCalls", "approvalOk", "inputOutcome"] as const)
+        delete engine[key];
+    },
+  };
+}
+
+test("the card of a Skynet tool shows once, stays when a turn starts or ends, and gets one answer", async () => {
+  const { agent, calls, act, card, ids, open, ask, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await ask("c1", "s1");
+    // The stream gives an open card again after a reconnect.
+    await ask("c1", "s1");
+    assert.deepEqual(ids(), ["s1"]);
+    await act(() => agent().send("go"));
+    assert.deepEqual(ids(), ["s1"]);
+    // The CLI's own card belongs to its turn.
+    await act(() => calls[0]!.handlers.onPendingApproval!(card("t1")));
+    assert.deepEqual(ids().sort(), ["s1", "t1"]);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    assert.deepEqual(ids(), ["s1"]);
+    await act(() => agent().confirmApproval("s1", true));
+    assert.deepEqual(ids(), []);
+    assert.deepEqual(engine.approvalCalls!.map(([id, approved]) => [id, approved]), [["s1", true]]);
+  } finally {
+    await finish();
+  }
+});
+
+test("a Skynet card comes back after a lost answer, and goes when a new stream does not have it", async () => {
+  const { agent, act, ids, open, ask, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await ask("c1", "s1");
+    engine.approvalOk = false;
+    await act(() => agent().confirmApproval("s1", true));
+    assert.deepEqual(ids(), ["s1"]);
+    await ask("c1", "s2");
+    await act(() => engine.toolStreams!.get("c1")!.onOpenCards!(new Set(["s2"])));
+    assert.deepEqual(ids(), ["s2"]);
+  } finally {
+    await finish();
+  }
+});
+
+test("only the open chat follows its Skynet cards, and another chat does not show them", async () => {
+  const { ids, streams, open, ask, finish } = await mountEngine();
+  try {
+    await open("c1");
+    await ask("c1", "s1");
+    await open("c2");
+    assert.deepEqual(streams(), ["c2"]);
+    assert.deepEqual(ids(), []);
+    await ask("c2", "s2");
+    assert.deepEqual(ids(), ["s2"]);
+    await open("c1");
+    assert.deepEqual(streams(), ["c1"]);
+    assert.ok(!ids().includes("s2"));
+  } finally {
+    await finish();
+  }
+});
+
+test("a chat on the engine joins its running turn after a reload, and its stop goes to the engine", async () => {
+  const { agent, calls, act, finish } = await mountEngine();
+  hosted.turnStops = [];
+  try {
+    noteRunningTurn("c1", "7");
+    await act(() => agent().openConversation("c1", RUNNING, { savedAt: "2026-01-01T00:00:00Z" }));
+    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7", conversationId: "c1", steerKey: "turn:7" }]);
+    const { handlers } = calls[0]!;
+    await act(() => {
+      handlers.onFollow!();
+      handlers.onConversationMeta!(metaOf());
+      handlers.onMessagePatch!("Look");
+    });
+    assert.equal(agent().status, "streaming");
+    assert.equal(agent().messages.at(-1)!.content, "Look");
+    await act(() => agent().stop());
+    assert.equal(hosted.turnStops.length, 1);
+    assert.equal(hosted.turnStops[0]![0], "turn:7");
+  } finally {
+    noteRunningTurn("c1", null);
+    delete hosted.turnStops;
+    await finish();
   }
 });

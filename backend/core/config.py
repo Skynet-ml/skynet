@@ -504,6 +504,26 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("APP_LOCAL_USER_EMAIL", "SKYNET_LOCAL_USER_EMAIL"),
         description="Email of the single local-mode user.",
     )
+    engine_node: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_NODE",
+        description="Node binary that runs the local chat engine. The desktop app sets it; empty turns the engine off.",
+    )
+    engine_entry: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_ENTRY",
+        description="Entry file of the local chat engine.",
+    )
+    engine_t3_entry: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_T3_ENTRY",
+        description="Entry file of the chat server that the local chat engine runs.",
+    )
+    engine_data_dir: str = Field(
+        default="",
+        validation_alias="SKYNET_ENGINE_DATA_DIR",
+        description="Folder where the local chat engine keeps its chats.",
+    )
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",
@@ -524,6 +544,12 @@ class Settings(BaseSettings):
         default=False,
         validation_alias="APP_HOSTED_ALLOW_INSECURE_URL",
         description="Dev only: let local mode use an http hosted URL on a loopback host, for a local hosted stack.",
+    )
+    sandbox_app_name: str = Field(
+        default="",
+        pattern=r"^([a-z][a-z0-9]{0,11})?$",
+        validation_alias="APP_SANDBOX_APP_NAME",
+        description="Name of a second desktop copy. Its Apple container VMs carry it, so another copy does not remove them.",
     )
     local_sandbox_image: str = Field(
         default="",

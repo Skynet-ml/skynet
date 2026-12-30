@@ -6,6 +6,10 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 const stubs: Record<string, string> = {
+  "../lib/engine-turns":
+    "export const engineSteerChannel = (_key, other) => other;" +
+    "export const onEngine = () => globalThis.engineChats === true; export const isEngineTurn = () => globalThis.engineChats === true;",
+  "../lib/engine-tool-cards": "export const followToolCards = () => () => {}; export const isToolCard = () => false;",
   "./use-worktree-setup": "export const settledWorkspace = async (workspace) => workspace;",
   "react-toastify":
     "export const toast = { info(text) { globalThis.infoTestToasts?.push(text); }, error() {} };",
@@ -47,7 +51,7 @@ const stubs: Record<string, string> = {
     "export const stopTurn = async () => {};" +
     "export const prewarmHostCli = async () => {};",
   "../lib/chat-media":
-    "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",
+    "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id); export const knownMedia = () => undefined;",
   "../lib/conversation-api":
     "export const loadConversation = async (id) => {" +
     " globalThis.loadTestCalls?.push(id);" +

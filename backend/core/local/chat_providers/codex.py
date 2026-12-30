@@ -419,8 +419,8 @@ def _effort(config: SessionConfig) -> str:
     Returns:
         The effort, or an empty string for Codex's own default.
     """
-    # An old chat can hold Claude Code's retired level, which no Codex model has.
-    return "" if config.options.effort == "ultracode" else config.options.effort or ""
+    # An old chat can hold one of Claude Code's own levels, which no Codex model has.
+    return "" if config.options.effort in ("ultracode", "ultrathink") else config.options.effort or ""
 
 
 def thread_config(config: SessionConfig) -> dict[str, Any]:

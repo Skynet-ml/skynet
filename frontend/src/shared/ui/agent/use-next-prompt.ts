@@ -22,6 +22,8 @@ import type { AgentMessage } from "./types";
 // Waits out the stream's close (late thinking labels share the small model's
 // pool) and quick follow-up typing before a paid call.
 const SUGGEST_DEBOUNCE_MS = 600;
+// The agent's own suggestion comes some seconds after its turn. The paid call waits for it.
+const AGENT_WAIT_MS = 5_000;
 
 /** Fetches one suggestion; the default is the signed-in agents' endpoint. */
 export type SuggestFetcher = (
@@ -41,6 +43,8 @@ interface UseNextPromptOptions {
   fetcher?: SuggestFetcher;
   /** A suggestion the agent sent itself; while it has one, no fetch runs. */
   provided?: string | null;
+  /** The agent can still send its own suggestion after the turn, so a fetch waits longer. */
+  agentSuggests?: boolean;
 }
 
 function browserStorage(): Storage | null {
@@ -70,10 +74,12 @@ export function useNextPrompt({
   disabled,
   fetcher,
   provided,
+  agentSuggests = false,
 }: UseNextPromptOptions) {
   const { locale } = useLocale();
   const { suggestions } = useDevicePrefs();
   const chat = chatId ?? null;
+  const waitMs = agentSuggests ? AGENT_WAIT_MS : SUGGEST_DEBOUNCE_MS;
   const [held, setHeld] = React.useState<{ chat: string | null; state: SuggestState | null }>(
     () => ({ chat, state: loadSuggestion(browserStorage(), chat) }),
   );
@@ -160,9 +166,9 @@ export function useNextPrompt({
         .catch(() => {
           // The hint is optional; a failed fetch shows nothing.
         });
-    }, SUGGEST_DEBOUNCE_MS);
+    }, waitMs);
     return () => window.clearTimeout(timer);
-  }, [due, signature, locale]);
+  }, [due, signature, locale, waitMs]);
 
   const suggestion = hasProvided
     ? providedSuggestion(provided, {

@@ -1,0 +1,177 @@
+/** The live list of all chats and folders. One subscription serves every feature file. */
+import type { T3Connection } from "./connection.ts";
+import { toSummary, unknownKind } from "./ids.ts";
+import { DateTime, ORCHESTRATION, type T3ShellItem, type T3ThreadShell } from "./t3.ts";
+import { LocalChatError, type ChatSummary, type Unsubscribe } from "./types.ts";
+
+type Folder = Extract<T3ShellItem, { kind: "project.updated" }>["project"];
+
+export class Shell {
+  readonly #threads = new Map<string, T3ThreadShell>();
+  readonly #folders = new Map<string, Folder>();
+  readonly #listeners = new Set<() => void>();
+  readonly #errors = new Set<(error: LocalChatError) => void>();
+  readonly #ready: Promise<void>;
+  #error: LocalChatError | undefined;
+  #stop: Unsubscribe;
+
+  constructor(connection: T3Connection) {
+    let resolve: () => void = () => {};
+    let reject: (error: LocalChatError) => void = () => {};
+    this.#ready = new Promise((ok, no) => ([resolve, reject] = [ok, no]));
+    this.#ready.catch(() => {});
+    const notify = () => {
+      for (const listener of [...this.#listeners]) listener();
+    };
+    const fail = (error: LocalChatError) => {
+      this.#error = error;
+      reject(error);
+      for (const listener of [...this.#errors]) listener(error);
+    };
+    // The live snapshot never holds archived chats: `archivedThreads` is always empty in it. They
+    // come from a second call. Changes that arrive before its answer wait, so they apply after it.
+    let waiting: T3ShellItem[] | undefined;
+    // No cursor: after a reconnect the server sends the whole list again.
+    this.#stop = connection.subscribe(
+      ORCHESTRATION.subscribeShell,
+      () => ({}),
+      (item) => {
+        if (item.kind !== "snapshot" || item.resolvedRepositoryIdentityRoots) {
+          if (waiting) return void waiting.push(item);
+          this.#apply(item);
+          return notify();
+        }
+        const held: T3ShellItem[] = (waiting = []);
+        connection.call(ORCHESTRATION.getArchivedShellSnapshot, {}).then(
+          (archive) => {
+            if (waiting !== held) return;
+            waiting = undefined;
+            this.#apply(item);
+            for (const thread of archive.threads) this.#threads.set(thread.id, thread);
+            for (const change of held) this.#apply(change);
+            resolve();
+            notify();
+          },
+          (error: LocalChatError) => {
+            // A lost connection brings a new snapshot, which asks again.
+            if (waiting === held && error.code !== "disconnected") fail(error);
+          },
+        );
+      },
+      fail,
+    );
+  }
+
+  ready(): Promise<void> {
+    return this.#ready;
+  }
+
+  thread(chatId: string): T3ThreadShell {
+    const thread = this.#threads.get(chatId);
+    if (!thread) throw new LocalChatError("not_found", `There is no chat ${chatId}.`);
+    return thread;
+  }
+
+  threads(): Iterable<T3ThreadShell> {
+    return this.#threads.values();
+  }
+
+  folderPath(projectId: string): string {
+    return this.#folders.get(projectId)?.workspaceRoot ?? "";
+  }
+
+  projectIdForFolder(folder: string): string | undefined {
+    for (const project of this.#folders.values()) if (project.workspaceRoot === folder) return project.id;
+    return undefined;
+  }
+
+  summaries(): ReadonlyArray<ChatSummary> {
+    return [...this.#threads.values()].map((thread) => toSummary(thread, this.folderPath(thread.projectId)));
+  }
+
+  onChange(listener: () => void, onError: (error: LocalChatError) => void): Unsubscribe {
+    this.#listeners.add(listener);
+    this.#errors.add(onError);
+    if (this.#error) onError(this.#error);
+    return () => {
+      this.#listeners.delete(listener);
+      this.#errors.delete(onError);
+    };
+  }
+
+  /** Waits until the list satisfies `test`. A committed command shows here a moment later. */
+  async until<T>(test: () => T | undefined, timeoutMs = 10_000): Promise<T> {
+    await this.#ready;
+    const now = test();
+    if (now !== undefined) return now;
+    return new Promise((resolve, reject) => {
+      const finish = (action: () => void) => {
+        clearTimeout(timer);
+        stop();
+        action();
+      };
+      const timer = setTimeout(
+        () => finish(() => reject(new LocalChatError("disconnected", "The T3 server did not confirm the change in time."))),
+        timeoutMs,
+      );
+      const stop = this.onChange(
+        () => {
+          const value = test();
+          if (value !== undefined) finish(() => resolve(value));
+        },
+        (error) => queueMicrotask(() => finish(() => reject(error))),
+      );
+    });
+  }
+
+  close(): void {
+    this.#stop();
+  }
+
+  #apply(item: T3ShellItem): void {
+    switch (item.kind) {
+      case "snapshot":
+        if (item.resolvedRepositoryIdentityRoots) {
+          // Not a list: it only carries the git identity that T3 found for these folders.
+          for (const { id, repositoryIdentity } of item.snapshot.projects) {
+            const folder = this.#folders.get(id);
+            if (folder) this.#folders.set(id, { ...folder, repositoryIdentity });
+          }
+          return;
+        }
+        this.#threads.clear();
+        this.#folders.clear();
+        for (const thread of item.snapshot.threads) this.#threads.set(thread.id, thread);
+        for (const project of item.snapshot.projects) this.#folders.set(project.id, project);
+        return;
+      case "project.updated":
+        this.#folders.set(item.project.id, item.project);
+        return;
+      case "project.removed":
+        this.#folders.delete(item.projectId);
+        return;
+      case "thread.updated":
+        this.#threads.set(item.thread.id, item.thread);
+        return;
+      case "thread.patched": {
+        const thread = this.#threads.get(item.threadId);
+        if (thread) this.#threads.set(item.threadId, { ...thread, ...item.patch } as T3ThreadShell);
+        return;
+      }
+      case "thread.removed": {
+        // T3 also sends this for an archived chat, without `deleted` and without the time.
+        const thread = this.#threads.get(item.threadId);
+        if (item.deleted) this.#threads.delete(item.threadId);
+        else if (thread) this.#threads.set(item.threadId, { ...thread, archivedAt: thread.archivedAt ?? DateTime.nowUnsafe() });
+        return;
+      }
+      case "cursor":
+      case "synchronized":
+        return; // Resume positions. This subscription starts from the whole list each time.
+      case "snapshot-required":
+        return; // Only an answer to a resume position, which this subscription never sends.
+      default:
+        unknownKind("chat list change", item);
+    }
+  }
+}

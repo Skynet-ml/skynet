@@ -2,22 +2,24 @@
 
 import * as React from "react";
 
+import { engineMsg } from "@/features/local-engine/files";
+import { engineFiles, type FileSource, type ProjectFile } from "@/features/local-engine/project-files";
 import { useWait } from "@/shared/hooks/use-wait";
 import {
   localFolderFile,
   localFolderTree,
   searchLocalFolder,
   type FolderMatch,
-  type GithubFileResponse,
 } from "@/shared/lib/api";
 import { ADD_TO_CHAT_EVENT, FileTabsContext } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { pathToken } from "@/shared/ui/agent/file-mentions";
-import { ArrowsClockwise, ChatText } from "@/shared/ui/icons";
+import { ArrowsClockwise, ChatText, FloppyDisk } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SearchInput } from "@/shared/ui/search-input";
+import { BusyLabel } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 
@@ -34,19 +36,46 @@ const ICON_BUTTON =
 
 type Read = { path: string; line: number | null };
 
+/** The files of a folder that no engine chat works in: only to read. */
+const folderFiles = (folder: string): FileSource => ({
+  tree: () => localFolderTree(folder),
+  read: async (path) => ({ ...(await localFolderFile(folder, path)), revision: null, media: null }),
+  search: (text, signal) => searchLocalFolder(folder, text, signal),
+  save: null,
+});
+
+interface Draft {
+  text: string;
+  /** The version that the person started from. */
+  revision: string;
+}
+// Another file, tab or chat closes the editor; the text that is not saved must be there after it.
+const drafts = new Map<string, Draft>();
+
 /**
  * The files of a local chat's folder: the tree, a search in names and texts, and one file to read.
- * It is read-only, because the agent writes the files and the person has an editor for the rest.
+ * A chat of the local engine can also change a text file and save it. Any other folder is read-only.
  *
  * Args:
  *   folder: The folder the chat works in; for a chat with a worktree, the worktree's folder.
+ *   engineChatId: The chat, when the local engine runs it.
  */
-export function LocalFiles({ folder }: { folder: string }) {
-  // A new folder starts from nothing: no file or search of the last one stays.
-  return <Files key={folder} folder={folder} />;
+export function LocalFiles({
+  folder,
+  engineChatId = null,
+}: {
+  folder: string;
+  engineChatId?: string | null;
+}) {
+  // A new folder or chat starts from nothing: no file or search of the last one stays.
+  return <Files key={`${engineChatId ?? ""}\n${folder}`} folder={folder} chatId={engineChatId} />;
 }
 
-function Files({ folder }: { folder: string }) {
+function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
+  const source = React.useMemo(
+    () => (chatId ? engineFiles(chatId) : folderFiles(folder)),
+    [chatId, folder],
+  );
   const [paths, setPaths] = React.useState<string[] | null>(null);
   const [treeFailed, setTreeFailed] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -57,7 +86,7 @@ function Files({ folder }: { folder: string }) {
     failed?: boolean;
   } | null>(null);
   const [selected, setSelected] = React.useState<Read | null>(null);
-  const [file, setFile] = React.useState<GithubFileResponse | null>(null);
+  const [file, setFile] = React.useState<ProjectFile | null>(null);
   const [fileFailed, setFileFailed] = React.useState(false);
   const [round, setRound] = React.useState(0);
   const refresh = () => {
@@ -68,7 +97,8 @@ function Files({ folder }: { folder: string }) {
 
   React.useEffect(() => {
     let gone = false;
-    localFolderTree(folder)
+    source
+      .tree()
       .then((tree) => {
         if (!gone) setPaths(tree.entries.map((entry) => entry.path));
       })
@@ -78,13 +108,14 @@ function Files({ folder }: { folder: string }) {
     return () => {
       gone = true;
     };
-  }, [folder, round]);
+  }, [source, round]);
 
   const path = selected?.path ?? null;
   React.useEffect(() => {
     if (path === null) return;
     let gone = false;
-    localFolderFile(folder, path)
+    source
+      .read(path)
       .then((read) => {
         if (!gone) setFile(read);
       })
@@ -94,7 +125,7 @@ function Files({ folder }: { folder: string }) {
     return () => {
       gone = true;
     };
-  }, [folder, path, round]);
+  }, [source, path, round]);
 
   const needle = query.trim();
   const searches = needle.length >= 2;
@@ -102,7 +133,8 @@ function Files({ folder }: { folder: string }) {
     if (!searches) return;
     const read = new AbortController();
     const timer = setTimeout(() => {
-      searchLocalFolder(folder, needle, read.signal)
+      source
+        .search(needle, read.signal)
         .then((answer) => {
           if (!read.signal.aborted) setFound({ query: needle, ...answer });
         })
@@ -115,7 +147,7 @@ function Files({ folder }: { folder: string }) {
       clearTimeout(timer);
       read.abort();
     };
-  }, [folder, needle, searches, round]);
+  }, [source, needle, searches, round]);
 
   const root = React.useMemo(
     () => buildTree((paths ?? []).map((each) => ({ path: each, before: "", after: "", existed: true }))),
@@ -166,7 +198,7 @@ function Files({ folder }: { folder: string }) {
       ? msg("submit.agentic_ide.review.issue.binary")
       : shown?.too_large
         ? msg("submit.agentic_ide.review.issue.too_large")
-        : shown && shown.text === null
+        : shown && shown.text === null && !shown.media
           ? msg("submit.agentic_ide.review.issue.unreadable")
           : null;
 
@@ -298,18 +330,18 @@ function Files({ folder }: { folder: string }) {
             </div>
           ) : issue ? (
             <p className="p-3 text-sm text-muted-foreground">{issue}</p>
+          ) : shown?.media ? (
+            <MediaFile path={path} media={shown.media} />
           ) : shown ? (
-            <div dir="ltr" className="min-h-0 flex-1 overflow-auto">
-              <CodeEditor
-                path={path}
-                base={shown.text ?? ""}
-                value={shown.text ?? ""}
-                onChange={() => {}}
-                readOnly
-                review={false}
-                mark={selected?.line ? { line: selected.line } : null}
-              />
-            </div>
+            <FileText
+              key={path}
+              source={source}
+              draftKey={`${chatId ?? folder}\n${path}`}
+              file={shown}
+              line={selected?.line ?? null}
+              // A save can end after the person opened another file.
+              onFile={(next) => setFile((now) => (now?.path === next.path ? next : now))}
+            />
           ) : (
             <div className="relative">
               <RowsSkeleton rows={6} label={msg("artifacts.loading")} rowClassName="h-5 px-2" />
@@ -322,15 +354,135 @@ function Files({ folder }: { folder: string }) {
   );
 }
 
+function MediaFile({ path, media }: { path: string; media: NonNullable<ProjectFile["media"]> }) {
+  return (
+    <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-3">
+      {media.kind === "image" ? (
+        <img src={media.url} alt={path} className="max-h-full max-w-full object-contain" />
+      ) : media.kind === "video" ? (
+        <video src={media.url} aria-label={path} controls className="max-h-full max-w-full" />
+      ) : (
+        <audio src={media.url} aria-label={path} controls className="w-full" />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The text of one file. When the source can save, the person edits it here.
+ *
+ * A save never replaces a change that the agent made after the person opened the file:
+ * the person first chooses between the two texts.
+ */
+function FileText({
+  source,
+  draftKey,
+  file,
+  line,
+  onFile,
+}: {
+  source: FileSource;
+  draftKey: string;
+  file: ProjectFile;
+  line: number | null;
+  onFile: (file: ProjectFile) => void;
+}) {
+  const [draft, setDraft] = React.useState<Draft | null>(() => drafts.get(draftKey) ?? null);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const { path, revision } = file;
+  const saved = file.text ?? "";
+  const save = source.save;
+  const conflict = draft !== null && revision !== null && draft.revision !== revision;
+
+  const keep = (next: Draft | null) => {
+    if (next) drafts.set(draftKey, next);
+    else drafts.delete(draftKey);
+    setDraft(next);
+  };
+  const change = (text: string) => {
+    const from = draft?.revision ?? revision;
+    if (from === null) return;
+    keep(text === saved && from === revision ? null : { text, revision: from });
+  };
+  const write = async (over: string) => {
+    if (!save || !draft) return;
+    const { text } = draft;
+    setSaving(true);
+    setError(null);
+    try {
+      const done = await save(path, text, over);
+      // Typing goes on during a save, so only the text that reached the disk is done.
+      const now = drafts.get(draftKey);
+      keep(now && now.text !== text ? { text: now.text, revision: done.revision } : null);
+      onFile({ ...file, text, revision: done.revision });
+    } catch (failure) {
+      const fresh = await source.read(path).catch(() => null);
+      if (fresh?.revision && fresh.revision !== over) onFile(fresh);
+      else
+        setError(
+          failure instanceof Error && failure.message
+            ? failure.message
+            : engineMsg("local_engine.files.save_failed"),
+        );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {draft && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-2 py-1.5 text-xs">
+          <p role={conflict ? "alert" : "status"} className="min-w-0 flex-1 text-muted-foreground">
+            {engineMsg(conflict ? "local_engine.files.changed" : "local_engine.files.not_saved")}
+          </p>
+          <Button variant="outline" size="xs" disabled={saving} onClick={() => keep(null)}>
+            {engineMsg(conflict ? "local_engine.files.take_disk" : "local_engine.files.discard")}
+          </Button>
+          <Button
+            size="xs"
+            disabled={saving || revision === null}
+            onClick={() => revision !== null && void write(revision)}
+          >
+            <BusyLabel busy={saving} name="local-files-save">
+              <FloppyDisk aria-hidden="true" />
+              {engineMsg(conflict ? "local_engine.files.keep_mine" : "local_engine.files.save")}
+            </BusyLabel>
+          </Button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="px-2 py-1 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <div dir="ltr" className="min-h-0 flex-1 overflow-auto">
+        <CodeEditor
+          path={path}
+          base={saved}
+          value={draft?.text ?? saved}
+          onChange={change}
+          readOnly={!save || revision === null}
+          review={false}
+          mark={line ? { line } : null}
+        />
+      </div>
+    </div>
+  );
+}
+
 /**
  * The folder's files while no file tab is open. The review pane stays mounted
  * under it, because it is what opens the file that a chat link names.
  */
 export function LocalFilesView({
   folder,
+  engineChatId = null,
   children,
 }: {
   folder: string;
+  engineChatId?: string | null;
   children: React.ReactNode;
 }) {
   const open = (React.useContext(FileTabsContext)?.view ?? null) !== null;
@@ -338,7 +490,7 @@ export function LocalFilesView({
     <>
       <div className={cn("h-full min-h-0", !open && "hidden")}>{children}</div>
       <div className={cn("h-full min-h-0", open && "hidden")}>
-        <LocalFiles key={folder} folder={folder} />
+        <LocalFiles folder={folder} engineChatId={engineChatId} />
       </div>
     </>
   );

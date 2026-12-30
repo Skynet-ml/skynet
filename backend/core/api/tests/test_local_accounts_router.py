@@ -14,9 +14,12 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local import cli_accounts, cli_sign_out, run_clis
+from ...local.t3.accounts import EngineAccount
+from ...local.t3.client import T3EngineError
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers import local_accounts
 from ..routers.local_accounts import create_local_accounts_router
 
 _URL = "/local/host-cli/accounts"
@@ -199,3 +202,38 @@ def test_a_provider_sign_out_answers_404_409_or_signed_out(client: TestClient, m
     assert client.post(url.format("muse")).json() == {"signed_in": False}
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.post(url.format("muse")).status_code == 404
+
+
+def test_the_engine_route_gives_the_accounts_to_the_engine(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It answers with each account's id in the engine, and says when the engine or the list cannot be used."""
+    engine_client = object()
+    answers: list[Exception | list[EngineAccount]] = [
+        [EngineAccount("codex-cli", "first", "codex")],
+        T3EngineError("disconnected", "no"),
+        cli_accounts.AccountError("unreadable"),
+    ]
+
+    async def sync(given: object) -> list[EngineAccount]:
+        """Answer in place of the engine.
+
+        Args:
+            given: The client of the engine.
+
+        Returns:
+            The next answer.
+        """
+        assert given is engine_client
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(local_accounts, "get_engine", lambda: SimpleNamespace(client=lambda: engine_client))
+    monkeypatch.setattr(local_accounts.engine_accounts, "sync", sync)
+    response = client.post(f"{_URL}/engine")
+    assert response.json() == {"accounts": [{"provider": "codex-cli", "account": "first", "engine": "codex"}]}
+    response = client.post(f"{_URL}/engine")
+    assert (response.status_code, response.json()["detail"]) == (503, "engine_unavailable")
+    assert client.post(f"{_URL}/engine").status_code == 409
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.post(f"{_URL}/engine").status_code == 404

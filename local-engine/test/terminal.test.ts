@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { randomUUID } from "node:crypto";
+import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
+import type { T3Connection } from "../src/connection.ts";
+import { openPty } from "../src/pty.ts";
+import { WS_METHODS } from "../src/t3.ts";
+import { FAKE_ACCOUNT } from "./harness.ts";
+
+let fake: FakeAccounts;
+const chatId = randomUUID();
+before(async () => {
+  fake = await startFakeAccounts();
+  await fake.chat.threads.create({ id: chatId, folder: fake.project, title: "t", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "approval-required" });
+});
+after(() => fake?.stop());
+
+function open(terminalId: string) {
+  const seen = { text: "", exits: [] as (number | null)[] };
+  const session = fake.chat.terminal.open({ chatId, terminalId, columns: 90, rows: 20 }, (output) => {
+    if (output.type === "data") seen.text += output.data;
+    else seen.exits.push(output.code);
+  });
+  return { seen, session, has: (text: string) => eventually(() => (seen.text.includes(text) ? true : undefined), `${text} in ${JSON.stringify(seen.text)}`) };
+}
+
+test("a shell opens in the chat folder, takes input and a new size, and gives its exit code", async () => {
+  const { seen, session, has } = open("one");
+  const terminal = await session;
+  await has("$ ");
+  await terminal.write("");
+  await terminal.write("echo at-$(pwd); stty size\r");
+  await has(`at-${fake.project}`);
+  await has("20 90");
+  await terminal.resize(101, 33);
+  await terminal.write("stty size\r");
+  await has("33 101");
+  await terminal.write("exit 7\r");
+  await eventually(() => seen.exits[0], "exit");
+  assert.deepEqual(seen.exits, [7]);
+});
+
+test("detach keeps the shell, a second open shows its old output, close ends it", async () => {
+  const first = open("two");
+  const terminal = await first.session;
+  await first.has("$ ");
+  await terminal.write("MARK=kept; echo first-$MARK\r");
+  await first.has("first-kept");
+  terminal.detach();
+  const second = open("two");
+  const again = await second.session;
+  await second.has("first-kept");
+  await again.write("echo second-$MARK\r");
+  await second.has("second-kept");
+  assert.ok(!first.seen.text.includes("second-kept"));
+  await again.close();
+  await eventually(() => (second.seen.exits.length > 0 ? true : undefined), "exit after close");
+  assert.deepEqual(first.seen.exits, []);
+  const third = open("two");
+  const fresh = await third.session;
+  await third.has("$ ");
+  await fresh.write("echo new-[$MARK]\r");
+  await third.has("new-[]");
+  assert.ok(!third.seen.text.includes("first-kept"));
+  await fresh.close();
+});
+
+test("an unknown chat opens no terminal", async () => {
+  await assert.rejects(fake.chat.terminal.open({ chatId: randomUUID(), terminalId: "x", columns: 80, rows: 24 }, () => {}), { code: "not_found" });
+});
+
+test("input waits for the first output, because T3 takes the terminal from a shell that still starts", async () => {
+  const written: string[] = [];
+  let show = (_data: string) => {};
+  const connection = {
+    call: async (tag: string, input: { data: string }) => void (tag === WS_METHODS.terminalWrite && written.push(input.data)),
+    subscribe: (_tag: string, _input: unknown, onItem: (event: unknown) => void) => {
+      show = (data) => onItem({ type: "output", data });
+      return () => {};
+    },
+  } as unknown as T3Connection;
+  const terminal = await openPty(connection, { threadId: "t", terminalId: "one", cwd: "/", columns: 80, rows: 24 }, () => {});
+  const writes = Promise.all([terminal.write("a"), terminal.write("b")]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(written, []);
+  show("$ ");
+  await writes;
+  assert.deepEqual(written, ["a", "b"]);
+  terminal.detach();
+});

@@ -1,0 +1,360 @@
+/** The chat calls for chats that the local engine holds: real merge, fold and plan code, fake server and engine. */
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { beforeEach, test } from "node:test";
+
+type Json = Record<string, unknown>;
+interface Call {
+  method: string;
+  path: string;
+  body: unknown;
+}
+const world = {
+  calls: [] as Call[],
+  engine: [] as unknown[][],
+  /** `METHOD path` to the answer; 404 without one. */
+  server: new Map<string, { status?: number; body?: unknown }>(),
+  /** `group.method` to the answer. */
+  answers: new Map<string, (...args: never[]) => unknown>(),
+  push: (_chats: unknown[]) => {},
+  events: 0,
+  files: new Map<string, () => Promise<Blob>>(),
+};
+Object.assign(globalThis, {
+  world,
+  window: {
+    localStorage: { getItem: () => null, setItem: () => {} },
+    dispatchEvent: () => {
+      world.events += 1;
+    },
+  },
+});
+
+const stubs: Record<string, string> = {
+  "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' }); export const isLocalMode = () => true;",
+  "@/shared/lib/messages": "export const msg = (key) => key; export const formatMsg = msg;",
+  "@/shared/lib/api": `
+    export const apiUrl = (p) => p;
+    export const hostedRunsAvailable = () => false;
+    export const webPicked = () => false;
+    export const fetchWithAuthRetry = async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      world.calls.push({ method, path, body: init.body && JSON.parse(init.body) });
+      const answer = world.server.get(method + " " + path) ?? { status: 404 };
+      return new Response(JSON.stringify(answer.body ?? {}), { status: answer.status ?? 200 });
+    };`,
+  "@/shared/lib/api-route":
+    "export const sourceKey = (s, id) => id; export const parseSourceKey = (k) => ({ source: 'local', id: k });",
+  "@/features/local-engine": `export { EngineError, engineCall } from "./client";
+    export const forkEngineChat = async (input) => { world.engine.push(["fork", input]); return world.answers.get("fork")(input); };`,
+  "./chat-media": "export const keepMedia = (media, read) => { world.files.set(media.id, read); };",
+  "./active": `
+    let ids = new Set();
+    export const isEngineChat = (id) => ids.has(id);
+    export const watchEngineChats = (cb) => {
+      if (!world.watched) { world.watched = true; world.push = (chats) => { ids = new Set(chats.map((c) => c.id)); cb(chats); }; }
+      return () => {};
+    };`,
+  "./client": `
+    export class EngineError extends Error { constructor(code, message, reason) { super(message); this.code = code; this.reason = reason; } }
+    export const engineCall = async (group, method, ...args) => {
+      world.engine.push([group + "." + method, ...args]);
+      const answer = world.answers.get(group + "." + method);
+      return answer ? answer(...args) : group === "media" ? [] : undefined;
+    };`,
+};
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (stubs[specifier]) {
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier].replace(/"\.\/client"/, `"data:text/javascript,${encodeURIComponent(stubs["./client"] ?? "")}"`))}` };
+    }
+    const target = specifier.startsWith("@/")
+      ? new URL(`../../../${specifier.slice(2)}`, import.meta.url)
+      : specifier.startsWith(".") && context.parentURL?.startsWith("file:")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (target && !/\.tsx?$/.test(target.pathname)) {
+      const file = [".ts", "/index.ts"].map((end) => new URL(target.href + end)).find((url) => existsSync(url));
+      if (file) return nextResolve(file.href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const api = await import("./conversation-api.ts");
+const { EngineError } = (await import(`data:text/javascript,${encodeURIComponent(stubs["./client"] ?? "")}`)) as {
+  EngineError: new (code: string, message: string, reason?: string) => Error;
+};
+
+const day = (n: number) => `2026-12-${String(n).padStart(2, "0")}T00:00:00.000Z`;
+const chat = (id: string, more: Json = {}) => ({
+  id, folder: "/repo", title: `T ${id}`, status: "idle", interactionMode: "default", branch: null, worktreePath: null,
+  archived: false, pinned: false, needsAnswer: false, createdAt: day(1), updatedAt: day(5), ...more,
+});
+const row = (id: string, more: Json = {}) => ({
+  id, title: `Row ${id}`, pinned: false, archived_at: null, created_at: day(1), updated_at: day(4), ...more,
+});
+const user = (id: string, turnId: string) => ({ id, turnId, role: "user", createdAt: day(5), frames: [], text: id });
+const reply = (turnId: string, frames: unknown[]) => ({ id: `a-${turnId}`, turnId, role: "assistant", createdAt: day(5), frames, text: "" });
+const say = (chunk: string, more: Json = {}) => ({ event: "message_patch", data: { chunk, ...more } });
+const point = (turnNumber: number, turnId: string | null) => ({ id: `cp${turnNumber}`, scopeId: "s", turnId, turnNumber, ready: true, files: [] });
+const snapshot = (id: string, more: Json = {}) => ({
+  chat: chat(id),
+  messages: [user("u1", "t1"), reply("t1", [say("one")]), user("u2", "t2"), reply("t2", [say("two")]), user("u3", "t3"), reply("t3", [say("three")])],
+  activeTurnId: null, queued: [], checkpoints: [point(0, null), point(1, "t1"), point(2, "t2"), point(3, "t3")], hasEarlier: false, ...more,
+});
+const engineCalls = (name: string) => world.engine.filter(([each]) => each === name).map(([, ...args]) => args);
+const LIST = "GET /agent/conversations";
+const names = async (params = {}) => (await api.listConversations(params))?.map((each) => each.id);
+
+let turn = 0;
+beforeEach(async () => {
+  world.server = new Map();
+  world.answers.clear();
+  // Each test has its own ids, because the module keeps its lists for the life of the window.
+  turn += 1;
+  await api.listConversations({ q: `start ${turn}` }, new AbortController().signal);
+  world.push([]);
+  world.calls = [];
+  world.engine = [];
+});
+
+function listAnswers(rows: unknown[]) {
+  const real = world.server.get.bind(world.server);
+  world.server.get = (key: string) => (key.startsWith(LIST) && !key.startsWith(`${LIST}/`) ? { body: rows } : real(key));
+}
+
+test("the list holds each chat once, in one order, and the engine gives title, pin and state", async () => {
+  listAnswers([row("both", { updated_at: day(9), last_seen_at: day(5) }), row("web", { updated_at: day(6) })]);
+  world.push([chat("both", { status: "running" }), chat("new", { updatedAt: day(8) }), chat("pin", { pinned: true, updatedAt: day(2) })]);
+  const list = await api.listConversations();
+  assert.deepEqual(list?.map((each) => each.id), ["pin", "new", "web", "both"]);
+  const both = list?.find((each) => each.id === "both");
+  assert.equal(both?.title, "T both");
+  assert.equal(both?.activity, "working");
+  assert.equal(both?.lastSeenAt, day(5));
+  assert.equal(list?.find((each) => each.id === "new")?.lastSeenAt, day(8));
+  assert.equal(world.calls.filter((call) => call.path === "/local/cli-sessions/links").length, 1);
+});
+
+test("a later page gets no chats of the first page, and the same engine list asks for no new read", async () => {
+  listAnswers([row("web")]);
+  world.push([chat("e1")]);
+  assert.deepEqual(await names({ offset: 50 }), ["web"]);
+  const before = world.events;
+  world.push([chat("e1")]);
+  assert.equal(world.events, before);
+  world.push([chat("e1", { title: "New" })]);
+  assert.equal(world.events, before + 1);
+});
+
+test("a search shows the engine chats that match, with the text around the match", async () => {
+  listAnswers([]);
+  world.push([chat("hit"), chat("title", { title: "Find me" }), chat("other")]);
+  world.answers.set("threads.search", () => [{ chatId: "hit", snippet: "...find..." }]);
+  const list = await api.listConversations({ q: "find" });
+  assert.deepEqual(list?.map((each) => [each.id, each.preview]).sort(), [["hit", "...find..."], ["title", null]]);
+});
+
+test("a search never shows or matches the words that Skynet put before an old chat's first message", async () => {
+  listAnswers([]);
+  world.push([chat("old"), chat("tail"), chat("wrapper")]);
+  world.answers.set("threads.search", () => [
+    { chatId: "old", snippet: "…newest messages, for context. User: find it </earlier_conversation> go on…" },
+    { chatId: "tail", snippet: "…conversation> find it now" },
+    { chatId: "wrapper", snippet: "<earlier_conversation> This chat started before this session. These are its newest messages, for context. User: a…" },
+  ]);
+  const found = await api.listConversations({ q: "find" });
+  assert.deepEqual(found?.map((each) => [each.id, each.preview]).sort(), [["old", "…User: find it go on…"], ["tail", "…find it now"]]);
+});
+
+test("a chat shows its goal, and work that a turn left running, with its end", async () => {
+  const start = (id: string, kind: string) => ({ event: "tool_start", data: { id, tool: kind, reason: "", arguments: {}, kind } });
+  const left = (id: string, stoppable: boolean) => ({ event: "tool_end", data: { id, tool: "x", status: "ok", result: null, background: true, stoppable } });
+  world.push([chat("b1")]);
+  world.answers.set("threads.get", () => snapshot("b1", {
+    goal: { objective: "Ship it", status: "active" },
+    messages: [user("u1", "t1"), { ...user("async-answer:1", "t1"), text: "form" }, reply("t1", [
+      start("c1", "command"), left("c1", false), start("s1", "subagent"), left("s1", true), start("c2", "command"), left("c2", false),
+      { event: "background_end", data: { id: "c1", backgroundEnd: "completed", backgroundExitCode: 0, backgroundOutput: "ok" } },
+      { event: "background_end", data: { id: "s1", backgroundEnd: "completed", backgroundReport: "All good" } },
+    ])],
+  }));
+  const { detail } = await api.loadConversation("b1");
+  assert.deepEqual(detail?.goal, { objective: "Ship it", status: "active" });
+  assert.deepEqual(detail?.messages.map((each) => each.role), ["user", "assistant"]);
+  const [command, agent, open] = detail?.messages[1]?.toolCalls ?? [];
+  assert.equal(command?.payload?.backgroundOutput, "ok");
+  assert.equal(command?.payload?.stoppable, false);
+  assert.equal(agent?.payload?.backgroundEnd, "completed");
+  assert.equal((agent?.payload?.transcript as Json[]).at(-1)?.text, "All good");
+  assert.equal(open?.payload?.background, true);
+  assert.equal(open?.payload?.backgroundEnd, undefined);
+});
+
+test("rename and archive change the engine first, and work without a server row", async () => {
+  world.push([chat("r1")]);
+  assert.equal((await api.patchConversation("r1", { title: "Mine" }))?.title, "Mine");
+  assert.deepEqual(engineCalls("threads.rename"), [["r1", "Mine"]]);
+  assert.equal(api.isArchivedChat({ archivedAt: (await api.setConversationArchived("r1", true)) ?? null, updatedAt: day(5) }), true);
+  assert.equal(await api.setConversationArchived("r1", false), null);
+  world.answers.set("threads.setPinned", () => {
+    throw new EngineError("disconnected", "x");
+  });
+  assert.equal(await api.patchConversation("r1", { pinned: true }), null);
+});
+
+test("a rename does not make a read chat unread", async () => {
+  world.push([chat("r2")]);
+  world.server.set("PATCH /agent/conversations/r2", { body: row("r2", { last_seen_at: day(5) }) });
+  await api.patchConversation("r2", { title: "Mine" });
+  assert.ok(world.calls.some((call) => call.method === "POST" && call.path.endsWith("/r2/seen")));
+});
+
+test("a delete goes to the engine first; a failure there keeps the server's row", async () => {
+  world.push([chat("d1"), chat("d2")]);
+  assert.equal(await api.deleteConversation("d1"), true);
+  world.calls = [];
+  world.answers.set("threads.delete", () => {
+    throw new EngineError("refused", "x");
+  });
+  assert.equal(await api.deleteConversation("d2"), false);
+  assert.deepEqual(world.calls, []);
+});
+
+test("an old chat opens with its saved messages, the lost session, then the engine's messages", async () => {
+  world.push([chat("o1")]);
+  world.server.set("GET /agent/conversations/o1", {
+    body: { ...row("o1"), messages: [{ role: "user", content: "old q" }, { role: "assistant", content: "old a" }] },
+  });
+  world.server.set("GET /local/cli-sessions/history/o1", { body: { resumed: false } });
+  world.answers.set("threads.get", () => snapshot("o1", { hasEarlier: true, messages: [user("u3", "t3")] }));
+  world.answers.set("threads.loadEarlier", () => snapshot("o1"));
+  const detail = await api.getConversation("o1");
+  assert.deepEqual(detail?.messages.map((each) => each.content), ["old q", "old a", "", "u1", "one", "u2", "two", "u3", "three"]);
+  assert.equal(detail?.messages[2]?.notices?.[0]?.message, "local_engine.chat.session_lost");
+});
+
+test("an engine chat folds calls, thinking and steers, and leaves the running answer to the stream", async () => {
+  world.push([chat("f1")]);
+  world.answers.set("threads.get", () =>
+    snapshot("f1", {
+      activeTurnId: "t2",
+      messages: [
+        user("u1", "t1"),
+        user("steer", "t1"),
+        reply("t1", [
+          { event: "reasoning_patch", data: { chunk: "hmm" } },
+          say("Looking.", { phase: "commentary" }),
+          { event: "tool_start", data: { id: "c1", tool: "Bash", reason: "", arguments: { command: "ls" }, kind: "command" } },
+          { event: "tool_end", data: { id: "c1", tool: "Bash", status: "error", result: "no", exit_code: 2 } },
+          say("Dome", { phase: "final" }),
+          say("ne", { phase: "final", replace: 2 }),
+        ]),
+        user("u2", "t2"),
+        reply("t2", [say("half")]),
+      ],
+    }),
+  );
+  const messages = (await api.getConversation("f1"))?.messages ?? [];
+  assert.deepEqual(messages.map((each) => [each.role, each.content]), [["user", "u1"], ["user", "steer"], ["assistant", "Done"], ["user", "u2"]]);
+  const call = messages[2]?.toolCalls?.[0];
+  assert.equal(call?.status, "error");
+  assert.equal(call?.payload?.exitCode, 2);
+  assert.ok(messages[2]?.thinkingSegments?.length);
+});
+
+test("a chat that is gone is missing; an engine that does not answer is not", async () => {
+  world.push([chat("g1")]);
+  world.answers.set("threads.get", () => {
+    throw new EngineError("not_found", "x");
+  });
+  assert.deepEqual(await api.loadConversation("g1"), { detail: null, missing: true });
+  world.answers.set("threads.get", () => {
+    throw new EngineError("disconnected", "x");
+  });
+  assert.deepEqual(await api.loadConversation("g1"), { detail: null, missing: false });
+});
+
+const options = (more: Json = {}) => ({
+  conversation: true, files: true, reason: null, reasonCode: null, otherEdits: [],
+  changes: { files: [{ path: "a.ts", kind: "changed" }], total: 1, fingerprint: "fp" }, ...more,
+});
+
+test("before message N is the checkpoint of turn N-1, after the messages from before the engine", async () => {
+  world.push([chat("w1")]);
+  world.server.set("GET /agent/conversations/w1", { body: { ...row("w1"), messages: [{ role: "user", content: "old" }] } });
+  world.answers.set("threads.get", () => snapshot("w1"));
+  world.answers.set("checkpoints.rewindOptions", () => options());
+  assert.deepEqual(await api.previewRewind("w1", 0), { error: "agent.rewind.unsupported" });
+  await api.previewRewind("w1", 1);
+  await api.previewRewind("w1", 3);
+  assert.deepEqual(engineCalls("checkpoints.rewindOptions"), [["w1", "cp0"], ["w1", "cp2"]]);
+});
+
+test("a rewind sends the fingerprint, and deletes other edits only when the plan named them", async () => {
+  world.push([chat("w2")]);
+  world.answers.set("threads.get", () => snapshot("w2"));
+  const plan = async (more: Json = {}) => {
+    world.answers.set("checkpoints.rewindOptions", () => options(more));
+    const can = await api.previewRewind("w2", 1);
+    assert.ok("plan" in can && can.plan);
+    return can.plan;
+  };
+  assert.equal(await api.rewindConversation("w2", 1, true, await plan()), null);
+  assert.equal(await api.rewindConversation("w2", 1, false, await plan({ otherEdits: ["b.ts"] })), null);
+  assert.equal(await api.rewindConversation("w2", 1, true, await plan({ otherEdits: ["b.ts"] })), null);
+  assert.deepEqual(engineCalls("checkpoints.rewind").map(([, input]) => input), [
+    { checkpointId: "cp1", restoreFiles: true, fingerprint: "fp", discardOtherEdits: false },
+    { checkpointId: "cp1", restoreFiles: false },
+    { checkpointId: "cp1", restoreFiles: true, fingerprint: "fp", discardOtherEdits: true },
+  ]);
+  for (const [reason, outcome] of [
+    ["changed_since_check", "look_again"], ["other_edits", "look_again"], ["unrestored", "files_left"],
+    ["running", "agent.rewind.running"], ["in_use", "agent.rewind.failed"],
+  ] as const) {
+    world.answers.set("checkpoints.rewind", () => {
+      throw new EngineError("refused", "x", reason);
+    });
+    assert.equal(await api.rewindConversation("w2", 1, true, await plan()), outcome);
+  }
+});
+
+test("a message that joined a running turn is no place to rewind to or to fork before", async () => {
+  world.push([chat("s1")]);
+  world.answers.set("threads.get", () => snapshot("s1", { messages: [user("u1", "t1"), user("steer", "t1"), user("u2", "t2")] }));
+  world.answers.set("checkpoints.rewindOptions", () => options());
+  assert.deepEqual(await api.previewRewind("s1", 1), { error: "agent.rewind.unsupported" });
+  assert.equal(await api.forkConversation("s1", 1), null);
+  await api.previewRewind("s1", 2);
+  assert.deepEqual(engineCalls("checkpoints.rewindOptions"), [["s1", "cp1"]]);
+});
+
+test("a fork ends after the turn of the kept message, in the place that the user chose", async () => {
+  world.push([chat("k1")]);
+  world.answers.set("threads.get", () => snapshot("k1"));
+  world.answers.set("fork", (({ newChatId }: { newChatId: string }) => chat(newChatId)) as never);
+  assert.equal(await api.forkConversation("k1", 2, async () => null), undefined);
+  assert.deepEqual(engineCalls("fork"), []);
+  const forked = await api.forkConversation("k1", 2, async () => ({ type: "new-worktree", baseRef: "main" }));
+  await api.forkConversation("k1", api.EVERY_USER_TURN);
+  const [first, all] = engineCalls("fork").map(([input]) => input as Json);
+  assert.deepEqual(first, { chatId: "k1", newChatId: forked?.id, afterTurnId: "t2", workspace: { type: "new-worktree", baseRef: "main" } });
+  assert.equal(all?.afterTurnId, undefined);
+});
+
+test("a fork of an old chat copies its saved messages under the same id, and leaves no half fork", async () => {
+  world.push([chat("k2")]);
+  world.server.set("GET /agent/conversations/k2", { body: { ...row("k2"), messages: [{ role: "user", content: "old" }] } });
+  world.server.set("POST /agent/conversations/k2/fork", { body: row("copy") });
+  world.answers.set("threads.get", () => snapshot("k2"));
+  world.answers.set("fork", (({ newChatId }: { newChatId: string }) => chat(newChatId)) as never);
+  assert.equal((await api.forkConversation("k2", 2))?.id, "copy");
+  assert.equal((engineCalls("fork")[0]?.[0] as Json).afterTurnId, "t1");
+  world.answers.set("fork", () => {
+    throw new EngineError("refused", "x");
+  });
+  assert.equal(await api.forkConversation("k2", 2), null);
+  assert.ok(world.calls.some((call) => call.method === "DELETE" && call.path.endsWith("/copy")));
+});

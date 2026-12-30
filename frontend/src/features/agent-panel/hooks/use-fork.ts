@@ -6,6 +6,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
+import { useForkPlace } from "@/features/local-engine/fork-place";
 import { msg } from "@/shared/lib/messages";
 
 import { forkConversation, loadConversation, type ConversationDetail } from "../lib/conversation-api";
@@ -26,6 +27,7 @@ interface UseForkArgs {
 export function useFork({ agent, store, liveChatRef, onLoaded }: UseForkArgs) {
   const forkingRef = React.useRef(false);
   const [forking, setForking] = React.useState(false);
+  const { askForkPlace, forkPlaceQuestion } = useForkPlace();
   const handleFork = React.useCallback(
     async (index: number) => {
       // One fork at a time: a second click during the calls would save a second fork.
@@ -38,7 +40,8 @@ export function useFork({ agent, store, liveChatRef, onLoaded }: UseForkArgs) {
       try {
         const sent = liveChatRef.current.messages.length;
         const userTurns = history.filter((m) => m.role === "user").length;
-        const forked = await forkConversation(sourceId, userTurns);
+        const forked = await forkConversation(sourceId, userTurns, askForkPlace);
+        if (forked === undefined) return;
         if (!forked) {
           toast.error(msg("agent.fork.response_failed"));
           return;
@@ -70,7 +73,7 @@ export function useFork({ agent, store, liveChatRef, onLoaded }: UseForkArgs) {
         setForking(false);
       }
     },
-    [agent, store, liveChatRef, onLoaded],
+    [agent, store, liveChatRef, onLoaded, askForkPlace],
   );
-  return { forking, handleFork };
+  return { forking, handleFork, forkPlaceQuestion };
 }

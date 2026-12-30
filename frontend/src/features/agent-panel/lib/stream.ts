@@ -22,6 +22,17 @@ import type { ModelTag, StartStep } from "@/shared/ui/agent/types";
 import type { RawExtraRepository, RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import {
+  answerEngineApproval,
+  answerEngineQuestion,
+  engineChatOf,
+  isEngineTurn,
+  joinEngineTurn,
+  onEngine,
+  runEngineTurn,
+  stopEngineSubagent,
+  stopEngineTurn,
+} from "./engine-turns";
 import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, parseEventId, type SubagentPatch } from "./stream-events";
 import {
@@ -110,6 +121,9 @@ export interface GeneralistAgentRequest {
 
 /** A turn that runs already: follow it from its first event. */
 export interface TurnToFollow {
+  /** The chat and this window's key of the turn, for a turn of the local chat engine. */
+  conversationId?: string;
+  steerKey?: string;
   turnId: string;
 }
 
@@ -374,13 +388,19 @@ export function streamGeneralistAgent(
   handlers: GeneralistAgentHandlers,
   source: ApiSource = "local",
 ): Promise<void> {
-  if ("turnId" in req) return followTurn(null, req.turnId, handlers, source);
+  if ("turnId" in req) {
+    const { conversationId, steerKey, turnId } = req;
+    return conversationId && steerKey && onEngine(source, conversationId)
+      ? joinEngineTurn(steerKey, conversationId, turnId, handlers)
+      : followTurn(null, turnId, handlers, source);
+  }
   // An empty account means "not known" (ASK_ACCOUNT). The backend would take the default one,
   // which the user did not choose, so the turn stops here and Retry works after a pick.
   if (req.cli_account === "") {
     handlers.onError?.(msg("cli_accounts.unknown"));
     return Promise.resolve();
   }
+  if (onEngine(source, req.conversation_id, req.model)) return runEngineTurn(req, handlers);
   if (req.detach) return followTurn(req, null, handlers, source);
   return streamAgentRoute("/optimizations/generalist-agent", req, handlers, source);
 }
@@ -680,6 +700,7 @@ export async function confirmGeneralistApproval(
   source: ApiSource = "local",
   choice: ApprovalChoice = {},
 ): Promise<boolean> {
+  if (engineChatOf(callId)) return answerEngineApproval(callId, approved, choice);
   let res: Response;
   try {
     res = await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/confirm", source), {
@@ -711,6 +732,8 @@ export async function stopCliSubagent(
   source: ApiSource = "local",
   conversationId?: string,
 ): Promise<"cancelled" | "ended" | "unknown" | "failed"> {
+  const engineChat = engineChatOf(callId) ?? (onEngine(source, conversationId) ? conversationId : null);
+  if (engineChat) return stopEngineSubagent(callId, engineChat);
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
@@ -735,6 +758,7 @@ export async function stopCliSubagent(
  * A `detached` turn ends only by this call, so it goes again until the server has it.
  */
 export async function stopTurn(steerKey: string, source: ApiSource = "local", detached = false): Promise<void> {
+  if (isEngineTurn(steerKey)) return stopEngineTurn(steerKey);
   const account = getApiAuthAccount();
   for (let attempt = 1; ; attempt++) {
     try {
@@ -794,6 +818,7 @@ export async function submitUserInput(
   source: ApiSource = "local",
   attachments: Record<string, string[]> = {},
 ): Promise<"sent" | "gone" | "failed"> {
+  if (engineChatOf(requestId)) return answerEngineQuestion(requestId, answers, attachments);
   const body = JSON.stringify({
     call_id: requestId,
     answers,

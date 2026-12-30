@@ -7,6 +7,8 @@
 //          (SKYNET_SANDBOX_IMAGE_DIR) into stage/. On Windows, pinned Postgres and Git
 //          replace `container`.
 //   pi:    stage only the pinned Pi into stage/pi
+//   engine: stage only the chat engine into stage/engine (needs SKYNET_ENGINE_BUILD_T3, a built T3
+//          checkout at the commit in engine/pin.json, and SKYNET_ENGINE_BUILD_NODE, an unpacked Node release)
 //   sandbox-runtime: stage only the pinned OS sandbox runtime into stage/sandbox-runtime
 //   tinyasr: build only the pinned offline dictation library into stage/tinyasr (macOS, needs Rust)
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
@@ -22,6 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { buildEngineBundle } from "./engine-bundle.mjs";
 import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -237,14 +240,19 @@ function addLightDarkIcon(app, plist) {
  */
 function devAppBinary() {
   const source = path.join(desktopDir, "node_modules/electron/dist");
-  const app = path.join(desktopDir, "dev-app/Skynet.app");
-  const stamp = path.join(desktopDir, "dev-app/version");
+  // The same rule as src/main/dev-identity.ts. The name becomes a folder and a URL scheme here.
+  const devName = process.env.SKYNET_DESKTOP_DEV_NAME;
+  if (devName && (!/^[a-z][a-z0-9]{0,11}$/.test(devName) || devName === "staging")) throw new Error(`SKYNET_DESKTOP_DEV_NAME is not a valid name: ${devName}`);
+  const appName = devName ? `Skynet ${devName}` : "Skynet";
+  const folder = path.join(desktopDir, devName ? `dev-app-${devName}` : "dev-app");
+  const app = path.join(folder, `${appName}.app`);
+  const stamp = path.join(folder, "version");
   const version = fs.readFileSync(path.join(source, "version"), "utf8");
   if (!fs.existsSync(stamp) || fs.readFileSync(stamp, "utf8") !== version) {
     fs.rmSync(path.dirname(app), { recursive: true, force: true });
     execFileSync("ditto", [path.join(source, "Electron.app"), app]);
     const plist = path.join(app, "Contents/Info.plist");
-    for (const [key, value] of [["CFBundleName", "Skynet"], ["CFBundleDisplayName", "Skynet"]]) {
+    for (const [key, value] of [["CFBundleName", appName], ["CFBundleDisplayName", appName]]) {
       execFileSync("plutil", ["-replace", key, "-string", value, plist]);
     }
     fs.writeFileSync(stamp, version);
@@ -256,12 +264,12 @@ function devAppBinary() {
   addLightDarkIcon(app, plist);
   // The Dock finds a minimized window's badge by bundle id. An id shared by the copies of
   // several worktrees shows the icon of any one of them, so each copy gets its own id.
-  const copyId = createHash("sha256").update(desktopDir).digest("hex").slice(0, 8);
+  const copyId = createHash("sha256").update(desktopDir + (devName ?? "")).digest("hex").slice(0, 8);
   execFileSync("plutil", ["-replace", "CFBundleIdentifier", "-string", `com.skynet.desktop.dev.${copyId}`, plist]);
   // skynet:// (SKY-228): macOS routes the scheme only to bundles that declare it,
   // and Launch Services must see the edited Info.plist. Runs on every start so
   // an existing dev copy gets it too.
-  const urlTypes = JSON.stringify([{ CFBundleURLName: "Skynet", CFBundleURLSchemes: ["skynet"] }]);
+  const urlTypes = JSON.stringify([{ CFBundleURLName: "Skynet", CFBundleURLSchemes: [devName ? `skynet-${devName}` : "skynet"] }]);
   execFileSync("plutil", ["-replace", "CFBundleURLTypes", "-json", urlTypes, plist]);
   execFileSync("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", app]);
   return path.join(app, "Contents/MacOS/Electron");
@@ -546,6 +554,17 @@ async function stageSandboxImage() {
   }
 }
 
+async function stageEngine() {
+  const { SKYNET_ENGINE_BUILD_T3: t3, SKYNET_ENGINE_BUILD_NODE: node, SKYNET_ENGINE_BUILD_ADAPTER: adapter } = process.env;
+  if (!t3 || !node) {
+    console.warn("SKYNET_ENGINE_BUILD_T3 or SKYNET_ENGINE_BUILD_NODE is not set: this build has no chat engine");
+    return false;
+  }
+  const { openPoints } = await buildEngineBundle({ t3, node, adapter: adapter || undefined });
+  console.log(`staged the chat engine. Open licence points: ${openPoints.length} (stage/engine/licenses/OPEN-POINTS.txt)`);
+  return true;
+}
+
 async function stageImage(src, dest) {
   const info = JSON.parse(fs.readFileSync(path.join(src, "image.json"), "utf8"));
   const tar = path.join(src, "image.tar");
@@ -574,6 +593,7 @@ async function stageStack() {
   stagePi();
   stageSandboxRuntime();
   await stageSandboxImage();
+  await stageEngine();
   if (WINDOWS) {
     const foreign = foreignBinaries(stageDir, TARGET);
     if (foreign.length) throw new Error(`stage/ has native binaries that are not ${TARGET_NAME}: ${foreign.join(", ")}`);
@@ -592,11 +612,12 @@ const mode = process.argv[2];
 if (mode === "app") await buildApp();
 else if (mode === "stack") await stageStack();
 else if (mode === "pi") stagePi();
+else if (mode === "engine") process.exitCode = (await stageEngine()) ? 0 : 1;
 else if (mode === "sandbox-runtime") stageSandboxRuntime();
 else if (mode === "tinyasr") stageTinyasr();
 else if (mode === "dev") await dev();
 else if (mode === "start") await start();
 else {
-  console.error("usage: bundle-resources.mjs app|stack|pi|sandbox-runtime|tinyasr|dev|start");
+  console.error("usage: bundle-resources.mjs app|stack|pi|engine|sandbox-runtime|tinyasr|dev|start");
   process.exit(2);
 }

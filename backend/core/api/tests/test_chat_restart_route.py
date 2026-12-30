@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -80,6 +81,8 @@ async def test_only_a_cut_turn_continues_and_only_once(
         yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    # The chat engine takes the cut chats of its own CLIs. This is the path of a CLI that it does not have.
+    monkeypatch.setattr(agent_mod, "open_backend_turn", AsyncMock(return_value=None))
     body = {"user_message": "hi", "chat_history": [], "wizard_state": {}, "trust_mode": "ask", "model": _PICK}
     body["steer_key"] = "steer-key-0001"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:

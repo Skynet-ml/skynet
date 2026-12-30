@@ -2,14 +2,23 @@
 
 /**
  * A saved effort as a model with these `levels` runs it. Only a local CLI's
- * model lists "ultra" and "persistent"; the backend runs a hosted model at its top
+ * model lists "ultra", "ultrathink" and "persistent"; the backend runs a hosted model at its top
  * level for them and for "ultracode", so they read as "max" there. "none" now uses the
  * model default instead of a separate reasoning-off stop.
  */
 export function liveEffort(effort: string | null, levels: readonly string[] = []): string | null {
   if (effort === "none") return null;
-  if (effort !== "ultra" && effort !== "persistent") return effort === "ultracode" ? "max" : effort;
+  if (effort === "ultracode") return "max";
+  if (effort !== "ultra" && effort !== "ultrathink" && effort !== "persistent") return effort;
   return levels.includes(effort) ? effort : "max";
+}
+
+/**
+ * The saved effort that a new composer starts with. For a local CLI's model (`cli`) it stays as saved: the
+ * model's levels are not known yet, and the turn itself finds the level or the switch for it.
+ */
+export function seedEffort(effort: string | null, cli: boolean): string | null {
+  return cli && effort !== "none" ? effort : liveEffort(effort);
 }
 
 /**
@@ -20,7 +29,8 @@ export function liveEffort(effort: string | null, levels: readonly string[] = []
  */
 export function cliEffort(effort: string | null, levels: readonly string[]): string | null {
   const live = liveEffort(effort, levels);
-  if (live === "max" && !levels.includes("max")) return levels.at(-1) ?? null;
+  // "ultrathink" changes the prompt and not the effort, so it is never in the place of Max.
+  if (live === "max" && !levels.includes("max")) return levels.filter((level) => level !== "ultrathink").at(-1) ?? null;
   return live && levels.includes(live) ? live : null;
 }
 

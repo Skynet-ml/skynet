@@ -28,6 +28,7 @@ Object.assign(globalThis, {
   document: dom.window.document,
   HTMLElement: dom.window.HTMLElement,
   HTMLInputElement: dom.window.HTMLInputElement,
+  Window: dom.window.Window,
   Element: dom.window.Element,
   Node: dom.window.Node,
   NodeFilter: dom.window.NodeFilter,
@@ -189,4 +190,103 @@ void test("a tree that does not load can load again", async () => {
   fail = false;
   await click([...host.querySelectorAll("[role=alert] ~ button")][0]);
   assert.ok(button("a.txt"));
+});
+
+const { EditorView } = await import("@codemirror/view");
+const { engineMsg } = await import("@/features/local-engine/files");
+
+/** Show the files of an engine chat. The disk holds the text and version of `a.txt`. */
+async function mountEngine(disk: { text: string; revision: string }) {
+  const calls: unknown[][] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const name = String(input).split("/local/engine/v1/")[1];
+    if (!name) return json({});
+    const { args } = JSON.parse(String(init?.body)) as { args: unknown[] };
+    calls.push([name, ...args]);
+    if (name === "files/list")
+      return json({
+        result: {
+          entries: [
+            { path: "src", kind: "directory" },
+            ...["a.txt", "data.bin", "logo.png", ".env"].map((path) => ({ path, kind: "file" })),
+          ],
+          truncated: false,
+        },
+      });
+    if (name === "media/readFile") return json({ result: { mimeType: "image/png", base64: "AA==" } });
+    if (name === "files/save") {
+      const edit = args[1] as { text: string; revision: string };
+      if (edit.revision !== disk.revision) return json({ code: "refused", message: "changed" }, 409);
+      Object.assign(disk, { text: edit.text, revision: `${disk.revision}+` });
+      return json({ result: { revision: disk.revision } });
+    }
+    if (args[1] === "data.bin")
+      return json({ code: "refused", message: "data.bin is binary.", reason: "binary_file" }, 409);
+    return json({ result: { ...disk, size: 1, truncated: false } });
+  }) as typeof fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  React.act(() =>
+    root.render(
+      <SessionProvider session={null}>
+        <LocalFiles folder="/work/shop" engineChatId={`chat-${disk.revision}`} />
+      </SessionProvider>,
+    ),
+  );
+  unmount = () => {
+    React.act(() => root.unmount());
+    host.remove();
+  };
+  await settle();
+  return { host, calls };
+}
+const write = async (host: HTMLElement, text: string) => {
+  const view = EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
+  React.act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
+  await settle();
+};
+const label = (name: "save" | "take_disk" | "keep_mine") => button(engineMsg(`local_engine.files.${name}`));
+
+void test("an engine chat edits a file, keeps the text while another file is open, and saves it", async () => {
+  const disk = { text: "one", revision: "r1" };
+  const { host, calls } = await mountEngine(disk);
+  assert.equal(button(".env"), undefined);
+  await click(button("a.txt"));
+  await settle(100);
+  assert.equal(label("save"), undefined);
+  await write(host, "two");
+  await click(button("logo.png"));
+  assert.equal(host.querySelector("img[alt='logo.png']")?.getAttribute("src"), "data:image/png;base64,AA==");
+  await click(button("a.txt"));
+  await settle(100);
+  assert.match(host.querySelector(".cm-content")?.textContent ?? "", /two/);
+  await click(label("save"));
+  assert.deepEqual(calls.at(-1), ["files/save", "chat-r1", { path: "a.txt", text: "two", revision: "r1" }]);
+  assert.equal(disk.text, "two");
+  assert.equal(label("save"), undefined);
+  await click(button("data.bin"));
+  assert.equal(host.querySelector(".cm-content"), null);
+  assert.equal(host.querySelector("[role=alert]"), null);
+});
+
+void test("a save never replaces the agent's newer text without a choice", async () => {
+  const disk = { text: "one", revision: "q1" };
+  const { host } = await mountEngine(disk);
+  await click(button("a.txt"));
+  await settle(100);
+  await write(host, "mine");
+  Object.assign(disk, { text: "agent", revision: "q2" });
+  await click(label("save"));
+  assert.equal(disk.text, "agent");
+  assert.ok(label("take_disk"));
+  await click(label("keep_mine"));
+  assert.equal(disk.text, "mine");
+  await write(host, "again");
+  Object.assign(disk, { text: "agent 2", revision: "q3" });
+  await click(label("save"));
+  await click(label("take_disk"));
+  // The editor holds a new value back for a moment after the last key press.
+  await settle(400);
+  assert.match(host.querySelector(".cm-content")?.textContent ?? "", /agent 2/);
+  assert.equal(disk.text, "agent 2");
 });
