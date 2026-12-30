@@ -1,0 +1,139 @@
+{
+  "machine_handoff.menu": {
+    "en": "Move to another computer",
+    "he": "העברה למחשב אחר"
+  },
+  "machine_handoff.title": {
+    "en": "Move this chat to another computer",
+    "he": "העברת הצ'אט למחשב אחר"
+  },
+  "machine_handoff.description": {
+    "en": "The chat continues there with its code. The copy here becomes read-only.",
+    "he": "הצ'אט ימשיך שם יחד עם הקוד שלו. העותק כאן יהיה לקריאה בלבד."
+  },
+  "machine_handoff.none_title": {
+    "en": "Link another computer first",
+    "he": "קודם צריך לקשר עוד מחשב"
+  },
+  "machine_handoff.none_hint": {
+    "en": "A chat can move to any computer that you sign in to with this account. Open Skynet there, then link it in Settings.",
+    "he": "אפשר להעביר צ'אט לכל מחשב שמחוברים בו לחשבון הזה. פתחו בו את Skynet וקשרו אותו בהגדרות."
+  },
+  "machine_handoff.link": { "en": "Open Settings", "he": "פתיחת ההגדרות" },
+  "machine_handoff.cancel": { "en": "Cancel", "he": "ביטול" },
+  "machine_handoff.move": { "en": "Move", "he": "העברה" },
+  "machine_handoff.move_to": {
+    "en": "Move to {name}",
+    "he": "העברה אל {name}"
+  },
+  "machine_handoff.computers": { "en": "Your computers", "he": "המחשבים שלכם" },
+  "machine_handoff.loading": {
+    "en": "Loading your computers",
+    "he": "טוענים את המחשבים שלכם"
+  },
+  "machine_handoff.list_failed": {
+    "en": "Could not load your computers",
+    "he": "לא הצלחנו לטעון את המחשבים שלכם"
+  },
+  "machine_handoff.list_failed_hint": {
+    "en": "Check the internet connection, then try again.",
+    "he": "בדקו את החיבור לאינטרנט ונסו שוב."
+  },
+  "machine_handoff.retry": { "en": "Try again", "he": "ניסיון נוסף" },
+  "machine_handoff.block_offline": {
+    "en": "Offline. Open Skynet on it first.",
+    "he": "לא מחובר. קודם פתחו בו את Skynet."
+  },
+  "machine_handoff.block_old_app": {
+    "en": "Update Skynet on it first.",
+    "he": "קודם עדכנו בו את Skynet."
+  },
+  "machine_handoff.block_no_agent": {
+    "en": "The agent of this chat is not installed there.",
+    "he": "הסוכן של הצ'אט הזה לא מותקן שם."
+  },
+  "machine_handoff.block_busy": {
+    "en": "Another chat is moving there now.",
+    "he": "צ'אט אחר עובר לשם עכשיו."
+  },
+  "machine_handoff.goes": { "en": "Goes with the chat", "he": "עובר עם הצ'אט" },
+  "machine_handoff.chat": { "en": "Chat", "he": "צ'אט" },
+  "machine_handoff.branch": { "en": "Branch", "he": "ענף" },
+  "machine_handoff.changes": { "en": "Your changes", "he": "השינויים שלכם" },
+  "machine_handoff.messages_one": { "en": "1 message", "he": "הודעה אחת" },
+  "machine_handoff.messages_many": {
+    "en": "{count} messages",
+    "he": "{count} הודעות"
+  },
+  "machine_handoff.files_one": {
+    "en": "1 file not committed",
+    "he": "קובץ אחד בלי commit"
+  },
+  "machine_handoff.files_many": {
+    "en": "{count} files not committed",
+    "he": "{count} קבצים בלי commit"
+  },
+  "machine_handoff.commits_one": {
+    "en": "1 commit not pushed",
+    "he": "commit אחד שלא נדחף"
+  },
+  "machine_handoff.commits_many": {
+    "en": "{count} commits not pushed",
+    "he": "{count} commits שלא נדחפו"
+  },
+  "machine_handoff.no_changes": {
+    "en": "All committed and pushed",
+    "he": "הכול נשמר ב-commit ונדחף"
+  },
+  "machine_handoff.brings_repository": {
+    "en": "The repository is not there yet, so the move copies it too.",
+    "he": "המאגר עוד לא נמצא שם, ולכן גם הוא יועתק."
+  },
+  "machine_handoff.stays": {
+    "en": "Stays here: files that Git ignores, open terminals and running servers.",
+    "he": "נשארים כאן: קבצים ש-Git מתעלם מהם, מסופים פתוחים ושרתים פועלים."
+  },
+  "machine_handoff.stays_no_code": {
+    "en": "Stays here: open terminals and running servers.",
+    "he": "נשארים כאן: מסופים פתוחים ושרתים פועלים."
+  },
+  "machine_handoff.waits": {
+    "en": "The agent is still working. The chat moves when it finishes its answer.",
+    "he": "הסוכן עדיין עובד. הצ'אט יעבור כשהתשובה תסתיים."
+  },
+  "machine_handoff.waiting": {
+    "en": "Moves to {name} after this answer",
+    "he": "יעבור אל {name} אחרי התשובה הזאת"
+  },
+  "machine_handoff.waiting_hint": {
+    "en": "Until then, you can keep working here.",
+    "he": "עד אז אפשר להמשיך לעבוד כאן."
+  },
+  "machine_handoff.keep_here": { "en": "Keep it here", "he": "להשאיר כאן" },
+  "machine_handoff.moving": {
+    "en": "Moving to {name}",
+    "he": "מעבירים אל {name}"
+  },
+  "machine_handoff.moving_hint": {
+    "en": "Keep both computers on. You can work in other chats.",
+    "he": "השאירו את שני המחשבים דלוקים. אפשר לעבוד בצ'אטים אחרים."
+  },
+  "machine_handoff.moved": {
+    "en": "This chat continues on {name}",
+    "he": "הצ'אט עבר אל {name}"
+  },
+  "machine_handoff.moved_hint": {
+    "en": "The copy here is read-only.",
+    "he": "העותק כאן לקריאה בלבד."
+  },
+  "machine_handoff.open_there": { "en": "Open there", "he": "פתיחה שם" },
+  "machine_handoff.failed": {
+    "en": "Could not move to {name}",
+    "he": "ההעברה אל {name} נכשלה"
+  },
+  "machine_handoff.failed_hint": {
+    "en": "{reason} The chat and its files are still here.",
+    "he": "{reason} הצ'אט והקבצים שלו עדיין כאן."
+  },
+  "machine_handoff.stay": { "en": "Continue here", "he": "להמשיך כאן" }
+}

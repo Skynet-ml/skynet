@@ -1,0 +1,34 @@
+{
+  "en": {
+    "pane": "Side pane",
+    "chat": "Chat",
+    "ask": "The list of orders jumps when I check one. Can you look at it on the simulator?",
+    "reply": "I started the simulator and opened the app. Check an order on the screen beside us: the row now keeps its place.",
+    "placeholder": "Message the agent",
+    "picture": "Screen of {name}.png",
+    "app": "Orders",
+    "search": "Search",
+    "rows": ["Coffee beans", "Paper filters", "Oat milk", "Two mugs"],
+    "home": ["Orders", "Mail", "Maps", "Clock", "Notes", "Music"],
+    "long": "iPhone 17 Pro Max with a very long name that somebody gave it for the release test",
+    "agent": "Agent at work",
+    "settings": "Settings",
+    "opens": "This opens Settings, Devices."
+  },
+  "he": {
+    "pane": "חלונית צד",
+    "chat": "צ'אט",
+    "ask": "רשימת ההזמנות קופצת כשמסמנים הזמנה. אפשר לבדוק את זה בסימולטור?",
+    "reply": "הפעלתי את הסימולטור ופתחתי את האפליקציה. סמנו הזמנה במסך שלצידנו: השורה נשארת עכשיו במקום.",
+    "placeholder": "כתבו הודעה לסוכן",
+    "picture": "המסך של {name}.png",
+    "app": "הזמנות",
+    "search": "חיפוש",
+    "rows": ["פולי קפה", "פילטרים מנייר", "חלב שיבולת שועל", "שני ספלים"],
+    "home": ["הזמנות", "דואר", "מפות", "שעון", "פתקים", "מוזיקה"],
+    "long": "iPhone 17 Pro Max עם שם ארוך מאוד שמישהו נתן לו לקראת בדיקות הגרסה",
+    "agent": "סוכן בעבודה",
+    "settings": "הגדרות",
+    "opens": "הכפתור פותח את ההגדרות של המכשירים."
+  }
+}
