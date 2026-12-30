@@ -1,0 +1,258 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+
+import { formatRelativeTime } from "@/shared/lib/formatters";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { screenText } from "@/shared/lib/screen-texts";
+import { cn } from "@/shared/lib/utils";
+import { CopyButton } from "@/shared/ui/copy-button";
+import { Disclosure } from "@/shared/ui/disclosure";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { CheckCircle, Clock, Cpu, FolderOpen, Package, Pulse, Tag } from "@/shared/ui/icons";
+import { InfoRows } from "@/shared/ui/info-rows";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { Button } from "@/shared/ui/primitives/button";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { ChartSkeleton, RowsSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Segmented } from "@/shared/ui/segmented";
+import { SettingsHeading } from "@/shared/ui/settings-row";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { reportText } from "../lib/report";
+import type { DiagnosticsData, HistoryWindow, LogLine } from "../types";
+import { ProcessTable } from "./ProcessTable";
+import { UsageHistory } from "./UsageHistory";
+
+const WINDOWS: HistoryWindow[] = [5, 15, 60];
+const LEVEL_CLASS: Record<LogLine["level"], string> = {
+  info: "text-muted-foreground",
+  warning: "text-foreground",
+  error: "text-destructive",
+};
+
+function Part({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="space-y-3 border-t border-border/40 pt-4">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm! font-medium">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Logs({ logs, onOpenFolder }: { logs: LogLine[]; onOpenFolder: () => void }) {
+  const text = screenText("diagnostics");
+  const [open, setOpen] = useState(false);
+  const time = new Intl.DateTimeFormat(getActiveIntlLocale(), { timeStyle: "medium" });
+  return (
+    <section className="relative border-t border-border/40 pt-4">
+      <div className="absolute end-0 top-5.5 pointer-coarse:top-4 lg:top-3">
+        <TooltipButton tooltip={text("open_folder")}>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={text("open_folder")}
+            onClick={onOpenFolder}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <FolderOpen aria-hidden="true" />
+          </Button>
+        </TooltipButton>
+      </div>
+      <Disclosure
+        id="diagnostics-logs"
+        label={text("logs", { count: logs.length })}
+        open={open}
+        onOpenChange={setOpen}
+      >
+        {logs.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{text("no_logs")}</p>
+        ) : (
+          <ol
+            dir="ltr"
+            // A box that scrolls must take the keyboard focus, or the keys cannot scroll it.
+            tabIndex={0}
+            aria-label={text("logs", { count: logs.length })}
+            className="max-h-72 space-y-1 overflow-y-auto border border-border p-3 font-mono text-xs"
+          >
+            {logs.map((line) => (
+              <li key={line.id} className="flex gap-3">
+                <time dateTime={line.at} className="shrink-0 text-muted-foreground tabular-nums">
+                  {time.format(new Date(line.at))}
+                </time>
+                <span className={cn("min-w-0 break-words", LEVEL_CLASS[line.level])}>
+                  {line.message}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </Disclosure>
+    </section>
+  );
+}
+
+function PanelSkeleton() {
+  return (
+    <SkeletonStatus>
+      <div className="space-y-6">
+        <RowsSkeleton rows={4} icon={14} end={96} rowClassName="flex items-center gap-2 py-1" />
+        <RowsSkeleton rows={4} end={48} rowClassName="flex items-center gap-2 py-2" />
+        <div className="grid gap-6 sm:grid-cols-2">
+          <ChartSkeleton height={144} />
+          <ChartSkeleton height={144} />
+        </div>
+      </div>
+    </SkeletonStatus>
+  );
+}
+
+/** What the chat service on this computer does now, and what went wrong. */
+export function DiagnosticsPanel({
+  data,
+  failed = false,
+  refreshing,
+  historyWindow,
+  onHistoryWindowChange,
+  stopping,
+  onRefresh,
+  onStop,
+  onOpenLogs,
+  onCopied,
+}: {
+  /** Null while the first answer loads, or when it failed. */
+  data: DiagnosticsData | null;
+  failed?: boolean;
+  refreshing: boolean;
+  historyWindow: HistoryWindow;
+  onHistoryWindowChange: (minutes: HistoryWindow) => void;
+  stopping: number[];
+  onRefresh: () => void;
+  onStop: (pid: number) => void;
+  onOpenLogs: () => void;
+  onCopied?: () => void;
+}) {
+  const text = screenText("diagnostics");
+  return (
+    <section aria-labelledby="diagnostics-title" className="space-y-5">
+      <div>
+        <div className="flex min-h-8 items-center gap-1">
+          <div className="min-w-0 flex-1">
+            <SettingsHeading id="diagnostics-title" icon={Pulse}>
+              {text("title")}
+            </SettingsHeading>
+          </div>
+          {data && (
+            <TooltipButton tooltip={text("copy_tip")}>
+              <CopyButton
+                text={reportText(data)}
+                size="icon-sm"
+                ariaLabel={text("copy")}
+                copiedAriaLabel={text("copied")}
+                onCopied={onCopied}
+                className="text-muted-foreground hover:text-foreground"
+              />
+            </TooltipButton>
+          )}
+          {data && (
+            <RetryIconButton
+              label={text("refresh")}
+              loading={refreshing}
+              loadingName="diagnostics"
+              onClick={onRefresh}
+            />
+          )}
+        </div>
+        <p className="text-sm text-muted-foreground">
+          {data ? text("checked", { time: formatRelativeTime(data.checkedAt) }) : text("about")}
+        </p>
+      </div>
+      {failed && (
+        <InlineErrorRow
+          title={text("failed")}
+          message={text("failed_help")}
+          action={
+            <RetryIconButton label={text("retry")} loading={refreshing} onClick={onRefresh} />
+          }
+        />
+      )}
+      {!data && !failed && <PanelSkeleton />}
+      {data && (
+        <>
+          <InfoRows
+            className="max-w-md text-sm"
+            rows={[
+              { icon: Tag, label: text("version"), value: data.service.version, dir: "ltr" },
+              { icon: Package, label: text("system"), value: data.service.system, dir: "ltr" },
+              {
+                icon: Clock,
+                label: text("started"),
+                value: formatRelativeTime(data.service.startedAt),
+              },
+              { icon: Cpu, label: text("service_pid"), value: String(data.service.pid) },
+            ]}
+          />
+          <Part title={text("processes")}>
+            <ProcessTable processes={data.processes} stopping={stopping} onStop={onStop} />
+          </Part>
+          <Part
+            title={text("history")}
+            action={
+              <Segmented
+                size="sm"
+                square
+                fitLabels
+                label={text("history")}
+                value={String(historyWindow)}
+                onChange={(value) => onHistoryWindowChange(Number(value) as HistoryWindow)}
+                options={WINDOWS.map((minutes) => ({
+                  value: String(minutes),
+                  label: text(`window_${minutes}`),
+                }))}
+              />
+            }
+          >
+            <UsageHistory samples={data.samples} />
+          </Part>
+          <Part title={text("errors")}>
+            {data.errors.length === 0 ? (
+              <EmptyState
+                variant="compact"
+                icon={CheckCircle}
+                title={text("no_errors")}
+                description={text("no_errors_help")}
+              />
+            ) : (
+              <ul className="divide-y divide-border/40">
+                {data.errors.map((item) => (
+                  <li key={item.id} className="py-2 text-sm">
+                    <p className="[overflow-wrap:anywhere]">
+                      <bdi>{item.message}</bdi>
+                    </p>
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {text("error_times", {
+                        count: item.count,
+                        time: formatRelativeTime(item.lastAt),
+                      })}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Part>
+          <Logs logs={data.logs} onOpenFolder={onOpenLogs} />
+        </>
+      )}
+    </section>
+  );
+}

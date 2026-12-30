@@ -1,0 +1,302 @@
+{
+  "wrapped.name": {
+    "en": "Your {year} in Skynet",
+    "he": "סיכום {year} ב-Skynet"
+  },
+  "wrapped.about": {
+    "en": "Your year of chats, as a short story.",
+    "he": "שנה של צ׳אטים, בסיפור קצר."
+  },
+  "wrapped.too_few": {
+    "en": "Send at least {least} prompts to see it. So far: {count}.",
+    "he": "הסיפור ייפתח אחרי {least} הודעות. נשלחו עד עכשיו: {count}."
+  },
+  "wrapped.open": {
+    "en": "Open",
+    "he": "פתיחה"
+  },
+  "wrapped.failed": {
+    "en": "Your year did not load",
+    "he": "סיכום השנה לא נטען"
+  },
+  "wrapped.failed_help": {
+    "en": "The history on this computer could not be read. Try again.",
+    "he": "לא הצלחנו לקרוא את ההיסטוריה במחשב הזה. נסו שוב."
+  },
+  "wrapped.retry": {
+    "en": "Try again",
+    "he": "ניסיון נוסף"
+  },
+  "wrapped.back": {
+    "en": "Back",
+    "he": "הקודם"
+  },
+  "wrapped.next": {
+    "en": "Next",
+    "he": "הבא"
+  },
+  "wrapped.close": {
+    "en": "Close",
+    "he": "סגירה"
+  },
+  "wrapped.pause": {
+    "en": "Pause",
+    "he": "השהיה"
+  },
+  "wrapped.play": {
+    "en": "Play",
+    "he": "הפעלה"
+  },
+  "wrapped.replay": {
+    "en": "Replay",
+    "he": "מההתחלה"
+  },
+  "wrapped.place": {
+    "en": "{at} of {count}",
+    "he": "{at} מתוך {count}"
+  },
+  "wrapped.start": {
+    "en": "In {year} you sent {count} prompts.",
+    "he": "ב-{year} שלחתם {count} הודעות."
+  },
+  "wrapped.start_more": {
+    "en": "Chats done: {chats}. Active days: {days}.",
+    "he": "צ׳אטים שהסתיימו: {chats}. ימים פעילים: {days}."
+  },
+  "wrapped.models": {
+    "en": "{model} was your main model.",
+    "he": "{model} היה המודל הראשי שלכם."
+  },
+  "wrapped.models_more": {
+    "en": "Days when you used it the most: {days}.",
+    "he": "ימים שבהם השתמשתם בו יותר מכל מודל אחר: {days}."
+  },
+  "wrapped.days": {
+    "en": "{count} days",
+    "he": "{count} ימים"
+  },
+  "wrapped.spend": {
+    "en": "Your agents did {usd} of work.",
+    "he": "הסוכנים שלכם עשו עבודה בשווי {usd}."
+  },
+  "wrapped.spend_more": {
+    "en": "At API prices, since {day}.",
+    "he": "לפי מחירי API, מאז {day}."
+  },
+  "wrapped.spend_peak": {
+    "en": "The top day was {day}, with {usd}.",
+    "he": "יום השיא היה {day}, עם {usd}."
+  },
+  "wrapped.rest": {
+    "en": "Other models",
+    "he": "מודלים אחרים"
+  },
+  "wrapped.handoffs": {
+    "en": "Your agents handed on {count} tasks.",
+    "he": "הסוכנים שלכם העבירו הלאה {count} משימות."
+  },
+  "wrapped.handoffs_more": {
+    "en": "Tasks that one model gave to another.",
+    "he": "משימות שמודל אחד מסר למודל אחר."
+  },
+  "wrapped.from_to": {
+    "en": "{from} to {to}",
+    "he": "מ-{from} אל {to}"
+  },
+  "wrapped.hours": {
+    "en": "Your busiest hour is {hour}.",
+    "he": "השעה העמוסה שלכם היא {hour}."
+  },
+  "wrapped.hours_quiet": {
+    "en": "It is almost silent from {from} to {to}.",
+    "he": "כמעט שקט בין {from} ל-{to}."
+  },
+  "wrapped.hours_no_quiet": {
+    "en": "There is no time of day without prompts.",
+    "he": "אין שעה ביום בלי הודעות."
+  },
+  "wrapped.hours_chart": {
+    "en": "Prompts by hour",
+    "he": "הודעות לפי שעה"
+  },
+  "wrapped.pace": {
+    "en": "You now send {count} prompts on an active day.",
+    "he": "היום אתם שולחים {count} הודעות ביום פעיל."
+  },
+  "wrapped.pace_more": {
+    "en": "In {month} it was {count}.",
+    "he": "ב{month} זה היה {count}."
+  },
+  "wrapped.pace_chart": {
+    "en": "Prompts on an active day, by month",
+    "he": "הודעות ביום פעיל, לפי חודש"
+  },
+  "wrapped.agents": {
+    "en": "{count} agents worked for you at once.",
+    "he": "{count} סוכנים עבדו בשבילכם באותו זמן."
+  },
+  "wrapped.agents_more": {
+    "en": "That was the busiest moment of the year.",
+    "he": "זה היה הרגע העמוס ביותר בשנה."
+  },
+  "wrapped.away": {
+    "en": "You were away. Your agents worked {hours} hours.",
+    "he": "יצאתם להפסקה. הסוכנים עבדו {hours} שעות."
+  },
+  "wrapped.away_more": {
+    "en": "All between {from} and {to}, side by side.",
+    "he": "הכול בין {from} ל-{to}, במקביל."
+  },
+  "wrapped.longest": {
+    "en": "One chat took {count} prompts.",
+    "he": "צ׳אט אחד נמשך {count} הודעות."
+  },
+  "wrapped.longest_more": {
+    "en": "You came back to it on {days} days.",
+    "he": "חזרתם אליו ב-{days} ימים שונים."
+  },
+  "wrapped.longest_chart": {
+    "en": "Prompts in the longest chat, by day",
+    "he": "הודעות בצ׳אט הארוך ביותר, לפי יום"
+  },
+  "wrapped.workday": {
+    "en": "One day had {hours} hours of work.",
+    "he": "ביום אחד היו {hours} שעות עבודה."
+  },
+  "wrapped.workday_more": {
+    "en": "On {day}, {chats} chats worked at the same time.",
+    "he": "ב-{day} עבדו {chats} צ׳אטים במקביל."
+  },
+  "wrapped.chat": {
+    "en": "Chat {number}",
+    "he": "צ׳אט {number}"
+  },
+  "wrapped.hours_long": {
+    "en": "{count} hours",
+    "he": "{count} שעות"
+  },
+  "wrapped.your_title": {
+    "en": "Your job title this year",
+    "he": "התפקיד שלכם השנה"
+  },
+  "wrapped.title_controller": {
+    "en": "Air traffic controller",
+    "he": "בקרי תעבורה"
+  },
+  "wrapped.title_controller_why": {
+    "en": "You kept many agents in the air at once.",
+    "he": "החזקתם הרבה סוכנים באוויר בבת אחת."
+  },
+  "wrapped.title_manager": {
+    "en": "Middle manager",
+    "he": "מנהלי ביניים"
+  },
+  "wrapped.title_manager_why": {
+    "en": "Your agents handed most of the work to other agents.",
+    "he": "הסוכנים שלכם העבירו את רוב העבודה לסוכנים אחרים."
+  },
+  "wrapped.title_absent_boss": {
+    "en": "Absent boss",
+    "he": "בוסים נעדרים"
+  },
+  "wrapped.title_absent_boss_why": {
+    "en": "One prompt, then hours of work without you.",
+    "he": "הודעה אחת, ואז שעות של עבודה בלעדיכם."
+  },
+  "wrapped.title_sprinter": {
+    "en": "Sprinter",
+    "he": "אצנים"
+  },
+  "wrapped.title_sprinter_why": {
+    "en": "Your busiest day was far above the others.",
+    "he": "היום העמוס שלכם היה הרבה מעל כל השאר."
+  },
+  "wrapped.title_night_shift": {
+    "en": "Night shift",
+    "he": "משמרת לילה"
+  },
+  "wrapped.title_night_shift_why": {
+    "en": "Many of your prompts came after midnight.",
+    "he": "הרבה מההודעות שלכם נשלחו אחרי חצות."
+  },
+  "wrapped.title_opening_shift": {
+    "en": "Opening shift",
+    "he": "משמרת בוקר"
+  },
+  "wrapped.title_opening_shift_why": {
+    "en": "Many of your prompts came before 9:00.",
+    "he": "הרבה מההודעות שלכם נשלחו לפני 9:00."
+  },
+  "wrapped.title_weekend_shift": {
+    "en": "Weekend shift",
+    "he": "משמרת סוף שבוע"
+  },
+  "wrapped.title_weekend_shift_why": {
+    "en": "The weekend did not stop you.",
+    "he": "גם סוף השבוע לא עצר אתכם."
+  },
+  "wrapped.title_remote_worker": {
+    "en": "Remote worker",
+    "he": "עובדים מרחוק"
+  },
+  "wrapped.title_remote_worker_why": {
+    "en": "Many of your prompts came from the phone.",
+    "he": "הרבה מההודעות שלכם נשלחו מהטלפון."
+  },
+  "wrapped.title_free_agent": {
+    "en": "Free agent",
+    "he": "סוכנים חופשיים"
+  },
+  "wrapped.title_free_agent_why": {
+    "en": "You worked with models from many companies.",
+    "he": "עבדתם עם מודלים של הרבה חברות."
+  },
+  "wrapped.title_regular": {
+    "en": "Regular",
+    "he": "קבועים"
+  },
+  "wrapped.title_regular_why": {
+    "en": "You came, you worked, you came back.",
+    "he": "באתם, עבדתם, חזרתם."
+  },
+  "wrapped.finale": {
+    "en": "See you next year.",
+    "he": "נתראה בשנה הבאה."
+  },
+  "wrapped.copy": {
+    "en": "Copy as text",
+    "he": "העתקה כטקסט"
+  },
+  "wrapped.copied": {
+    "en": "Copied",
+    "he": "הועתק"
+  },
+  "wrapped.save": {
+    "en": "Save as picture",
+    "he": "שמירה כתמונה"
+  },
+  "wrapped.save_failed": {
+    "en": "The picture was not saved. Try again.",
+    "he": "התמונה לא נשמרה. נסו שוב."
+  },
+  "wrapped.card_prompts": {
+    "en": "Prompts",
+    "he": "הודעות"
+  },
+  "wrapped.card_chats": {
+    "en": "Chats done",
+    "he": "צ׳אטים שהסתיימו"
+  },
+  "wrapped.card_model": {
+    "en": "Main model",
+    "he": "מודל ראשי"
+  },
+  "wrapped.card_days": {
+    "en": "Active days",
+    "he": "ימים פעילים"
+  },
+  "wrapped.card_agents": {
+    "en": "Agents at once",
+    "he": "סוכנים בו-זמנית"
+  }
+}
