@@ -50,7 +50,7 @@ export function openMenuByKey(e: KeyboardEvent<HTMLElement>) {
 // while the menu is open. Coarse pointers have no hover, so there the menu
 // button always shows and the trailing slot gives it the room.
 export const SIDEBAR_ROW_CLASS =
-  "group/row relative flex min-h-[44px] items-center rounded-lg text-[1.21875rem] transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none lg:mb-0.5 lg:min-h-10 lg:text-[1.3125rem] before:pointer-events-none before:absolute before:inset-y-2.5 before:start-0 before:w-[3px] before:transition-all before:duration-150 motion-reduce:before:transition-none [&:has(>:first-child:active)]:scale-[0.98] motion-reduce:[&:has(>:first-child:active)]:scale-100 [&:has(>:first-child:active)]:before:inset-y-3 [&:has(>:first-child:active)]:before:bg-primary [&:has(>:first-child:focus-visible)]:ring-2 [&:has(>:first-child:focus-visible)]:ring-ring [&:has(>:first-child:focus-visible)]:ring-inset";
+  "group/row relative flex min-h-[44px] items-center rounded-lg text-[1rem] transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none lg:mb-0.5 lg:min-h-9 lg:text-[1.0625rem] before:pointer-events-none before:absolute before:inset-y-2.5 before:start-0 before:w-[3px] before:transition-all before:duration-150 motion-reduce:before:transition-none [&:has(>:first-child:active)]:scale-[0.98] motion-reduce:[&:has(>:first-child:active)]:scale-100 [&:has(>:first-child:active)]:before:inset-y-3 [&:has(>:first-child:active)]:before:bg-primary [&:has(>:first-child:focus-visible)]:ring-2 [&:has(>:first-child:focus-visible)]:ring-ring [&:has(>:first-child:focus-visible)]:ring-inset";
 
 export const SIDEBAR_ROW_ACTIVE_CLASS =
   "bg-sidebar-accent text-sidebar-accent-foreground before:inset-y-[7px] before:bg-primary";
@@ -61,11 +61,11 @@ export const SIDEBAR_ROW_IDLE_CLASS =
 export const SIDEBAR_ROW_OPEN_CLASS = "bg-sidebar-accent/50 text-foreground before:bg-input";
 
 export const SIDEBAR_ROW_HIT_CLASS =
-  "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 self-stretch overflow-hidden rounded-[inherit] py-1.5 ps-2.5 pe-3.5 text-start lg:min-h-10 any-pointer-coarse:pe-12";
+  "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 self-stretch overflow-hidden rounded-[inherit] py-1.5 ps-2.5 pe-3.5 text-start lg:min-h-9 any-pointer-coarse:pe-12";
 
 // The rename field stands in for a row, so it takes the row's own height and gap.
 export const SIDEBAR_ROW_RENAME_CLASS =
-  "flex min-h-[44px] items-center px-2 lg:mb-0.5 lg:min-h-10 any-pointer-coarse:min-h-[44px]";
+  "flex min-h-[44px] items-center px-2 lg:mb-0.5 lg:min-h-9 any-pointer-coarse:min-h-[44px]";
 
 export const SIDEBAR_ROW_TRAILING_CLASS =
   "flex shrink-0 items-center transition-[opacity,scale] duration-150 motion-reduce:transition-none group-hover/row:scale-40 group-hover/row:opacity-0 group-focus-within/row:scale-40 group-focus-within/row:opacity-0 any-pointer-coarse:hidden";

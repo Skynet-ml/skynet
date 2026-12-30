@@ -907,7 +907,7 @@ export function Sidebar() {
                             exit={ROW_MOTION.exit}
                             transition={rowTransition(0)}
                             className={cn(
-                              "flex items-center gap-1.5 text-[0.9375rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground px-2 py-1.5",
+                              "flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground px-2 py-1.5",
                               groupIdx > 0 && "mt-2",
                               "ps-2.5",
                             )}
@@ -1090,7 +1090,7 @@ function NavItem({
     <Link
       href={href}
       className={cn(
-        "group relative flex min-h-[44px] items-center rounded-soft ps-2.5 pe-1.5 text-[1.3125rem] transition-colors duration-150 lg:min-h-9",
+        "group relative flex min-h-[44px] items-center rounded-soft ps-2.5 pe-1.5 text-[1.0625rem] transition-colors duration-150 lg:min-h-9",
         FOCUS_RING,
         active
           ? "text-sidebar-accent-foreground"
@@ -1107,7 +1107,7 @@ function NavItem({
       <span className="sidebar-expand-in relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
         <span className="truncate flex-1">{label}</span>
         {badge != null && (
-          <CountPill active className="shrink-0 text-[1.03125rem]">
+          <CountPill active className="shrink-0 text-[0.8125rem]">
             {badge}
           </CountPill>
         )}
@@ -1115,7 +1115,7 @@ function NavItem({
         <span className="flex size-6 shrink-0 items-center justify-center">
           <Icon
             className={cn(
-              "size-4 shrink-0 transition-colors duration-150",
+              "size-5 shrink-0 transition-colors duration-150",
               active ? "text-sidebar-accent-foreground" : "group-hover:text-sidebar-foreground",
             )}
           />
@@ -1371,7 +1371,7 @@ export function JobRow({
             </span>
           )}
           {/* The same title as a chat row: the normal weight, a 20px line and a fade when clipped. */}
-          <ClippedTitle title={displayName} className="font-normal leading-7">
+          <ClippedTitle title={displayName} className="font-normal leading-6">
             {displayName}
           </ClippedTitle>
           {job.automated && (
