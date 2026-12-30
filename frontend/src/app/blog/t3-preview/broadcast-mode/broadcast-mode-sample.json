@@ -1,0 +1,12 @@
+{
+  "en": {
+    "user": "Which address did the last order go to?",
+    "agent": "It went to **demo@example.org** from the server at 192.0.2.14. The order was for $128.50.\n\n- Test key: `sk-sample-not-a-key`\n- Copy: orders@example.org",
+    "field": "Email for updates"
+  },
+  "he": {
+    "user": "לאיזו כתובת נשלחה ההזמנה האחרונה?",
+    "agent": "היא נשלחה אל **demo@example.org** מהשרת 192.0.2.14. ההזמנה הייתה על ‎$128.50.\n\n- מפתח לבדיקה: `sk-sample-not-a-key`\n- עותק: orders@example.org",
+    "field": "מייל לעדכונים"
+  }
+}

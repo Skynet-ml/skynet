@@ -1,0 +1,118 @@
+{
+  "organise_chats_settings.title": {
+    "en": "Chat list",
+    "he": "רשימת הצ׳אטים"
+  },
+  "organise_chats_settings.auto_done": {
+    "en": "Mark quiet chats as done",
+    "he": "סימון צ׳אטים שקטים כהסתיימו"
+  },
+  "organise_chats_settings.auto_done_description": {
+    "en": "After this many days with nothing new. A new message brings the chat back.",
+    "he": "אחרי מספר הימים הזה בלי שום חדש. הודעה חדשה מחזירה את הצ׳אט."
+  },
+  "organise_chats_settings.days": {
+    "en": "days",
+    "he": "ימים"
+  },
+  "organise_chats_settings.days_label": {
+    "en": "Days with nothing new",
+    "he": "ימים בלי שום חדש"
+  },
+  "organise_chats_settings.on_merge": {
+    "en": "Mark as done when the pull request ends",
+    "he": "סימון כהסתיים כשה-pull request נגמר"
+  },
+  "organise_chats_settings.on_merge_description": {
+    "en": "When it merges or closes.",
+    "he": "כשהוא מוזג או נסגר."
+  },
+  "organise_chats_settings.snooze": {
+    "en": "Snooze choices",
+    "he": "אפשרויות נודניק"
+  },
+  "organise_chats_settings.snooze_description": {
+    "en": "The times in the Snooze menu of a chat. Up to {max}.",
+    "he": "הזמנים בתפריט הנודניק של צ׳אט. עד {max}."
+  },
+  "organise_chats_settings.snooze_empty": {
+    "en": "The menu now shows only “Pick a time…”.",
+    "he": "התפריט מציג עכשיו רק ”בחירת זמן…“."
+  },
+  "organise_chats_settings.passed": {
+    "en": "Over for today",
+    "he": "עבר להיום"
+  },
+  "organise_chats_settings.add": {
+    "en": "Add a choice",
+    "he": "הוספת אפשרות"
+  },
+  "organise_chats_settings.full": {
+    "en": "Remove a choice to add another.",
+    "he": "הסירו אפשרות כדי להוסיף אחרת."
+  },
+  "organise_chats_settings.remove": {
+    "en": "Remove “{name}”",
+    "he": "הסרת ”{name}“"
+  },
+  "organise_chats_settings.kind_after": {
+    "en": "After a while",
+    "he": "אחרי זמן"
+  },
+  "organise_chats_settings.kind_at": {
+    "en": "On a day",
+    "he": "ביום מסוים"
+  },
+  "organise_chats_settings.amount": {
+    "en": "How long",
+    "he": "כמה זמן"
+  },
+  "organise_chats_settings.unit": {
+    "en": "Unit",
+    "he": "יחידה"
+  },
+  "organise_chats_settings.minute": {
+    "en": "minutes",
+    "he": "דקות"
+  },
+  "organise_chats_settings.hour": {
+    "en": "hours",
+    "he": "שעות"
+  },
+  "organise_chats_settings.day": {
+    "en": "days",
+    "he": "ימים"
+  },
+  "organise_chats_settings.which_day": {
+    "en": "Day",
+    "he": "יום"
+  },
+  "organise_chats_settings.time": {
+    "en": "Time",
+    "he": "שעה"
+  },
+  "organise_chats_settings.today": {
+    "en": "Today",
+    "he": "היום"
+  },
+  "organise_chats_settings.tomorrow": {
+    "en": "Tomorrow",
+    "he": "מחר"
+  },
+  "organise_chats_settings.at": {
+    "en": "{day} at {time}",
+    "he": "{day} בשעה {time}"
+  },
+  "organise_chats_settings.duplicate": {
+    "en": "This choice is already in the list.",
+    "he": "האפשרות הזאת כבר ברשימה."
+  },
+  "organise_chats_settings.save": {
+    "en": "Add",
+    "he": "הוספה"
+  },
+  "organise_chats_settings.cancel": {
+    "en": "Cancel",
+    "he": "ביטול"
+  }
+}

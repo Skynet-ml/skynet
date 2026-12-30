@@ -1,0 +1,90 @@
+{
+  "desktop_behaviour.quit": {
+    "en": "Quit shortcut",
+    "he": "קיצור היציאה"
+  },
+  "desktop_behaviour.quit_description": {
+    "en": "Hold and press twice protect you from a wrong key while chats work.",
+    "he": "לחיצה ארוכה או כפולה מגינה מפני יציאה בטעות כשצ׳אטים עובדים."
+  },
+  "desktop_behaviour.quit_direct": {
+    "en": "Quit at once",
+    "he": "יציאה מיידית"
+  },
+  "desktop_behaviour.quit_hold": {
+    "en": "Hold to quit",
+    "he": "לחיצה ארוכה"
+  },
+  "desktop_behaviour.quit_double-click": {
+    "en": "Press twice to quit",
+    "he": "שתי לחיצות"
+  },
+  "desktop_behaviour.notice_hold": {
+    "en": "Hold {shortcut} or press it twice to quit",
+    "he": "כדי לצאת, החזיקו {shortcut} או לחצו פעמיים"
+  },
+  "desktop_behaviour.notice_double-click": {
+    "en": "Press {shortcut} again to quit",
+    "he": "כדי לצאת, לחצו שוב {shortcut}"
+  },
+  "desktop_behaviour.ask_delete": {
+    "en": "Ask before deleting a chat",
+    "he": "שאלה לפני מחיקת צ׳אט"
+  },
+  "desktop_behaviour.ask_delete_description": {
+    "en": "A deleted chat cannot come back.",
+    "he": "צ׳אט שנמחק לא יכול לחזור."
+  },
+  "desktop_behaviour.ask_terminal": {
+    "en": "Ask before closing a terminal",
+    "he": "שאלה לפני סגירת טרמינל"
+  },
+  "desktop_behaviour.ask_terminal_description": {
+    "en": "Closing it stops what runs in it.",
+    "he": "הסגירה עוצרת את מה שרץ בו."
+  },
+  "desktop_behaviour.menu_bar": {
+    "en": "Stay in the menu bar",
+    "he": "הישארות בשורת התפריטים"
+  },
+  "desktop_behaviour.menu_bar_description": {
+    "en": "Close the window and the app keeps running there.",
+    "he": "סגרו את החלון, והאפליקציה תמשיך לפעול שם."
+  },
+  "desktop_behaviour.badge": {
+    "en": "Number on the app icon",
+    "he": "מספר על סמל האפליקציה"
+  },
+  "desktop_behaviour.badge_description": {
+    "en": "Counts the chats with something new. It clears when you open the app.",
+    "he": "סופר צ׳אטים שיש בהם משהו חדש. הוא נעלם כשפותחים את האפליקציה."
+  },
+  "desktop_behaviour.delete_title": {
+    "en": "Delete “{title}”?",
+    "he": "למחוק את ”{title}“?"
+  },
+  "desktop_behaviour.delete_text": {
+    "en": "This deletes the chat and its messages. You cannot undo it.",
+    "he": "הצ׳אט וההודעות שלו יימחקו. אי אפשר לבטל את זה."
+  },
+  "desktop_behaviour.delete_confirm": {
+    "en": "Delete",
+    "he": "מחיקה"
+  },
+  "desktop_behaviour.terminal_title": {
+    "en": "Close this terminal?",
+    "he": "לסגור את הטרמינל?"
+  },
+  "desktop_behaviour.terminal_text": {
+    "en": "This still runs in it, and closing stops it:",
+    "he": "זה עדיין רץ בו, והסגירה תעצור אותו:"
+  },
+  "desktop_behaviour.terminal_confirm": {
+    "en": "Close terminal",
+    "he": "סגירת הטרמינל"
+  },
+  "desktop_behaviour.cancel": {
+    "en": "Cancel",
+    "he": "ביטול"
+  }
+}
