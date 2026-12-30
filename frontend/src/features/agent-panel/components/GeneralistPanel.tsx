@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
-import { useCompletionNotification } from "@/shared/hooks/use-completion-notification";
+import { useCompletionNotification, useRequestNotification } from "@/shared/hooks/use-completion-notification";
 import { useEscapeStop } from "@/shared/hooks/use-escape-stop";
 import { useWait } from "@/shared/hooks/use-wait";
 import { createPortal } from "react-dom";
@@ -36,6 +36,7 @@ import {
   Wallet,
   X,
 } from "@/shared/ui/icons";
+import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
 
@@ -136,6 +137,7 @@ import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-s
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
+import { requestNextChat } from "@/shared/lib/sidebar-toggle";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
@@ -961,6 +963,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     streaming || agent.status === "queued" || agent.backgroundBusyCount > 0,
     () => msg(agent.status === "error" ? "notify.agent.failed" : "notify.agent.replied"),
   );
+  const waitingRequests = React.useMemo(
+    () => [...agent.waitingRequests, ...computer.pending.map(({ id }) => ({ id, shown: true }))],
+    [agent.waitingRequests, computer.pending],
+  );
+  useRequestNotification(waitingRequests, () => msg("notify.agent.waiting"));
   // A queued turn locks the composer like a streaming one — its stop button
   // cancels the queued run before it ever reaches the server.
   const activeBusy = streaming || agent.status === "queued";
@@ -1982,7 +1989,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
   });
   const railItems = React.useMemo(() => railItemsOf(agent.messages), [agent.messages]);
-  const handleSubmit = React.useCallback((compactFirst = false, inBackground = false) => {
+  // The sent message runs on in its chat, which leaves the screen.
+  const leaveChat = React.useCallback(
+    (to: "new" | "next") => {
+      if (agent.conversationId === null) startedInBackground(agent.sessionKey);
+      else if (to === "new") handleNewConversation();
+      if (to === "next") requestNextChat();
+    },
+    [agent, startedInBackground, handleNewConversation],
+  );
+  const handleSubmit = React.useCallback((compactFirst = false, then?: "background" | "new" | "next") => {
     const turn = composeTurn({
       draft,
       chatMedia,
@@ -2034,10 +2050,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     emptyComposer();
     // The new-chat screen stays with its folder and its environment. A dataset's turn goes after the
     // next render, in the chat on screen, so that chat cannot leave the screen here.
-    if (inBackground && !dataset) startedInBackground(agent.sessionKey);
+    if (!then || dataset) return;
+    if (then === "background") startedInBackground(agent.sessionKey);
+    else leaveChat(then);
   }, [
     agent,
     startedInBackground,
+    leaveChat,
     draft,
     setDraft,
     lineComments,
@@ -2139,14 +2158,31 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [datasetDraft, commentsReady, handleSubmit, setDraft, pendingInput, inputLate, sendInput, inputAnswerList, inputStep, inputFiles, setInputState],
   );
+  // A turn of the local chat engine can take files; every other chat sends them after the reply.
+  const takesFiles = Boolean(agent.midTurn.files) && !(pendingInput && !inputLate) && modelTags.length === 0;
+  const composeMidTurn = React.useCallback(() => {
+    const turn = composeTurn({
+      draft,
+      chatMedia,
+      staging: datasetDraft.staging,
+      // `midTurn` adds the line comments.
+      lineComments: [],
+      modelTags: [],
+      modelParts,
+      compacting,
+    });
+    if (!turn) return null;
+    chatMedia.clear(turn.files);
+    return { message: turn.message, extra: turn.options };
+  }, [draft, chatMedia, datasetDraft, modelParts, compacting]);
   useKeptQueue(agent.midTurn, isLocalMode() ? LOCAL_OWNER : account, agent.conversationId);
   const lateInputs = agent.lateInputs;
   const closeLateInputs = agent.closeLateInputs;
   const midTurn = React.useMemo(() => {
     const controls = withLineComments(agent.midTurn, lineComments, clearLineComments);
     if (!controls || lateInputs.length === 0) return controls;
-    const carry = (send: (message: Message) => void) => (message: Message) => {
-      send(withLatePicks(lateInputs, inputStates, message, msg("agent.input.choose"), inputLate));
+    const carry = (send: typeof controls.steer): typeof controls.steer => (message, extra) => {
+      send(withLatePicks(lateInputs, inputStates, message, msg("agent.input.choose"), inputLate), extra);
       // A slash command goes without the picks, so the cards keep them.
       if (carriesPicks(message)) closeLateInputs();
     };
@@ -3188,9 +3224,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       blocked: rewinding ? "turn" : contextCompact.blocked,
     };
   }, [cliProvider, cliCompacts, contextCompact, agentSend, rewinding]);
-  const { compactIdle, suggestions } = useDevicePrefs();
+  const { compactIdle, compactInBackground, suggestions } = useDevicePrefs();
   const engineSuggestion = useEngineSuggestion(agentConversationId, suggestions);
-  useEngineChatSettings(agentConversationId, PERMISSION_MODES[savedMode], compactIdle);
+  useEngineChatSettings(agentConversationId, PERMISSION_MODES[savedMode], compactIdle, compactInBackground);
   const usedTokens = agent.contextUsage?.usedTokens ?? null;
   // Only Claude Code: the 70 minutes are the life of Claude's prompt cache. With messages in the tray
   // a new one goes before them, and one behind a compaction could not.
@@ -3229,6 +3265,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     <div
       dir={dir}
       data-agent-chat
+      {...WORKSPACE_AREAS.chat}
       className={cn(
         "relative flex min-w-0 flex-1 flex-col",
         // The schedule strip is a grid, so its list button is on the center line of the first schedule.
@@ -3330,6 +3367,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           streaming={shownStreaming && !openingChat}
           isEmpty={openingChat || agent.messages.length === 0}
           emptyState={emptyState}
+          openKey={openingChat ? null : agent.conversationId}
           followKey={agent.messages.filter((m) => m.role === "user" && !m.hidden).length}
           scrollDeps={[
             agent.messages.length,
@@ -3637,8 +3675,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           onSubmit={() => handleSubmit(idleCompact?.on)}
           onSubmitInBackground={
             !setupChat && !openingChat && agent.conversationId === null && agent.messages.length === 0
-              ? () => handleSubmit(false, true)
+              ? () => handleSubmit(false, "background")
               : undefined
+          }
+          onSubmitAndGo={
+            setupChat || openingChat
+              ? undefined
+              : (to, sent) => (sent ? leaveChat(to) : handleSubmit(idleCompact?.on, to))
           }
           onStop={agent.stop}
           placeholder={
@@ -3785,6 +3828,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           // A file card gets its path only on Send, so it waits for the reply too.
           // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
           // so it goes, and the tag in it is plain text.
+          composeMidTurn={takesFiles ? composeMidTurn : undefined}
           mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && (!pendingInput || inputLate))}
           // A message sent now would start a new chat, not go to the one that loads.
           sendBlocked={

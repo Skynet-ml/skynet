@@ -18,7 +18,7 @@ import type {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
-import type { ModelTag, StartStep } from "@/shared/ui/agent/types";
+import type { AgentMessage, ModelTag, StartStep } from "@/shared/ui/agent/types";
 import type { RawExtraRepository, RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
@@ -132,6 +132,7 @@ export interface SteerApplied {
   ids: string[];
   text: string;
   modelParts?: ModelParts;
+  media?: AgentMessage["media"];
   message_id?: number;
 }
 

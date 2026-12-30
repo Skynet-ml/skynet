@@ -27,6 +27,8 @@ function shortcuts(
     ...(steers ? [[steerKeys, "agent.hotkeys.steer"] as [string[], MessageKey]] : []),
     [["Tab"], "agent.hotkeys.queue"],
     [[mod, "Shift", "Enter"], "agent.hotkeys.send_now"],
+    [[mod, "Alt", "Enter"], "agent.hotkeys.send_new"],
+    [[mod, "Alt", "Shift", "Enter"], "agent.hotkeys.send_next"],
     [["↑", "↓"], "agent.hotkeys.history"],
     [[mod, "S"], "agent.hotkeys.stash"],
     [[mod, "Shift", "D"], "agent.hotkeys.dictate"],
@@ -41,6 +43,9 @@ function shortcuts(
       ? ([
           [[mod, "1–9"], "agent.hotkeys.jump_chat"],
           [["Ctrl", "Tab"], "agent.hotkeys.recent_chats"],
+          [["F6"], "agent.hotkeys.next_area"],
+          [["Shift", "F6"], "agent.hotkeys.previous_area"],
+          [[mod, "Shift", "T"], "agent.hotkeys.reopen_tab"],
         ] as Array<[string[], MessageKey]>)
       : []),
     [[mod, "Shift", "P"], "agent.hotkeys.pin_chat"],

@@ -543,6 +543,7 @@ export function dispatchGeneralistEvent(
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
         modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
+        ...(Array.isArray(data.media) ? { media: data.media } : {}),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
       });
       break;

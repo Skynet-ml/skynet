@@ -643,7 +643,10 @@ void test("a slow registry search shows its progress, and a failed one teaches n
   // Real timers: jsdom stops its own frame interval here, and a mocked clearInterval would leak it.
   t.mock.method(performance, "now", () => now);
   const held: Array<(response: Response) => void> = [];
-  globalThis.fetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  globalThis.fetch = async (input) =>
+    String(input).endsWith("/local/engine/status")
+      ? Response.json({ state: "off" })
+      : new Promise<Response>((resolve) => held.push(resolve));
   const host = document.body.appendChild(document.createElement("div"));
   const progress = () => host.querySelectorAll('[role="progressbar"]').length;
   const root = createRoot(host);
@@ -799,4 +802,34 @@ void test("a finished sign-in tells the app that the providers changed", async (
   } finally {
     await page.close();
   }
+});
+
+void test("the registry search asks the engine, and Skynet's own search answers when it fails", async () => {
+  const { searchRegistryAgents } = await import("../hooks/use-host-cli-providers");
+  const listed = ["alpha", "beta"].map((id) => ({
+    id: `acp:${id}`,
+    name: id,
+    description: null,
+    install_url: null,
+    installed: false,
+    added: false,
+  }));
+  let engineFails = false;
+  const asked: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const { pathname, searchParams } = new URL(String(input));
+    if (pathname === "/local/engine/status") return Response.json({ state: "ready" });
+    if (pathname.endsWith("/providers/searchRegistry")) {
+      asked.push(String(init?.body));
+      if (engineFails) return Response.json({ detail: "failed" }, { status: 500 });
+      return Response.json({ result: [{ id: "beta" }, { id: "hidden" }] });
+    }
+    const query = searchParams.get("query");
+    return Response.json({ agents: query ? listed.slice(0, 1) : listed });
+  };
+  const ids = async () => (await searchRegistryAgents("a")).map(({ id }) => id);
+  assert.deepEqual(await ids(), ["acp:beta"]);
+  assert.deepEqual(JSON.parse(asked[0]!), { args: ["a"] });
+  engineFails = true;
+  assert.deepEqual(await ids(), ["acp:alpha"]);
 });

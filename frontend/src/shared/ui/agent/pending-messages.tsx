@@ -23,6 +23,8 @@ interface PendingMessagesProps {
   paused: boolean;
   /** The chat's model has no plan mode, so a plan message waits until the user sends it. */
   noPlanMode?: boolean;
+  /** The running turn takes no files, so a message with files waits for its end. */
+  filesWait?: boolean;
   streaming: boolean;
   queued: readonly PendingMessage[];
   steering: readonly PendingMessage[];
@@ -61,6 +63,7 @@ function PendingRow({
   item,
   steering,
   noPlanMode,
+  filesWait,
   canPromote,
   canEdit,
   onPromote,
@@ -71,6 +74,7 @@ function PendingRow({
   item: PendingMessage;
   steering: boolean;
   noPlanMode: boolean;
+  filesWait: boolean;
   canPromote: boolean;
   canEdit: (item: PendingMessage) => boolean;
   onPromote: (id: string) => void;
@@ -109,6 +113,10 @@ function PendingRow({
       ) : noPlanMode && item.mode === "plan" && !steering ? (
         <TooltipButton tooltip={msg("agent.pending.no_plan_mode_description")} side="top">
           <button type="button" className="shrink-0 px-1.5 text-xs text-muted-foreground max-[400px]:max-w-16 max-[400px]:truncate">{msg("agent.pending.no_plan_mode")}</button>
+        </TooltipButton>
+      ) : filesWait && item.extra?.media?.length && !steering ? (
+        <TooltipButton tooltip={msg("agent.pending.files_wait_description")} side="top">
+          <button type="button" className="shrink-0 px-1.5 text-xs text-muted-foreground max-[400px]:max-w-16 max-[400px]:truncate">{msg("agent.pending.files_wait")}</button>
         </TooltipButton>
       ) : steering ? (
         <TooltipButton tooltip={msg("agent.pending.steering")} side="top">
@@ -157,7 +165,7 @@ function PendingSection({
   onReorder: (ids: string[]) => void;
   rowProps: Pick<
     React.ComponentProps<typeof PendingRow>,
-    "noPlanMode" | "canPromote" | "canEdit" | "onPromote" | "onEdit" | "onRemove"
+    "noPlanMode" | "filesWait" | "canPromote" | "canEdit" | "onPromote" | "onEdit" | "onRemove"
   >;
 }) {
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
@@ -204,6 +212,7 @@ function Tray({
   sendNowReason,
   paused,
   noPlanMode = false,
+  filesWait = false,
   streaming,
   queued,
   steering,
@@ -216,7 +225,7 @@ function Tray({
   onReorderQueued,
   onReorderSteering,
 }: PendingMessagesProps) {
-  const rowProps = { noPlanMode, canPromote, canEdit, onPromote, onEdit, onRemove };
+  const rowProps = { noPlanMode, filesWait, canPromote, canEdit, onPromote, onEdit, onRemove };
   return (
     <RemovableRow
       as="div"

@@ -95,8 +95,11 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 // jsdom has no layout, so the page box gets a fixed place.
 dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
-  const box = this.hasAttribute("data-browser-page");
-  return { left: 100, top: 50, width: box ? 640 : 0, height: box ? 480 : 0 } as DOMRect;
+  // The page box fills its frame, or takes the preset size that its style asks for.
+  const page = this.hasAttribute("data-browser-page");
+  const box = page || this.firstElementChild?.hasAttribute("data-browser-page");
+  const width = page && this.style.width ? parseInt(this.style.width) : 640;
+  return { left: 100, top: 50, width: box ? width : 0, height: box ? 480 : 0 } as DOMRect;
 };
 
 const { createRoot } = await import("react-dom/client");
@@ -400,6 +403,61 @@ async function openMore(host: Element) {
   });
 }
 
+/** Open a submenu of the More menu, and give its items by their text. */
+async function openSub(host: Element, label: string) {
+  await openMore(host);
+  const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) =>
+    e.textContent?.startsWith(label),
+  );
+  assert.ok(row, `a row named ${label}`);
+  await act(async () => row.click());
+  return (text: string) => byText(document, '[role="menuitem"]', text);
+}
+
+const zoomed = (zoom: unknown, more: Record<string, unknown> = {}) => ({
+  ...STATE,
+  tabs: [{ ...STATE.tabs[0], zoom }],
+  ...more,
+});
+
+void it("the More menu sets the zoom of the page", async () => {
+  const fake = installBridge(zoomed(1.25));
+  const { host } = await render();
+  const item = await openSub(host, msg("agent.browser.zoom"));
+  assert.equal(fake.bounds.at(-1), null, "the page hides under the menu");
+  await act(async () => item("150%").click());
+  assert.deepEqual(fake.commands, [{ type: "zoom", factor: 1.5 }]);
+});
+
+void it("no zoom shows for an older desktop app or on the agent's page", async () => {
+  for (const state of [STATE, zoomed(1, { driving: "tab_1" })]) {
+    installBridge(state);
+    const { host, unmount } = await render();
+    await openMore(host);
+    const rows = [...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent!);
+    assert.ok(rows.some((text) => text.startsWith(msg("agent.browser.page_size"))));
+    assert.ok(!rows.some((text) => text.startsWith(msg("agent.browser.zoom"))));
+    await unmount();
+  }
+});
+
+void it("a page size changes the page box, and a size wider than the pane is off", async () => {
+  const fake = installBridge();
+  const { host } = await render();
+  let item = await openSub(host, msg("agent.browser.page_size"));
+  const tablet = item(msg("agent.browser.page_size.tablet"));
+  assert.ok(tablet.hasAttribute("data-disabled"), "768 does not fit in 640");
+  await act(async () => item(msg("agent.browser.page_size.phone")).click());
+  await settle();
+  const box = host.querySelector<HTMLElement>("[data-browser-page]")!;
+  assert.deepEqual([box.style.width, box.style.height], ["390px", "844px"]);
+  assert.deepEqual(fake.bounds.at(-1), { ...PAGE_BOX, width: 390 });
+  item = await openSub(host, msg("agent.browser.page_size"));
+  await act(async () => item(msg("agent.browser.page_size.full")).click());
+  await settle();
+  assert.deepEqual(fake.bounds.at(-1), PAGE_BOX);
+});
+
 void it("the first-run card snoozes with Not now and hides the page while it shows", async () => {
   const fake = installBridge(STATE, { prompt: true });
   const { host } = await render();
@@ -681,6 +739,7 @@ class FakePage {
   failed = () => "";
   canGoBack = () => false;
   canGoForward = () => false;
+  zoom = () => 1;
   load = async (url: string) => {
     await FakePage.slow;
     this.current = url;

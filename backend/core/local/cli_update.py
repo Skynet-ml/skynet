@@ -47,6 +47,9 @@ from . import cli_accounts, cli_busy, cli_compat, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
 from .cli_probe import cli_env, cli_folder_env, probe_env
+from .t3.accounts import engine_account
+from .t3.client import T3DisconnectedError, T3EngineError, T3NotFoundError, T3UnsupportedError
+from .t3.engine import get_engine
 
 _CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases"
 _CODEX_RELEASES = "https://github.com/openai/codex/releases/download"
@@ -60,6 +63,7 @@ _ACP_INDEX_SECONDS = 8.0
 _CACHE_SECONDS = 6 * 3600.0
 _FAILED_CACHE_SECONDS = 300.0
 _UPDATE_SECONDS = 600.0
+_POLL_SECONDS = 1.0
 _STOP_SECONDS = 3.0
 _REASON_CHARS = 300
 _NOT_ON_WINDOWS = "CLI updates from the app are not available on Windows yet."
@@ -918,6 +922,37 @@ async def _run_command(
         return code, output.read().decode("utf-8", "replace")
 
 
+async def _engine_update(provider_id: str) -> tuple[str, str] | None:
+    """Let the chat engine update a CLI, so the update cannot replace the binary under one of its chats.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The engine's final status (``updated``, ``unchanged``, ``busy``, ``failed`` or ``timeout``) and its message.
+        ``None`` when the engine does not run or cannot update this install, and nothing was started.
+    """
+    try:
+        client = get_engine().client()
+    except T3DisconnectedError:
+        return None
+    account = engine_account(provider_id)
+    try:
+        async with asyncio.timeout(_UPDATE_SECONDS):
+            state = await client.call("providers", "startUpdate", account)
+            while state["status"] == "running":
+                await asyncio.sleep(_POLL_SECONDS)
+                state = await client.call("providers", "updateState", account)
+    except TimeoutError:
+        return "timeout", ""
+    except (T3UnsupportedError, T3NotFoundError):
+        return None
+    except T3EngineError as exc:
+        # The engine may already update the CLI, so a second updater must not start.
+        return "failed", exc.message
+    return state["status"], state["message"] or ""
+
+
 async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     """Update a built-in CLI, then read its version again.
 
@@ -934,7 +969,15 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     if path is None or plan is None or plan.argv is None:
         return {"status": "error"}
     before = await asyncio.to_thread(_installed_version, provider_id, path)
-    code, output = await _run_command(provider_id, plan, plan.argv, job)
+    code: int | None
+    by_engine = await _engine_update(provider_id)
+    if by_engine is None:
+        code, output = await _run_command(provider_id, plan, plan.argv, job)
+    else:
+        ended, output = by_engine
+        if ended == "busy":
+            return {"status": "busy"}
+        code = None if ended == "timeout" else int(ended == "failed")
     path = await asyncio.to_thread(find_cli, binary)
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
     if after != before:

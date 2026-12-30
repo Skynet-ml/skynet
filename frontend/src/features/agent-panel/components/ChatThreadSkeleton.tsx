@@ -8,7 +8,7 @@ import { WaitProgress } from "@/shared/ui/wait-progress";
 
 // As CHAT_COLUMN in agent-thread.tsx. An import would pull the thread's code into the first load.
 const COLUMN =
-  "mx-auto w-full max-w-[calc(48rem+1.5rem)] px-3 md:max-w-[calc(48rem+2.5rem)] md:px-5";
+  "mx-auto w-full max-w-[calc(var(--chat-width,48rem)+1.5rem)] px-3 md:max-w-[calc(var(--chat-width,48rem)+2.5rem)] md:px-5";
 
 const TURNS = [
   { asked: "45%", lines: ["96%", "88%", "62%"] },

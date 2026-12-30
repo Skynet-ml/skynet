@@ -18,7 +18,7 @@ from ...local.chat_providers.acp import AcpError
 from ...local.cli_accounts import FIRST
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.session_import import CliSession, SessionMessage
-from ...local.t3.client import T3DisconnectedError
+from ...local.t3.client import T3DisconnectedError, T3UnsupportedError
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, read_session_start
 from ...storage.models import AgentConversationModel, AgentMessageModel
@@ -337,3 +337,165 @@ def test_the_engines_chats_get_rows(folder: Path, monkeypatch: pytest.MonkeyPatc
 
     engine.client = off
     assert http.post("/local/cli-sessions/links").status_code == 503
+
+
+def _use_engine(monkeypatch: pytest.MonkeyPatch, answers: dict[str, object]) -> list[tuple[object, ...]]:
+    """Run a fake engine that gives fixed answers of its import API.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        answers: The answer of each method; an exception is raised.
+
+    Returns:
+        The calls, in their order.
+    """
+    calls: list[tuple[object, ...]] = []
+
+    async def call(_group: str, method: str, *args: object) -> object:
+        """Record a call and answer it.
+
+        Args:
+            _group: The API group.
+            method: The method.
+            *args: Its arguments.
+
+        Returns:
+            The fixed answer.
+        """
+        calls.append((method, *args))
+        answer = answers[method]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(
+        local_session_import, "get_engine", lambda: SimpleNamespace(client=lambda: SimpleNamespace(call=call))
+    )
+    return calls
+
+
+def _no_own_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail a test that starts an ACP CLI outside the engine.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+
+    async def refuse(*_args: object, **_options: object) -> list[CliSession]:
+        """Fail.
+
+        Args:
+            *_args: Unused.
+            **_options: Unused.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("Skynet started the CLI itself")
+
+    monkeypatch.setattr(local_session_import, "list_acp_sessions", refuse)
+
+
+def test_the_engine_lists_and_imports_acp_sessions(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine makes the chat of an ACP session, and Skynet stores no second chat for it.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+    """
+    _no_own_reader(monkeypatch)
+    entries = [
+        {"id": "acp-cursor:old", "title": "Old", "updatedAt": "2026-01-01T00:00:00.000Z"},
+        {"id": "acp-cursor:new", "title": "New", "updatedAt": "2026-01-02T00:00:00.000Z"},
+    ]
+    account = local_session_import.accounts.engine_account("acp:cursor")
+    entries = [{**entry, "id": entry["id"].replace("acp-cursor", account)} for entry in entries]
+    done = [{"sessionId": f"{account}:new", "chatId": "thread:provider:new", "error": None}]
+    calls = _use_engine(monkeypatch, {"scan": entries, "import": done, "used": []})
+    client, store = _app()
+
+    query = {"path": str(folder), "provider": "acp:cursor"}
+    listed = client.get("/local/cli-sessions", params=query).json()["sessions"]
+    assert [(each["id"], each["title"], each["message_count"]) for each in listed] == [
+        ("new", "New", 0),
+        ("old", "Old", 0),
+    ]
+
+    picks = [{key: listed[0][key] for key in ("provider", "account", "id")}]
+    answer = client.post("/local/cli-sessions/import", json={"path": str(folder), "sessions": picks})
+    assert answer.json() == {"imported": ["thread:provider:new"]}
+    assert ("scan", {"folder": str(folder), "account": account}) in calls
+    assert calls[-1] == ("import", [f"{account}:new"])
+    with store._session_factory() as db:
+        assert db.query(AgentConversationModel).count() == 0
+
+
+def test_a_session_of_an_engine_chat_does_not_show_again(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session that a chat of the engine uses is neither listed nor imported.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+    """
+    _use_engine(monkeypatch, {"used": ["one"]})
+    client, _ = _app()
+
+    assert _listed(client, folder) == ["two"]
+    assert _import(client, folder, "one") == []
+
+
+def test_skynet_reads_a_cli_that_the_engine_cannot_list(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An account without a session list in the engine keeps Skynet's own way.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+    """
+    taken_by_call: list[set[tuple[str, str]]] = []
+
+    async def own(
+        provider: str, _root: Path, taken: set[tuple[str, str]], only: set[tuple[str, str, str]] | None = None
+    ) -> list[CliSession]:
+        """List one session as Skynet's own reader.
+
+        Args:
+            provider: The CLI.
+            _root: The folder.
+            taken: The sessions that chats use.
+            only: The picked sessions.
+
+        Returns:
+            The session.
+        """
+        taken_by_call.append(taken)
+        return [CliSession(provider, FIRST, "own", "own", "Own", None, _AT, 0, [])]
+
+    monkeypatch.setattr(local_session_import, "list_acp_sessions", own)
+    _use_engine(monkeypatch, {"scan": T3UnsupportedError("unsupported", "no list"), "used": ["theirs"]})
+    client, _ = _app()
+
+    listed = client.get("/local/cli-sessions", params={"path": str(folder), "provider": "acp:cursor"}).json()
+    assert [each["id"] for each in listed["sessions"]] == ["own"]
+    assert ("acp:cursor", "theirs") in taken_by_call[0]
+
+
+def test_an_import_that_the_engine_refuses_is_an_error(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused session is no silent success, but it does not hide the chats that the same request made.
+
+    Args:
+        folder: The picked folder.
+        monkeypatch: Pytest's patcher.
+    """
+    _no_own_reader(monkeypatch)
+    account = local_session_import.accounts.engine_account("acp:cursor")
+    entry = {"id": f"{account}:one", "title": "One", "updatedAt": ""}
+    refused = [{"sessionId": entry["id"], "chatId": None, "error": "The CLI refused."}]
+    _use_engine(monkeypatch, {"scan": [entry], "import": refused, "used": []})
+    client, _ = _app()
+    acp = {"provider": "acp:cursor", "account": FIRST, "id": "one"}
+    file = {"provider": "claude-code", "account": FIRST, "id": "one"}
+
+    alone = client.post("/local/cli-sessions/import", json={"path": str(folder), "sessions": [acp]})
+    assert (alone.status_code, alone.json()["detail"]) == (502, "The CLI refused.")
+    both = client.post("/local/cli-sessions/import", json={"path": str(folder), "sessions": [acp, file]})
+    assert len(both.json()["imported"]) == 1

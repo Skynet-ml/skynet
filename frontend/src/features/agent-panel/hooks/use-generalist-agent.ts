@@ -20,6 +20,7 @@ import { browserTimeZone } from "@/shared/lib/schedule-rule";
 import { composerSeed, readPref, rememberComposerPick } from "@/features/settings";
 import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { WaitingRequest } from "@/shared/hooks/use-completion-notification";
 import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { knownErrorCodeMessage } from "@/shared/lib/user-error";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
@@ -297,6 +298,8 @@ export interface GeneralistAgentState {
   waitingConversationIds: ReadonlySet<string>;
   /** Busy sessions other than the displayed one (badge / pill signal). */
   backgroundBusyCount: number;
+  /** The approvals and the questions that running chats wait for, of every chat in this window. */
+  waitingRequests: WaitingRequest[];
   /** The displayed chat's compaction in progress, or null. */
   compacting: ChatCompacting | null;
   /** Condense the displayed chat's older messages now (`/compact`). */
@@ -1400,7 +1403,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         });
         patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
         steerQueue.openTurn({
-          ...engineSteerChannel(steerKey, agentSteerChannel(steerKey, applySteer, source)),
+          ...engineSteerChannel(steerKey, agentSteerChannel(steerKey, applySteer, source), onEngine(source, saved?.id, turnPick.model)),
           plans: run.interactionMode === "plan",
         });
       };
@@ -1438,12 +1441,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = run.clientTurnId;
       const steerQueue = steerQueueFor(key);
-      const applySteer = ({ ids, text, modelParts, message_id }: SteerApplied) => {
+      const applySteer = ({ ids, text, modelParts, media, message_id }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
-        if (!text.trim()) return;
+        if (!text.trim() && !media?.length) return;
         const message: AgentMessage = {
           role: "user", content: text, steer: true, createdAt: Date.now(),
           ...(modelParts?.length ? { modelParts } : {}),
+          ...(media?.length ? { media } : {}),
           ...(message_id !== undefined ? { id: message_id } : {}),
         };
         const previousAnchor = steerAnchor;
@@ -3514,6 +3518,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     return count;
   }, [sessions, activeKey]);
 
+  const waitingRequests = React.useMemo(
+    () =>
+      [...sessions].flatMap(([key, session]) =>
+        [
+          ...session.pendingApprovals.map((approval) => approval.id),
+          ...session.inputs.filter((entry) => entry.state === "open").map((entry) => entry.request.requestId),
+        ].map((id) => ({ id, shown: key === activeKey })),
+      ),
+    [sessions, activeKey],
+  );
+
   // A chat off screen whose first turn failed before the server gave it an id, so no list has it.
   const lostStarts = React.useMemo(
     () =>
@@ -3582,6 +3597,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     busyConversationIds,
     waitingConversationIds,
     backgroundBusyCount,
+    waitingRequests,
     compacting: active.compacting,
     compact,
     syncCost,

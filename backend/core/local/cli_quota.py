@@ -770,6 +770,16 @@ def _forget_quota(key: str) -> None:
             kept.pop(key, None)
 
 
+def forget_quota(provider_id: str, account_id: str) -> None:
+    """Forget one account's cached quota, because the chat engine used a reset for it.
+
+    Args:
+        provider_id: The provider, such as ``codex-cli``.
+        account_id: The account.
+    """
+    _forget_quota(_account_key(provider_id, account_id))
+
+
 def use_codex_reset(settings: Settings) -> str:
     """Use one of the Codex account's limit resets.
 

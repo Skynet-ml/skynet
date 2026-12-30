@@ -24,8 +24,13 @@ import {
   AppWindow,
   ArrowSquareOut,
   ArrowsInLineVertical,
+  ArrowsOut,
+  ArrowUp,
   Brain,
   ChatsCircle,
+  Clock,
+  ClockCountdown,
+  Columns,
   CursorText,
   File,
   Globe,
@@ -37,8 +42,10 @@ import {
   Microphone,
   PaperPlaneTilt,
   PencilSimple,
+  PlusMinus,
   SidebarSimple,
   Stack,
+  TextAlignLeft,
   TextT,
   Translate,
 } from "@/shared/ui/icons";
@@ -303,6 +310,15 @@ export function ChatTab() {
           checked={prefs.compactIdle}
           onChange={(compactIdle) => setDevicePrefs({ compactIdle })}
         />
+        {isLocalMode() && (
+          <PrefSwitch
+            icon={Stack}
+            label={msg("settings.chat.compact_background")}
+            description={msg("settings.chat.compact_background.description")}
+            checked={prefs.compactInBackground}
+            onChange={(compactInBackground) => setDevicePrefs({ compactInBackground })}
+          />
+        )}
         <MicrophoneRow value={prefs.microphone} />
         {isLocalMode() && <DictationLanguageRow value={prefs.dictationLanguage} />}
       </section>
@@ -327,6 +343,37 @@ export function ChatTab() {
             <span className="text-xs text-muted-foreground">{msg("settings.code.size.px")}</span>
           </span>
         </SettingsRow>
+        <PrefSelect<DevicePrefs["chatWidth"]>
+          icon={Columns}
+          label={msg("settings.chat.width")}
+          description={msg("settings.chat.width.description")}
+          value={prefs.chatWidth}
+          options={[
+            { value: "comfortable", label: msg("settings.chat.width.comfortable"), icon: TextAlignLeft },
+            { value: "wide", label: msg("settings.chat.width.wide"), icon: Columns },
+            { value: "full", label: msg("settings.chat.width.full"), icon: ArrowsOut },
+          ]}
+          onChange={(chatWidth) => setDevicePrefs({ chatWidth })}
+        />
+        <PrefSelect<DevicePrefs["timeFormat"]>
+          icon={Clock}
+          label={msg("settings.chat.time_format")}
+          description={msg("settings.chat.time_format.description")}
+          value={prefs.timeFormat}
+          options={[
+            { value: "locale", label: msg("settings.chat.time_format.locale"), icon: Translate },
+            { value: "12-hour", label: msg("settings.chat.time_format.12"), icon: Clock },
+            { value: "24-hour", label: msg("settings.chat.time_format.24"), icon: ClockCountdown },
+          ]}
+          onChange={(timeFormat) => setDevicePrefs({ timeFormat })}
+        />
+        <PrefSwitch
+          icon={ArrowUp}
+          label={msg("settings.chat.open_at_last")}
+          description={msg("settings.chat.open_at_last.description")}
+          checked={prefs.openAtLastMessage}
+          onChange={(openAtLastMessage) => setDevicePrefs({ openAtLastMessage })}
+        />
         <PrefSwitch
           icon={ListChecks}
           label={msg("settings.chat.steps")}
@@ -340,6 +387,13 @@ export function ChatTab() {
           description={msg("settings.chat.thinking.description")}
           checked={prefs.showThinking}
           onChange={(showThinking) => setDevicePrefs({ showThinking })}
+        />
+        <PrefSwitch
+          icon={PlusMinus}
+          label={msg("settings.chat.math")}
+          description={msg("settings.chat.math.description")}
+          checked={prefs.renderMath}
+          onChange={(renderMath) => setDevicePrefs({ renderMath })}
         />
         <PrefSwitch
           icon={CursorText}

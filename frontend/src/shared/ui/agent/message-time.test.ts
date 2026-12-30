@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  clockLocale,
   messageTimeText,
   minuteClockNow,
   parseMessageTime,
@@ -175,4 +176,21 @@ test("capitalizes the day name in English only, as Codex does", () => {
   assert.equal(separatorParts(at(2026, 10, 12, 9, 5), now, "en-GB").date, "Today");
   const fr = new Intl.RelativeTimeFormat("fr", { numeric: "auto" }).format(0, "day");
   assert.equal(separatorParts(at(2026, 10, 12, 9, 5), now, "fr").date, fr);
+});
+
+test("the user's clock choice changes each time in a chat, and only the time", () => {
+  const ms = at(2026, 10, 11, 14, 5);
+  const show = (locale: string) => {
+    const text = messageTimeText(ms, now, locale)!;
+    const { date, time } = separatorParts(ms, now, locale);
+    return [plain(text.label), plain(text.tooltip), date, plain(time)];
+  };
+  assert.equal(clockLocale("en-US", "locale"), "en-US");
+  assert.deepEqual(show(clockLocale("en-US", "24-hour")), ["14:05", "Yesterday 14:05", "Yesterday", "14:05"]);
+  assert.deepEqual(show(clockLocale("en-US", "12-hour")), show("en-US"));
+  assert.match(show(clockLocale("he-IL", "12-hour"))[3]!, /^2:05/);
+  const midnight = at(2026, 10, 11, 0, 5);
+  assert.equal(separatorParts(midnight, now, clockLocale("en-US", "24-hour")).time, "00:05");
+  const recent = messageTimeText(now - 5 * MIN, now, clockLocale("en-US", "24-hour"))!;
+  assert.match(recent.spoken, /14:37$/);
 });

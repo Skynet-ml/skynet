@@ -150,12 +150,12 @@ export function withLineComments(
   if (!comments.length) return midTurn;
   return {
     ...midTurn,
-    steer: (message) => {
-      midTurn.steer(changed(message, (text) => joinLineComments(text.trim(), comments)));
+    steer: (message, extra) => {
+      midTurn.steer(changed(message, (text) => joinLineComments(text.trim(), comments)), extra);
       clear?.();
     },
-    queue: (message) => {
-      midTurn.queue(changed(message, (text) => joinLineComments(text.trim(), comments)));
+    queue: (message, extra) => {
+      midTurn.queue(changed(message, (text) => joinLineComments(text.trim(), comments)), extra);
       clear?.();
     },
   };

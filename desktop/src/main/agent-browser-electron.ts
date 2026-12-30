@@ -144,6 +144,8 @@ class ElectronTab implements PageTab {
         allowRunningInsecureContent: false,
         navigateOnDragDrop: false,
         spellcheck: false,
+        // By default all tabs of one site share a zoom, so the user's zoom would change a tab that the agent uses.
+        zoomMode: "isolated",
         // A page the agent drives must keep its timers when the pane is closed.
         backgroundThrottling: false,
       },
@@ -269,6 +271,13 @@ class ElectronTab implements PageTab {
   }
   canGoForward(): boolean {
     return this.view.webContents.navigationHistory.canGoForward();
+  }
+  zoom(): number {
+    // Chromium keeps the zoom as a level, so the factor comes back with a rounding error.
+    return Math.round(this.view.webContents.getZoomFactor() * 100) / 100;
+  }
+  setZoom(factor: number): void {
+    this.view.webContents.setZoomFactor(factor);
   }
   async load(url: string): Promise<void> {
     await this.attach();

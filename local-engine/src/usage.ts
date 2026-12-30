@@ -31,6 +31,12 @@ export function createUsage({ connection }: Context): UsageApi {
                 resetCredits: usageLimits.resetCredits?.availableCount ?? 0,
                 nextCreditId: usageLimits.resetCredits?.nextCreditId ?? null,
                 creditExpiresAt: usageLimits.resetCredits?.nextExpiresAt ?? null,
+                resetOptions: (usageLimits.resetCredits?.options ?? []).map(({ creditId, label, availableCount, expiresAt }) => ({
+                  creditId,
+                  label,
+                  count: availableCount,
+                  expiresAt: expiresAt ?? null,
+                })),
               } as const,
             ]
           : [],

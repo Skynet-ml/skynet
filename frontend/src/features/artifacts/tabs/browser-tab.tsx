@@ -18,6 +18,8 @@ import {
   ArrowClockwise,
   ArrowLeft,
   ArrowRight,
+  CaretRight,
+  Check,
   DotsThree,
   Eraser,
   Globe,
@@ -32,6 +34,10 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
@@ -123,6 +129,55 @@ function usePageBounds(
       void bridge.setBounds(null).catch(() => undefined);
     };
   }, [bridge, box, shown]);
+}
+
+/** The zoom steps, inside the range that the desktop app allows. */
+const ZOOM_LEVELS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2];
+
+const PAGE_SIZES = {
+  full: null,
+  tablet: { width: 768, height: 1024 },
+  phone: { width: 390, height: 844 },
+} as const;
+
+type PageSize = keyof typeof PAGE_SIZES;
+
+/** One submenu of the More menu: the present choice on its row, and a check on it inside. */
+function ChoiceMenu({
+  label,
+  choices,
+  value,
+  onChoose,
+}: {
+  label: string;
+  choices: Array<{ id: string; label: string; disabled?: boolean }>;
+  value: string;
+  onChoose: (id: string) => void;
+}) {
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        <span className="flex-1 truncate text-start">{label}</span>
+        <span className="text-muted-foreground">{choices.find((c) => c.id === value)?.label}</span>
+        <CaretRight aria-hidden className="size-3 text-muted-foreground rtl:-scale-x-100" />
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent>
+        {choices.map((choice) => (
+          <DropdownMenuItem
+            key={choice.id}
+            disabled={choice.disabled}
+            onSelect={() => onChoose(choice.id)}
+          >
+            <span className="flex-1 text-start">{choice.label}</span>
+            <Check
+              aria-hidden
+              className={cn("size-4 shrink-0 text-primary", choice.id !== value && "invisible")}
+            />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
 }
 
 // Only portal content on the body counts, so a list inside the page layout never hides the page.
@@ -402,6 +457,10 @@ function BrowserPane({
   }, [bridge, browserHome]);
   usePageBinding(bridge, state, loaded, shown, tab, ctx);
   const box = React.useRef<HTMLDivElement>(null);
+  const frame = React.useRef<HTMLDivElement>(null);
+  const [size, setSize] = React.useState<PageSize>("full");
+  // The free width when the menu opened: a preset that does not fit would show another size than its name.
+  const [room, setRoom] = React.useState(0);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const [importStart, setImportStart] = React.useState<ImportScreen>("choose");
@@ -461,7 +520,10 @@ function BrowserPane({
     [bridge],
   );
   const onMenuOpenChange = (open: boolean) => {
-    if (open) hidePage();
+    if (open) {
+      hidePage();
+      setRoom(frame.current?.getBoundingClientRect().width ?? 0);
+    }
     setMenuOpen(open);
   };
   const promptAction = React.useCallback(
@@ -496,6 +558,10 @@ function BrowserPane({
     event.stopPropagation();
     run(command);
   };
+
+  const preset = blank ? null : PAGE_SIZES[size];
+  // The desktop app shows the agent's page at 100 %, because the agent clicks by the page's own pixels.
+  const zoom = !blank && page.active && state.driving !== page.tabId ? page.zoom : null;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
@@ -547,7 +613,7 @@ function BrowserPane({
           onNavigate={(url) => run({ type: "navigate", url })}
           inputRef={addressBar}
         />
-        {(canImport || canClear) && (
+        {(canImport || canClear || !blank) && (
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -560,6 +626,38 @@ function BrowserPane({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {zoom !== null && (
+                <ChoiceMenu
+                  label={msg("agent.browser.zoom")}
+                  value={String(zoom)}
+                  choices={ZOOM_LEVELS.map((level) => ({
+                    id: String(level),
+                    label: `${Math.round(level * 100)}%`,
+                  }))}
+                  onChoose={(level) => run({ type: "zoom", factor: Number(level) })}
+                />
+              )}
+              {!blank && (
+                <ChoiceMenu
+                  label={msg("agent.browser.page_size")}
+                  value={size}
+                  choices={[
+                    { id: "full", label: msg("agent.browser.page_size.full") },
+                    {
+                      id: "tablet",
+                      label: msg("agent.browser.page_size.tablet"),
+                      disabled: room < PAGE_SIZES.tablet.width,
+                    },
+                    {
+                      id: "phone",
+                      label: msg("agent.browser.page_size.phone"),
+                      disabled: room < PAGE_SIZES.phone.width,
+                    },
+                  ]}
+                  onChoose={(id) => setSize(id as PageSize)}
+                />
+              )}
+              {!blank && (canImport || canClear) && <DropdownMenuSeparator />}
               {canImport && (
                 <DropdownMenuItem onSelect={() => openImport("choose")}>
                   <UploadSimple aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -611,14 +709,21 @@ function BrowserPane({
       ) : (
         <div aria-hidden className="h-px shrink-0 bg-border" />
       )}
-      <div ref={box} data-browser-page className="relative flex min-h-0 flex-1 flex-col">
-        {blank && (
-          <EmptyState
-            icon={Globe}
-            text={msg("artifacts.new_tab")}
-            description={msg("agent.browser.empty")}
-          />
-        )}
+      <div ref={frame} className="flex min-h-0 flex-1 items-center justify-center">
+        <div
+          ref={box}
+          data-browser-page
+          className="relative flex size-full max-h-full max-w-full flex-col"
+          style={preset ?? undefined}
+        >
+          {blank && (
+            <EmptyState
+              icon={Globe}
+              text={msg("artifacts.new_tab")}
+              description={msg("agent.browser.empty")}
+            />
+          )}
+        </div>
       </div>
       {cardShown && info && (
         <ImportCard onImport={() => openImport("list")} onSnooze={snooze} onTimeout={hideCard} />

@@ -3103,3 +3103,72 @@ void it("a pane that joins a running build shows its progress after 5 seen secon
     respond = RESPOND;
   }
 });
+
+/** Press Chrome's key for the last closed tab; tells whether the pane took it. */
+const pressReopen = async () => {
+  const event = new window.KeyboardEvent("keydown", {
+    key: "T",
+    shiftKey: true,
+    ...(/Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }),
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => void document.body.dispatchEvent(event));
+  return event.defaultPrevented;
+};
+const closeFront = (host: HTMLElement) =>
+  act(async () =>
+    host
+      .querySelector('[role="group"] [aria-current="true"]')!
+      .closest("[data-chip]")!
+      .querySelector<HTMLButtonElement>(":scope button:last-child")!
+      .click(),
+  );
+
+void it("the desktop app opens closed tabs again, the last one first, and never a terminal", async () => {
+  Object.assign(window, { skynetDesktop: {} });
+  const env = (window as unknown as { __APP_ENV__?: unknown }).__APP_ENV__;
+  Object.assign(window, { __APP_ENV__: { ...(env as object), localMode: true } });
+  try {
+    let shown = 0;
+    const view = await mount(
+      <PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => void (shown += 1)} />,
+    );
+    await open({ kind: "changes", ref: null, preview: false });
+    await open({ kind: "setup", ref: null, preview: false });
+    await open({ kind: "subagents", ref: null, preview: false });
+    await open({ kind: "terminal", ref: null, preview: false });
+    const all = rows(view.host).map((r) => r.text);
+    assert.equal(all.length, 4);
+    await closeFront(view.host);
+    await closeFront(view.host);
+    await closeFront(view.host);
+    assert.equal(rows(view.host).length, 1);
+    shown = 0;
+
+    assert.equal(await pressReopen(), true);
+    assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+    await pressReopen();
+    assert.deepEqual(
+      rows(view.host).map((r) => r.text),
+      [all[0], all[1], all[2]],
+    );
+    assert.equal(shown, 2);
+    await pressReopen();
+    assert.equal(rows(view.host).length, 3, "the closed terminal stays closed");
+    await view.unmount();
+  } finally {
+    Object.assign(window, { __APP_ENV__: env });
+    delete (window as { skynetDesktop?: unknown }).skynetDesktop;
+  }
+});
+
+void it("a browser keeps its own key for a closed tab", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "setup", ref: null, preview: false });
+  await open({ kind: "subagents", ref: null, preview: false });
+  await closeFront(view.host);
+  assert.equal(await pressReopen(), false);
+  assert.equal(rows(view.host).length, 1);
+  await view.unmount();
+});

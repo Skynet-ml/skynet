@@ -110,6 +110,11 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
     [],
   ],
   "settings/components/SlackConnectionSection.tsx": [["notifications.channel.slack"]],
+  "settings/components/UpkeepSettings.tsx": [
+    ["worktrees", "engine_database", "engine_files", "app_database", "app_files"].map(
+      (name) => `settings.upkeep.size.${name}`,
+    ),
+  ],
   "settings/components/WorktreeSettings.tsx": [["settings.worktrees.folder", "settings.worktrees.setup"]],
 };
 

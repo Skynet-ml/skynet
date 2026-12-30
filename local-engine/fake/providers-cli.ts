@@ -21,6 +21,7 @@ const write = (state: object) => {
   writeFileSync(file, JSON.stringify(state));
 };
 const args = process.argv.slice(2);
+const version = process.env["FAKE_VERSION"] ?? "0.159.0";
 const lines = createInterface({ input: process.stdin });
 
 function login(): void {
@@ -43,7 +44,7 @@ function login(): void {
 }
 
 if (args.includes("--version")) {
-  console.log("codex-cli 0.159.0");
+  console.log(`codex-cli ${version}`);
   process.exit(0);
 } else if (args.length === 0) {
   lines.once("line", (typed) => (typed.trim() === "/login" ? login() : process.exit(4)));
@@ -64,7 +65,7 @@ if (args.includes("--version")) {
     if (id === undefined || method === undefined) return;
     const { email, used = 0, credits = 0 } = read();
     const answers: Record<string, () => object> = {
-      initialize: () => ({ userAgent: "codex_cli_rs/0.159.0 (fake)", codexHome: folder, platformFamily: "unix", platformOs: "macos" }),
+      initialize: () => ({ userAgent: `codex_cli_rs/${version} (fake)`, codexHome: folder, platformFamily: "unix", platformOs: "macos" }),
       "account/read": () => ({ account: email ? { type: "chatgpt", email, planType: "plus" } : null, requiresOpenaiAuth: true }),
       "account/logout": () => (write({ used }), {}),
       "skills/list": () => ({ data: [] }),

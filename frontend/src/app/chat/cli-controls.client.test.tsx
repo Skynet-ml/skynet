@@ -268,6 +268,7 @@ function engineSnapshot(account?: string) {
     checkpoints: [],
     hasEarlier: false,
     steer: null,
+    steerFiles: null,
     messages: [{ ...message, id: turn.messageId, role: "user", text: turn.text }],
   };
 }

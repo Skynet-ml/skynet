@@ -460,7 +460,12 @@ export function createEngineTurns(link: EngineLink) {
   }
 
   /** A message into the running turn. It keeps the account, model and options of that turn. */
-  const nextMessage = ({ chat }: ChatSnapshot, messageId: string, text: string): EngineTurnInput => ({
+  const nextMessage = (
+    { chat }: ChatSnapshot,
+    messageId: string,
+    text: string,
+    attachments: NonNullable<EngineTurnInput["attachments"]>,
+  ): EngineTurnInput => ({
     chatId: chat.id,
     messageId,
     text,
@@ -470,6 +475,7 @@ export function createEngineTurns(link: EngineLink) {
     folder: "",
     title: chat.title,
     delivery: "steer",
+    ...(attachments.length ? { attachments } : {}),
   });
 
   /** The turn of a steer key, when it still runs and the engine has its message. */
@@ -537,13 +543,21 @@ export function createEngineTurns(link: EngineLink) {
     },
 
     /** Sends a message into the running turn. Null when the turn does not take it any more. */
-    async steer(steerKey: string, messageId: string, text: string): Promise<string | null> {
+    async steer(
+      steerKey: string,
+      messageId: string,
+      text: string,
+      attachments: NonNullable<EngineTurnInput["attachments"]> = [],
+    ): Promise<string | null> {
       const entry = await runningTurn(steerKey);
       if (!entry || entry.over) return null;
       const chat = await link.call<ChatSnapshot>("threads", "get", entry.chatId);
       // Without a running turn the engine would start a new one, which the chat does not follow.
       if (!chat.activeTurnId || (entry.turnId && chat.activeTurnId !== entry.turnId) || chat.steer !== true) return null;
-      await send(nextMessage(chat, messageId, text));
+      // T3 stops the turn for files that its CLI cannot take in it, so such a message must not go.
+      if (attachments.length && !chat.steerFiles)
+        throw Object.assign(new Error("This CLI takes no files during a turn."), { code: "unsupported" });
+      await send(nextMessage(chat, messageId, text, attachments));
       return messageId;
     },
 

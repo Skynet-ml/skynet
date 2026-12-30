@@ -29,6 +29,7 @@ from pydantic.alias_generators import to_camel
 from ...config import settings
 from ...local import worktrees
 from ...local.picked_folders import is_picked
+from ...local.t3 import accounts
 from ...local.t3.client import T3Client, T3EngineError
 from ...local.t3.engine import get_engine
 from ...local.t3.tools import tool_server_for
@@ -60,7 +61,7 @@ _CALLS = {
     "chatSettings": {"get", "change"},
     "models": {"list", "listClis", "preferences", "setFavorite", "setDefault"},
     "providers": {"list", "refresh", "save", "remove", "searchRegistry", "signOut", "setUsageAccess"},
-    "usage": {"limits", "accounts", "context"},
+    "usage": {"limits", "accounts", "context", "redeemReset"},
     "suggestions": {"enabled"},
     "import": {"scan", "import"},
     "changes": {"turns", "repositories", "preview", "commits"},
@@ -339,7 +340,10 @@ def create_local_engine_router() -> APIRouter:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
                 raise _not_a_method()
-            return JSONResponse({"result": await get_engine().client().call(group, method, *body.args)})
+            result = await get_engine().client().call(group, method, *body.args)
+            if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
+                await asyncio.to_thread(accounts.limits_reset, body.args[0])
+            return JSONResponse({"result": result})
         except T3EngineError as error:
             return _refusal(error)
 

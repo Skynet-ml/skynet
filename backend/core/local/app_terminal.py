@@ -8,6 +8,9 @@ The agent hands work to the user with ``terminal_run``: it types one checked com
 and presses Enter, and the user finishes a sign-in, a password or a long-running process in
 the tab. Prompt marks (:mod:`core.local.shell_integration`) tell when the shell waits and
 when a command runs. A shell with no marks falls back to asking ``ps``.
+
+A chat of the local engine has the engine's own shell in place of a shell of Skynet
+(:mod:`core.local.t3.terminal`). Both kinds are in the same table, so the tab and the tools see the same one.
 """
 
 from __future__ import annotations
@@ -67,6 +70,11 @@ _TERMINAL_REPLY = re.compile(
 class AppTerminal(TerminalSession):
     """A chat's shell; ``id`` changes when the shell starts again, so a view resets its offset."""
 
+    # Whether the local engine runs the shell.
+    engine = False
+    # Whether only the connection to the shell ended, and the shell can still run.
+    lost = False
+
     def __init__(self, opened_by: Literal["agent", "user"] = "user") -> None:
         """Set up the shell with a new id.
 
@@ -119,6 +127,10 @@ class AppTerminal(TerminalSession):
             # With no prompt marks, nothing else ends the half line: Enter, Ctrl+C or Ctrl+U do.
             self.typed_since_prompt = self.marks is not None or data[-1] not in "\r\x03\x15"
         self.write(data)
+
+    def leave(self) -> None:
+        """Let the shell go when the backend stops. A shell of this process ends with it."""
+        self.kill()
 
     def foreground_busy(self) -> bool:
         """Ask ``ps`` whether a command, not the shell, holds the terminal.
@@ -221,6 +233,7 @@ def ensure(
     chat_folder: Path | None = None,
     accounts: Mapping[str, str] | None = None,
     cwd: Path | None = None,
+    engine: Callable[[Literal["agent", "user"]], AppTerminal] | None = None,
 ) -> AppTerminal:
     """Return the chat's running shell, and start one when there is none.
 
@@ -233,6 +246,8 @@ def ensure(
             that already runs keeps the accounts it started with.
         accounts: The CLI accounts that the user picked and did not send yet, by provider id.
         cwd: The folder that a new shell starts in; ``None`` is the home folder.
+        engine: Opens the engine's shell, for a chat of the engine; it takes who starts the shell. The accounts
+            and the folder then come from the engine.
 
     Returns:
         The running shell.
@@ -256,20 +271,42 @@ def ensure(
         found = _TERMINALS.get(chat_id)
         # ``status`` changes a moment after the shell's end, so a new shell must not wait for it.
         if found is not None and found.status == "running" and (found.proc is None or found.proc.poll() is None):
-            return found
+            if engine is None or found.engine or _tab_of(chat_id) != 0 or not _unused(found):
+                return found
+            # The new chat's own shell, from before the engine knew the chat. ``kill`` can wait for some seconds.
+            threading.Thread(target=found.kill, daemon=True).start()
         # The Terminal tab replaces an ended shell by itself, and the agent must still be able to stop it.
         if found is not None and found.opened_by == "agent" and not found.user_typed:
             opened_by = "agent"
-        terminal = AppTerminal(opened_by)
-        argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
-        if nonce is not None:
-            terminal.marks = MarkReader(nonce)
-        terminal.start(env, cwd=cwd, argv=argv)
+        if engine is not None:
+            terminal = engine(opened_by)
+            if found is not None and found.lost:
+                # The same shell goes on, so the user's work in it stays the user's.
+                terminal.opened_by, terminal.user_typed = found.opened_by, found.user_typed
+                terminal.typed_since_prompt = found.typed_since_prompt
+        else:
+            terminal = AppTerminal(opened_by)
+            argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
+            if nonce is not None:
+                terminal.marks = MarkReader(nonce)
+            terminal.start(env, cwd=cwd, argv=argv)
         _TERMINALS[chat_id] = terminal
         if draft_owner is not None and draft not in _DRAFTS:
             _DRAFTS[draft] = _Draft(draft_owner, time.monotonic())
             _watch_draft(draft, _DRAFT_IDLE_SECONDS)
         return terminal
+
+
+def _unused(terminal: AppTerminal) -> bool:
+    """Tell whether the engine's shell can take the place of a shell of Skynet.
+
+    Args:
+        terminal: The running shell.
+
+    Returns:
+        ``True`` at a prompt, when the user did nothing in the shell that a new one would lose.
+    """
+    return not terminal.user_typed and terminal.phase() == "idle"
 
 
 def _draft_of(chat_id: str) -> str:
@@ -473,7 +510,7 @@ def close_all() -> None:
                 _forget_draft(draft)
         if found:
             with ThreadPoolExecutor(max_workers=len(found)) as pool:
-                list(pool.map(AppTerminal.kill, found))
+                list(pool.map(lambda shell: shell.leave(), found))
         remove_folder()
 
 
@@ -677,7 +714,7 @@ async def wait_for_end(terminal: AppTerminal, wait: float) -> None:
         terminal: The shell.
         wait: The longest wait, in seconds.
     """
-    if terminal.marks is None:
+    if terminal.marks is None and not terminal.engine:
         await settle(terminal, wait)
         return
     await _until(lambda: terminal.phase() != "running", wait)

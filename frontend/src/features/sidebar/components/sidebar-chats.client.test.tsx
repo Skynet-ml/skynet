@@ -1590,6 +1590,9 @@ void test("the chat keys open chats from any place, and an open dialog holds the
     // A browser owns Cmd+1.
     assert.equal((await pressKey("1", "Digit1", { metaKey: true })).defaultPrevented, false);
     assert.deepEqual(pushes, ["/chat?chat=a"], container.innerHTML);
+    // The composer asks for the same step after a send.
+    await React.act(async () => void window.dispatchEvent(new window.Event("app:next-chat")));
+    assert.deepEqual(pushes.splice(1), ["/chat?chat=a"]);
     const dialog = document.createElement("div");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("data-state", "open");

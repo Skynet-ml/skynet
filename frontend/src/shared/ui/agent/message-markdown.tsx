@@ -20,7 +20,7 @@ import {
   type CodePalette,
 } from "@/shared/lib/code-appearance";
 import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
-import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { isDriveHref, parseFileHref } from "@/shared/lib/file-links";
 import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
@@ -383,6 +383,15 @@ function CodeBlock({
   );
 }
 
+/** A formula's TeX between its delimiters, for a user who turned math off. */
+function MathSource({ tex, display }: { tex: string; display: boolean }) {
+  return (
+    <code dir="ltr" className={cn("whitespace-pre-wrap", display && "my-2 block text-left")}>
+      {display ? `$$${tex}$$` : `\\(${tex}\\)`}
+    </code>
+  );
+}
+
 function MathFallback({ tex }: { tex: string }) {
   return <code dir="ltr">{tex}</code>;
 }
@@ -396,6 +405,7 @@ function MathFormula({
   display: boolean;
   onError?: () => void;
 }) {
+  if (!useDevicePrefs().renderMath) return <MathSource tex={tex} display={display} />;
   return (
     <React.Suspense fallback={<MathFallback tex={tex} />}>
       <MarkdownMath tex={tex} display={display} onError={onError} />
@@ -986,6 +996,7 @@ function LiveVisualization({ code }: { code: string }) {
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
   const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } = React.useContext(MarkdownContext);
+  const drawMath = useDevicePrefs().renderMath;
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -1032,7 +1043,7 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
       className="max-h-96 max-w-full"
       onError={() => setSvgFailed(true)}
     />
-  ) : isMathFence(language) && !mathFailed ? (
+  ) : isMathFence(language) && drawMath && !mathFailed ? (
     // TeX that KaTeX cannot draw, such as a whole document, shows as highlighted code.
     <MathFormula tex={code} display onError={onMathError} />
   ) : language.toLowerCase() === "mermaid" && !mermaidFailed ? (

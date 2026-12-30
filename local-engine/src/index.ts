@@ -18,6 +18,7 @@ import { createPullRequests } from "./pull-requests.ts";
 import { withSavedPicks } from "./saved-picks.ts";
 import { Shell } from "./shell.ts";
 import { createSlashCommands } from "./slash-commands.ts";
+import { createStorage } from "./storage.ts";
 import { createStream } from "./stream.ts";
 import { createSuggestions } from "./suggestions.ts";
 import { createTerminal } from "./terminal.ts";
@@ -61,6 +62,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     terminal: createTerminal(context),
     mcp,
     import: createImport(context, pending),
+    storage: createStorage(context),
     changes: createChanges(context),
     git: createGit(context),
     pullRequests: createPullRequests(context),

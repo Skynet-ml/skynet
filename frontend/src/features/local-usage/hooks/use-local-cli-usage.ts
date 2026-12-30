@@ -4,7 +4,7 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
-import { engineCall } from "@/features/local-engine";
+import { engineCall, EngineError } from "@/features/local-engine";
 import type { UsageCli } from "@/shared/lib/cli-providers";
 import {
   ACCOUNT_NAMES_CHANGED_EVENT,
@@ -21,7 +21,8 @@ import type {
   CliResetResult,
 } from "../lib/cli-usage";
 import { isRefreshing, mergeLoadingQuotas } from "../lib/cli-usage";
-import { type EngineLimit, lacksLimits, withEngineLimits } from "../lib/engine-limits";
+import { updateId } from "../lib/cli-update";
+import { type EngineLimit, type EngineUsageAccount, lacksLimits, withEngineLimits } from "../lib/engine-limits";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
@@ -84,19 +85,23 @@ async function fetchCliUsage(): Promise<CliUsageReport> {
   });
   if (!res.ok) throw new Error(`local cli usage ${res.status}`);
   const report = (await res.json()) as CliUsageReport;
-  if (lacksLimits(report)) void readEngineLimits();
-  return withEngineLimits(report, engineLimits, engineAccountId);
+  const canReset = report.clis.some(({ cli }) => cli === "claude" || cli === "codex");
+  if (canReset || lacksLimits(report)) void readEngineLimits();
+  return withEngineLimits(report, engineUsage.limits, engineAccountId, engineUsage.accounts);
 }
 
-let engineLimits: readonly EngineLimit[] = [];
+let engineUsage: { limits: readonly EngineLimit[]; accounts: readonly EngineUsageAccount[] } = { limits: [], accounts: [] };
 
 /** Read the engine's limits. The report does not wait for them: a change shows with the read after it. */
 async function readEngineLimits(): Promise<void> {
   if (!(await engineReady())) return;
   try {
-    const limits = await engineCall<EngineLimit[]>("usage", "limits");
-    if (JSON.stringify(limits) === JSON.stringify(engineLimits)) return;
-    engineLimits = limits;
+    const [limits, accounts] = await Promise.all([
+      engineCall<EngineLimit[]>("usage", "limits"),
+      engineCall<EngineUsageAccount[]>("usage", "accounts"),
+    ]);
+    if (JSON.stringify({ limits, accounts }) === JSON.stringify(engineUsage)) return;
+    engineUsage = { limits, accounts };
     window.dispatchEvent(new Event(ENGINE_LIMITS_EVENT));
   } catch {
     // Without the engine, the report has what Skynet's own readers found.
@@ -122,8 +127,62 @@ export function useLastCliUsage(): CliUsageReport | null {
   );
 }
 
-/** Use one of an account's free limit resets; `credit` is the Claude reset that the user picked. */
-export async function postCliReset(cli: UsageCli, account: string, credit?: string): Promise<CliResetResult> {
+const runningResets = new Map<string, Promise<CliResetResult>>();
+// The path of a reset that ended with no clear answer. Only that path knows the request, so it alone can ask again
+// without a second reset.
+const unclearResets = new Map<string, boolean>();
+
+/**
+ * Use one of an account's free limit resets; `credit` is the Claude reset that the user picked, and `engine` says that
+ * the local chat engine offered it. A reset cannot be undone: while one runs, a second call for the account waits for
+ * its answer, and a reset never goes to the other path after an unclear answer.
+ */
+export function redeemReset(cli: UsageCli, account: string, credit?: string, engine = false): Promise<CliResetResult> {
+  const id = `${cli}/${account}`;
+  const running = runningResets.get(id);
+  if (running) return running;
+  const byEngine = unclearResets.get(id) ?? engine;
+  const started = (byEngine ? engineReset(cli, account, credit) : postCliReset(cli, account, credit))
+    .catch((): CliResetResult => ({ outcome: "error" }))
+    .then((result) => {
+      if (result.outcome === "error") unclearResets.set(id, byEngine);
+      else unclearResets.delete(id);
+      return result;
+    })
+    .finally(() => runningResets.delete(id));
+  runningResets.set(id, started);
+  return started;
+}
+
+async function engineReset(cli: UsageCli, account: string, credit?: string): Promise<CliResetResult> {
+  try {
+    const { outcome, warning } = await engineCall<{ outcome: CliResetResult["outcome"]; warning: string | null }>(
+      "usage",
+      "redeemReset",
+      engineAccountId(updateId(cli), account),
+      credit ?? null,
+    );
+    await readEngineLimits();
+    return outcome === "reset" && warning ? { outcome, reason: "limitsUnconfirmed" } : { outcome };
+  } catch (error) {
+    // The engine says why only in its text.
+    const signedOut = error instanceof EngineError && /^Sign in to /.test(error.message);
+    return signedOut ? { outcome: "error", reason: "signedOut" } : { outcome: "error" };
+  }
+}
+
+/** Let the local chat engine read an account's plan use; true when the engine stored the allow. */
+export async function allowEngineUsage(provider: string, account: string): Promise<boolean> {
+  try {
+    await engineCall("providers", "setUsageAccess", engineAccountId(provider, account), "allowed");
+  } catch {
+    return false;
+  }
+  await readEngineLimits();
+  return true;
+}
+
+async function postCliReset(cli: UsageCli, account: string, credit?: string): Promise<CliResetResult> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/reset`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

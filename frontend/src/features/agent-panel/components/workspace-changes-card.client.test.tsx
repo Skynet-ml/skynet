@@ -1367,6 +1367,10 @@ void test("a button puts the old and the new lines side by side", async () => {
   assert.equal(numbers(), 1);
   await click(button(dialog(), "Split diff"));
   assert.equal(numbers(), 2);
+  assert.match(JSON.stringify({ ...localStorage }), /diffLayout\\*":\\*"split/, "a reload keeps it");
+  await closeDialog();
+  await openLocal();
+  assert.equal(numbers(), 2);
   await click(button(dialog(), "Unified diff"));
   assert.equal(numbers(), 1);
 });

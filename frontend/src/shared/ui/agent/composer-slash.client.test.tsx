@@ -24,7 +24,7 @@ import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
 import { parseMarkdown, serializeMarkdown } from "./rich-markdown/markdown";
 import { show } from "./__fixtures__/written";
-import type { Message, ModelParts, Written } from "./model-parts";
+import { asMessage, type Message, type ModelParts, type Written } from "./model-parts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -2387,5 +2387,40 @@ void test("Cmd+Enter starts a new chat in the background, and steers in a runnin
     await mod.unmount();
   } finally {
     setDevicePrefs({ sendKey: DEFAULT_DEVICE_PREFS.sendKey });
+  }
+});
+
+void test("files go with a message during a reply when the turn takes them", async () => {
+  const extra = { media: [{ id: "shot", name: "shot.png", kind: "image" as const, url: "blob:shot" }] };
+  let ready = false;
+  const composer = await mount("look", true, undefined, undefined, {
+    mediaWaiting: true,
+    composeMidTurn: () => (ready ? { message: asMessage({ text: "look", modelParts: [] }), extra } : null),
+  });
+  await composer.press("Enter", { metaKey: true });
+  assert.deepEqual({ sent: composer.sent, drafts: composer.drafts }, { sent: [], drafts: [] }, "an upload still runs");
+  ready = true;
+  await composer.press("Enter", { metaKey: true });
+  assert.deepEqual({ sent: composer.sent, drafts: composer.drafts }, { sent: ["steer:look"], drafts: [""] });
+  await composer.unmount();
+});
+
+void test("Cmd+Alt+Enter sends and opens a new chat, and Shift opens the next one", async () => {
+  for (const streaming of [false, true]) {
+    const gone: unknown[] = [];
+    const extra = { onSubmitAndGo: (to: string, sent: boolean) => void gone.push([to, sent]) };
+    const composer = await mount("go", streaming, undefined, undefined, extra);
+    await composer.press("Enter", { metaKey: true, altKey: true });
+    assert.deepEqual(gone, [["new", streaming]]);
+    assert.equal(composer.sent.length, streaming ? 1 : 0, "the running reply gets the message first");
+    await composer.unmount();
+    const next = await mount("go", streaming, undefined, undefined, extra);
+    await next.press("Enter", { ctrlKey: true, altKey: true, shiftKey: true });
+    assert.deepEqual(gone[1], ["next", streaming]);
+    await next.unmount();
+    const empty = await mount("", streaming, undefined, undefined, extra);
+    await empty.press("Enter", { metaKey: true, altKey: true });
+    assert.equal(gone.length, 2, "nothing to send keeps the chat");
+    await empty.unmount();
   }
 });

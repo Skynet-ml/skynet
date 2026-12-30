@@ -148,6 +148,9 @@ test("scan lists the stored sessions of an ACP agent, and an imported one contin
     entries = await acpEntries();
   }
   assert.deepEqual(entries.map((entry) => entry.title).sort(), ["First old session", "Second old session"]);
+  const one = { folder, account: FAKE_ACCOUNT };
+  assert.deepEqual((await chat.import.scan(one)).map((entry) => entry.title).sort(), ["First old session", "Second old session"], "one account and folder");
+  await assert.rejects(chat.import.scan({ folder, account: "claudeAgent" }), { code: "unsupported" });
   const [result] = await chat.import.import([`${FAKE_ACCOUNT}:old-1`]);
   assert.equal(result?.error, null);
   const chatId = result!.chatId!;
@@ -160,6 +163,10 @@ test("scan lists the stored sessions of an ACP agent, and an imported one contin
   view.stop();
   assert.match((await talk(chatId)).at(-1)![1]!, /continued old-1/);
   assert.deepEqual((await acpEntries()).map((entry) => entry.title), ["Second old session"]);
+  assert.deepEqual((await chat.import.scan(one)).map((entry) => entry.title), ["Second old session"]);
+  const used = await chat.import.used(folder);
+  assert.deepEqual([...used].sort(), [CLAUDE_ID, CODEX_ID, "old-1"].sort(), "the sessions of the imported chats");
+  assert.deepEqual(await chat.import.used("/no/such/project"), []);
 });
 
 const modeOf = async (chatId: string) => (await chat.threads.list()).find((entry) => entry.id === chatId)?.permissionMode;

@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "CLI kontrol sunucusu kapalı. Önce Skynet ayarlarından açın.",
     "mcp.client_not_found": "Bu bağlantı artık yok.",
     "agent.branch.busy": "Şu anda bu klasörde \"{chat}\" sohbeti çalışıyor. Bitince dalı değiştirin.",
-    "agent.branch.failed": "Git dalı değiştirmedi: {reason}"
+    "agent.branch.failed": "Git dalı değiştirmedi: {reason}",
+    "agent.restart.engine_off": "Uygulama bu yanıt sırasında kapandı. Sohbet motoru başlamadığı için yanıt devam edemiyor. Devam etmek için bir mesaj gönderin.",
+    "agent.restart.account_removed": "Uygulama bu yanıt sırasında kapandı. Yanıtın hesabı kaldırıldığı için yanıt devam edemiyor. Devam etmek için başka bir hesap seçip bir mesaj gönderin.",
+    "agent.restart.failed": "Uygulama bu yanıt sırasında kapandı ve Skynet yanıtı sürdüremedi. Devam etmek için bir mesaj gönderin."
   }
 }

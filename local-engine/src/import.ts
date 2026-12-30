@@ -5,6 +5,9 @@ import { projectFor } from "./project.ts";
 import { ORCHESTRATION, WS_METHODS, id, type RpcInput } from "./t3.ts";
 import { LocalChatError, type ImportApi } from "./types.ts";
 
+/** T3 reads a whole chat to say which sessions it used, so only a few are read at a time. */
+const READS_AT_ONCE = 6;
+
 type Entry = Awaited<ReturnType<ImportApi["scan"]>>[number];
 type Result = Awaited<ReturnType<ImportApi["import"]>>[number];
 type AcpSession = RpcInput<typeof WS_METHODS.serverImportAcpRegistrySession>;
@@ -14,6 +17,8 @@ export function createImport(context: Context, pending?: PendingImports): Import
   const { connection, shell } = context;
   /** How to import each entry of the last scan. */
   let found = new Map<string, () => Promise<ReadonlyArray<string>>>();
+  /** The CLI sessions of each chat, for as long as the chat does not change. */
+  const used = new Map<string, { readonly updatedAt: string; readonly sessions: ReadonlyArray<string> }>();
 
   /** T3 has no call for the projects alone. The first item of the list stream has them all. */
   async function projects() {
@@ -57,11 +62,12 @@ export function createImport(context: Context, pending?: PendingImports): Import
   }
 
   return {
-    async scan() {
+    async scan(only) {
       await shell.ready();
-      const next = new Map<string, () => Promise<ReadonlyArray<string>>>();
+      // A scan of one account keeps the entries of the others, so each of them can still be imported.
+      const next = only ? found : new Map<string, () => Promise<ReadonlyArray<string>>>();
       const entries: Entry[] = [];
-      const { candidates } = await connection.call(WS_METHODS.agentSessionsScan, {});
+      const { candidates } = only ? { candidates: [] } : await connection.call(WS_METHODS.agentSessionsScan, {});
       for (const { path, title, sources, threadCount, lastActiveAt } of candidates) {
         const entryId = `folder:${path}`;
         next.set(entryId, () => importFolder(path));
@@ -69,8 +75,11 @@ export function createImport(context: Context, pending?: PendingImports): Import
       }
 
       const { providers } = await connection.call(WS_METHODS.serverGetConfig, {});
-      const accounts = providers.filter((provider) => provider.enabled && provider.nativeSessions?.canList);
-      for (const project of accounts.length ? await projects() : []) {
+      const accounts = providers.filter((provider) => provider.enabled && provider.nativeSessions?.canList && (!only || provider.instanceId === only.account));
+      if (only && accounts.length === 0) throw new LocalChatError("unsupported", `T3 has no session list for the account ${only.account}.`);
+      const target = only && (await projectFor(context, only.folder));
+      const all = accounts.length ? await projects() : [];
+      for (const project of target ? all.filter((entry) => entry.id === target) : all) {
         for (const { instanceId, driver } of accounts) {
           let cursor: string | undefined;
           try {
@@ -84,7 +93,7 @@ export function createImport(context: Context, pending?: PendingImports): Import
                 // T3 runs an imported session in the project's folder, so a session of another folder does not belong to it.
                 if (session.cwd !== project.workspaceRoot || (session.importedThreadId && !session.nativeHistoryPending)) continue;
                 const entryId = `${instanceId}:${session.sessionId}`;
-                if (next.has(entryId)) continue;
+                if (!only && next.has(entryId)) continue;
                 const title = session.title?.trim() || null;
                 const updatedAt = session.updatedAt?.trim() || null;
                 next.set(entryId, () => importAcp({ instanceId, projectId: project.id, sessionId: session.sessionId, title: title && id(title), updatedAt: updatedAt && id(updatedAt) }));
@@ -99,6 +108,25 @@ export function createImport(context: Context, pending?: PendingImports): Import
       }
       found = next;
       return entries;
+    },
+
+    async used(folder) {
+      await shell.ready();
+      const projectId = shell.projectIdForFolder(folder);
+      const chats = shell.summaries().filter((chat) => shell.thread(chat.id).projectId === projectId);
+      const sessions = new Set<string>();
+      for (let start = 0; start < chats.length; start += READS_AT_ONCE) {
+        await Promise.all(chats.slice(start, start + READS_AT_ONCE).map(async ({ id: chatId, updatedAt }) => {
+          let known = used.get(chatId);
+          if (known?.updatedAt !== updatedAt) {
+            const { providerThreads } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId) });
+            known = { updatedAt, sessions: providerThreads.flatMap((entry) => entry.nativeThreadRef?.nativeId ?? []) };
+            used.set(chatId, known);
+          }
+          for (const session of known.sessions) sessions.add(session);
+        }));
+      }
+      return [...sessions];
     },
 
     async import(sessionIds) {

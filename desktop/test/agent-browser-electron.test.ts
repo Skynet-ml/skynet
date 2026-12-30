@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fake = vi.hoisted(() => ({
   userData: "",
   session: {} as Record<string, unknown>,
-  views: [] as { webContents: FakeContents; visible: boolean }[],
+  views: [] as { webContents: FakeContents; visible: boolean; options: { webPreferences: Record<string, unknown> } }[],
   loadError: null as Error | null,
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => void>(),
@@ -50,6 +50,11 @@ class FakeContents extends EventEmitter {
   getURL = () => this.url;
   getTitle = () => "";
   isLoading = () => false;
+  factor = 1;
+  getZoomFactor = () => this.factor;
+  setZoomFactor = (factor: number) => {
+    this.factor = factor;
+  };
   isDestroyed = () => false;
   setWindowOpenHandler(fn: (details: { url: string }) => unknown) {
     this.popup = fn;
@@ -69,7 +74,7 @@ vi.mock("electron", () => ({
   session: { fromPartition: () => fake.session },
   WebContentsView: class {
     webContents = new FakeContents();
-    constructor() {
+    constructor(readonly options: { webPreferences: Record<string, unknown> }) {
       fake.views.push(this);
     }
     visible = false;
@@ -374,6 +379,17 @@ describe("setupAgentBrowser", () => {
     contents.emit("destroyed");
     (view as { webContents: unknown }).webContents = undefined;
   }
+
+  it("zooms only the page of the command, and answers a bad value with an error", async () => {
+    openWindow();
+    await call("browser:command", { type: "new", url: "https://example.com/a" });
+    await call("browser:command", { type: "new", url: "https://example.com/b" });
+    expect(await call("browser:command", { type: "zoom", factor: 1.5 })).toEqual({ ok: true });
+    expect(await call("browser:command", { type: "zoom", factor: "big" })).toEqual({ error: "The zoom is not a number." });
+    expect(fake.views.map((view) => view.webContents.factor)).toEqual([1, 1.5]);
+    // Without this, Electron gives one zoom to all tabs of a site.
+    expect(fake.views[0].options.webPreferences.zoomMode).toBe("isolated");
+  });
 
   it("hides the page when the app's page reloads, crashes or goes, and keeps each stop", async () => {
     openWindow();

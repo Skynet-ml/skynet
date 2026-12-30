@@ -24,21 +24,22 @@ after(() => dom.window.close());
 
 test("a change of a setting reaches the engine one time", async () => {
   const root = createRoot(dom.window.document.getElementById("root")!);
-  const View = (props: { chat: string | null; mode: PermissionMode; compact: boolean }) => {
-    useEngineChatSettings(props.chat, props.mode, props.compact);
+  const View = (props: { chat: string | null; mode: PermissionMode; compact: boolean; background: boolean }) => {
+    useEngineChatSettings(props.chat, props.mode, props.compact, props.background);
     return null;
   };
-  const show = async (chat: string | null, mode: PermissionMode, compact: boolean) => {
+  const show = async (chat: string | null, mode: PermissionMode, compact: boolean, background = false) => {
     sent.length = 0;
-    await React.act(async () => root.render(React.createElement(View, { chat, mode, compact })));
+    await React.act(async () => root.render(React.createElement(View, { chat, mode, compact, background })));
     return [...sent];
   };
-  const change = (permissionMode: PermissionMode, idleCompaction: string) => [["chatSettings", "change", { permissionMode, idleCompaction }]];
+  const change = (permissionMode: PermissionMode, idleCompaction: string, backgroundCompaction = false) => [["chatSettings", "change", { permissionMode, idleCompaction, backgroundCompaction }]];
   assert.deepEqual(await show(null, "auto", true), []);
   assert.deepEqual(await show("hosted", "auto", true), []);
   assert.deepEqual(await show("engine", "auto", true), change("auto", "onReturn"));
   assert.deepEqual(await show("engine", "auto", true), []);
   assert.deepEqual(await show("engine", "auto", false), change("auto", "off"));
   assert.deepEqual(await show("engine", "full-access", false), change("full-access", "off"));
+  assert.deepEqual(await show("engine", "full-access", false, true), change("full-access", "off", true));
   await React.act(async () => root.unmount());
 });

@@ -4,15 +4,25 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import {
+  getStorageSizes,
   getUpkeepSwitch,
   putUpkeepSwitch,
   runStorageCleanup,
   type StorageCleanupReport,
+  type StorageSizes,
   type UpkeepSwitch,
 } from "@/shared/lib/api";
+import { formatBytes } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowClockwise, HardDrive, Trash } from "@/shared/ui/icons";
+import {
+  ArrowClockwise,
+  Database,
+  FolderOpen,
+  GitBranch,
+  HardDrive,
+  Trash,
+} from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 
@@ -56,6 +66,60 @@ function keptText(reason: string): string {
   }
 }
 
+/** The space that each part uses. A part that does not say its size has no row. */
+function StorageSizeRows({ sizes }: { sizes: StorageSizes }) {
+  const free = sizes.engine_database_free;
+  const rows = [
+    {
+      key: "worktrees",
+      icon: GitBranch,
+      label: msg("settings.upkeep.size.worktrees"),
+      description: msg("settings.upkeep.size.worktrees.description"),
+      bytes: sizes.worktrees,
+    },
+    {
+      key: "engine_database",
+      icon: Database,
+      label: msg("settings.upkeep.size.engine_database"),
+      description: free
+        ? formatMsg("settings.upkeep.size.engine_database.free", { size: formatBytes(free) })
+        : msg("settings.upkeep.size.engine_database.description"),
+      bytes: sizes.engine_database,
+    },
+    {
+      key: "engine_files",
+      icon: FolderOpen,
+      label: msg("settings.upkeep.size.engine_files"),
+      description: msg("settings.upkeep.size.engine_files.description"),
+      bytes: sizes.engine_files,
+    },
+    {
+      key: "app_database",
+      icon: Database,
+      label: msg("settings.upkeep.size.app_database"),
+      description: msg("settings.upkeep.size.app_database.description"),
+      bytes: sizes.app_database,
+    },
+    {
+      key: "app_files",
+      icon: FolderOpen,
+      label: msg("settings.upkeep.size.app_files"),
+      description: msg("settings.upkeep.size.app_files.description"),
+      bytes: sizes.app_files,
+    },
+  ];
+  return rows.map(
+    ({ key, icon, label, description, bytes }) =>
+      bytes !== null && (
+        <SettingsRow key={key} icon={icon} label={label} description={description} inline>
+          <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+            {formatBytes(bytes)}
+          </span>
+        </SettingsRow>
+      ),
+  );
+}
+
 /** What the desktop app does by itself: continue the cut turns, and remove what deleted chats left. */
 export function UpkeepSettings() {
   const [restart, setRestart] = useUpkeepSwitch("chat-restart");
@@ -63,6 +127,17 @@ export function UpkeepSettings() {
   const [asking, setAsking] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [report, setReport] = React.useState<StorageCleanupReport | null>(null);
+  const [sizes, setSizes] = React.useState<StorageSizes | null>(null);
+  // A cleanup changes the sizes, so its report reads them again.
+  React.useEffect(() => {
+    let gone = false;
+    getStorageSizes()
+      .then((read) => !gone && setSizes(read))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [report]);
   if (restart === null || cleanup === null) return null;
   const run = () => {
     setRunning(true);
@@ -116,6 +191,7 @@ export function UpkeepSettings() {
           ))}
         </div>
       )}
+      {sizes && <StorageSizeRows sizes={sizes} />}
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}

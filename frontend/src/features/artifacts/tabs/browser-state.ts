@@ -17,6 +17,8 @@ export interface BrowserPage {
   agent: boolean;
   /** The tab opened for one address, such as a link or a popup. Always false from an older desktop app. */
   addressed: boolean;
+  /** The page zoom, where 1 is the page's own size; null from an older desktop app, which has none. */
+  zoom: number | null;
 }
 
 /** The desktop app sends at most 128 KB of image, which is about 175,000 characters. */
@@ -137,6 +139,8 @@ export type BrowserCommand =
   | { type: "reload" | "close"; tabId?: string }
   | { type: "select" | "takeover"; tabId: string }
   | { type: "select-index"; index: number }
+  /** The zoom of the page that shows; the desktop app limits it. */
+  | { type: "zoom"; factor: number }
   | { type: "select-step"; step: 1 | -1 };
 
 /** The Mac preload bridge for the built-in browser (`desktop/src/preload`). */
@@ -202,6 +206,7 @@ export function parseBrowserState(raw: unknown): BrowserState {
       loading: tab.loading === true,
       agent: tab.agent === true,
       addressed: tab.addressed === true,
+      zoom: typeof tab.zoom === "number" && Number.isFinite(tab.zoom) ? tab.zoom : null,
     });
   }
   const driving = tabs.some((t) => t.tabId === value.driving) ? (value.driving as string) : null;

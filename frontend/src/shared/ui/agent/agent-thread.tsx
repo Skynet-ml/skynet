@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { cn } from "@/shared/lib/utils";
 import { ArrowDown } from "@/shared/ui/icons";
 
@@ -18,6 +19,8 @@ interface AgentThreadProps {
   scrollDeps?: readonly unknown[];
   /** Changes when the user sends a message; the thread then follows the bottom again. */
   followKey?: unknown;
+  /** The saved chat on view, or null while it loads; a new one opens where Settings > Chat says. */
+  openKey?: string | null;
   emptyState?: React.ReactNode;
   isEmpty?: boolean;
   /** The agent is writing a reply; the jump-to-latest button plays the reply loop. */
@@ -30,11 +33,11 @@ interface AgentThreadProps {
 }
 
 /**
- * Claude's desktop composer column: at most 48rem of content plus a gutter on each side,
- * 0.75rem and 1.25rem from `md`, so the composer is at most 768px wide and centred.
+ * The composer column: at most `--chat-width` of content (Settings > Chat, 48rem by default)
+ * plus a gutter on each side, 0.75rem and 1.25rem from `md`, so the composer is centred.
  */
 export const CHAT_COLUMN =
-  "mx-auto w-full max-w-[calc(48rem+1.5rem)] px-3 md:max-w-[calc(48rem+2.5rem)] md:px-5";
+  "mx-auto w-full max-w-[calc(var(--chat-width,48rem)+1.5rem)] px-3 md:max-w-[calc(var(--chat-width,48rem)+2.5rem)] md:px-5";
 
 /**
  * CHAT_COLUMN's content edges inside the scroll box. The side is measured from the thread
@@ -42,12 +45,13 @@ export const CHAT_COLUMN =
  * scrollbar no wider than the side moves no edge.
  */
 const THREAD_COLUMN =
-  "[--chat-side:max(0.75rem,(100cqw-48rem)/2)] md:[--chat-side:max(1.25rem,(100cqw-48rem)/2)] ps-(--chat-side) pe-[calc(var(--chat-side)-(100cqw-100%))]";
+  "[--chat-side:max(0.75rem,(100cqw-var(--chat-width,48rem))/2)] md:[--chat-side:max(1.25rem,(100cqw-var(--chat-width,48rem))/2)] ps-(--chat-side) pe-[calc(var(--chat-side)-(100cqw-100%))]";
 
 export function AgentThread({
   children,
   scrollDeps = [],
   followKey,
+  openKey = null,
   emptyState,
   isEmpty,
   streaming = false,
@@ -125,6 +129,21 @@ export function AgentThread({
     // without a scroll event.
     else if (jumpTimer.current === undefined && isNearBottom(el)) handleScroll();
   }, [children, scrollDeps, handleScroll]);
+
+  // Runs after the pin above, so a chat that opens can leave the end. A chat that still
+  // writes its reply stays at the end, as the user's own first message makes a chat too.
+  const openedRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || openKey === openedRef.current) return;
+    const last = openKey ? [...el.querySelectorAll("[data-user-message]")].at(-1) : undefined;
+    if (openKey && !last) return;
+    openedRef.current = openKey;
+    if (!last || streaming || !readDevicePrefs().openAtLastMessage) return;
+    // 16 px matches the thread's padding, as a jump from the rail does.
+    el.scrollTop += last.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+    readPosition();
+  }, [openKey, streaming, children, readPosition]);
 
   // Siblings mounting below the thread (answer choices, a growing composer)
   // shrink this box AFTER the effect above ran, sliding the last lines — the

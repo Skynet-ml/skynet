@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Context } from "./context.ts";
 import { openPty, type PtyOutput } from "./pty.ts";
 import { id, WS_METHODS, type RpcStreamValue, type ServerConfig, type ServerProvider } from "./t3.ts";
-import { LocalChatError, type AccountInfo, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
+import { LocalChatError, type AccountInfo, type CliUpdate, type ProvidersApi, type SignInSession, type SignInStep, type TerminalSession } from "./types.ts";
 
 interface Login {
   readonly binary: string;
@@ -63,6 +63,30 @@ function toAccount(provider: ServerProvider): AccountInfo {
   };
 }
 
+/** `providerMaintenanceRunner.ts:58` and `:459`: T3 has no other sign of an update that could not begin. */
+const UPDATE_BUSY = /^Active turns or a running server|An update is already running/;
+
+/** T3 names itself in some of its update texts. */
+const updateText = (message: string) => message.replaceAll("T3 Code", "Skynet");
+
+function toUpdate(provider: ServerProvider | undefined): CliUpdate {
+  const state = provider?.updateState;
+  const message = state?.message ? updateText(state.message) : null;
+  switch (state?.status) {
+    case "queued":
+    case "running":
+      return { status: "running", message };
+    case "succeeded":
+      return { status: "updated", message };
+    case "unchanged":
+      return { status: "unchanged", message };
+    case "failed":
+      return { status: message !== null && UPDATE_BUSY.test(message) ? "busy" : "failed", message };
+    default:
+      return { status: "failed", message: "The result of the update is not known." };
+  }
+}
+
 /**
  * T3 keeps each Antigravity sign-in in a private profile and gives it only to its own processes, not to its
  * terminals (`antigravityAuthSupport.ts:206-262`, `terminal/Manager.ts:2272`). A login without it signs in elsewhere.
@@ -83,6 +107,7 @@ function antigravity(config: ServerConfig, account: string): { login: string; en
 
 export function createProviders(context: Context): ProvidersApi {
   const { connection } = context;
+  const updates = new Map<string, CliUpdate>();
   const readConfig = () => connection.call(WS_METHODS.serverGetConfig, {});
   const list = async () => (await readConfig()).providers.map(toAccount);
   const refresh = async (account?: string) => {
@@ -135,7 +160,7 @@ export function createProviders(context: Context): ProvidersApi {
     };
     let quiet: NodeJS.Timeout | undefined;
     const onOutput = (output: PtyOutput) => {
-      if (ended) return;
+      if (ended || output.type === "activity") return;
       if (output.type === "exit") {
         end(output.code === 0 ? null : output.code === null ? "The terminal closed before the command ended." : `The command ended with code ${output.code}.`);
         return;
@@ -359,6 +384,29 @@ export function createProviders(context: Context): ProvidersApi {
     async searchRegistry(query) {
       const { agents } = await connection.call(WS_METHODS.serverSearchAcpRegistry, { query });
       return agents.map(({ id, name, version, description }) => ({ id, name, version, description }));
+    },
+
+    async startUpdate(account) {
+      const { driver, versionAdvisory } = find(await readConfig(), account);
+      // First, because T3 can report that a CLI cannot be updated while its update runs.
+      const other = updates.get(account);
+      if (other?.status === "running") return other;
+      if (versionAdvisory?.canUpdate !== true) throw new LocalChatError("unsupported", `The engine cannot update ${account}.`);
+      const started: CliUpdate = { status: "running", message: null };
+      updates.set(account, started);
+      connection.call(WS_METHODS.serverUpdateProvider, { provider: driver, instanceId: id(account) }).then(
+        ({ providers }) => updates.set(account, toUpdate(providers.find(({ instanceId }) => instanceId === account))),
+        (error: LocalChatError) => {
+          // The update goes on in T3 without this connection, and T3 keeps its state.
+          if (error.code === "disconnected") updates.delete(account);
+          else updates.set(account, { status: UPDATE_BUSY.test(error.message) || error.message.includes("already running") ? "busy" : "failed", message: updateText(error.message) });
+        },
+      );
+      return started;
+    },
+
+    async updateState(account) {
+      return updates.get(account) ?? toUpdate(find(await readConfig(), account));
     },
 
     async signIn(account, onStep) {

@@ -7,6 +7,7 @@ import { engineWatch } from "./client";
 type Listener = (chats: readonly ChatSummary[]) => void;
 
 const listeners = new Set<Listener>();
+const endListeners = new Set<() => void>();
 let chats: readonly ChatSummary[] | null = null;
 let ids: ReadonlySet<string> = new Set();
 let stop: (() => void) | null = null;
@@ -27,12 +28,17 @@ export function usesEngine({
   return isLocalMode() && (isHostCliModelId(model) || isEngineChat(chatId));
 }
 
-/** Calls back with the engine's full chat list now and after each change. Call the result to stop. */
-export function watchEngineChats(cb: Listener): () => void {
+/**
+ * Calls back with the engine's full chat list now and after each change. Call the result to stop.
+ * `onEnd` tells that the engine is off or failed, so no turn runs in it.
+ */
+export function watchEngineChats(cb: Listener, onEnd?: () => void): () => void {
   if (!isLocalMode()) return () => {};
   // One function given twice must still count as two callers.
   const listener: Listener = (value) => cb(value);
+  const ended = () => onEnd?.();
   listeners.add(listener);
+  endListeners.add(ended);
   if (chats) listener(chats);
   stop ??= engineWatch<readonly ChatSummary[]>(
     "threads",
@@ -46,10 +52,12 @@ export function watchEngineChats(cb: Listener): () => void {
     (error) => {
       // The watch ended for good, so the next caller starts a new one.
       if (error.code !== "disconnected" || error.reason === "off" || error.reason === "failed") stop = null;
+      if (error.reason === "off" || error.reason === "failed") for (const each of [...endListeners]) each();
     },
   );
   return () => {
     listeners.delete(listener);
+    endListeners.delete(ended);
     if (listeners.size > 0) return;
     stop?.();
     stop = null;

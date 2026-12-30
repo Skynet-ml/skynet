@@ -403,3 +403,22 @@ test("a turn whose end never came is read from the chat itself", async () => {
   assert.equal(out.all("done").length, 1);
   assert.equal(out.text(), "Hello\n\n\nrm=yes\nEnd\n");
 });
+
+test("files go into the running turn only when T3 says that the CLI takes them there", async () => {
+  let steerFiles: boolean | null = true;
+  const world = engine({ "threads.get": () => withMessage(real.steer, "m1", { activeTurnId: turnOf(real.steer), steer: true, steerFiles }) });
+  const done = world.turns.run("key", input("steer", "m1"), reader().sink);
+  await tick();
+  await world.push("steer", upTo(real.steer, "message_patch"));
+  world.sent.length = 0;
+  assert.equal(await world.turns.steer("key", "s1", "look", files), "s1");
+  assert.deepEqual(world.sent.map((sent) => [sent.delivery, sent.attachments]), [["steer", files]]);
+  for (const answer of [false, null]) {
+    steerFiles = answer;
+    await assert.rejects(world.turns.steer("key", "s2", "look", files), { code: "unsupported" });
+  }
+  assert.equal(world.sent.length, 1, "T3 would stop the turn for such a message");
+  assert.equal(await world.turns.steer("key", "s3", "only text"), "s3");
+  await world.push("steer", real.steer.slice(5));
+  await done;
+});

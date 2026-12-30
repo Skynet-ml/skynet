@@ -24,6 +24,13 @@ export function requestSidebarToggle(): void {
   window.dispatchEvent(new Event(SIDEBAR_TOGGLE_EVENT));
 }
 
+export const NEXT_CHAT_EVENT = "app:next-chat";
+
+/** Ask the sidebar to open the chat after the open one, in the order that its list shows. */
+export function requestNextChat(): void {
+  window.dispatchEvent(new Event(NEXT_CHAT_EVENT));
+}
+
 /** Tell listeners the sidebar's collapsed flag. */
 export function announceSidebarState(collapsed: boolean): void {
   lastCollapsed = collapsed;

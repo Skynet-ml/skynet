@@ -1038,3 +1038,59 @@ test("a message with files goes back to the composer; one that changes the chat 
   assert.equal(editableInComposer({ ...item, extra: { wizardState: {} } }), false);
   assert.equal(editableInComposer({ ...item, extra: { hidden: true } }), false);
 });
+
+const picture = { media: [{ id: "shot", name: "shot.png", kind: "image" as const, url: "blob:shot" }] };
+
+test("a message with files joins a turn that takes files", async () => {
+  const { queue, sent } = setup();
+  const posted: unknown[] = [];
+  queue.setBusy(true);
+  queue.openTurn({ post: async (message, media) => (posted.push([message, media]), "s1"), withdraw: async () => ({ ids: [], delivered: [] }), files: () => true });
+  assert.equal(queue.getSnapshot().files, "join");
+  queue.steer("", undefined, picture);
+  await flush();
+  assert.deepEqual(posted, [["", picture.media]]);
+  assert.deepEqual(queue.getSnapshot().queued, []);
+  // A waiting message with only files can still go now; one with more than files cannot.
+  queue.enqueue("later", picture);
+  queue.enqueue("tagged", { ...picture, modelTags: [{ start: 0 }] } as never);
+  for (const { id } of queue.getSnapshot().queued) queue.promote(id);
+  await flush();
+  assert.deepEqual(posted.slice(1), [["later", picture.media]]);
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["tagged"]);
+  assert.deepEqual(sent, []);
+});
+
+test("a message with files waits, with its files, when the CLI takes none in a turn", async () => {
+  const { queue } = setup();
+  let takes = true;
+  let posts = 0;
+  queue.setBusy(true);
+  queue.openTurn({
+    post: async () => {
+      posts += 1;
+      takes = false;
+      return null;
+    },
+    withdraw: async () => ({ ids: [], delivered: [] }),
+    files: () => takes,
+  });
+  queue.steer("first", undefined, picture);
+  await flush();
+  queue.steer("second", undefined, picture);
+  await flush();
+  const { files, queued } = queue.getSnapshot();
+  assert.equal(posts, 1);
+  assert.equal(files, "wait");
+  assert.deepEqual(queued.map((item) => [item.text, item.extra]), [["first", picture], ["second", picture]]);
+});
+
+test("without a word about files, a turn takes text only", async () => {
+  const { queue } = setup();
+  queue.setBusy(true);
+  queue.openTurn({ post: async () => assert.fail("sent"), withdraw: async () => ({ ids: [], delivered: [] }) });
+  queue.steer("see", undefined, picture);
+  await flush();
+  assert.equal(queue.getSnapshot().files, undefined);
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.extra), [picture]);
+});

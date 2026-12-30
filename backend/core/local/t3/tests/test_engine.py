@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 from ....config import settings
+from ....platform_compat import IS_WINDOWS, new_group_kwargs
 from .. import accounts
 from ..client import T3Client, T3DisconnectedError
-from ..engine import T3Engine
+from ..engine import T3Engine, _end_leftovers
 
 Noted = Callable[[str], list[dict[str, Any]]]
 
@@ -178,6 +179,21 @@ async def test_a_fatal_exit_code_does_not_start_again(engine_data: Path, noted: 
     assert refused.value.reason == "failed"
     assert refused.value.message == engine.status()["message"]
     await engine.stop()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows cannot find the processes of an ended parent")
+@pytest.mark.parametrize(("sleep", "seconds"), [("0.3", 5.0), ("30", 0.2)])
+async def test_the_server_of_a_lost_engine_is_gone_before_the_next_start(sleep: str, seconds: float) -> None:
+    """A chat server that outlives its engine ends by itself, or is killed after the wait."""
+    process = await asyncio.create_subprocess_exec(
+        "/bin/sh", "-c", f"sleep {sleep} >/dev/null & echo $!", stdout=asyncio.subprocess.PIPE, **new_group_kwargs()
+    )
+    assert process.stdout is not None
+    server = int(await process.stdout.readline())
+    await process.wait()
+    assert _alive(server)
+    await _end_leftovers(process, seconds)
+    await _until(lambda: not _alive(server))
 
 
 async def test_another_exit_code_starts_again(engine_data: Path, noted: Noted) -> None:

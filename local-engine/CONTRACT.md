@@ -56,7 +56,7 @@ await sidecar.stop();   // SIGTERM; exit code 0 [ran]
 - **One client for each server.** A second sign-in with the same token ends the first one. The first client then gets the state `closed` and the error `refused`; it does not connect again. Skynet must open one `LocalChat` and share it, through `main.ts`.
 - **The token signs in for 24 hours after the server start.** An open client keeps its own session for 30 days. A new engine process always starts a new server, so it has a new token. [read]
 - `stateFile` remembers imported chats whose permission mode T3 did not confirm. No message passes for such a chat before T3 confirms `approval-required`, also after a restart. [ran] Set it whenever `import` is used. `main.ts` sets it.
-- After a crash of the server during a turn, T3 starts its own turn to continue the work. After a clean stop during a turn, the turn ends as stopped, and nothing starts by itself. [ran]
+- After a crash of the server during a turn, T3 starts its own turn to continue the work. After a clean stop during a turn, the turn ends as stopped. The next start of the server also starts its own turn to continue it. [ran]
 - `src/main.ts` is the process that the desktop app starts. Its header describes stdin, stdout and exit codes. It starts T3 again after a crash.
 - A browser on another origin needs `T3CODE_DEV_ALLOWED_ORIGINS` or a same-origin proxy. [read] Node needs neither.
 - Off in our start: telemetry, OpenTelemetry, provider update checks and installs, and the model manifest download. `enableProviderUpdateChecks: false` also stops the manifest download. [read] These are supported settings (`QUIET_SETTINGS`, `QUIET_ENV`).

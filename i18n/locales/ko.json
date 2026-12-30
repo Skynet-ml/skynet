@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "CLI 제어 서버가 꺼져 있습니다. 먼저 Skynet 설정에서 켜세요.",
     "mcp.client_not_found": "이 연결은 더 이상 존재하지 않습니다.",
     "agent.branch.busy": "지금 \"{chat}\" 채팅이 이 폴더에서 작업 중입니다. 끝나면 브랜치를 바꾸세요.",
-    "agent.branch.failed": "Git이 브랜치를 바꾸지 않았습니다: {reason}"
+    "agent.branch.failed": "Git이 브랜치를 바꾸지 않았습니다: {reason}",
+    "agent.restart.engine_off": "이 답변 중에 앱이 종료되었습니다. 채팅 엔진이 시작되지 않아 답변을 이어갈 수 없습니다. 계속하려면 메시지를 보내세요.",
+    "agent.restart.account_removed": "이 답변 중에 앱이 종료되었습니다. 사용하던 계정이 제거되어 답변을 이어갈 수 없습니다. 다른 계정을 선택하고 메시지를 보내 계속하세요.",
+    "agent.restart.failed": "이 답변 중에 앱이 종료되었고 Skynet이 답변을 이어가지 못했습니다. 계속하려면 메시지를 보내세요."
   }
 }

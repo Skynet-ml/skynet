@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "Der CLI-Steuerungsserver ist aus. Schalte ihn zuerst in den Einstellungen von Skynet ein.",
     "mcp.client_not_found": "Diese Verbindung gibt es nicht mehr.",
     "agent.branch.busy": "Der Chat „{chat}“ arbeitet gerade in diesem Ordner. Wechsle den Branch, wenn er fertig ist.",
-    "agent.branch.failed": "Git hat den Branch nicht gewechselt: {reason}"
+    "agent.branch.failed": "Git hat den Branch nicht gewechselt: {reason}",
+    "agent.restart.engine_off": "Die App wurde während dieser Antwort geschlossen. Die Antwort kann nicht fortgesetzt werden, weil die Chat-Engine nicht gestartet ist. Senden Sie eine Nachricht, um weiterzumachen.",
+    "agent.restart.account_removed": "Die App wurde während dieser Antwort geschlossen. Die Antwort kann nicht fortgesetzt werden, weil ihr Konto entfernt wurde. Wählen Sie ein anderes Konto und senden Sie eine Nachricht, um weiterzumachen.",
+    "agent.restart.failed": "Die App wurde während dieser Antwort geschlossen, und Skynet konnte die Antwort nicht fortsetzen. Senden Sie eine Nachricht, um weiterzumachen."
   }
 }

@@ -191,3 +191,16 @@ def test_a_refused_account_does_not_stop_the_others() -> None:
     assert [row.engine_id for row in kept] == ["pi", "githubCopilot", "acp-kimi"]
     engine.refuse = None
     assert len(asyncio.run(accounts.sync(engine))) == 4  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize("added", [False, True])
+def test_a_reset_ends_the_limit_of_only_its_own_account(added: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine names an account in its own way, and the limit of every other account stays."""
+    account_id = cli_accounts.add("codex-cli").id if added else cli_accounts.FIRST
+    forgotten = []
+    monkeypatch.setattr(accounts.cli_accounts, "clear_limit", lambda *names: forgotten.append(names))
+    monkeypatch.setattr(accounts.cli_quota, "forget_quota", lambda *names: forgotten.append(names))
+    accounts.limits_reset(accounts.engine_account("codex-cli", account_id))
+    assert forgotten == [("codex-cli", account_id)] * 2
+    accounts.limits_reset("githubCopilot")
+    assert len(forgotten) == 2

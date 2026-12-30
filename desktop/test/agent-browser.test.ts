@@ -142,6 +142,13 @@ class FakeTab implements PageTab {
   canGoForward() {
     return false;
   }
+  factor = 1;
+  zoom() {
+    return this.factor;
+  }
+  setZoom(factor: number) {
+    this.factor = factor;
+  }
   async load(url: string) {
     this.current = url;
   }
@@ -239,6 +246,33 @@ describe("AgentBrowser", () => {
     expect(textOf(page)).toContain('button "Go" [ref_1]');
     expect(textOf(page)).toContain("Viewport: 1000x500");
     expect(browser.state().tabs[0]).toMatchObject({ url: "https://example.com/", active: true });
+  });
+
+  it("zooms the shown page inside a fixed range, and refuses what is not a number", async () => {
+    const { browser, tabs } = makeBrowser();
+    await browser.command({ type: "new", url: "https://example.com" });
+    const zoom = async (factor: unknown) => {
+      await browser.command({ type: "zoom", factor });
+      return browser.state().tabs[0].zoom;
+    };
+    expect(browser.state().tabs[0].zoom).toBe(1);
+    expect(await zoom(1.25)).toBe(1.25);
+    expect(await zoom(50)).toBe(2);
+    expect(await zoom(-3)).toBe(0.5);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, "2", null, undefined, {}]) {
+      await expect(zoom(bad), String(bad)).rejects.toThrow("not a number");
+    }
+    expect(tabs[0].factor).toBe(0.5);
+  });
+
+  it("shows a page that the agent uses at its own size", async () => {
+    const { browser, tabs } = makeBrowser();
+    await browser.command({ type: "new", url: "https://example.com" });
+    await browser.command({ type: "zoom", factor: 1.5 });
+    await browser.run(CHAT, "computer", { action: "left_click", coordinate: [5, 5], tabId: tabs[0].id });
+    expect(tabs[0].factor).toBe(1);
+    await expect(browser.command({ type: "zoom", factor: 1.5 })).rejects.toThrow("The agent uses this tab.");
+    expect(tabs[0].factor).toBe(1);
   });
 
   it("returns errors as results, not throws", async () => {

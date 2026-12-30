@@ -3,9 +3,14 @@
 ``GET /local/cli-sessions?path=`` lists the sessions of Claude Code, Codex and Pi for a folder that
 the user picked. With ``&provider=`` it starts that one ACP CLI and lists its sessions.
 ``POST /local/cli-sessions/import`` makes one chat from each picked session. The chat holds the
-messages and the CLI's own session id, so the next message with that CLI continues the same session. ``GET /local/cli-sessions/history/{id}`` says whether a chat of the engine continues the
-session of its old messages, and ``POST /local/cli-sessions/links`` adds a row for each chat that only
-the engine has. All exist only in local mode, and none changes a file of a CLI.
+messages and the CLI's own session id, so the next message with that CLI continues the same session.
+
+The chat engine lists and imports the sessions of an ACP CLI, and its chats live only in the engine.
+Skynet does it alone when the engine is off or cannot ask that CLI. Skynet also imports Claude Code,
+Codex and Pi, because the engine takes only all sessions of a folder and the user picks single ones.
+
+``GET /local/cli-sessions/history/{id}`` says whether a chat of the engine continues the session of its
+old messages, and ``POST /local/cli-sessions/links`` adds a row for each chat that only the engine has. All exist only in local mode, and none changes a file of a CLI.
 """
 
 from __future__ import annotations
@@ -28,8 +33,9 @@ from sqlalchemy.orm import Session
 from ...local import cli_accounts
 from ...local.chat_providers import acp_registry, registry
 from ...local.chat_providers.acp import AcpError
+from ...local.cli_accounts import FIRST
 from ...local.session_import import MAX_SESSIONS, CliSession, list_acp_sessions, list_sessions
-from ...local.t3 import history
+from ...local.t3 import accounts, history
 from ...local.t3.client import T3EngineError
 from ...local.t3.engine import get_engine
 from ...service_gateway.agents.attachment_sandbox import local_workspace
@@ -62,6 +68,122 @@ class SessionImportRequest(BaseModel):
     sessions: list[SessionPick] = Field(min_length=1, max_length=3 * MAX_SESSIONS)
 
 
+def _ask_engine(method: str, *args: Any) -> Any:
+    """Call the engine's import API from a route that runs in a worker thread.
+
+    Args:
+        method: The method.
+        *args: Its arguments.
+
+    Returns:
+        The answer.
+
+    Raises:
+        T3EngineError: The engine is off or refuses.
+    """
+
+    async def ask() -> Any:
+        """Call the engine on the event loop that owns its client.
+
+        Returns:
+            The answer.
+        """
+        return await get_engine().client().call("import", method, *args)
+
+    return from_thread.run(ask)
+
+
+def _engine_used(folder: Path) -> set[str]:
+    """List the CLI sessions that the engine's chats of a folder use.
+
+    Args:
+        folder: The project folder.
+
+    Returns:
+        The CLIs' own session ids; none when the engine does not answer.
+    """
+    try:
+        return set(_ask_engine("used", str(folder)))
+    except T3EngineError:
+        return set()
+
+
+def _engine_sessions(provider: str, folder: Path) -> dict[str, CliSession] | None:
+    """List the sessions of one ACP CLI through the engine.
+
+    Args:
+        provider: The CLI.
+        folder: The project folder.
+
+    Returns:
+        The sessions without their messages, newest first, by the id that the engine imports them with.
+        ``None`` when the engine is off or cannot list this CLI's sessions.
+    """
+    account = accounts.engine_account(provider)
+    try:
+        entries = _ask_engine("scan", {"folder": str(folder), "account": account})
+    except T3EngineError:
+        return None
+    if any(entry.get("error") for entry in entries):
+        return None
+    known = _known_sessions()
+    found = {}
+    for entry in entries:
+        session_id = entry["id"].removeprefix(f"{account}:")
+        if (provider, session_id) in known:
+            continue
+        try:
+            updated_at = datetime.fromisoformat(entry["updatedAt"])
+        except ValueError:
+            updated_at = datetime.now(UTC)
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=UTC)
+        found[entry["id"]] = CliSession(
+            provider, FIRST, session_id, session_id, entry["title"][:MAX_TITLE], None, updated_at, 0, []
+        )
+    newest = sorted(found.items(), key=lambda item: item[1].updated_at, reverse=True)
+    return dict(newest[:MAX_SESSIONS])
+
+
+def _import_in_engine(entry_ids: list[str]) -> list[str]:
+    """Let the engine make a chat from each picked session of its last scan.
+
+    Args:
+        entry_ids: The ids from the scan.
+
+    Returns:
+        The ids of the new chats.
+
+    Raises:
+        HTTPException: 502 when no session became a chat.
+    """
+    if not entry_ids:
+        return []
+    try:
+        results = _ask_engine("import", entry_ids)
+    except T3EngineError as error:
+        raise HTTPException(status_code=502, detail=error.message) from error
+    chats = [result["chatId"] for result in results if result["chatId"]]
+    if not chats:
+        raise HTTPException(status_code=502, detail=results[0]["error"])
+    return chats
+
+
+def _file_sessions(folder: Path, only: set[tuple[str, str, str]] | None = None) -> list[CliSession]:
+    """List the sessions whose files Skynet reads and that no chat uses, of Skynet or of the engine.
+
+    Args:
+        folder: The project folder.
+        only: The sessions to read, or ``None`` to list all without their messages.
+
+    Returns:
+        The sessions.
+    """
+    used = _engine_used(folder)
+    sessions = list_sessions(folder, _known_sessions(), only=only)
+    return [session for session in sessions if not used & {session.id, session.resume_id}]
+
+
 def _known_sessions() -> set[tuple[str, str]]:
     """List the CLI sessions that Skynet's chats and their helpers use or came from.
 
@@ -91,8 +213,9 @@ def _acp_sessions(provider: str, folder: Path, only: set[tuple[str, str, str]] |
     Raises:
         HTTPException: 502 when the CLI does not start, or cannot list or load its sessions.
     """
+    used = {(provider, session_id) for session_id in _engine_used(folder)}
     try:
-        return from_thread.run(partial(list_acp_sessions, provider, folder, _known_sessions(), only=only))
+        return from_thread.run(partial(list_acp_sessions, provider, folder, _known_sessions() | used, only=only))
     except (AcpError, acp_registry.RegistryError, OSError, TimeoutError) as error:
         name = registry.PROVIDERS[provider].label
         raise HTTPException(status_code=502, detail=f"{name} could not give its sessions.") from error
@@ -198,7 +321,14 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
             HTTPException: 502 when the ACP CLI cannot list its sessions.
         """
         folder = local_folder(path)
-        sessions = _acp_sessions(provider, folder) if provider else list_sessions(folder, _known_sessions())
+        if provider is None:
+            sessions = _file_sessions(folder)
+        elif not provider.startswith(acp_registry.PROVIDER_ID_PREFIX):
+            sessions = []
+        elif (listed := _engine_sessions(provider, folder)) is not None:
+            sessions = list(listed.values())
+        else:
+            sessions = _acp_sessions(provider, folder)
         return {
             "sessions": [
                 {
@@ -228,15 +358,22 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
 
         Raises:
             HTTPException: 502 when a picked ACP CLI cannot load its sessions. Then no chat is made.
+                The engine imports last. Its failure gives 502 only when there is no other new chat.
         """
         folder = local_folder(req.path)
         picks = {(pick.provider, pick.account, pick.id) for pick in req.sessions}
         added: list[str] = []
+        in_engine: list[str] = []
         with _import_lock:
-            sessions = list_sessions(folder, _known_sessions(), only=picks)
+            sessions = _file_sessions(folder, picks)
             for provider in sorted({pick.provider for pick in req.sessions}):
-                if provider.startswith(acp_registry.PROVIDER_ID_PREFIX):
+                if not provider.startswith(acp_registry.PROVIDER_ID_PREFIX):
+                    continue
+                listed = _engine_sessions(provider, folder)
+                if listed is None:
                     sessions += _acp_sessions(provider, folder, picks)
+                else:
+                    in_engine += [key for key, each in listed.items() if (provider, FIRST, each.id) in picks]
             try:
                 with Session(job_store.engine) as db:
                     for session in sessions:
@@ -247,6 +384,12 @@ def create_local_session_import_router(*, job_store: Any) -> APIRouter:
                 for chat_id in added:
                     shutil.rmtree(local_workspace(chat_id), ignore_errors=True)
                 raise
+            try:
+                added += _import_in_engine(in_engine)
+            except HTTPException:
+                # The chats of the other CLIs exist already, so the answer names them.
+                if not added:
+                    raise
         return {"imported": added}
 
     @router.get(

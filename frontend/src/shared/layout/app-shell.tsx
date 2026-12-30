@@ -12,6 +12,7 @@ import { ShellNavControls } from "@/shared/layout/shell-nav-controls";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
+import { WORKSPACE_AREAS, moveAreaFocus } from "@/shared/lib/area-focus";
 import { revealFocused } from "@/shared/lib/reveal-focused";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
@@ -166,6 +167,20 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, []);
 
+  // F6 goes round the areas, only in the desktop app: a browser owns F6. It runs before the
+  // terminal and the editors, which would take the key.
+  React.useEffect(() => {
+    if (!window.skynetDesktop) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F6" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      moveAreaFocus(e.shiftKey ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   React.useEffect(() => {
     const mq = window.matchMedia(DESKTOP_BP);
     const update = () => setIsDesktop(mq.matches);
@@ -265,7 +280,10 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           aria-hidden={!sidebarOpen}
         />
 
-        <main className="app-main page-step-back flex-1 overflow-auto min-w-0 page-gradient">
+        <main
+          {...WORKSPACE_AREAS.page}
+          className="app-main page-step-back flex-1 overflow-auto min-w-0 page-gradient"
+        >
           {/* The full-screen chat fills the whole area. */}
           {pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
         </main>
@@ -278,6 +296,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
             it's an off-canvas drawer pinned to that same inline-start edge. */}
         <div
           id={SIDEBAR_ID}
+          {...WORKSPACE_AREAS.sidebar}
           className={`fixed inset-y-0 ${isRtl ? "right-0" : "left-0"} z-50 transform transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] md:top-[var(--header-height)] md:z-10 md:translate-x-0 md:shadow-none ${sidebarOpen ? "translate-x-0" : isRtl ? "translate-x-full" : "-translate-x-full"}`}
           aria-hidden={sidebarHidden ? true : undefined}
         >

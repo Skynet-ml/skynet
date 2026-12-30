@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { requestSidebarToggle } from "@/shared/lib/sidebar-toggle";
+import { NEXT_CHAT_EVENT, requestSidebarToggle } from "@/shared/lib/sidebar-toggle";
 import { chatShortcut, steppedChat } from "../lib/chat-shortcuts";
 
 type ShortcutActions = {
@@ -24,6 +24,10 @@ const OPEN_DIALOG =
  * that the focused control used does nothing here.
  */
 export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): void {
+  const onNextChat = React.useEffectEvent(() => {
+    const id = steppedChat(actions.ids, actions.activeId, 1);
+    if (id && id !== actions.activeId) actions.onPick(id);
+  });
   const onKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.repeat || event.isComposing) return;
     if (event.target instanceof Element && event.target.closest(".xterm")) return;
@@ -50,8 +54,13 @@ export function useChatShortcuts(enabled: boolean, actions: ShortcutActions): vo
   React.useEffect(() => {
     if (!enabled) return;
     const listener = (event: KeyboardEvent) => onKeyDown(event);
+    const next = () => onNextChat();
     window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
+    window.addEventListener(NEXT_CHAT_EVENT, next);
+    return () => {
+      window.removeEventListener("keydown", listener);
+      window.removeEventListener(NEXT_CHAT_EVENT, next);
+    };
   }, [enabled]);
 }
 

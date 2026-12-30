@@ -430,6 +430,17 @@ class ChatToolServers:
             await self._serving
         self._server = self._serving = None
 
+    def knows(self, chat_id: str) -> bool:
+        """Tell whether a chat got tools, so whether it is a chat of the engine, also while the engine is off.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The answer.
+        """
+        return chat_id in self._owners
+
     async def server_for(self, chat_id: str, username: str) -> dict[str, str]:
         """Return the address and the token of a chat, and make them the first time.
 

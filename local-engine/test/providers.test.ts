@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
@@ -202,4 +202,39 @@ test("the ACP registry can be searched, from T3's saved copy when there is no ne
   const entry = (id: string, name: string) => ({ id, name, version: "1.0.0", description: "d", distribution: { npx: { package: `${id}@1.0.0` } } });
   writeFileSync(join(folder, "registry.json"), JSON.stringify({ version: "1.0.0", agents: [entry("fake-one", "Fake One"), entry("other", "Other")] }));
   assert.deepEqual(await fake.chat.providers.searchRegistry!("fake"), [{ id: "fake-one", name: "Fake One", version: "1.0.0", description: "d" }]);
+});
+
+test("T3 updates a CLI that its vendor installed, once at a time, and refuses an unknown install", async () => {
+  // T3 knows Codex's own install by this path, and updates it with `<path> update`.
+  const bin = join(fake.baseDir, ".codex/packages/standalone/releases/one/bin");
+  mkdirSync(bin, { recursive: true });
+  const [cli, version, runs] = [join(bin, "codex"), join(bin, "version"), join(bin, "runs")];
+  writeFileSync(version, "0.159.0");
+  writeFileSync(cli, `#!/bin/sh
+if [ "$1" = update ]; then echo run >> '${runs}'; sleep 1; [ -e '${bin}/fails' ] && { echo 'no space left' >&2; exit 1; }; printf 0.160.0 > '${version}'; exit 0; fi
+FAKE_VERSION=$(cat '${version}') exec '${fake.cli}' "$@"
+`);
+  chmodSync(cli, 0o755);
+  await fake.chat.providers.save({ account: "codex_up", driver: "codex", enabled: true, config: { binaryPath: cli, homePath: fake.folder("up", { email: "up@example.invalid" }) } });
+  assert.equal((await checked("codex_up", "signed_in")).version, "0.159.0");
+  const ended = () => eventually(async () => {
+    const state = await fake.chat.providers.updateState("codex_up");
+    return state.status === "running" ? undefined : state;
+  }, "end of the update");
+
+  const starts = await Promise.all([fake.chat.providers.startUpdate("codex_up"), fake.chat.providers.startUpdate("codex_up")]);
+  assert.deepEqual(starts.map(({ status }) => status), ["running", "running"]);
+  assert.equal((await ended()).status, "updated");
+  assert.equal(readFileSync(runs, "utf8"), "run\n");
+  assert.equal((await account("codex_up"))!.version, "0.160.0");
+
+  writeFileSync(join(bin, "fails"), "");
+  await fake.chat.providers.startUpdate("codex_up");
+  const failed = await ended();
+  assert.equal(failed.status, "failed");
+  assert.ok(failed.message);
+
+  await codex("codex_plain", fake.folder("plain", {}));
+  await eventually(async () => ((await account("codex_plain"))?.installed ? true : undefined), "plain account");
+  await assert.rejects(fake.chat.providers.startUpdate("codex_plain"), { code: "unsupported" });
 });

@@ -33,9 +33,11 @@ import {
 import { cliModelName, HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { modelDisplayName, modelLabName } from "@/shared/lib/model-provider";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { cn } from "@/shared/lib/utils";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
+  clockLocale,
   messageTimeText,
   minuteClockNow,
   subscribeMinuteClock,
@@ -273,7 +275,7 @@ export function MessageActions({
 /** The secondary "5m ago" or "3:04 PM" beside a message's actions; nothing when unknown. */
 export function MessageTime({ createdAt }: { createdAt?: number }) {
   const now = React.useSyncExternalStore(subscribeMinuteClock, minuteClockNow, minuteClockNow);
-  const locale = getActiveIntlLocale();
+  const locale = clockLocale(getActiveIntlLocale(), useDevicePrefs().timeFormat);
   const text = messageTimeText(createdAt, now, locale);
   if (!text) return null;
   // Its own provider: the user bubble renders it outside the actions row.

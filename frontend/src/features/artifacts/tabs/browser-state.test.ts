@@ -37,6 +37,7 @@ test("the desktop state is read and malformed parts are dropped", () => {
         loading: false,
         agent: false,
         addressed: false,
+        zoom: null,
       },
       {
         tabId: "tab_2",
@@ -47,6 +48,7 @@ test("the desktop state is read and malformed parts are dropped", () => {
         loading: false,
         agent: false,
         addressed: false,
+        zoom: null,
       },
     ],
     canGoBack: true,
@@ -80,6 +82,15 @@ test("the agent's pages and the page it drives are read", () => {
   // A driven page that is gone is not shown as driven.
   assert.equal(parseBrowserState({ tabs, driving: "tab_9" }).driving, null);
   assert.equal(parseBrowserState({ tabs, driving: 3 }).driving, null);
+});
+
+test("the zoom of a page is a number, else the page has none", () => {
+  const zooms = [1.25, "2", Number.NaN, undefined];
+  const tabs = zooms.map((zoom, i) => ({ tabId: `tab_${i}`, url: "https://a.test/", zoom }));
+  assert.deepEqual(
+    parseBrowserState({ tabs }).tabs.map((t) => t.zoom),
+    [1.25, null, null, null],
+  );
 });
 
 test("an address splits into the host and the rest, like Chrome shows it", () => {

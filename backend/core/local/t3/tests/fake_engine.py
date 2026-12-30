@@ -56,6 +56,9 @@ class Handler(BaseHTTPRequestHandler):
             self.lines({"type": "session", "id": "s-1"})
         elif self.path == "/v1/turns/stop":
             self.reply(409, {"error": {"code": "refused", "message": "No turn.", "reason": "idle"}})
+        elif self.path == "/v1/usage/redeemReset":
+            account = json.loads(body)[0]
+            self.reply(200, {"result": {"outcome": "noCredit" if account == "codex" else "reset", "warning": None}})
         else:
             self.reply(200, {"result": {"path": self.path, "args": json.loads(body)}})
 

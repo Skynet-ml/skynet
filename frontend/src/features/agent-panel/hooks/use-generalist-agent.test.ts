@@ -1376,6 +1376,10 @@ test("several approvals wait at once, and each answer settles only its own call 
     await act(() => h.onPendingApproval!(ask("a2", "file_change")));
     await act(() => h.onPendingApproval!(ask("a2", "file_change")));
     assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1", "a2"]);
+    assert.deepEqual(agent().waitingRequests, [
+      { id: "a1", shown: true },
+      { id: "a2", shown: true },
+    ]);
 
     await act(() => void agent().confirmApproval("a2", true));
     assert.deepEqual(g.approvalCalls[0]?.slice(0, 2), ["a2", true]);

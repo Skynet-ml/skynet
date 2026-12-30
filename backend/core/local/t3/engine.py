@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from core.platform_compat import new_group_kwargs
+from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 from ...config import settings
 from ..cli_probe import cli_env
@@ -41,6 +41,8 @@ _FIRST_WAIT_SECONDS = 1.0
 _LONGEST_WAIT_SECONDS = 30.0
 # An engine that ran this long was healthy, so the next wait is short again.
 _HEALTHY_SECONDS = 60.0
+# After a crash of the engine, its chat server notices the loss by itself in about 2 s.
+_LEFTOVER_SECONDS = 5.0
 # The Mac app kills the backend 15 s after the stop signal, and uvicorn may use 5 s of it.
 _STOP_SECONDS = 8.0
 
@@ -235,6 +237,7 @@ class T3Engine:
                 with contextlib.suppress(ProcessLookupError):
                     process.kill()
                 await process.wait()
+            await _end_leftovers(process, 0.0 if self._stopping else _LEFTOVER_SECONDS)
             self._process = None
             await log
 
@@ -250,6 +253,27 @@ async def _sync_accounts(client: T3Client) -> None:
     except Exception as error:
         # Only the type: the text can name an account.
         logger.warning("The chat engine did not get the accounts: %s", type(error).__name__)
+
+
+async def _end_leftovers(process: Process, seconds: float) -> None:
+    """Wait for the chat server of an ended engine, so that two servers never use one data folder.
+
+    Windows cannot find the processes of an ended parent, so there it does nothing.
+
+    Args:
+        process: The engine process, which already ended.
+        seconds: The time that its chat server gets to end by itself before the kill.
+    """
+    if IS_WINDOWS:
+        return
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(process.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        await asyncio.sleep(0.1)
+    kill_tree(process)
 
 
 async def _log_lines(process: Process) -> None:

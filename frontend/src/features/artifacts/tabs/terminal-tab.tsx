@@ -2,7 +2,8 @@
 
 /*
  * The chat's Terminal tab, as in the Claude desktop app: the user's login shell
- * ($SHELL, else zsh, bash, sh) in the home folder, drawn by xterm.js. The chat's
+ * ($SHELL, else zsh, bash, sh) in the home folder, drawn by xterm.js. A chat of the
+ * engine shows the engine's terminal instead, in the chat's folder. The chat's
  * agent types into the same shell with `terminal_write`, so the user sees each
  * key and can take over (or press Ctrl+C) at any time. Only the Mac app has it.
  *

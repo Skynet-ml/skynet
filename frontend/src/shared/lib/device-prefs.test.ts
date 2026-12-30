@@ -68,6 +68,12 @@ test("one invalid field gets its default and the others stay", () => {
     linkTarget: "tab",
     fileLinkTarget: "window",
     selectInlineCode: "yes",
+    diffLayout: "three",
+    compactInBackground: 1,
+    chatWidth: "toString",
+    timeFormat: "36-hour",
+    renderMath: "no",
+    openAtLastMessage: null,
   };
   assert.deepEqual(Object.keys(bad).sort(), Object.keys(DEFAULT_DEVICE_PREFS).sort());
   assert.deepEqual(parseDevicePrefs(JSON.stringify(bad)), DEFAULT_DEVICE_PREFS);
@@ -353,4 +359,17 @@ test("a tab with no subscriber takes a change of another tab, and its next save 
   assert.ok(document.documentElement.hasAttribute("data-reduce-motion"));
   setDevicePrefs({ chatSize: 16 });
   assert.deepEqual(JSON.parse(localStorage.getItem(KEY)!), { ...other, chatSize: 16 });
+});
+
+test("the chat width reaches the page, and the default keeps today's column", () => {
+  const root = document.documentElement;
+  const width = () => root.style.getPropertyValue("--chat-width");
+  assert.equal(width(), "");
+  setDevicePrefs({ chatWidth: "wide" });
+  assert.equal(width(), "72rem");
+  root.removeAttribute("style");
+  vm.runInNewContext(DEVICE_PREFS_INIT_SCRIPT, { document, localStorage, window: page });
+  assert.equal(width(), "72rem", "the first paint has the width");
+  setDevicePrefs({ chatWidth: "comfortable" });
+  assert.equal(width(), "");
 });

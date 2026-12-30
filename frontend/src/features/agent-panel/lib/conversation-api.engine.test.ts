@@ -18,6 +18,7 @@ const world = {
   /** `group.method` to the answer. */
   answers: new Map<string, (...args: never[]) => unknown>(),
   push: (_chats: unknown[]) => {},
+  end: () => {},
   events: 0,
   files: new Map<string, () => Promise<Blob>>(),
 };
@@ -52,8 +53,8 @@ const stubs: Record<string, string> = {
   "./active": `
     let ids = new Set();
     export const isEngineChat = (id) => ids.has(id);
-    export const watchEngineChats = (cb) => {
-      if (!world.watched) { world.watched = true; world.push = (chats) => { ids = new Set(chats.map((c) => c.id)); cb(chats); }; }
+    export const watchEngineChats = (cb, onEnd) => {
+      if (!world.watched) { world.watched = true; world.end = () => onEnd?.(); world.push = (chats) => { ids = new Set(chats.map((c) => c.id)); cb(chats); }; }
       return () => {};
     };`,
   "./client": `
@@ -357,4 +358,35 @@ test("a fork of an old chat copies its saved messages under the same id, and lea
   });
   assert.equal(await api.forkConversation("k2", 2), null);
   assert.ok(world.calls.some((call) => call.method === "DELETE" && call.path.endsWith("/copy")));
+});
+
+test("a chat that ran when the engine went off or failed does not run for ever in the list", async () => {
+  listAnswers([]);
+  world.push([chat("run", { status: "running" }), chat("ask", { needsAnswer: true })]);
+  const activity = async () => (await api.listConversations())?.map((each) => [each.id, each.activity]).sort();
+  assert.deepEqual(await activity(), [["ask", "waiting"], ["run", "working"]]);
+  const before = world.events;
+  world.end();
+  world.end();
+  assert.equal(world.events, before + 1);
+  assert.deepEqual(await activity(), [["ask", "idle"], ["run", "idle"]]);
+  world.push([chat("run", { status: "running" }), chat("ask", { needsAnswer: true })]);
+  assert.equal(world.events, before + 2);
+  assert.deepEqual(await activity(), [["ask", "waiting"], ["run", "working"]]);
+});
+
+test("a turn that the engine's restart cut shows one line, also without an answer", async () => {
+  const notice = (kind: string, message: string) => ({ event: "provider_notice", data: { level: "info", kind, message } });
+  const end = { event: "turn_end", data: {} };
+  world.push([chat("cut")]);
+  world.answers.set("threads.get", () => snapshot("cut", {
+    messages: [user("u1", "t1"), reply("t1", [notice("notice", "Cancelled because the server shut down before the provider work completed."), end]),
+      reply("t2", [notice("notification", "T3 Code restarted and resumed this turn"), say("late"), { event: "done", data: {} }, end])],
+  }));
+  const { detail } = await api.loadConversation("cut");
+  assert.deepEqual(detail?.messages.map((each) => [each.role, each.content, each.notices?.map((n) => n.message)]), [
+    ["user", "u1", undefined],
+    ["assistant", "", ["Cancelled because the server shut down before the provider work completed."]],
+    ["assistant", "late", ["T3 Code restarted and resumed this turn"]],
+  ]);
 });

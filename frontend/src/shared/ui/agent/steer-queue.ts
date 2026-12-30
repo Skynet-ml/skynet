@@ -35,7 +35,7 @@ export interface PendingMessage {
   text: string;
   /** The places in `text` that the user did not write. */
   modelParts?: ModelParts;
-  /** Such a message goes only as its own turn: a steer or an edit in the composer holds text only. */
+  /** Such a message goes only as its own turn; a turn that takes files also takes one that has only files. */
   extra?: QueuedTurn;
   /** The message runs in this mode, also when the chat's mode changes while it waits. */
   mode?: TurnMode;
@@ -50,6 +50,11 @@ export interface QueueRecord {
   key: string;
   read: () => ReadonlyArray<Omit<PendingMessage, "id">>;
   write: (items: readonly PendingMessage[]) => void;
+}
+
+/** Whether text and files are all that a message holds, so a turn that takes files can take it. */
+export function isTextWithFiles({ extra }: PendingMessage): boolean {
+  return !extra || Object.entries(extra).every(([name, value]) => name === "media" || !value || (Array.isArray(value) && !value.length));
 }
 
 /** What the composer can hold of a message: its text, files and model tags. */
@@ -70,6 +75,8 @@ export interface SteerQueueSnapshot {
   canSteer: boolean;
   /** The running turn is in plan mode, so it also takes a message that asks for a plan. */
   takesPlans?: boolean;
+  /** Files can go while the turn runs: they `join` it, or `wait` for its end. Undefined when a message must be text. */
+  files?: "join" | "wait";
 }
 
 /** How one steerable turn takes messages in and gives back unread ones. */
@@ -77,10 +84,12 @@ export interface SteerChannel {
   /** The turn only plans, so it can take a message that the user wrote in plan mode. */
   plans?: boolean;
   /** Apply delivery proof through the owner's normal transcript path. */
-  onApplied?: (event: { ids: string[]; text: string; modelParts?: ModelParts }) => void;
+  onApplied?: (event: { ids: string[]; text: string; modelParts?: ModelParts; media?: AgentMessage["media"] }) => void;
+  /** Whether the turn takes files now; without it, the chat sends no files while a turn runs. */
+  files?: () => boolean;
   /** Posts one message into the turn; resolves its server id, or null when
    *  the turn cannot take it. */
-  post: (message: Message) => Promise<string | null>;
+  post: (message: Message, media?: AgentMessage["media"]) => Promise<string | null>;
   /** Takes back explicit ids and reports messages already read by the agent. */
   withdraw: (ids: string[]) => Promise<{ ids: string[]; delivered?: string[] }>;
 }
@@ -102,6 +111,8 @@ const fieldsOf = (message: Message): Pick<PendingMessage, "text" | "modelParts">
   typeof message === "string" ? { text: message } : { text: message.text, modelParts: message.modelParts };
 
 const modeField = (mode: TurnMode): Pick<PendingMessage, "mode"> => (mode ? { mode } : {});
+
+const extraField = (extra?: QueuedTurn): Pick<PendingMessage, "extra"> => (extra ? { extra } : {});
 
 const trimmed = (message: Message) => changed(message, (text) => text.trim());
 
@@ -246,7 +257,12 @@ export class SteerQueue {
           (result.delivered?.includes(entry.serverId as string) ?? !result.ids.includes(entry.serverId as string)));
         if (delivered.length) {
           const ids = delivered.map((entry) => entry.serverId as string);
-          channel.onApplied?.({ ids, ...fieldsOf(asMessage(joinWritten(delivered.map(messageOf), "\n\n"))) });
+          const media = delivered.flatMap((entry) => entry.extra?.media ?? []);
+          channel.onApplied?.({
+            ids,
+            ...fieldsOf(asMessage(joinWritten(delivered.map(messageOf), "\n\n"))),
+            ...(media.length ? { media } : {}),
+          });
           this.applied(ids);
         }
         return entries.filter((entry) => !delivered.includes(entry)).map((entry) => {
@@ -299,17 +315,18 @@ export class SteerQueue {
   }
 
   /** Deliver `message` into the running turn, or queue it when none can take it. */
-  steer(message: Message, mode = this.currentMode()): void {
+  steer(message: Message, mode = this.currentMode(), extra?: QueuedTurn): void {
     const fields = fieldsOf(trimmed(message));
-    if (!fields.text) return;
+    if (!fields.text && !extra) return;
     const channel = this.channel;
-    if (!channel || !this.busy || !this.takes(channel, mode)) {
-      this.enqueue(message, undefined, false, mode);
+    if (!channel || !this.busy || !this.takes(channel, mode, extra)) {
+      this.enqueue(message, extra, false, mode);
       return;
     }
     const entry: SteerEntry = {
       id: this.makeId(),
       ...fields,
+      ...extraField(extra),
       ...modeField(mode),
       turn: this.turn,
       serverId: null,
@@ -324,7 +341,8 @@ export class SteerQueue {
   }
 
   /** A steer runs in the turn's own mode, so a request for a plan must not join a turn that can change files. */
-  private takes(channel: SteerChannel, mode: TurnMode): boolean {
+  private takes(channel: SteerChannel, mode: TurnMode, extra?: QueuedTurn): boolean {
+    if (extra && !(channel.files?.() && isTextWithFiles({ id: "", text: "", extra }))) return false;
     return mode !== "plan" || Boolean(channel.plans);
   }
 
@@ -333,12 +351,12 @@ export class SteerQueue {
       if (!this.steering.includes(entry)) return;
       this.steering = this.steering.filter((e) => e !== entry);
       if (!entry.discarded || uncertain) {
-        this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), ...modeField(entry.mode), uncertain }]);
+        this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), ...extraField(entry.extra), ...modeField(entry.mode), uncertain }]);
       }
       this.emit();
       this.schedulePump();
     };
-    entry.posting = (prior ?? this.postChain).catch(() => {}).then(() => channel.post(messageOf(entry))).then(
+    entry.posting = (prior ?? this.postChain).catch(() => {}).then(() => channel.post(messageOf(entry), entry.extra?.media)).then(
         (serverId) => {
           if (!serverId) {
             fallBack();
@@ -513,7 +531,7 @@ export class SteerQueue {
     if (!fields.text && !extra) return;
     // Once the held tray is gone, new input is a new intent.
     if (!this.showsInput()) this.paused = false;
-    const item = { id: this.makeId(), ...fields, ...(extra ? { extra } : {}), ...modeField(mode) };
+    const item = { id: this.makeId(), ...fields, ...extraField(extra), ...modeField(mode) };
     this.queued = first ? [item, ...this.queued] : [...this.queued, item];
     if (first) this.trayOrder.unshift(item.id);
     else this.trayOrder.push(item.id);
@@ -561,9 +579,9 @@ export class SteerQueue {
     const item = this.queued.find((entry) => entry.id === id);
     if (!item || item.uncertain || item.text.length > this.maxLength) return;
     if (this.channel && this.busy) {
-      if (item.extra || !this.takes(this.channel, item.mode)) return;
+      if (!this.takes(this.channel, item.mode, item.extra)) return;
       const message = this.take(id);
-      if (message !== null) this.steer(message, item.mode);
+      if (message !== null) this.steer(message, item.mode, item.extra);
       return;
     }
     if (this.busy || !this.paused) return;
@@ -590,8 +608,8 @@ export class SteerQueue {
   }
 
   /** Queue `message` and send it first once the running turn ends; the caller stops that turn. */
-  interruptWith(message: Message): void {
-    this.enqueue(message);
+  interruptWith(message: Message, extra?: QueuedTurn): void {
+    this.enqueue(message, extra);
     const last = this.queued[this.queued.length - 1];
     if (last && last.text === asWritten(message).text.trim()) this.interrupt(last.id);
   }
@@ -672,7 +690,7 @@ export class SteerQueue {
   }
 
   private pendingOf(entry: SteerEntry): PendingMessage {
-    return { id: entry.id, ...fieldsOf(messageOf(entry)), ...modeField(entry.mode), serverId: entry.serverId };
+    return { id: entry.id, ...fieldsOf(messageOf(entry)), ...extraField(entry.extra), ...modeField(entry.mode), serverId: entry.serverId };
   }
 
   private returnToQueue(entries: PendingMessage[]): void {
@@ -692,11 +710,13 @@ export class SteerQueue {
       steering: this.steering.map((entry) => ({
         id: entry.id,
         ...fieldsOf(messageOf(entry)),
+        ...extraField(entry.extra),
         ...modeField(entry.mode),
         pulling: entry.pulling,
       })),
       canSteer: this.busy && this.channel !== null,
       takesPlans: Boolean(this.channel?.plans),
+      ...(this.channel?.files ? { files: this.channel.files() ? "join" : "wait" } : {}),
       paused: this.paused !== false,
       interrupting: this.queued.some((item) => item.id === this.interruptId),
     };
@@ -759,11 +779,11 @@ export class SteerQueue {
 
 /** The mid-turn surface a chat hands to its composer. */
 export interface MidTurnQueue extends SteerQueueSnapshot {
-  steer: (message: Message) => void;
-  queue: (message: Message) => void;
+  steer: (message: Message, extra?: QueuedTurn) => void;
+  queue: (message: Message, extra?: QueuedTurn) => void;
   promote: (id: string, withoutPlan?: boolean) => void;
   interrupt: (id: string, withoutPlan?: boolean) => void;
-  interruptWith: (message: Message) => void;
+  interruptWith: (message: Message, extra?: QueuedTurn) => void;
   /** Pulls a queued or unread steered message out; resolves the message, or
    *  null when the agent already read it. */
   edit: (id: string) => Promise<Message | null>;
@@ -785,11 +805,11 @@ export function midTurnOf(
 ): MidTurnQueue {
   return {
     ...snapshot,
-    steer: (message) => getStore()?.steer(message),
-    queue: (message) => getStore()?.enqueue(message),
+    steer: (message, extra) => getStore()?.steer(message, undefined, extra),
+    queue: (message, extra) => getStore()?.enqueue(message, extra),
     promote: (id, withoutPlan) => getStore()?.promote(id, withoutPlan),
     interrupt: (id, withoutPlan) => getStore()?.interrupt(id, withoutPlan),
-    interruptWith: (message) => getStore()?.interruptWith(message),
+    interruptWith: (message, extra) => getStore()?.interruptWith(message, extra),
     edit: async (id) => (await getStore()?.edit(id)) ?? null,
     resume: (withoutPlan) => getStore()?.resume(withoutPlan),
     keepIn: (record) => getStore()?.keepIn(record),

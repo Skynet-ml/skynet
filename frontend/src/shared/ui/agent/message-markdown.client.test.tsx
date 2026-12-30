@@ -133,6 +133,7 @@ const { AgentBubble } = await import("./agent-bubble");
 const { UserBubble } = await import("./user-bubble");
 const { msg } = await import("@/shared/lib/messages");
 const highlights = await import("./highlight-cache");
+const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 
 after(() => dom.window.close());
 
@@ -1258,4 +1259,18 @@ void test("selected chat text copies as Markdown", async () => {
   assert.doesNotMatch(copied.get("text/html")!, /<button|class=/);
   selection.removeAllRanges();
   await view.unmount();
+});
+
+void test("with math off a chat shows the TeX source, and draws it when math is on again", async () => {
+  setDevicePrefs({ renderMath: false });
+  const { container, unmount } = await mount("Area $$\\pi r^2$$ here\n\n```math\nx^2\n```");
+  await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+  assert.equal(container.querySelector(".katex"), null);
+  assert.ok(container.textContent.includes("\\pi r^2"), container.textContent);
+  assert.ok(container.textContent.includes("x^2"), container.textContent);
+
+  await React.act(async () => setDevicePrefs(DEFAULT_DEVICE_PREFS));
+  await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 500)));
+  assert.ok(container.querySelector(".katex"), container.innerHTML);
+  await unmount();
 });

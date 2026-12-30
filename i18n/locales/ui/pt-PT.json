@@ -122,5 +122,14 @@
   "local_engine.mcp.sign_in": "{cli} tem de iniciar sessão neste servidor por conta própria.",
   "local_engine.turn.edit_refused": "Esta mensagem já não pode ser alterada. Isto pode acontecer depois de um chat passar para outra conta ou CLI. Envie uma nova mensagem.",
   "local_engine.turn.edit_running": "O agente ainda está a trabalhar neste chat. Pare-o e depois altere a mensagem.",
-  "local_engine.chat.session_lost": "A sessão anterior deste chat já não está neste computador. O agente iniciou uma nova sessão. Recebeu como contexto apenas as mensagens mais recentes acima, e as longas estão cortadas."
+  "local_engine.chat.session_lost": "A sessão anterior deste chat já não está neste computador. O agente iniciou uma nova sessão. Recebeu como contexto apenas as mensagens mais recentes acima, e as longas estão cortadas.",
+  "settings.chat.compact_background.description": "A CLI condensa um chat longo enquanto o trabalho continua. Um chat aberto do Codex aplica a alteração no próximo turno.",
+  "settings.chat.time_format.description": "O formato de relógio para a hora das mensagens num chat.",
+  "settings.chat.time_format.locale": "Idioma da app",
+  "settings.upkeep.size.engine_database": "Base de dados do motor de chat",
+  "settings.upkeep.size.engine_files": "Ficheiros do motor de chat",
+  "settings.upkeep.size.app_database": "Base de dados do Skynet",
+  "settings.upkeep.size.app_database.description": "O histórico e os dados da app neste computador.",
+  "settings.upkeep.size.app_files": "Ficheiros do Skynet",
+  "agent.pending.files_wait_description": "Esta CLI não aceita ficheiros durante uma resposta. A mensagem é enviada depois da resposta."
 }

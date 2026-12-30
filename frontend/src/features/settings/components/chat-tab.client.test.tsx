@@ -284,3 +284,36 @@ void test("the dictation language shows only where dictation runs offline", asyn
   const mac = await mount(<ChatTab />);
   assert.ok(mac.textContent.includes(label));
 });
+
+// The texts of these rows reach the message catalog with the next generation run.
+type Key = Parameters<typeof msg>[0];
+
+void test("math, opening place, width and time format keep today's look until the user changes them", async () => {
+  const tab = await mount(<ChatTab />);
+  const math = rowSwitch(tab, "settings.chat.math" as Key);
+  const place = rowSwitch(tab, "settings.chat.open_at_last" as Key);
+  assert.equal(math.getAttribute("aria-checked"), "true");
+  assert.equal(place.getAttribute("aria-checked"), "false");
+  const width = labelled(tab, "settings.chat.width" as Key)!;
+  const time = labelled(tab, "settings.chat.time_format" as Key)!;
+  assert.ok(width.textContent!.includes(msg("settings.chat.width.comfortable" as Key)));
+  assert.ok(time.textContent!.includes(msg("settings.chat.time_format.locale" as Key)));
+
+  await React.act(async () => math.click());
+  await React.act(async () => place.click());
+  assert.equal(readDevicePrefs().renderMath, false);
+  assert.equal(readDevicePrefs().openAtLastMessage, true);
+  await React.act(async () => setDevicePrefs({ chatWidth: "full", timeFormat: "24-hour" }));
+  assert.ok(width.textContent!.includes(msg("settings.chat.width.full" as Key)));
+  assert.ok(time.textContent!.includes(msg("settings.chat.time_format.24" as Key)));
+});
+
+void test("compaction in the background shows only where CLI chats run", async () => {
+  const key = "settings.chat.compact_background" as Key;
+  assert.equal(rowSwitch(await mount(<ChatTab />), key), undefined);
+  env.localMode = true;
+  const compact = rowSwitch(await mount(<ChatTab />), key);
+  assert.equal(compact.getAttribute("aria-checked"), "false");
+  await React.act(async () => compact.click());
+  assert.equal(readDevicePrefs().compactInBackground, true);
+});

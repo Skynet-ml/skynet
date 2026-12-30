@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import cli_accounts, cli_settings
+from .. import cli_accounts, cli_quota, cli_settings
 from ..chat_providers import acp_registry, registry
 from ..cli_accounts import FIRST
 from ..cli_probe import cli_folder_env
@@ -98,6 +98,22 @@ def _is_ours(engine_id: str) -> bool:
         Whether it is an added account or an ACP agent. The first account of a built-in CLI always stays.
     """
     return engine_id.startswith(_ACP_ACCOUNT) or bool(_ADDED_ID.fullmatch(engine_id.rpartition("-")[2]))
+
+
+def limits_reset(engine_id: str) -> None:
+    """Forget the old limits of an account whose reset the engine used.
+
+    Args:
+        engine_id: The engine's id of a Claude Code or Codex account.
+    """
+    for provider_id in _HOME_VARIABLES:
+        base, account_id = _DRIVERS[provider_id], engine_id.rpartition("-")[2]
+        if engine_id == base:
+            account_id = FIRST
+        elif engine_account(provider_id, account_id) != engine_id:
+            continue
+        cli_accounts.clear_limit(provider_id, account_id)
+        cli_quota.forget_quota(provider_id, account_id)
 
 
 def _acp_config(provider_id: str) -> dict[str, Any] | None:

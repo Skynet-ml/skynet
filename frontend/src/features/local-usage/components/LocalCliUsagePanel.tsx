@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import type { UsageCli } from "@/shared/lib/cli-providers";
@@ -43,9 +43,10 @@ import Skeleton from "react-loading-skeleton";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { WaitProgress } from "@/shared/ui/wait-progress";
 import {
-  postCliReset,
+  allowEngineUsage,
   postProviderAllow,
   quotaStartedAt,
+  redeemReset,
   useLocalCliUsage,
 } from "../hooks/use-local-cli-usage";
 import {
@@ -234,6 +235,8 @@ function LimitResets({
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<CliResetResult | null>(null);
+  // Two fast clicks can both come before the disabled button shows, and a reset cannot be undone.
+  const sent = useRef(false);
   const count = credits?.resets_available ?? 0;
   const expires = (iso: string | null | undefined, key: MessageKey) => {
     const duration = iso ? formatTimeLeft(iso, locale) : null;
@@ -266,9 +269,11 @@ function LimitResets({
   if (rows.length === 0 && !result) return null;
 
   const redeem = async () => {
-    if (!onReset) return;
+    if (!onReset || sent.current) return;
+    sent.current = true;
     setPending(true);
     const next = await onReset(picked?.id).catch((): CliResetResult => ({ outcome: "error" }));
+    sent.current = false;
     setPending(false);
     setConfirming(false);
     setResult(next);
@@ -407,6 +412,7 @@ type PlanQuota = {
   credits?: CliCredits | null;
   balance?: ProviderBalance | null;
   partial?: ProviderQuota["partial"];
+  engine_access?: true;
 };
 
 /**
@@ -699,9 +705,12 @@ export function LocalCliUsageView({
   tokens?: TokenUsageState;
   defaultCli?: UsageCli;
   /** Uses one free limit reset of an account; absent hides the buttons. */
-  onReset?: (cli: UsageCli, account: string, credit?: string) => Promise<CliResetResult>;
-  /** Allow the read of an added provider's stored key, then read the usage again; absent hides the button. */
-  onAllowUsage?: (id: string) => Promise<boolean>;
+  onReset?: (cli: UsageCli, account: string, credit?: string, engine?: boolean) => Promise<CliResetResult>;
+  /**
+   * Allow the read of an added provider's stored key, or with `engine` the local chat engine's read of an account,
+   * then read the usage again; absent hides the button.
+   */
+  onAllowUsage?: (id: string, account?: string, engine?: boolean) => Promise<boolean>;
   /** Opens the settings of a signed-out CLI, where the user signs in; absent hides the button. */
   onOpenCli?: (id: string) => void;
 }) {
@@ -862,12 +871,22 @@ export function LocalCliUsageView({
                       renewsSignIn={shownEntry.cli === "droid"}
                       locale={locale}
                       opens={firstAccount}
-                      // The Codex reset works on the CLI's own account only.
+                      // Skynet's own Codex reset works on the CLI's own account only.
                       onReset={
-                        onReset && (cli === "claude" || current.id === FIRST_ACCOUNT)
-                          ? (credit) => onReset(shownEntry.cli, current.id, credit)
+                        onReset &&
+                        (cli === "claude" ||
+                          current.id === FIRST_ACCOUNT ||
+                          shownEntry.quota.credits?.engine)
+                          ? (credit) =>
+                              onReset(
+                                shownEntry.cli,
+                                current.id,
+                                credit,
+                                shownEntry.quota.credits?.engine,
+                              )
                           : undefined
                       }
+                      onAllow={onAllowUsage && ((id) => onAllowUsage(id, current.id, true))}
                       onOpenCli={onOpenCli}
                     />
                   ) : added && current.id === FIRST_ACCOUNT ? (
@@ -878,7 +897,10 @@ export function LocalCliUsageView({
                       renewsSignIn={added.renews_sign_in}
                       locale={locale}
                       opens={false}
-                      onAllow={onAllowUsage}
+                      onAllow={
+                        onAllowUsage &&
+                        ((id) => onAllowUsage(id, current.id, added.quota.engine_access))
+                      }
                       onOpenCli={onOpenCli}
                     />
                   ) : (
@@ -914,13 +936,13 @@ export function LocalCliUsagePanel() {
   const tokenUsage = useCliTokenUsage();
   const { openTo } = useSettingsActions();
   if (!isLocalMode()) return null;
-  const onReset = async (cli: UsageCli, account: string, credit?: string) => {
-    const result = await postCliReset(cli, account, credit);
+  const onReset = async (cli: UsageCli, account: string, credit?: string, engine?: boolean) => {
+    const result = await redeemReset(cli, account, credit, engine);
     reload();
     return result;
   };
-  const onAllowUsage = async (id: string) => {
-    const ok = await postProviderAllow(id);
+  const onAllowUsage = async (id: string, account = FIRST_ACCOUNT, engine = false) => {
+    const ok = await (engine ? allowEngineUsage(updateId(id), account) : postProviderAllow(id));
     if (ok) reload();
     return ok;
   };

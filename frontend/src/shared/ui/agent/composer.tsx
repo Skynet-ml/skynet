@@ -72,9 +72,11 @@ import { sortAttachments } from "./sort-attachments";
 import {
   appendToDraft,
   editableInComposer,
+  isTextWithFiles,
   midTurnKeyAction,
   type MidTurnQueue,
   type PendingMessage,
+  type QueuedTurn,
 } from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
 import { standingTags } from "./tagged-content";
@@ -183,6 +185,9 @@ interface ComposerProps {
   onSubmit: () => void;
   /** Send the first message of a new chat and stay on the new-chat screen: Cmd/Ctrl+Enter. */
   onSubmitInBackground?: () => void;
+  /** Send, then open a new chat or the next one: Cmd/Ctrl+Alt+Enter, with Shift for the next.
+   *  `sent` means that the running reply already has the message. */
+  onSubmitAndGo?: (to: "new" | "next", sent: boolean) => void;
   onStop?: () => void;
   placeholder?: string;
   disabled?: boolean;
@@ -229,9 +234,11 @@ interface ComposerProps {
   /** The originals `onOriginalFiles` keeps, as they stand; a draft file then
    *  opens its original in the viewer, as a sent one does. */
   originals?: readonly MediaAttachment[];
-  /** Files wait to go with the next message. A queued or steered message
+  /** Files wait to go with the next message. Without `composeMidTurn`, a queued or steered message
    *  carries only text, so the composer quietly refuses it until the reply ends. */
   mediaWaiting?: boolean;
+  /** Takes the draft with its files for the running reply; null, with the reason in a toast, when they must wait. */
+  composeMidTurn?: () => { message: Message; extra?: QueuedTurn } | null;
   /** Why Send must wait, for example while a file uploads. Send then shows
    *  as off, and its tooltip and a toast give this reason. */
   sendBlocked?: string | null;
@@ -488,6 +495,7 @@ export function Composer({
   onChange,
   onSubmit,
   onSubmitInBackground,
+  onSubmitAndGo,
   onStop,
   placeholder,
   disabled,
@@ -509,6 +517,7 @@ export function Composer({
   onOriginalFiles,
   originals,
   mediaWaiting = false,
+  composeMidTurn,
   sendBlocked = null,
   suggest,
   attachments = true,
@@ -1134,32 +1143,37 @@ export function Composer({
     view.focus();
   };
 
-  const sendMidTurn = (mode: "steer" | "queue") => {
+  const sendMidTurn = (mode: "steer" | "queue", go?: "new" | "next") => {
     if (!midTurn || disabled || dictating) return;
     // A running reply already shows in the chat, so the refusal needs no words; the draft
     // and its files stay and go with Send once the reply ends.
-    if (mediaWaiting) return;
-    if (!hasDraft || secretWaits()) return;
+    if (mediaWaiting && !composeMidTurn) return;
+    if (!(hasDraft || mediaWaiting) || secretWaits()) return;
     if (value.trim().length > maxLength) {
       setLengthNotice(value);
       return;
     }
-    const message = asMessage({ text: value, modelParts });
-    if (acceptsMidTurn && !acceptsMidTurn(message)) return;
+    const typed = asMessage({ text: value, modelParts });
+    if (acceptsMidTurn && !acceptsMidTurn(typed)) return;
+    const composed: ReturnType<NonNullable<typeof composeMidTurn>> =
+      mediaWaiting && composeMidTurn ? composeMidTurn() : { message: typed };
+    if (!composed) return;
+    const { message, extra } = composed;
     setLengthNotice(null);
     // A CLI cannot run a command inside a turn, so a command waits for the turn's end.
     if (mode === "queue" || (ownSlash && slash && sentCommand(draft.text, slash.commands)))
-      midTurn.queue(message);
-    else if (midTurn.canSteer || !onStop) midTurn.steer(message);
+      midTurn.queue(message, extra);
+    else if (midTurn.canSteer || !onStop) midTurn.steer(message, extra);
     // This turn takes no message: stop it, then send this one as the next turn.
     else {
-      midTurn.interruptWith(message);
+      midTurn.interruptWith(message, extra);
       onStop();
     }
     onChange("");
+    if (go) onSubmitAndGo?.(go, true);
   };
 
-  const handleSubmit = (e: { preventDefault: () => void }, inBackground = false) => {
+  const handleSubmit = (e: { preventDefault: () => void }, then?: "background" | "new" | "next") => {
     e.preventDefault();
     // Send during a take ends it and sends once its words are in the draft, so no word is lost.
     if (dictating) {
@@ -1171,7 +1185,7 @@ export function Composer({
     // A command runs mid-turn too: a model or effort change applies to the next turn.
     if (!disabled && !dictating && runDraft()) return;
     if (streaming) {
-      sendMidTurn(readDevicePrefs().followUp);
+      sendMidTurn(readDevicePrefs().followUp, then === "background" ? undefined : then);
       return;
     }
     if (disabled || dictating || secretWaits() || !canSend) return;
@@ -1181,7 +1195,8 @@ export function Composer({
     }
     // The layout effect on value shrinks the textarea when the host clears the
     // draft; a Send the host refuses keeps the draft and its height.
-    if (inBackground && onSubmitInBackground) onSubmitInBackground();
+    if (then === "background" && onSubmitInBackground) onSubmitInBackground();
+    else if ((then === "new" || then === "next") && onSubmitAndGo) onSubmitAndGo(then, false);
     else onSubmit();
   };
 
@@ -1252,7 +1267,7 @@ export function Composer({
     const item = midTurn.queued.find((entry) => entry.id === id);
     const joins =
       midTurn.canSteer &&
-      !item?.extra &&
+      (!item?.extra || (midTurn.files === "join" && isTextWithFiles(item))) &&
       (item?.mode !== "plan" || midTurn.takesPlans) &&
       !(item && slash && sentCommand(item.text, slash.commands));
     // The running turn cannot take this message: stop it, then send the message as the next turn.
@@ -1495,6 +1510,11 @@ export function Composer({
       e.preventDefault();
       return;
     }
+    if (onSubmitAndGo && e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.altKey) {
+      e.preventDefault();
+      if (!e.repeat) handleSubmit(e, e.shiftKey ? "next" : "new");
+      return;
+    }
     if (midTurn && !disabled) {
       const action = midTurnKeyAction(e, {
         streaming: Boolean(streaming),
@@ -1556,7 +1576,7 @@ export function Composer({
       e.shiftKey === (sendKey === "mod-enter")
     ) {
       e.preventDefault();
-      handleSubmit(e, true);
+      handleSubmit(e, "background");
       return;
     }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
@@ -1590,6 +1610,7 @@ export function Composer({
           }
           paused={midTurn.paused && !midTurn.interrupting}
           noPlanMode={noPlanMode}
+          filesWait={Boolean(streaming) && midTurn.canSteer && midTurn.files === "wait"}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}
           canEdit={canEditPending}

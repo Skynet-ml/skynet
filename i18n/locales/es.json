@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "El servidor de control de la CLI está desactivado. Actívalo primero en los ajustes de Skynet.",
     "mcp.client_not_found": "Esta conexión ya no existe.",
     "agent.branch.busy": "El chat «{chat}» está trabajando en esta carpeta. Cambia de rama cuando termine.",
-    "agent.branch.failed": "Git no ha cambiado de rama: {reason}"
+    "agent.branch.failed": "Git no ha cambiado de rama: {reason}",
+    "agent.restart.engine_off": "La aplicación se cerró durante esta respuesta. La respuesta no puede continuar porque el motor de chat no se inició. Envía un mensaje para seguir.",
+    "agent.restart.account_removed": "La aplicación se cerró durante esta respuesta. La respuesta no puede continuar porque se eliminó su cuenta. Elige otra cuenta y envía un mensaje para seguir.",
+    "agent.restart.failed": "La aplicación se cerró durante esta respuesta y Skynet no pudo continuarla. Envía un mensaje para seguir."
   }
 }

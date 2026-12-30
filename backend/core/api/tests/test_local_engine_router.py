@@ -171,6 +171,19 @@ async def test_a_call_gives_the_result_or_the_engines_own_error(api: httpx.Async
     assert refused.json() == {"code": "refused", "message": "No turn.", "reason": "idle"}
 
 
+async def test_a_used_reset_ends_the_saved_limit_of_its_account(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine used the reset, so Skynet's own mark of that account goes too. Without a reset, the mark stays."""
+    forgotten = []
+    monkeypatch.setattr(router_mod.accounts, "limits_reset", forgotten.append)
+    used = await api.post("/v1/usage/redeemReset", json={"args": ["claudeAgent", "grant"]})
+    assert used.json() == {"result": {"outcome": "reset", "warning": None}}
+    none_left = await api.post("/v1/usage/redeemReset", json={"args": ["codex"]})
+    assert none_left.json()["result"]["outcome"] == "noCredit"
+    assert forgotten == ["claudeAgent"]
+
+
 @pytest.mark.parametrize("method", ["failures", "signIn", "signInFinished"])
 async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.AsyncClient, method: str) -> None:
     """The browser reads the failures and signs in, but never sees a chat's own tool server."""
@@ -189,7 +202,6 @@ async def test_the_sign_in_of_a_clis_own_server_reaches_the_engine(api: httpx.As
         "mcp/unregister",
         "mcp/serverName",
         "providers/setOrder",
-        "usage/redeemReset",
         "a/b",
         "session/x",
     ],
@@ -391,8 +403,10 @@ async def test_the_app_starts_and_stops_the_engine(tmp_path: Path, noted: Noted,
                 assert json.loads(await anext(lines))["type"] == "value"
                 server.send_signal(signal.SIGTERM)
                 async with asyncio.timeout(8):
-                    async for _ in lines:
-                        pass
+                    # A stopping uvicorn can cut an open answer before the engine ends the stream.
+                    with contextlib.suppress(httpx.RemoteProtocolError):
+                        async for _ in lines:
+                            pass
                     await server.wait()
         with pytest.raises(ProcessLookupError):
             os.kill(noted("starts")[0]["pid"], 0)
@@ -433,8 +447,6 @@ async def test_the_routes_know_every_method_of_the_engine() -> None:
     refused |= {("mcp", method) for method in ("register", "unregister", "serverName")}
     # The backend sends the account order itself, from the saved accounts.
     refused |= {("providers", "setOrder")}
-    # A reset cannot be undone, so it stays closed until a screen asks the user first.
-    refused |= {("usage", "redeemReset")}
     # The list reads a folder, so ``/local/host-cli/commands`` calls it after its check of the folder.
     refused |= {("slashCommands", "list")}
     # ``stream.loadEarlier`` has its own route in the engine.

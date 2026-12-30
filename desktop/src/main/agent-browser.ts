@@ -24,6 +24,9 @@ const MAX_WAIT_SECONDS = 30;
 const SCRIPT_TIMEOUT_MS = 30_000;
 const MIN_VIEWPORT = 200;
 const MAX_VIEWPORT = 4000;
+/** The range of the page zoom that the user can set. */
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 2;
 const STOPPED = "The user stopped your use of the browser. Do not use the browser tools again in this turn. Tell the user what you did so far.";
 // Each tab is a live page with its own renderer process, so the number stays small.
 const MAX_TABS = 12;
@@ -82,6 +85,9 @@ export interface PageTab {
   failed(): string;
   canGoBack(): boolean;
   canGoForward(): boolean;
+  /** The page zoom; 1 is the page's own size. */
+  zoom(): number;
+  setZoom(factor: number): void;
   load(url: string): Promise<void>;
   back(): void;
   forward(): void;
@@ -118,6 +124,8 @@ export interface TabSummary {
   agent: boolean;
   /** The tab opened for one address, such as a link or a popup, so the user has no address to type. */
   addressed: boolean;
+  /** The page zoom; 1 is the page's own size. */
+  zoom: number;
 }
 
 /** What the Browser tab of the web app shows. */
@@ -561,6 +569,7 @@ export class AgentBrowser {
           loading: tab.loading(),
           agent: this.isAgentTab(tab.id),
           addressed: this.addressed.has(tab.id),
+          zoom: tab.zoom(),
         },
       ];
     });
@@ -854,6 +863,15 @@ export class AgentBrowser {
       case "stop":
         tab?.stop();
         return;
+      case "zoom": {
+        const factor = num(command, "factor");
+        if (factor === undefined) throw new ToolError("The zoom is not a number.");
+        if (!tab) return;
+        if (this.inUse(tab.id)) throw new ToolError("The agent uses this tab.");
+        tab.setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, factor)));
+        this.changed();
+        return;
+      }
       case "takeover":
         this.takeOver(tabId);
         return;
@@ -1047,6 +1065,8 @@ export class AgentBrowser {
     this.used.set(call.chat, tab.id);
     this.usedAt.set(tab.id, Date.now());
     this.working.set(call.chat, tab.id);
+    // The agent's points are in the page's own pixels, so a zoom of the user would move its clicks.
+    if (tab.zoom() !== 1) tab.setZoom(1);
     this.drive(tab, call.chat);
     return tab;
   }

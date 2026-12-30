@@ -5,7 +5,8 @@ with ``GET /local/terminal/{chat}/output`` and sends keys and size changes. The 
 open more shells in the tab; the ``tab`` query picks one, and the agent uses tab 0. The agent uses
 ``terminal_run``, ``terminal_write``, ``terminal_read`` and ``terminal_stop``: they carry the
 ``agent`` tag, so the MCP mount projects them as tools. The Terminal tab does not open by itself;
-the user opens it to watch. ``terminal_run`` hands a step to the user: it types one command line
+the user opens it to watch. In a chat of the local engine the tab and the tools have the engine's own shell
+(:mod:`core.local.t3.terminal`). ``terminal_run`` hands a step to the user: it types one command line
 (a sign-in, a server) and the user finishes it in the tab.
 
 Every route exists only in local mode. The agent routes are in the OpenAPI schema only in
@@ -15,6 +16,7 @@ local mode, so the hosted API contract does not change.
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -26,6 +28,7 @@ from ...config import settings
 from ...local import app_terminal, chat_worktrees
 from ...local.cli_accounts import AccountError
 from ...local.picked_folders import is_picked
+from ...local.t3.terminal import EngineOffError, EngineTerminal, is_engine_chat
 from ...local.t3.worktree_folder import open_worktree
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
@@ -147,6 +150,48 @@ def _chat_folder(key: str) -> Path | None:
     return None if key.startswith(DRAFT_PREFIX) else local_workspace(key.split("#", 1)[0])
 
 
+async def _shell(
+    key: str,
+    opened_by: Literal["agent", "user"],
+    draft_owner: str | None = None,
+    accounts: dict[str, str] | None = None,
+    cwd: Path | None = None,
+) -> app_terminal.AppTerminal:
+    """Return the running shell of a chat, and start one when there is none.
+
+    Args:
+        key: The shell's key (:func:`app_terminal.key`).
+        opened_by: Who starts the shell, when a new one starts.
+        draft_owner: The caller, when the chat is a draft.
+        accounts: The CLI accounts that the user picked, by provider id. The engine's shell does not use them.
+        cwd: The folder that a new shell of Skynet starts in.
+
+    Returns:
+        The shell: the engine's own one for a chat of the engine.
+
+    Raises:
+        EngineOffError: The chat is the engine's, and the engine does not run.
+        OSError: The shell did not start.
+        AccountError: A CLI account of the chat cannot be used.
+    """
+    engine = None
+    if not key.startswith(DRAFT_PREFIX) and await is_engine_chat(key.split("#", 1)[0]):
+        engine = partial(EngineTerminal, key, asyncio.get_running_loop())
+    terminal = await asyncio.to_thread(
+        app_terminal.ensure,
+        key,
+        opened_by,
+        draft_owner,
+        chat_folder=_chat_folder(key),
+        accounts=accounts,
+        cwd=cwd,
+        engine=engine,
+    )
+    if isinstance(terminal, EngineTerminal):
+        await terminal.opened()
+    return terminal
+
+
 async def _run_line(
     chat_id: str,
     command: str,
@@ -175,7 +220,9 @@ async def _run_line(
     if reason is not None:
         return None, "syntax", reason
     try:
-        terminal = app_terminal.ensure(chat_id, opened_by, draft_owner, _chat_folder(chat_id), accounts, cwd)
+        terminal = await _shell(chat_id, opened_by, draft_owner, accounts, cwd)
+    except EngineOffError:
+        return None, "engine_off", None
     except (OSError, AccountError):
         return None, "shell_not_started", None
     if opened_by == "user":
@@ -252,36 +299,6 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         folder = await open_worktree(saved_id) or await asyncio.to_thread(_saved_folder, saved_id)
         return await asyncio.to_thread(_usable, folder) if folder else None
 
-    def _running(
-        chat_id: str, draft_owner: str | None, accounts: dict[str, str], cwd: Path | None
-    ) -> app_terminal.AppTerminal:
-        """Return the chat's running shell, starting one when needed.
-
-        Args:
-            chat_id: The shell's key (:func:`app_terminal.key`).
-            draft_owner: The caller, when the chat is a draft.
-            accounts: The CLI accounts that the user picked, by provider id.
-            cwd: The folder that a new shell starts in.
-
-        Returns:
-            The shell.
-
-        Raises:
-            HTTPException: 503 when the shell cannot start, 409 with the reason for an account that cannot be used.
-        """
-        try:
-            return app_terminal.ensure(
-                chat_id,
-                draft_owner=draft_owner,
-                chat_folder=_chat_folder(chat_id),
-                accounts=accounts,
-                cwd=cwd,
-            )
-        except AccountError as error:
-            raise HTTPException(status_code=409, detail=error.reason) from error
-        except OSError as error:
-            raise HTTPException(status_code=503, detail="The shell did not start.") from error
-
     def _existing(chat_id: str) -> app_terminal.AppTerminal:
         """Return the chat's shell.
 
@@ -313,12 +330,22 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             ``{id, status, exit_code}``.
+
+        Raises:
+            HTTPException: 503 when the shell cannot start, 409 with the reason for an account that cannot be used.
         """
         _owned(user, chat_id)
         accounts = body.accounts if body else {}
         key = app_terminal.key(chat_id, tab)
-        cwd = await _work_folder(key)
-        return app_terminal.state(await asyncio.to_thread(_running, key, _draft_owner(user, chat_id), accounts, cwd))
+        try:
+            terminal = await _shell(key, "user", _draft_owner(user, chat_id), accounts, await _work_folder(key))
+        except AccountError as error:
+            raise HTTPException(status_code=409, detail=error.reason) from error
+        except EngineOffError as error:
+            raise HTTPException(status_code=503, detail="The chat engine does not run.") from error
+        except OSError as error:
+            raise HTTPException(status_code=503, detail="The shell did not start.") from error
+        return app_terminal.state(terminal)
 
     @router.get("/local/terminal/{chat_id}/output", include_in_schema=False, dependencies=_LOCAL_ONLY)
     async def terminal_output(
@@ -457,7 +484,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
     async def terminal_write(req: TerminalWriteRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Type keys into the chat's real shell on this computer; the user can watch it in the Terminal tab.
 
-        The shell is the user's login shell in their home folder. It keeps its state between
+        The shell is the user's own shell, in the chat's folder when it has one. It keeps its state between
         calls (folder, variables, running programs), and the user can type in it too. Send
         Ctrl+C (\\u0003) to stop a command that hangs in a shell you opened.
 
@@ -468,18 +495,16 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``{status: "queued", terminal: {status, phase, last_exit, exit_code, screen}}``:
             ``screen`` is the end of the output as plain text. ``{status: "error", code}`` for an
-            unknown chat, a shell that did not start, ``in_use`` while the user types a line, or
-            ``not_yours`` for Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+\\ or Ctrl+Y in a shell the user opened or typed in.
+            unknown chat, a shell that did not start, ``engine_off`` when the chat's engine does not run,
+            ``in_use`` while the user types a line, or ``not_yours`` for Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+\\ or
+            Ctrl+Y in a shell the user opened or typed in.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         try:
-            terminal = app_terminal.ensure(
-                req.conversation_id,
-                "agent",
-                chat_folder=_chat_folder(req.conversation_id),
-                cwd=await _work_folder(req.conversation_id),
-            )
+            terminal = await _shell(req.conversation_id, "agent", cwd=await _work_folder(req.conversation_id))
+        except EngineOffError:
+            return {"status": "error", "code": "engine_off"}
         except (OSError, AccountError):
             return {"status": "error", "code": "shell_not_started"}
         if terminal.typed_since_prompt:
@@ -512,13 +537,20 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             The same reply as ``terminal_write``; ``{status: "error", code: "no_terminal"}``
-            when the chat has no terminal yet.
+            when the chat has no terminal yet, ``engine_off`` when the chat's engine does not run.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         terminal = app_terminal.get(req.conversation_id)
         if terminal is None:
             return {"status": "error", "code": "no_terminal"}
+        if terminal.lost:
+            try:
+                terminal = await _shell(req.conversation_id, "agent")
+            except EngineOffError:
+                return {"status": "error", "code": "engine_off"}
+            except OSError:
+                return {"status": "error", "code": "shell_not_started"}
         await app_terminal.wait_for_output(terminal, req.wait_for_output_ms / 1000)
         return _agent_reply(terminal, req.lines)
 
@@ -549,8 +581,8 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             says whether it still runs), ``unfinished`` (the shell wanted more input, so Skynet
             pressed Ctrl+C), ``busy`` (a command already runs), ``in_use`` (the user is typing),
             ``not_ready`` (no prompt yet) or ``shell_gone``. ``{status: "error", code}`` for an
-            unknown chat, a shell that did not start, or a refused line (``invalid``, ``syntax``,
-            with ``detail``).
+            unknown chat, a shell that did not start, ``engine_off`` when the chat's engine does not
+            run, or a refused line (``invalid``, ``syntax``, with ``detail``).
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}

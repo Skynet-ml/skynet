@@ -75,6 +75,7 @@ export type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 export { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 export { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 export { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+export { projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 export { withLegacyUltracodeEffort } from "@t3tools/shared/model";
 export {
   deriveLatestContextWindowSnapshot,

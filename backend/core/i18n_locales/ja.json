@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "CLI 制御サーバーがオフです。先に Skynet の設定でオンにしてください。",
     "mcp.client_not_found": "この接続はもう存在しません。",
     "agent.branch.busy": "現在、チャット「{chat}」がこのフォルダーで作業中です。終わってからブランチを切り替えてください。",
-    "agent.branch.failed": "Git がブランチを切り替えませんでした: {reason}"
+    "agent.branch.failed": "Git がブランチを切り替えませんでした: {reason}",
+    "agent.restart.engine_off": "この返信の途中でアプリが終了しました。チャットエンジンが起動しなかったため、返信を再開できません。続けるにはメッセージを送信してください。",
+    "agent.restart.account_removed": "この返信の途中でアプリが終了しました。使用していたアカウントが削除されたため、返信を再開できません。別のアカウントを選び、メッセージを送信して続けてください。",
+    "agent.restart.failed": "この返信の途中でアプリが終了し、Skynet は返信を再開できませんでした。続けるにはメッセージを送信してください。"
   }
 }

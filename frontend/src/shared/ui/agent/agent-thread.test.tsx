@@ -64,7 +64,7 @@ void describe("AgentThread", () => {
     const side = (prefix: string) =>
       classes(inner)
         .find((c) => c.startsWith(`${prefix}[--chat-side:`))
-        ?.match(/max\((.+)rem,\(100cqw-48rem\)\/2\)/)?.[1];
+        ?.match(/max\((.+)rem,\(100cqw-var\(--chat-width,48rem\)\)\/2\)/)?.[1];
     const gutter = (prefix: string) =>
       Number(
         CHAT_COLUMN.split(" ")
@@ -73,10 +73,10 @@ void describe("AgentThread", () => {
       ) / 4;
     assert.equal(Number(side("")), gutter(""));
     assert.equal(Number(side("md:")), gutter("md:"));
-    // Both cap the content at 48rem, so the column's cap is that plus its own gutters.
+    // Both cap the content at the same width, so the column's cap is that plus its own gutters.
     for (const prefix of ["", "md:"])
       assert.ok(
-        CHAT_COLUMN.split(" ").includes(`${prefix}max-w-[calc(48rem+${gutter(prefix) * 2}rem)]`),
+        CHAT_COLUMN.split(" ").includes(`${prefix}max-w-[calc(var(--chat-width,48rem)+${gutter(prefix) * 2}rem)]`),
         CHAT_COLUMN,
       );
     // Wide content scrolls in its own box, never the whole column.

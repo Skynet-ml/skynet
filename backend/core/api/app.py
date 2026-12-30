@@ -1093,8 +1093,9 @@ def create_app(
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
         if settings.local_mode:
-            restart_continuer.start()
+            # The engine first: before its start it looks as if it were off, and a cut turn must wait for it.
             await get_chat_engine().start()
+            restart_continuer.start()
         follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:

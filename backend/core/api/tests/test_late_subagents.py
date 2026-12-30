@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -109,6 +110,8 @@ class _Chat(_Turn):
         monkeypatch.setattr(agent_mod, "enforce_llm_balance", enforce)
         monkeypatch.setattr(agent_mod, "_ai_title", lambda *a, **k: "")
         monkeypatch.setattr(agent_mod, "_RESULT_WAKE_SECONDS", 0.02)
+        # These tests cover Skynet's own turns. The chat engine has its own tests, and none runs here.
+        monkeypatch.setattr(agent_mod, "open_backend_turn", AsyncMock(return_value=None))
         monkeypatch.setattr(late_subagents, "meter_llm_run", meter)
         app = FastAPI()
         store = type("Store", (), {"engine": self.engine})()

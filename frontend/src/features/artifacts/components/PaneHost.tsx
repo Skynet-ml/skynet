@@ -6,6 +6,7 @@ import type { Message } from "@/shared/ui/agent/model-parts";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
 import { registerLinkOpener } from "@/shared/lib/in-app-links";
+import { WORKSPACE_AREAS } from "@/shared/lib/area-focus";
 import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -23,6 +24,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
   ArrowLineRight,
   Books,
+  ClockCounterClockwise,
   FolderOpen,
   Globe,
   Plus,
@@ -133,6 +135,14 @@ export interface FilePickerProps {
   /** Open the picked file's tab. */
   onPick: (path: string) => void;
 }
+
+// A closed tab of these kinds does not come back: a terminal opens only when the user opens
+// one, the desktop app reopens its own browser pages, and an Overview tab holds nothing.
+const reopens = (tab: OpenTab) =>
+  tab.kind !== "terminal" &&
+  tab.kind !== "browser" &&
+  tab.kind !== "overview" &&
+  (tab.kind !== "artifact" || tab.ref !== null);
 
 // These tabs run on this Mac, so a hosted chat does not offer or restore them.
 const LOCAL_ONLY_KINDS: readonly TabKind[] = ["terminal", "browser"];
@@ -473,6 +483,37 @@ export function PaneHost({
       return true;
     });
   }, []);
+  // The tabs that the user closed in this chat, the last one at the end.
+  const [closed, setClosed] = React.useState<readonly OpenTab[]>([]);
+  const reopenable = closed.filter((tab) => !opened.tabs.some((t) => t.id === tab.id));
+  const reopen = () => {
+    const tab = reopenable.at(-1);
+    if (!tab) return;
+    setClosed(reopenable.slice(0, -1));
+    if (isInstance(tab.id)) {
+      touched.current = true;
+      setOpened((s) => setTabRef(addInstance(s, tab.kind, tab.id), tab.id, tab.ref));
+    } else enqueue({ kind: tab.kind, ref: tab.ref, preview: false });
+    onOpenRef.current?.();
+  };
+  // Chrome's key for it, only in the desktop app: a browser reopens its own tab. A Browser tab
+  // in front keeps the key for its pages.
+  React.useEffect(() => {
+    if (!window.skynetDesktop) return;
+    const onKey = (e: KeyboardEvent) => {
+      const primary = /Mac/.test(navigator.platform)
+        ? e.metaKey && !e.ctrlKey
+        : e.ctrlKey && !e.metaKey;
+      if (!primary || !e.shiftKey || e.altKey || e.key.toLowerCase() !== "t") return;
+      if (e.defaultPrevented || e.repeat || e.isComposing || currentKind === "browser") return;
+      if (root.current?.closest("[hidden]")) return;
+      if (document.querySelector('[role$="dialog"][data-state="open"]')) return;
+      e.preventDefault();
+      reopen();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   const [picking, setPicking] = React.useState(false);
   React.useEffect(() => {
     // UnifiedWizard keeps a visited step mounted under `hidden`.
@@ -548,6 +589,7 @@ export function PaneHost({
     touched.current = false;
     reported.current = null;
     setOpened(EMPTY_TABS);
+    setClosed([]);
     setPreviewId(null);
     setRestored(null);
     setSetupLaunch(0);
@@ -790,6 +832,7 @@ export function PaneHost({
   };
   const close = (tab: OpenTab) => {
     refocus.current = true;
+    setClosed([...reopenable, tab].filter(reopens));
     // A closed Setup tab drops the launch it did not take.
     if (tab.kind === "setup") setSetupLaunch(0);
     if (tab.id === terminalId(0)) closedShells.add(conversationId ?? paneChat);
@@ -816,6 +859,7 @@ export function PaneHost({
     const gone = row.filter((_, i) => (which === "others" ? i !== at : i > at));
     if (gone.length === 0) return;
     refocus.current = true;
+    setClosed([...reopenable, ...gone].filter(reopens));
     for (const tab of gone) {
       if (tab.kind === "setup") setSetupLaunch(0);
       if (tab.id === terminalId(0)) closedShells.add(conversationId ?? paneChat);
@@ -947,7 +991,11 @@ export function PaneHost({
   const reviewShown = current === "changes" || current.startsWith("file:");
   return (
     <FileTabsContext.Provider value={fileTabs}>
-      <div ref={root} className={cn("flex h-full min-h-0 flex-col", BODY_ENTER)}>
+      <div
+        ref={root}
+        {...WORKSPACE_AREAS.pane}
+        className={cn("flex h-full min-h-0 flex-col", BODY_ENTER)}
+      >
         {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each opened tab has a close button. */}
         <div className="flex h-10 shrink-0 items-center border-b border-border/60 any-pointer-coarse:h-[45px]">
           <div
@@ -1033,6 +1081,14 @@ export function PaneHost({
                         aria-hidden
                       />
                       {msg("artifacts.tab_menu.close_right")}
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem disabled={reopenable.length === 0} onSelect={reopen}>
+                      <ClockCounterClockwise
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                      {msg("artifacts.tab_menu.reopen")}
                     </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenu>

@@ -64,7 +64,9 @@ Object.assign(globalThis, {
 const requests: Array<{ call: string; body: unknown }> = [];
 /** The switches as the backend holds them. */
 const enabled: Record<string, boolean> = { "storage-cleanup": false, "chat-restart": true };
+let sizes: Record<string, number | null> | null = null;
 function respond(call: string, body: unknown): [number, unknown] {
+  if (call === "GET /local/upkeep/storage") return sizes ? [200, sizes] : [500, {}];
   const name = call.split("/")[3]!;
   if (call.endsWith("/run"))
     return [200, { worktrees: ["/w/one"], kept: [{ path: "/w/two", reason: "dirty" }] }];
@@ -90,6 +92,7 @@ registerHooks({
 });
 const { createRoot } = await import("react-dom/client");
 const { LocaleProvider } = await import("@/shared/providers");
+const { msg } = await import("@/shared/lib/messages");
 const { UpkeepSettings } = await import("./UpkeepSettings");
 after(() => dom.window.close());
 
@@ -155,4 +158,48 @@ void test("a cleanup by hand runs only after the confirmation, and names what st
     );
     assert.match(text(), /Worktrees removed: 1/);
     assert.match(text(), /\/w\/two: It stays because it has changes\./);
+  }));
+
+/** The size in the row of a part; null when the part has no row. */
+const sizeOf = (part: string) => {
+  const label = msg(`settings.upkeep.size.${part}` as Parameters<typeof msg>[0]);
+  const title = [...document.querySelectorAll("section span")].find(
+    (node) => node.textContent === label,
+  );
+  const row = title?.closest(".border-b");
+  return row ? row.lastElementChild!.textContent!.replace(/[\u2066-\u2069]/g, "") : null;
+};
+
+void test("each part shows its size, an unknown part has no row, and a cleanup reads the sizes again", async () => {
+  const first = {
+    worktrees: 3 * 1024 ** 3,
+    engine_files: 0,
+    engine_database: 20 * 1024 ** 2,
+    engine_database_free: 5 * 1024 ** 2,
+    app_files: 1536,
+    app_database: null,
+  };
+  sizes = first;
+  try {
+    await mounted(<UpkeepSettings />, async () => {
+      assert.equal(sizeOf("worktrees"), "3 GB");
+      assert.equal(sizeOf("engine_database"), "20 MB");
+      assert.equal(sizeOf("engine_files"), "0 B");
+      assert.equal(sizeOf("app_files"), "1.5 KB");
+      assert.equal(sizeOf("app_database"), null);
+      assert.deepEqual(changes(), []);
+      sizes = { ...first, worktrees: 1024 ** 3 };
+      await click("Clean up");
+      await click("Clean up");
+      assert.equal(sizeOf("worktrees"), "1 GB");
+    });
+  } finally {
+    sizes = null;
+  }
+});
+
+void test("the switches stay when the sizes cannot be read", () =>
+  mounted(<UpkeepSettings />, async () => {
+    assert.equal(switches().length, 2);
+    assert.equal(sizeOf("worktrees"), null);
   }));

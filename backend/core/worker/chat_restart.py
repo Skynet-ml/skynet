@@ -3,7 +3,8 @@
 Each turn that a person started leaves a small journal file while it runs. A turn that ends removes its
 file, also when the user stopped it. So a file that is there when the app starts names a turn that a crash,
 an update or a quit cut. The app then sends one message to that chat, and the CLI resumes its own session.
-A usage limit ends a turn as any other error does, so it is never continued here.
+A usage limit ends a turn as any other error does, so it is never continued here. When the turn cannot start
+again, the chat gets one error notice, and the user sends the next message.
 
 The router tells this module about each turn and gives it its turn start (:attr:`RestartContinuer.start_turn`).
 """
@@ -19,8 +20,9 @@ import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import anyio
@@ -31,13 +33,17 @@ from sqlalchemy.orm import Session
 from ..api.errors import DomainError
 from ..api.routers.agent_history import ACTIVITY_APPROVAL, ACTIVITY_QUESTION, turn_may_run
 from ..config import settings
+from ..i18n import request_locale, t_locale
 from ..local.chat_providers import registry
+from ..local.cli_accounts import AccountError
+from ..local.t3.client import T3DisconnectedError
+from ..local.t3.engine import get_engine
 from ..safe_paths import replace_file
 from ..service_gateway.agents.attachment_sandbox import local_workspace
 from ..service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
 from ..service_gateway.agents.cli_turn import CLI_SESSION_FILE, read_cli_file
 from ..storage.models import AgentConversationModel, AgentMessageModel
-from .chat_schedule_runner import TurnResponse
+from .chat_schedule_runner import BUSY_CODE, TurnResponse
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +58,11 @@ CHAIN_SECONDS = 5 * 60
 # A chat looks busy until the last heartbeat of its cut turn is stale, so the pass asks again for this long.
 WAIT_SECONDS = 150.0
 POLL_SECONDS = 5.0
+# The first start of a new version can be slow, but an engine that crashes at each start stays "starting" for ever.
+ENGINE_WAIT_SECONDS = 300.0
+ENGINE_OFF = "agent.restart.engine_off"
+ACCOUNT_REMOVED = "agent.restart.account_removed"
+NOT_CONTINUED = "agent.restart.failed"
 SETTINGS_FILE = "chat-restart.json"
 JOURNAL_FOLDER = "running-turns"
 # The choices of the cut turn. Its text, files and one-time answers are not among them.
@@ -172,6 +183,43 @@ def _read(path: Path) -> RunningTurn | None:
     return turn if valid else None
 
 
+def _failure(error: Exception) -> str | None:
+    """Choose the text for a cut turn that did not start again.
+
+    Args:
+        error: What the start of the turn raised.
+
+    Returns:
+        The message key, or ``None`` when another turn of the chat runs.
+    """
+    if isinstance(error, DomainError) and error.code == BUSY_CODE:
+        # The router also answers "busy" for an engine that restarts at this moment.
+        return ENGINE_OFF if get_engine().status()["state"] == "starting" else None
+    if isinstance(error, T3DisconnectedError):
+        return ENGINE_OFF
+    if isinstance(error.__cause__, AccountError) and error.__cause__.reason == "removed":
+        return ACCOUNT_REMOVED
+    return NOT_CONTINUED
+
+
+def _newest_message(session: Session, conversation_id: str) -> int | None:
+    """Read the id of the user's newest message.
+
+    Args:
+        session: Active SQLAlchemy session.
+        conversation_id: The chat.
+
+    Returns:
+        The id, or ``None`` for a chat without one.
+    """
+    return session.scalar(
+        select(AgentMessageModel.id)
+        .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "user")
+        .order_by(AgentMessageModel.id.desc())
+        .limit(1)
+    )
+
+
 class RestartContinuer:
     """Keep the journal of the running turns, and continue the cut ones once after a start."""
 
@@ -259,13 +307,30 @@ class RestartContinuer:
         try:
             turn = await asyncio.to_thread(_read, path)
             ready = turn is not None and await self._wait_until_free(turn, path)
+            engine_starts = False
+            if turn is not None and ready:
+                # Before the claim, so a quit during the wait leaves the turn for the next start.
+                engine_starts = await self._engine_still_starts()
+                # The user can write in the chat during the wait.
+                ready = await asyncio.to_thread(self._state, turn, path) == "ready"
             # Removed first: a turn that crashes the app at its start is not started again.
             if turn is None or not await asyncio.to_thread(self._claim, turn, path) or not ready:
+                return
+            if engine_starts:
+                logger.warning("A cut chat turn could not be continued: the chat engine still starts")
+                await asyncio.to_thread(self._tell, turn, ENGINE_OFF)
                 return
             assert self.start_turn is not None
             self._chains[turn.conversation_id] = [*self._recent(turn), time.time()]
             try:
-                await self._drain(await self.start_turn(turn, CONTINUE_PROMPT))
+                try:
+                    response = await self.start_turn(turn, CONTINUE_PROMPT)
+                except Exception as error:
+                    if key := _failure(error):
+                        await asyncio.to_thread(self._tell, turn, key)
+                    raise
+                # A turn that started shows its own errors.
+                await self._drain(response)
             finally:
                 self._chains.pop(turn.conversation_id, None)
         except DomainError as error:
@@ -273,6 +338,46 @@ class RestartContinuer:
         except Exception as error:
             # Without the error's text, which can hold the user's words.
             logger.warning("A cut chat turn could not be continued: %s", type(error).__name__)
+
+    def _tell(self, turn: RunningTurn, key: str) -> None:
+        """Show in the chat that its cut turn does not continue, as a failed turn shows its error.
+
+        Args:
+            turn: The cut turn, whose journal file is gone, so this happens once.
+            key: The message key.
+        """
+        now = datetime.now(UTC)
+        message = t_locale(request_locale(turn.options.get("locale")), key)
+        notice = {"level": "error", "kind": "error", "message": message, "at": int(now.timestamp() * 1000)}
+        with Session(self._engine) as session:
+            # Locked like a turn's write, chat first.
+            chat = session.get(AgentConversationModel, turn.conversation_id, with_for_update={"key_share": True})
+            if chat is None or _newest_message(session, turn.conversation_id) != turn.message_id:
+                return
+            session.add(
+                AgentMessageModel(
+                    conversation_id=turn.conversation_id,
+                    role="assistant",
+                    content="",
+                    router_metadata={"notices": [notice]},
+                )
+            )
+            chat.updated_at = cast(Any, now)
+            session.commit()
+
+    @staticmethod
+    async def _engine_still_starts() -> bool:
+        """Wait while the chat engine starts.
+
+        Returns:
+            Whether it still starts after the longest wait.
+        """
+        until = time.monotonic() + ENGINE_WAIT_SECONDS
+        while get_engine().status()["state"] == "starting":
+            if time.monotonic() >= until:
+                return True
+            await asyncio.sleep(POLL_SECONDS)
+        return False
 
     async def _drain(self, response: TurnResponse) -> None:
         """Read a turn's stream to its end.
@@ -362,12 +467,6 @@ class RestartContinuer:
                 return "no"
             if chat.activity in (ACTIVITY_APPROVAL, ACTIVITY_QUESTION):
                 return "no"
-            newest = session.scalar(
-                select(AgentMessageModel.id)
-                .where(AgentMessageModel.conversation_id == turn.conversation_id, AgentMessageModel.role == "user")
-                .order_by(AgentMessageModel.id.desc())
-                .limit(1)
-            )
-            if newest != turn.message_id:
+            if _newest_message(session, turn.conversation_id) != turn.message_id:
                 return "no"
             return "busy" if turn_may_run(chat) else "ready"

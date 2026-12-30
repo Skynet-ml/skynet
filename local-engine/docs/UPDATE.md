@@ -9,7 +9,7 @@ Use the shell with the clean environment for each command. `R` comes from `env.s
 cd /path/to/t3-engine && . ./env.sh
 ```
 
-The check in step 4 ran with two real T3 commits. The tests cover step 6 without a change to the lists. A new install, the build, the data update and the way back with a backup also ran, for a step of 12 hours and one of 20 days (`PHASE1_REPORT.md`). The fetch into an empty `t3/repo.git`, the folder moves of step 7 and the way back of step 11 ran in a separate workspace.
+The check in step 4 ran with two real T3 commits. The tests cover step 6 without a change to the lists. A new install, the build, the data update and the way back with a backup also ran, for a step of 12 hours and one of 20 days. The fetch into an empty `t3/repo.git`, the folder moves of step 7 and the way back of step 11 ran in a separate workspace.
 
 ## 1. Get the new version next to the old one
 
@@ -20,7 +20,6 @@ git -C t3/repo.git worktree add --detach "$R/t3/next" <commit or tag>
 
 `t3/repo.git` does not hold all old files. A checkout of another commit needs the network.
 Do not change `t3/pin` yet. It is the way back.
-This folder is not in git yet. Until it is, copy `adapter/` and `docs/` before you continue.
 
 ## 2. Check the Node version and the package list
 

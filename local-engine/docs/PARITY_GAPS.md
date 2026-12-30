@@ -6,12 +6,12 @@ A feature is supported only when the adapter uses all its T3 entries and a compl
 
 | | Count |
 | --- | --- |
-| Features supported | 7 |
-| Features todo | 74 |
+| Features supported | 10 |
+| Features todo | 71 |
 | Features with a complete adapter part | 7 |
 | Features with a Skynet screen | 53 |
 | Features without a Skynet screen | 28 |
-| T3 entries: supported / todo / replaced / internal | 35 / 1654 / 20 / 228 |
+| T3 entries: supported / todo / replaced / internal | 66 / 1623 / 20 / 228 |
 
 The sizes are estimates for the adapter and the screen together.
 
@@ -54,10 +54,11 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 ### 5. Model picker, model options and favourites
 
-`models`, small. Needs: adapter.
+`models`, small. Needs: adapter + complete the screen.
 
 - Adapter: part (7 of 12). Not used yet: `account-field:reportsContextWindow`, `account-field:subProviders`, `account-field:updateRequiredModels`, `project-setting:defaultModelSelection`, `setting:providerModelPreferences`.
-- Screen: connected. Files: `shared/ui/agent/composer-model-menu.tsx`, `features/local-runtime/components/CliModelSettings.tsx`.
+- Screen: connected, not complete. Files: `shared/ui/agent/composer-model-menu.tsx`, `features/local-runtime/components/CliModelSettings.tsx`.
+- The screen lacks: a default model; Skynet keeps the favourites itself, one list for each CLI.
 
 ### 6. Queue messages, change them, or steer the running turn
 
@@ -65,7 +66,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: part (5 of 6). Not used yet: `command:queued-run.start`.
 - Screen: connected, not complete. Files: `shared/ui/agent/pending-messages.tsx`, `shared/ui/agent/use-steer-queue.ts`.
-- The screen lacks: files in a steer (a message with files waits for the end of the turn), and T3's own queue (the queue is in Skynet's window, not in the engine).
+- The screen lacks: T3's own queue: the queue is in Skynet's window, because T3 starts a queued message itself and cannot first move the chat off an account at its limit, so other windows do not show it.
 
 ### 7. Go back to an earlier message, with or without the files
 
@@ -76,20 +77,18 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 ### 8. See the changes of a turn, a chat or a branch
 
-`diffs`, medium. Needs: adapter + complete the screen.
+`diffs`, medium. Needs: adapter.
 
 - Adapter: part (4 of 5). Not used yet: `rpc:review.getDiffFileContents`.
-- Screen: connected, not complete. Files: `features/agent-panel/components/WorkspaceChangesCard.tsx`, `features/artifacts/tabs/changes-tab.tsx`.
-- The screen lacks: T3's saved setting for side-by-side or stacked.
+- Screen: connected. Files: `features/agent-panel/components/WorkspaceChangesCard.tsx`, `features/artifacts/tabs/changes-tab.tsx`.
 - T3's user docs: `diffs`.
 
 ### 9. Limits of each account, with resets
 
-`limit-usage`, small. Needs: adapter + complete the screen.
+`limit-usage`, small. Needs: adapter.
 
 - Adapter: part (2 of 4). Not used yet: `config-stream:usageLimitSourcesUpdated`, `setting:usageLimitSources`.
-- Screen: connected, not complete. Files: `features/local-usage/components/LocalCliUsagePanel.tsx`.
-- The screen lacks: use of a reset credit.
+- Screen: connected. Files: `features/local-usage/components/LocalCliUsagePanel.tsx`.
 
 ### 10. Fork a chat from a message
 
@@ -155,11 +154,11 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 ### 18. Terminal in the chat's folder
 
-`terminal`, small. Needs: adapter + connect the screen + complete the screen.
+`terminal`, small. Needs: adapter + complete the screen.
 
 - Adapter: part (5 of 8). Not used yet: `rpc:subscribeTerminalMetadata`, `rpc:terminal.clear`, `rpc:terminal.observe`.
-- Screen: exists, not connected, not complete. Files: `features/artifacts/tabs/terminal-tab.tsx`, `shared/ui/xterm-view.tsx`.
-- The screen lacks: the engine: the tab uses Skynet's own shell, not the engine's terminal; split terminals.
+- Screen: connected, not complete. Files: `features/artifacts/tabs/terminal-tab.tsx`, `shared/ui/xterm-view.tsx`.
+- The screen lacks: split terminals.
 - T3's user docs: `terminal`.
 
 ### 19. Search all chats and inside one chat
@@ -184,15 +183,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Adapter: part (2 of 4). Not used yet: `event:run.background-work-cancelled`, `rpc:orchestration.getNativeChildWork`.
 - Screen: connected. Files: `features/artifacts/tabs/tasks-tab.tsx`, `shared/ui/agent/background-state.tsx`.
 
-### 22. Compact a chat, now or when it is idle
-
-`compaction`, small. Needs: complete the screen.
-
-- Adapter: done.
-- Screen: connected, not complete. Files: `features/agent-panel/components/IdleCompactChip.tsx`, `shared/ui/agent/context-meter.tsx`.
-- The screen lacks: a switch to compact in the background.
-
-### 23. Slash commands and skills in the composer
+### 22. Slash commands and skills in the composer
 
 `slash-commands`, small. Needs: complete the screen.
 
@@ -200,41 +191,32 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: connected, not complete. Files: `shared/ui/agent/slash-commands.ts`, `shared/ui/agent/skill-mentions.ts`, `features/agent-panel/lib/cli-command-tables.ts`.
 - The screen lacks: T3's /secret and /btw.
 
-### 24. Skills of the CLIs: list and switch off
+### 23. Skills of the CLIs: list and switch off
 
 `skills`, small. Needs: adapter + connect the screen + complete the screen.
 
 - Adapter: todo. Not used yet: `account-field:skills`, `project-setting:disabledSkills`, `setting:disabledSkills`.
-- Screen: exists, not connected, not complete. Files: `features/settings/components/SkillsTab.tsx`.
-- The screen lacks: the engine: Skynet reads the skill folders itself, so T3's switch for a skill is not used.
+- Screen: exists, not connected, not complete. Files: `features/settings/components/InstalledSkills.tsx`.
+- The screen lacks: the engine: Skynet's switch renames the skill file, so the skill is off in every CLI; T3's switch is not used, and a skill that Skynet cannot edit has no switch.
 
-### 25. Install, update and add CLIs, also from the ACP registry
+### 24. Install, update and add CLIs, also from the ACP registry
 
-`cli-install`, medium. Needs: adapter + connect the screen + complete the screen.
+`cli-install`, medium. Needs: adapter + complete the screen.
 
-- Adapter: part (5 of 24). Not used yet: `account-field:compatibilityAdvisory`, `account-field:installedVersion`, `account-field:runtimePaths`, `account-field:setup`, `account-field:updateState`, `account-field:versionAdvisory` and 13 more.
-- Screen: exists, not connected, not complete. Files: `features/local-runtime/components/ProviderSetup.tsx`, `features/local-usage/components/CliUpdateControls.tsx`, `features/local-runtime/components/OwnAgentForm.tsx`.
-- The screen lacks: the engine: Skynet's own updater does the work; the ACP registry with search.
+- Adapter: part (7 of 24). Not used yet: `account-field:compatibilityAdvisory`, `account-field:installedVersion`, `account-field:runtimePaths`, `account-field:setup`, `account-field:updateState`, `rpc:provider.install.cancel` and 11 more.
+- Screen: connected, not complete. Files: `features/local-runtime/components/ProviderSetup.tsx`, `features/local-usage/components/CliUpdateControls.tsx`, `features/local-runtime/components/OwnAgentForm.tsx`.
+- The screen lacks: install by the engine: Skynet installs in the user's terminal; update of an ACP agent by the engine.
 - T3's user docs: `providers-acp`.
 
-### 26. Import chats that the CLIs made outside the app
+### 25. Import chats that the CLIs made outside the app
 
-`import`, small. Needs: adapter + connect the screen + complete the screen.
+`import`, small. Needs: adapter + complete the screen.
 
 - Adapter: part (5 of 6). Not used yet: `rpc:server.deleteAcpRegistrySession`.
-- Screen: exists, not connected, not complete. Files: `features/agent-panel/components/SessionImportDialog.tsx`.
-- The screen lacks: the engine: Skynet reads the sessions itself, and the engine only continues the chat.
+- Screen: connected, not complete. Files: `features/agent-panel/components/SessionImportDialog.tsx`.
+- The screen lacks: one single Claude, Codex or Pi session: T3 imports only the whole folder, so Skynet copies it.
 
-### 27. Notify when a chat is done or needs an answer
-
-`notifications`, small. Needs: complete the screen.
-
-- Adapter: not needed.
-- Screen: connected, not complete. Files: `features/settings/components/NotificationsTab.tsx`, `shared/hooks/use-completion-notification.ts`.
-- The screen lacks: a notice when a running chat waits for an approval or an answer (only the end of the work sends one).
-- T3's user docs: `mobile-notifications`.
-
-### 28. Settle, snooze, tag, group and sort chats
+### 26. Settle, snooze, tag, group and sort chats
 
 `organise-chats`, medium. Needs: adapter + a new screen.
 
@@ -242,7 +224,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the sidebar: chat menu, sections and filter. Reuse: shared-item-menu, compact-popover-menu, sidebar-row-status-mark, count-badge, range-picker; rules in the Chat settings tab with settings-row.
 - T3's user docs: `thread-sidebar`.
 
-### 29. Projects: add, clone, create, order, defaults for each project
+### 27. Projects: add, clone, create, order, defaults for each project
 
 `projects`, large. Needs: adapter + a new screen.
 
@@ -250,16 +232,16 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: a project page from the sidebar's project menu (the sidebar groups chats by folder today). Reuse: settings-row, segmented, dialog-title-row, wait-progress, features/sidebar/components/WorkspaceGroupHeader.tsx.
 - T3's user docs: `multi-repo-projects`, `project-settings`.
 
-### 30. Project actions and t3.json: run, preview, setup, stop
+### 28. Project actions and t3.json: run, preview, setup, stop
 
-`project-actions`, small. Needs: adapter + connect the screen + complete the screen.
+`project-actions`, small. Needs: adapter + complete the screen.
 
 - Adapter: todo. Not used yet: `project-setting:defaultProjectScripts`, `setting:defaultProjectScripts`, `setting:projectScriptOverrides`.
-- Screen: exists, not connected, not complete. Files: `features/artifacts/components/ProjectActionsMenu.tsx`.
-- The screen lacks: the engine: Skynet runs t3.json itself.
+- Screen: connected, not complete. Files: `features/artifacts/components/ProjectActionsMenu.tsx`.
+- The screen lacks: opening the preview address, stopping an action when the chat is settled, a separate terminal for each action.
 - T3's user docs: `t3-json`.
 
-### 31. Agents start, read and steer other chats
+### 29. Agents start, read and steer other chats
 
 `delegate-work`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -267,7 +249,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: exists, not connected, not complete. Files: `features/artifacts/tabs/subagents-tab.tsx`, `shared/ui/agent/automatic-turn.ts`.
 - The screen lacks: the engine: Skynet's own tools start the chats; the family of chats of one parent, wake policy.
 
-### 32. Scheduled tasks and webhooks
+### 30. Scheduled tasks and webhooks
 
 `scheduled-tasks`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -276,23 +258,23 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: the engine: Skynet's own scheduler starts the turns; webhooks, their deliveries, a run of a task by hand.
 - **Question:** Two schedulers cannot both start chats. Does T3 run local schedules, or does Skynet?
 
-### 33. Side chat (/btw, /side) that does not disturb the main chat
+### 31. Side chat (/btw, /side) that does not disturb the main chat
 
 `side-chats`, medium. Needs: a new screen.
 
 - Adapter: not needed.
 - Screen: missing. Place: a tab of the side pane, opened from the composer. Reuse: agent-thread, composer, sidebar row menu.
 
-### 34. Built-in browser with tabs, profiles, sizes and import
+### 32. Built-in browser with tabs, profiles, sizes and import
 
 `browser`, medium. Needs: adapter + connect the screen + complete the screen.
 
 - Adapter: todo. Not used yet: `http:GET ${PREVIEW_STREAM_ROUTE_PREFIX}/*`, `http:GET PREVIEW_TUNNEL_ROUTE`, `http:POST ${PREVIEW_STREAM_ROUTE_PREFIX}/upload`, `http:POST /api/preview/open`, `rpc:preview.adjust`, `rpc:preview.clearProfile` and 10 more.
 - Screen: exists, not connected, not complete. Files: `features/artifacts/tabs/browser-tab.tsx`, `features/artifacts/tabs/browser-import.tsx`.
-- The screen lacks: the engine: the tab is Skynet's own browser; profiles, screen sizes, zoom, annotations, a floating preview, list of local servers.
+- The screen lacks: the engine: the tab is Skynet's own browser; profiles, annotations, a floating preview, list of local servers.
 - T3's user docs: `browser`, `browser-import`, `default-browser`.
 
-### 35. Agents use the browser and record it
+### 33. Agents use the browser and record it
 
 `browser-agent`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -300,14 +282,14 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: exists, not connected, not complete. Files: `features/artifacts/tabs/browser-tab.tsx`.
 - The screen lacks: the engine: agents get Skynet's own browser tools; recordings and the choice for each project.
 
-### 36. Issues: list, read, create, comment, link to a chat
+### 34. Issues: list, read, create, comment, link to a chat
 
 `issues`, large. Needs: adapter + a new screen.
 
 - Adapter: todo. Not used yet: `command:thread.issue.link`, `command:thread.issue.unlink`, `event:thread.issue-synced`, `rpc:issueTrackers.bindProject`, `rpc:issueTrackers.connect`, `rpc:issueTrackers.list` and 12 more.
 - Screen: missing. Place: a page in the sidebar, and links in the chat header. Reuse: sortable-table, search-field, status-badge, empty-state, message-markdown.
 
-### 37. Sign in to GitHub, GitLab and others, publish a repository
+### 35. Sign in to GitHub, GitLab and others, publish a repository
 
 `source-control-accounts`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -317,7 +299,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `source-control`.
 - **Question:** T3 keeps its own source control sign-in on the Mac. Does it replace Skynet's GitHub connector for local chats, or do both stay?
 
-### 38. Titles, branch names and commit texts by a chosen model
+### 36. Titles, branch names and commit texts by a chosen model
 
 `text-generation`, small. Needs: adapter + a new screen.
 
@@ -325,7 +307,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the Chat settings tab. Reuse: settings-row, composer-model-menu, model-chip.
 - T3's user docs: `text-generation`.
 
-### 39. Tokens and cost by model, project and period
+### 37. Tokens and cost by model, project and period
 
 `usage-cost`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -334,7 +316,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: the engine: Skynet reads the CLI records itself; own prices and model names.
 - T3's user docs: `usage`.
 
-### 40. Change keyboard shortcuts
+### 38. Change keyboard shortcuts
 
 `keybindings`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -343,32 +325,24 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: change a shortcut: the card only lists them.
 - T3's user docs: `keybindings`.
 
-### 41. Command palette and navigation by keyboard
-
-`command-search`, small. Needs: complete the screen.
-
-- Adapter: not needed.
-- Screen: connected, not complete. Files: `shared/layout/global-search.tsx`, `shared/layout/shell-nav-controls.tsx`.
-- The screen lacks: movement between areas with F6, and opening a closed tab again.
-
-### 42. Composer: drafts, stash, history, quotes, formatted text
+### 39. Composer: drafts, stash, history, quotes, formatted text
 
 `composer`, small. Needs: complete the screen.
 
 - Adapter: not needed.
 - Screen: connected, not complete. Files: `shared/ui/agent/composer.tsx`, `shared/ui/agent/draft-stash.tsx`, `shared/ui/agent/selection-cite.tsx`.
-- The screen lacks: send and open a new chat or the next chat (send in the background works only for the first message), and formatted text.
+- The screen lacks: send in the background works only for the first message, and formatted text.
 - T3's user docs: `composer`.
 
-### 43. How a chat looks: steps, width, details, math, time
+### 40. How a chat looks: steps, width, details, math, time
 
 `chat-display`, small. Needs: adapter + complete the screen.
 
 - Adapter: todo. Not used yet: `project-setting:responseStreamingMode`, `setting:responseStreamingMode`.
 - Screen: connected, not complete. Files: `features/settings/components/ChatTab.tsx`.
-- The screen lacks: chat width, a panel with thread details, time format, a switch for math, opening at the last user message.
+- The screen lacks: a panel with thread details.
 
-### 44. Agents show HTML visuals and MCP apps in the chat
+### 41. Agents show HTML visuals and MCP apps in the chat
 
 `html-renders`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -377,7 +351,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: the engine: Skynet draws its own visuals; MCP apps, and a link to T3's saved visuals.
 - T3's user docs: `html-renders`.
 
-### 45. Voice input, with local or cloud models
+### 42. Voice input, with local or cloud models
 
 `voice-input`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -387,7 +361,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `voice-input`.
 - **Question:** Skynet has its own offline dictation. Does T3's voice input replace it, or do only its extra options come in?
 
-### 46. Give an agent a secret in a private card, also from 1Password
+### 43. Give an agent a secret in a private card, also from 1Password
 
 `secrets`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -398,7 +372,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `secrets`, `secrets-1password-connect`, `secrets-1password-service-account`.
 - **Question:** Skynet has its own chat secrets. Which store keeps the secrets of a local chat?
 
-### 47. Workflows: agents, steps and approvals in one run
+### 44. Workflows: agents, steps and approvals in one run
 
 `workflows`, large. Needs: adapter + a new screen.
 
@@ -407,50 +381,50 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `workflows`.
 - **Question:** Do workflows live beside optimization runs, or become one kind of run in Skynet?
 
-### 48. Open a file or folder in an editor or in Finder
+### 45. Open a file or folder in an editor or in Finder
 
 `open-in-editor`, small. Needs: adapter + a new screen.
 
 - Adapter: todo. Not used yet: `rpc:shell.openInEditor`.
 - Screen: missing. Place: the menu of a file, of a diff and of the chat header. Reuse: file-actions, compact-popover-menu; the default in the Code settings tab.
 
-### 49. Open a chat in its own window
+### 46. Open a chat in its own window
 
 `pop-out`, medium. Needs: a new screen.
 
 - Adapter: not needed.
 - Screen: missing. Place: the chat menu in the sidebar. Reuse: shared-item-menu; needs a window in the desktop shell.
 
-### 50. Read replies aloud
+### 47. Read replies aloud
 
 `read-aloud`, medium. Needs: adapter + a new screen.
 
 - Adapter: todo. Not used yet: `http:GET /api/voice/synthesis/:provider/models`, `http:GET SPEECH_SYNTHESIS_AUDIO_PATH`, `http:POST /api/voice/synthesis/:provider/stream`, `http:POST /api/voice/synthesis/local/models/cancel`, `http:POST /api/voice/synthesis/local/models/download`, `http:POST /api/voice/synthesis/local/models/link` and 4 more.
 - Screen: missing. Place: an action under a reply, and the Chat settings tab. Reuse: message-actions, settings-row.
 
-### 51. A guide that explains a pull request in reading order
+### 48. A guide that explains a pull request in reading order
 
 `review-guides`, medium. Needs: adapter + a new screen.
 
 - Adapter: todo. Not used yet: `project-setting:reviewGuideInstructions`, `project-setting:reviewGuideModelSelection`, `rpc:pullRequests.generateReviewGuide`, `rpc:pullRequests.reviewGuide`, `setting:reviewGuideInstructions`, `setting:reviewGuideModelSelection` and 1 more.
 - Screen: missing. Place: the pull request pane. Reuse: disclosure, message-markdown, WorkspaceChangesCard.
 
-### 52. Keep the Mac awake while agents work, and less load
+### 49. Keep the Mac awake while agents work, and less load
 
 `keep-awake`, small. Needs: adapter + a new screen.
 
 - Adapter: todo. Not used yet: `config-stream:hostPressureUpdated`, `setting:backgroundActivity`, `setting:backgroundActivityProfile`, `setting:keepAwakeWhileAgentsWork`.
 - Screen: missing. Place: the Clean-up part of the CLIs settings tab. Reuse: settings-row.
 
-### 53. Clean up old worktrees, files and data
+### 50. Clean up old worktrees, files and data
 
 `storage`, small. Needs: adapter + connect the screen + complete the screen.
 
-- Adapter: todo. Not used yet: `rpc:server.getDatabaseStorage`, `rpc:server.getStorageCleanupReport`, `rpc:server.reclaimDatabaseSpace`, `rpc:server.runStorageCleanup`, `setting:deleteOldToolCalls`, `setting:storageCleanup`.
+- Adapter: part (1 of 6). Not used yet: `rpc:server.getStorageCleanupReport`, `rpc:server.reclaimDatabaseSpace`, `rpc:server.runStorageCleanup`, `setting:deleteOldToolCalls`, `setting:storageCleanup`.
 - Screen: exists, not connected, not complete. Files: `features/settings/components/UpkeepSettings.tsx`.
-- The screen lacks: the engine: the clean-up covers only Skynet's own data; the size of each part, and T3's database.
+- The screen lacks: the engine: the clean-up covers only Skynet's own data, and nothing shrinks T3's database; the sizes are connected.
 
-### 54. Agents use iOS and Android simulators and devices
+### 51. Agents use iOS and Android simulators and devices
 
 `devices`, large. Needs: adapter + a new screen.
 
@@ -458,7 +432,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: a tab of the side pane, and a settings tab. Reuse: BrowserTab layout, settings-row, empty-state, status-badge.
 - T3's user docs: `devices`.
 
-### 55. Capture a window and attach it to the draft
+### 52. Capture a window and attach it to the draft
 
 `snap-shot`, medium. Needs: a new screen.
 
@@ -466,7 +440,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the add menu of the composer, and the Chat settings tab. Reuse: file-tiles, settings-row, kbd; needs the desktop shell.
 - T3's user docs: `snap-shot`.
 
-### 56. Use chats of another computer: links, SSH, T3 Connect
+### 53. Use chats of another computer: links, SSH, T3 Connect
 
 `remote-machines`, large. Needs: adapter + connect the screen + complete the screen.
 
@@ -476,14 +450,14 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `remote-access`, `t3-connect-troubleshooting`.
 - **Question:** Skynet has linked Macs and remote mode. Do they stay the only way, or does T3's link between machines run below them?
 
-### 57. Move a chat with its files to another machine
+### 54. Move a chat with its files to another machine
 
 `machine-handoff`, large. Needs: adapter + a new screen.
 
 - Adapter: part (1 of 5). Not used yet: `rpc:threadHandoff.adopt`, `rpc:threadHandoff.cancel`, `rpc:threadHandoff.options`, `rpc:threadHandoff.start`.
 - Screen: missing. Place: the chat menu in the sidebar. Reuse: confirm-dialog, wait-progress, LinkedMacsSection.
 
-### 58. Share a live chat with a guest
+### 55. Share a live chat with a guest
 
 `guest-links`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -493,7 +467,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `guest-links`.
 - **Question:** Skynet shares chats through its own server. T3 shares from the Mac. Do both stay?
 
-### 59. Other apps use the chats over MCP
+### 56. Other apps use the chats over MCP
 
 `outside-agents`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -503,7 +477,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `outside-agents`.
 - **Question:** Skynet has its own MCP server for outside agents. Does T3's server stay off?
 
-### 60. Themes, fonts, contrast and window look
+### 57. Themes, fonts, contrast and window look
 
 `appearance`, medium. Needs: adapter + connect the screen + complete the screen.
 
@@ -513,7 +487,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `appearance`.
 - **Question:** Skynet has its own themes. Do agents get T3's theme tools for Skynet's themes, or do the tools stay off?
 
-### 61. A link that opens a draft
+### 58. A link that opens a draft
 
 `prompt-links`, small. Needs: a new screen.
 
@@ -521,7 +495,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the composer menu and the command search. Reuse: copy-button, compact-popover-menu.
 - T3's user docs: `prompt-links`.
 
-### 62. Process, memory and error information
+### 59. Process, memory and error information
 
 `diagnostics`, medium. Needs: adapter + a new screen.
 
@@ -529,7 +503,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the CLIs settings tab. Reuse: info-rows, sortable-table, disclosure, shared/charts.
 - T3's user docs: `diagnostics`.
 
-### 63. Let an agent investigate a problem in the app, send feedback
+### 60. Let an agent investigate a problem in the app, send feedback
 
 `ask-for-help`, small. Needs: adapter + a new screen.
 
@@ -537,7 +511,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the command search and the help menu. Reuse: dialog-title-row, composer.
 - T3's user docs: `triage`.
 
-### 64. First start: check a CLI, import projects and chats
+### 61. First start: check a CLI, import projects and chats
 
 `onboarding`, medium. Needs: complete the screen.
 
@@ -546,7 +520,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - The screen lacks: import of projects on the first start.
 - T3's user docs: `welcome-page`.
 
-### 65. Screen reader and keyboard focus
+### 62. Screen reader and keyboard focus
 
 `accessibility`, medium. Needs: a new screen.
 
@@ -554,14 +528,14 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the whole app, with the choices in the Chat settings tab. Reuse: settings-row, focus-ring, kbd.
 - T3's user docs: `keyboard-focus`.
 
-### 66. Questions before quit, delete or close, menu bar, badge
+### 63. Questions before quit, delete or close, menu bar, badge
 
 `desktop-behaviour`, small. Needs: a new screen.
 
 - Adapter: not needed.
 - Screen: missing. Place: the General part of the Chat settings tab. Reuse: settings-row, confirm-dialog; needs the desktop shell.
 
-### 67. Update the app and the engine without lost work
+### 64. Update the app and the engine without lost work
 
 `app-update`, medium. Needs: adapter + a new screen.
 
@@ -570,14 +544,14 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `updating`.
 - **Question:** T3 can update its own server. Skynet ships one pinned version. The plan is that T3's own update stays off. Is that right?
 
-### 68. Send one message to several chats
+### 65. Send one message to several chats
 
 `broadcast-chat`, medium. Needs: a new screen.
 
 - Adapter: not needed.
 - Screen: missing. Place: the composer. Reuse: composer, sidebar selection, count-badge.
 
-### 69. Widgets for the phone's home screen, made by an agent
+### 66. Widgets for the phone's home screen, made by an agent
 
 `home-widgets`, large. Needs: adapter + a new screen.
 
@@ -585,14 +559,14 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: Skynet's phone app, with a list in the desktop settings. Reuse: info-rows, progress-bar.
 - T3's user docs: `home-screen-widgets`.
 
-### 70. Wrapped: a summary of a period
+### 67. Wrapped: a summary of a period
 
 `wrapped`, small. Needs: adapter + a new screen.
 
 - Adapter: todo. Not used yet: `rpc:server.getWrappedHistory`.
 - Screen: missing. Place: the usage settings tab. Reuse: SessionStatsCard, share-dialog, shared/charts.
 
-### 71. Keep the engine running after the app closes
+### 68. Keep the engine running after the app closes
 
 `background-service`, medium. Needs: a new screen.
 
@@ -600,7 +574,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: the CLIs settings tab. Reuse: settings-row, status-badge.
 - T3's user docs: `background-service`, `cli`.
 
-### 72. Use another front end on the engine
+### 69. Use another front end on the engine
 
 `custom-frontends`, medium. Needs: a new screen.
 
@@ -609,7 +583,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - T3's user docs: `custom-frontends`.
 - **Question:** In Skynet the screen is always Skynet's. Is this feature wanted at all? If not, mark it as replaced.
 
-### 73. Rules of an administrator for all users of a machine
+### 70. Rules of an administrator for all users of a machine
 
 `managed-policy`, medium. Needs: a new screen.
 
@@ -617,7 +591,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Screen: missing. Place: a lock mark with a reason on each locked setting. Reuse: settings-row, tooltip-button, status-badge.
 - T3's user docs: `managed-policy`.
 
-### 74. Choice for telemetry and for an own trace server
+### 71. Choice for telemetry and for an own trace server
 
 `telemetry`, small. Needs: adapter + a new screen.
 
@@ -633,7 +607,10 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 - Plan mode, proposed plans and to-do lists
 - See and stop subagents
 - Goals of a CLI
+- Compact a chat, now or when it is idle
 - Suggested next message
+- Notify when a chat is done or needs an answer
+- Command palette and navigation by keyboard
 - Language of the app
 
 ## Replaced by a decision of the user

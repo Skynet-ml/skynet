@@ -56,6 +56,8 @@ export interface CliCredits {
   resets_expire_at: string | null;
   /** Only Claude has kinds of resets, so the user picks one. */
   options?: CliResetOption[];
+  /** The local chat engine uses these resets; absent when Skynet's own backend does. */
+  engine?: true;
 }
 
 /**
@@ -138,7 +140,9 @@ export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
  * read again soon gets its answer.
  */
 interface CliQuota {
-  status: "ok" | "reconnect" | "unavailable" | "unknown" | "loading";
+  /** `needs_access`: the local chat engine reads this CLI's plan use only after the user allows it. */
+  status: "ok" | "needs_access" | "reconnect" | "unavailable" | "unknown" | "loading";
+  engine_access?: true;
   refreshing?: boolean;
   /** Read from the user's own CLI sign-in: Local chat works with it, and runs need a sign-in in Skynet. */
   host?: boolean;
@@ -185,6 +189,8 @@ export interface ProviderBalance {
  */
 export interface ProviderQuota {
   status: "ok" | "none" | "needs_access" | "reconnect" | "unavailable";
+  /** The user's allow goes to the local chat engine, because Skynet's own reader has nothing to ask for. */
+  engine_access?: true;
   windows: CliQuotaWindow[];
   models?: CliModelLimit[];
   balance?: ProviderBalance;

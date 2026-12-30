@@ -3130,6 +3130,21 @@ export function runStorageCleanup() {
   return request<StorageCleanupReport>("/local/upkeep/storage-cleanup/run", { method: "POST" });
 }
 
+/** The bytes that each part of the app uses on this computer; null when a part does not say it. */
+export interface StorageSizes {
+  worktrees: number;
+  engine_files: number;
+  engine_database: number | null;
+  /** The free space inside the engine's database file. */
+  engine_database_free: number | null;
+  app_files: number;
+  app_database: number | null;
+}
+
+export function getStorageSizes() {
+  return request<StorageSizes>("/local/upkeep/storage");
+}
+
 /** Save a pasted API key in a private file on this computer; the answer names the file. */
 export function storePastedSecret(value: string) {
   return request<{ file: string }>("/local/pasted-secrets", {

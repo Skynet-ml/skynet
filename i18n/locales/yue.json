@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "CLI 控制伺服器熄咗。請先喺 Skynet 嘅設定度開返。",
     "mcp.client_not_found": "呢個連線已經唔存在。",
     "agent.branch.busy": "傾偈「{chat}」而家喺呢個資料夾度做緊嘢。等佢完咗先轉分支。",
-    "agent.branch.failed": "Git 冇轉到分支：{reason}"
+    "agent.branch.failed": "Git 冇轉到分支：{reason}",
+    "agent.restart.engine_off": "應用程式喺呢個回覆期間關閉咗。對話引擎冇啟動到，所以回覆繼續唔到。傳送一則訊息就可以繼續。",
+    "agent.restart.account_removed": "應用程式喺呢個回覆期間關閉咗。回覆用嘅帳戶已經移除，所以繼續唔到。請揀另一個帳戶，再傳送一則訊息繼續。",
+    "agent.restart.failed": "應用程式喺呢個回覆期間關閉咗，Skynet 繼續唔到呢個回覆。傳送一則訊息就可以繼續。"
   }
 }

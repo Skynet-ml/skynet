@@ -19,7 +19,7 @@ function open(terminalId: string) {
   const seen = { text: "", exits: [] as (number | null)[] };
   const session = fake.chat.terminal.open({ chatId, terminalId, columns: 90, rows: 20 }, (output) => {
     if (output.type === "data") seen.text += output.data;
-    else seen.exits.push(output.code);
+    else if (output.type === "exit") seen.exits.push(output.code);
   });
   return { seen, session, has: (text: string) => eventually(() => (seen.text.includes(text) ? true : undefined), `${text} in ${JSON.stringify(seen.text)}`) };
 }
@@ -38,6 +38,15 @@ test("a shell opens in the chat folder, takes input and a new size, and gives it
   await terminal.write("exit 7\r");
   await eventually(() => seen.exits[0], "exit");
   assert.deepEqual(seen.exits, [7]);
+});
+
+test("the shell has T3's own project variables", async () => {
+  const { session, has } = open("variables");
+  const terminal = await session;
+  await has("$ ");
+  await terminal.write("echo root-$T3CODE_PROJECT_ROOT-[$T3CODE_WORKTREE_PATH]\r");
+  await has(`root-${fake.project}-[]`);
+  await terminal.close();
 });
 
 test("detach keeps the shell, a second open shows its old output, close ends it", async () => {
@@ -74,8 +83,8 @@ test("input waits for the first output, because T3 takes the terminal from a she
   let show = (_data: string) => {};
   const connection = {
     call: async (tag: string, input: { data: string }) => void (tag === WS_METHODS.terminalWrite && written.push(input.data)),
-    subscribe: (_tag: string, _input: unknown, onItem: (event: unknown) => void) => {
-      show = (data) => onItem({ type: "output", data });
+    subscribe: (tag: string, _input: unknown, onItem: (event: unknown) => void) => {
+      if (tag === WS_METHODS.terminalAttach) show = (data) => onItem({ type: "output", data });
       return () => {};
     },
   } as unknown as T3Connection;
@@ -86,5 +95,27 @@ test("input waits for the first output, because T3 takes the terminal from a she
   show("$ ");
   await writes;
   assert.deepEqual(written, ["a", "b"]);
+  terminal.detach();
+});
+
+// The sandbox of these tests stops `ps`, with which T3 looks for a running command.
+test("a view tells whether a command runs in its own shell, also one that started before", async () => {
+  let list = (_event: unknown) => {};
+  const connection = {
+    call: async () => {},
+    subscribe: (tag: string, _input: unknown, onItem: (event: unknown) => void) => {
+      if (tag === WS_METHODS.subscribeTerminalMetadata) list = onItem;
+      return () => {};
+    },
+  } as unknown as T3Connection;
+  const seen: unknown[] = [];
+  const terminal = await openPty(connection, { threadId: "t", terminalId: "one", cwd: "/", columns: 80, rows: 24 }, (output) => seen.push(output));
+  const shell = (terminalId: string, hasRunningSubprocess: boolean) => ({ threadId: "t", terminalId, hasRunningSubprocess });
+  list({ type: "snapshot", terminals: [shell("two", false), shell("one", true)] });
+  assert.deepEqual(seen.splice(0), [{ type: "activity", running: true }]);
+  list({ type: "upsert", terminal: shell("two", false) });
+  assert.deepEqual(seen, []);
+  list({ type: "upsert", terminal: shell("one", false) });
+  assert.deepEqual(seen, [{ type: "activity", running: false }]);
   terminal.detach();
 });

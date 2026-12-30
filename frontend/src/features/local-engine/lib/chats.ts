@@ -13,6 +13,8 @@ const SAVED_KEY = "skynet.engine.chats";
 let live: readonly ChatSummary[] | null = null;
 let saved: readonly ChatSummary[] | null = null;
 let listening = false;
+/** The engine is off or failed, so the last state of a chat is not its state now. */
+let engineEnded = false;
 const linked = new Set<string>();
 
 function savedChats(): readonly ChatSummary[] {
@@ -27,7 +29,8 @@ function savedChats(): readonly ChatSummary[] {
 }
 
 function keep(chats: readonly ChatSummary[]): void {
-  const before = live && JSON.stringify(live);
+  const before = live && !engineEnded && JSON.stringify(live);
+  engineEnded = false;
   const now = JSON.stringify(chats);
   live = chats;
   // A new list costs a read of the server's list, so only a real change asks for one.
@@ -64,11 +67,18 @@ function forgetEngineChat(id: string): void {
   keep(knownEngineChats().filter((chat) => chat.id !== id));
 }
 
+/** Each list read asks the engine again, so only the first end asks for a read. */
+function noteEnd(): void {
+  if (engineEnded) return;
+  engineEnded = true;
+  window.dispatchEvent(new Event(CHATS_CHANGED));
+}
+
 /** Follows the engine's list for as long as the window lives. Call it at each list read. */
 export function followEngineChats(): void {
   if (!listening) {
     listening = true;
-    watchEngineChats(keep);
+    watchEngineChats(keep, noteEnd);
     return;
   }
   // A watch that ended for good starts again only when somebody new listens.
@@ -76,6 +86,7 @@ export function followEngineChats(): void {
 }
 
 function activityOf(chat: ChatSummary): ConversationSummary["activity"] {
+  if (engineEnded) return "idle";
   if (chat.needsAnswer || chat.status === "waiting") return "waiting";
   return chat.status === "starting" || chat.status === "running" || chat.status === "queued" ? "working" : "idle";
 }

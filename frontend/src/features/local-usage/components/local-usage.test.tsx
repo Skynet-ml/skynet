@@ -42,7 +42,7 @@ const { HostNotice } = await import("./HostNotice");
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
 const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
 const { resetLogoutsForTests } = await import("../lib/logout-store");
-const { resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
+const { allowEngineUsage, redeemReset, resetSetupsForTests, useLocalCliUsage } = await import("../hooks/use-local-cli-usage");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { useCliSignOut } = await import("../hooks/use-cli-sign-out");
 const { useAccountTokenUsage, useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
@@ -2329,6 +2329,47 @@ void describe("LocalCliUsageView balance of an added provider", () => {
     assert.match(await textOf({ ...failed, windows: [] }), /localUsage\.unavailable/);
   });
 
+  void it("sends one reset for two fast clicks, and only after the confirmation", async () => {
+    const sent: unknown[][] = [];
+    let answer: (result: { outcome: "reset" }) => void = () => {};
+    await inDom(async ({ show, container }) => {
+      await show({
+        defaultCli: "codex",
+        report: withQuota("codex", {
+          status: "ok",
+          windows: [],
+          credits: { resets_available: 1, resets_expire_at: null, engine: true },
+        }),
+        onReset: (...args) => {
+          sent.push(args);
+          return new Promise((resolve) => (answer = resolve));
+        },
+      });
+      await React.act(async () => container.querySelector<HTMLElement>('[aria-label="localUsage.reset.use"]')!.click());
+      assert.deepEqual(sent, []);
+      const confirm = [...document.querySelectorAll("button")].find((item) => item.textContent === "localUsage.reset.use");
+      assert.ok(confirm);
+      await React.act(async () => {
+        confirm.click();
+        confirm.click();
+      });
+      await React.act(async () => answer({ outcome: "reset" }));
+    });
+    assert.deepEqual(sent, [["codex", "first", undefined, true]]);
+  });
+
+  void it("asks to allow the engine's read of a built-in CLI's account", async () => {
+    const allowed: unknown[][] = [];
+    await inDom(async ({ show, click }) => {
+      await show({
+        report: withQuota("claude", { status: "needs_access", windows: [], engine_access: true }),
+        onAllowUsage: (...args) => Promise.resolve(allowed.push(args) > 0),
+      });
+      await click("localUsage.allowAccess");
+    });
+    assert.deepEqual(allowed, [["claude", "first", true]]);
+  });
+
   void it("allows the read of the picked CLI with the button", async () => {
     for (const [id, name] of [["acp:kimi-code", "Kimi Code"], ["acp:qwen-code", "Qwen Code"]] as const) {
       const allowed: string[] = [];
@@ -2464,3 +2505,73 @@ void describe("range span limit", () => {
 
 // node --test cannot load .tsx, and the jiti runner spawns only this file, so the setup tests load from here.
 await import("./cli-terminal.test");
+
+void describe("the resets and the access that the local chat engine handles", () => {
+  /** Answer each request with `reply`, and return the ones that a user's action sent. */
+  const withServer = async (
+    reply: (path: string) => Response | Promise<Response>,
+    steps: () => Promise<void>,
+  ): Promise<Array<{ path: string; body: unknown }>> => {
+    const sent: Array<{ path: string; body: unknown }> = [];
+    const realFetch = globalThis.fetch;
+    await inDom(async () => {
+      Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+      globalThis.fetch = async (input, init) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+        if (/redeemReset|\/reset$|setUsageAccess/.test(pathname))
+          sent.push({ path: pathname, body: JSON.parse(String(init?.body)) });
+        return reply(pathname);
+      };
+      try {
+        await steps();
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
+    return sent;
+  };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const redeem = "/local/engine/v1/usage/redeemReset";
+
+  void it("joins a second reset of the account to the one that runs", async () => {
+    const sent = await withServer(
+      (path) => json(path === redeem ? { result: { outcome: "reset", warning: "late" } } : { state: "off" }),
+      async () => {
+        const both = await Promise.all([redeemReset("codex", "work", undefined, true), redeemReset("codex", "work", undefined, true)]);
+        assert.deepEqual(both, Array(2).fill({ outcome: "reset", reason: "limitsUnconfirmed" }));
+      },
+    );
+    assert.deepEqual(sent, [{ path: redeem, body: { args: ["codex-work", null] } }]);
+  });
+
+  void it("asks the same path again after an unclear answer, also when the offer moved to the other one", async () => {
+    let fails = true;
+    const sent = await withServer(
+      (path) => {
+        if (path !== redeem) return json(path.endsWith("/reset") ? { outcome: "reset" } : { state: "off" });
+        return fails ? json({ error: { code: "failed", message: "No answer" } }, 502) : json({ result: { outcome: "alreadyRedeemed", warning: null } });
+      },
+      async () => {
+        assert.deepEqual(await redeemReset("claude", "first", "grant", true), { outcome: "error" });
+        fails = false;
+        assert.deepEqual(await redeemReset("claude", "first", "grant"), { outcome: "alreadyRedeemed" });
+        assert.deepEqual(await redeemReset("claude", "first", "grant"), { outcome: "reset" });
+      },
+    );
+    const engine = { path: redeem, body: { args: ["claudeAgent", "grant"] } };
+    assert.deepEqual(sent, [engine, engine, { path: "/local/cli-usage/claude/reset", body: { account: "first", credit: "grant" } }]);
+  });
+
+  void it("stores the user's allow on the picked account, and says when it could not", async () => {
+    let status = 200;
+    const sent = await withServer(
+      (path) => (path.endsWith("setUsageAccess") ? json({ result: null }, status) : json({ state: "off" })),
+      async () => {
+        assert.equal(await allowEngineUsage("claude-code", "work"), true);
+        status = 502;
+        assert.equal(await allowEngineUsage("claude-code", "work"), false);
+      },
+    );
+    assert.deepEqual(sent[0], { path: "/local/engine/v1/providers/setUsageAccess", body: { args: ["claudeAgent-work", "allowed"] } });
+  });
+});

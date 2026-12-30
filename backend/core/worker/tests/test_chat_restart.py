@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 
 from ...api.routers import generalist_agent
 from ...config import settings
+from ...local.t3 import turns as engine_turns
+from ...local.t3.engine import get_engine
 from ...local.t3.tests.fake_turns import DONE, FakeTurns, failed
 from ...service_gateway.agents.chat_stop import TurnEnd
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base
@@ -45,6 +47,7 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(chat_restart, "POLL_SECONDS", 0.01)
     monkeypatch.setattr(chat_restart, "WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(chat_restart, "ENGINE_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(chat_restart, "read_cli_file", lambda _path: {"resume_id": "s1", "provider": "claude-code"})
     built = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(built)
@@ -286,3 +289,173 @@ def test_a_cut_turn_goes_to_the_engine_only(
     assert [closed.await_count for closed in turns.closed] == ([] if known or busy else [1])
     assert list(chat_restart._journal().glob("*.json")) == []
     old.assert_not_called()
+
+
+def _app_start(engine: Engine, while_running: Callable[[RestartContinuer], Awaitable[None]] | None = None) -> None:
+    """Run one start of the app with the real router, and wait for its cut turns.
+
+    Args:
+        engine: The chat database.
+        while_running: Runs next to the cut turns.
+    """
+
+    async def run() -> None:
+        """Run the start."""
+        continuer = RestartContinuer(engine)
+        generalist_agent.create_generalist_agent_router(
+            job_store=SimpleNamespace(engine=engine), restart_continuer=continuer
+        )
+        continuer.start()
+        if while_running is not None:
+            await while_running(continuer)
+        if continuer._task is not None:
+            await asyncio.wait({continuer._task})
+
+    asyncio.run(run())
+
+
+def _replies(engine: Engine) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Read the chat's stored replies.
+
+    Args:
+        engine: The chat database.
+
+    Returns:
+        The text and the notices of each reply.
+    """
+    with Session(engine) as session:
+        rows = session.query(AgentMessageModel).filter_by(conversation_id="c1", role="assistant").all()
+        return [(row.content, (row.router_metadata or {})["notices"]) for row in rows]
+
+
+@pytest.mark.parametrize(
+    ("state", "key"),
+    [
+        ("off", chat_restart.ENGINE_OFF),
+        ("failed", chat_restart.ENGINE_OFF),
+        ("starting", chat_restart.ENGINE_OFF),
+        ("ready", chat_restart.ACCOUNT_REMOVED),
+    ],
+)
+def test_a_turn_that_cannot_continue_says_so_once(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, state: str, key: str
+) -> None:
+    """The chat shows one error notice, and no later start of the app adds another one or runs the turn."""
+    client = SimpleNamespace(call=AsyncMock(return_value=[]))
+    monkeypatch.setattr(get_engine(), "_state", state)
+    monkeypatch.setattr(get_engine(), "_client", client if state == "ready" else None)
+    monkeypatch.setattr(chat_restart, "t_locale", lambda locale, name: f"{locale}:{name}")
+    # The account is on no list, as after its removal.
+    RestartContinuer(engine).note_start("c1", "alice", 1, {**_OPTIONS, "locale": "he", "cli_account": "gone"})
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, "c1")
+        assert chat is not None
+        before = chat.updated_at
+
+    _app_start(engine)
+    [(content, [notice])] = _replies(engine)
+    assert content == ""
+    assert notice.pop("at") > 0
+    assert notice == {"level": "error", "kind": "error", "message": f"he:{key}"}
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, "c1")
+        assert chat is not None
+        assert chat.updated_at > before
+
+    turns = FakeTurns(DONE)
+    monkeypatch.setattr(get_engine(), "_state", "ready")
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", turns)
+    for _ in range(3):
+        _app_start(engine)
+    assert len(_replies(engine)) == 1
+    assert turns.calls == []
+
+
+def test_a_late_engine_continues_the_turn_without_a_message(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn starts when the engine is ready, and not before."""
+    monkeypatch.setattr(chat_restart, "ENGINE_WAIT_SECONDS", 5)
+    monkeypatch.setattr(get_engine(), "_state", "starting")
+    turns = FakeTurns(DONE)
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", turns)
+    RestartContinuer(engine).note_start("c1", "alice", 1, _OPTIONS)
+
+    async def become_ready(_continuer: RestartContinuer) -> None:
+        """Finish the engine's start after some checks.
+
+        Args:
+            _continuer: The app's continuer.
+        """
+        await asyncio.sleep(0.1)
+        assert turns.calls == []
+        monkeypatch.setattr(get_engine(), "_state", "ready")
+
+    _app_start(engine, become_ready)
+    assert len(turns.calls) == 1
+    assert _replies(engine) == []
+
+
+@pytest.mark.parametrize("change", ["new-message", "quit"])
+def test_a_wait_for_the_engine_can_end_without_a_message(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A chat that moved on stays as it is, and a quit keeps the turn for the next start."""
+    monkeypatch.setattr(chat_restart, "ENGINE_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(get_engine(), "_state", "starting")
+    RestartContinuer(engine).note_start("c1", "alice", 1, _OPTIONS)
+
+    async def act(continuer: RestartContinuer) -> None:
+        """Change the chat or quit during the wait.
+
+        Args:
+            continuer: The app's continuer.
+        """
+        await asyncio.sleep(0.1)
+        if change == "quit":
+            await continuer.stop()
+            return
+        with Session(engine) as session:
+            session.add(AgentMessageModel(id=2, conversation_id="c1", role="user", content="next"))
+            session.commit()
+
+    _app_start(engine, act)
+    assert _replies(engine) == []
+    assert len(list(chat_restart._journal().glob("*.json"))) == (1 if change == "quit" else 0)
+
+
+@pytest.mark.parametrize("state", ["ready", "starting"])
+def test_a_busy_answer_is_a_failure_only_while_the_engine_restarts(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Another turn of the chat needs no message. An engine that crashes just before the turn does."""
+    monkeypatch.setattr(get_engine(), "_state", "ready")
+    asked: list[str] = []
+    RestartContinuer(engine).note_start("c1", "alice", 1, _OPTIONS)
+
+    async def busy(*_args: Any, **_options: Any) -> None:
+        """Refuse the turn.
+
+        Args:
+            *_args: The owner and the message.
+            **_options: The other arguments.
+
+        Raises:
+            ChatBusyError: Always.
+        """
+        asked.append("c1")
+        monkeypatch.setattr(get_engine(), "_state", state)
+        raise engine_turns.ChatBusyError("busy")
+
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", busy)
+    _app_start(engine)
+    assert asked == ["c1"]
+    assert len(_replies(engine)) == (1 if state == "starting" else 0)
+
+
+def test_an_unknown_failure_does_not_show_its_text(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The error's own text can hold a path or the user's words."""
+    monkeypatch.setattr(get_engine(), "_state", "ready")
+    monkeypatch.setattr(generalist_agent, "open_backend_turn", AsyncMock(side_effect=RuntimeError("secret words")))
+    RestartContinuer(engine).note_start("c1", "alice", 1, _OPTIONS)
+    _app_start(engine)
+    [(_, [notice])] = _replies(engine)
+    assert "secret" not in notice["message"]

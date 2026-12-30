@@ -23,6 +23,7 @@ from ...api.tests.turn_ends import quiet_background
 from ...platform_compat import IS_WINDOWS
 from .. import cli_busy, cli_update
 from ..chat_providers import acp_registry, kept_clis, registry
+from ..t3.client import T3DisconnectedError, T3EngineError, T3UnsupportedError
 
 # The ``home`` fixture replaces both for the update tests.
 _download_size = cli_update._download_size
@@ -931,3 +932,110 @@ def test_real_slow_version_read_ends_with_its_child(tmp_path: Path, monkeypatch:
     script.write_text(_BEATS, encoding="utf-8")
     shim.write_text(f'@echo off\n"{sys.executable}" "{script}" "{beats}"\n', encoding="utf-8")
     _slow_version_ends_whole(shim, beats)
+
+
+class _FakeEngine:
+    """A running chat engine that answers the update calls from a script of states."""
+
+    def __init__(self, *states: dict[str, Any] | T3EngineError) -> None:
+        """Store the script.
+
+        Args:
+            *states: The answer or error of each call, in order.
+        """
+        self._states = list(states)
+        self.calls: list[tuple[str, ...]] = []
+        self.on_state: Callable[[str], object] = lambda _status: None
+
+    def client(self) -> _FakeEngine:
+        """Return the client, which is this object."""
+        return self
+
+    async def call(self, *args: str) -> dict[str, Any]:
+        """Give the next answer.
+
+        Args:
+            *args: The group, the method and the account.
+
+        Returns:
+            The update state.
+
+        Raises:
+            T3EngineError: When the script has an error here.
+        """
+        self.calls.append(args)
+        state = self._states.pop(0)
+        if isinstance(state, T3EngineError):
+            raise state
+        self.on_state(state["status"])
+        return state
+
+
+def _engine(monkeypatch: pytest.MonkeyPatch, *states: dict[str, Any] | T3EngineError) -> _FakeEngine:
+    """Run a fake engine with short polls.
+
+    Args:
+        monkeypatch: Replaces the engine.
+        *states: See :class:`_FakeEngine`.
+
+    Returns:
+        The engine.
+    """
+    engine = _FakeEngine(*states)
+    monkeypatch.setattr(cli_update, "get_engine", lambda: engine)
+    monkeypatch.setattr(cli_update, "_POLL_SECONDS", 0.001)
+    return engine
+
+
+_RUNNING = {"status": "running", "message": None}
+
+
+async def test_the_engine_updates_a_cli_that_it_knows(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine does the whole update, and Skynet's own command does not run."""
+    _find(monkeypatch, fx=_fx(home, f'touch "{home}/own"'))
+    _newest(monkeypatch, "1.1.0")
+    engine = _engine(monkeypatch, _RUNNING, _RUNNING, {"status": "updated", "message": "Provider updated."})
+    engine.on_state = lambda status: (
+        (home / "version").write_text("1.1.0", encoding="utf-8") if status == "updated" else None
+    )
+    await cli_update.start_update("fx")
+    result = await _finish("fx")
+    assert (result["status"], result["version"], result["reason"]) == ("updated", "1.1.0", None)
+    assert engine.calls == [("providers", "startUpdate", "fx"), *[("providers", "updateState", "fx")] * 2]
+    assert not (home / "own").exists()
+    assert not cli_busy.is_updating("fx")
+
+
+@pytest.mark.parametrize(
+    ("states", "status", "reason"),
+    [
+        ([{"status": "failed", "message": "no space"}], "error", "no space"),
+        ([_RUNNING, {"status": "busy", "message": "Active turns"}], "busy", None),
+        ([_RUNNING, T3DisconnectedError("disconnected", "The engine stopped.")], "error", "The engine stopped."),
+        ([T3DisconnectedError("disconnected", "No answer.")], "error", "No answer."),
+    ],
+)
+async def test_a_bad_engine_update_starts_no_second_updater(
+    states: list[Any], status: str, reason: str | None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the engine got the update, Skynet's own command must not run beside it."""
+    _find(monkeypatch, fx=_fx(home, f'touch "{home}/own"'))
+    _newest(monkeypatch, "1.1.0")
+    _engine(monkeypatch, *states)
+    await cli_update.start_update("fx")
+    result = await _finish("fx")
+    assert (result["status"], result["reason"]) == (status, reason)
+    assert not (home / "own").exists()
+    assert not cli_busy.is_updating("fx")
+
+
+async def test_a_cli_that_the_engine_cannot_update_keeps_its_own_path(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unsupported`` starts nothing in the engine, so Skynet's own command runs."""
+    _find(monkeypatch, fx=_fx(home, 'printf 1.1.0 > "$V"'))
+    _newest(monkeypatch, "1.1.0")
+    engine = _engine(monkeypatch, T3UnsupportedError("unsupported", "No update."))
+    await cli_update.start_update("fx")
+    assert (await _finish("fx"))["status"] == "updated"
+    assert len(engine.calls) == 1

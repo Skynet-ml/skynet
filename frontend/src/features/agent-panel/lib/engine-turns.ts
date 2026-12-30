@@ -8,6 +8,7 @@ import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { asWritten } from "@/shared/ui/agent/model-parts";
 import type { SteerChannel } from "@/shared/ui/agent/steer-queue";
+import type { AgentMessage } from "@/shared/ui/agent/types";
 import { skynetDecides } from "./engine-tool-cards";
 import { accountOf, engineFiles, engineTurn } from "./engine-turn-input";
 import { CONNECTION_LOST } from "./pending-tool-calls";
@@ -53,6 +54,9 @@ function withSkynetGate(chatId: string, onEvent: TurnSink["onEvent"]): TurnSink[
   };
 }
 
+/** The files of the messages that this window sent into a running turn, by the id of the message. */
+const steeredMedia = new Map<string, NonNullable<AgentMessage["media"]>>();
+
 function sinkOf(handlers: GeneralistAgentHandlers): TurnSink {
   let any = false;
   const onError = (message: string, code: string) => {
@@ -66,7 +70,8 @@ function sinkOf(handlers: GeneralistAgentHandlers): TurnSink {
     signal: handlers.signal,
     onEvent: (event, data) => {
       any = true;
-      dispatchGeneralistEvent(handlers, event, data, () => msg("auto.features.agent.panel.lib.stream.literal.2"));
+      const media = event === "steer_applied" ? steeredMedia.get(String((data.ids as string[])[0])) : undefined;
+      dispatchGeneralistEvent(handlers, event, media ? { ...data, media } : data, () => msg("auto.features.agent.panel.lib.stream.literal.2"));
     },
     onFollow: handlers.onFollow,
     onReplay: handlers.onReplay,
@@ -177,22 +182,28 @@ export const stopEngineSubagent = turns.stopSubagent;
 
 /**
  * The way of a message into the running turn: `other`, or the engine when the turn runs there. The engine takes a
- * message at once, so nothing can come back.
+ * message at once, so nothing can come back. `engine` tells that the turn runs there, which `isEngineTurn` learns only
+ * when the turn starts.
  */
-export function engineSteerChannel(steerKey: string, other: SteerChannel): SteerChannel {
+export function engineSteerChannel(steerKey: string, other: SteerChannel, engine = false): SteerChannel {
+  let takesFiles = true;
   return {
     ...other,
-    post: async (message) => {
+    ...(engine ? { files: () => takesFiles } : {}),
+    post: async (message, media = []) => {
       if (!isEngineTurn(steerKey)) return other.post(message);
       const id = crypto.randomUUID();
       const { text, modelParts } = asWritten(message);
       try {
-        if (!(await turns.steer(steerKey, id, text))) return null;
+        // The chat's stream can show the message before the call ends.
+        if (media.length) steeredMedia.set(id, media);
+        if (!(await turns.steer(steerKey, id, text, await engineFiles(media.map((file) => file.id))))) return null;
       } catch (error) {
+        if ((error as { code?: string }).code === "unsupported") takesFiles = false;
         if (isLost(error)) throw error;
         return null;
       }
-      other.onApplied?.({ ids: [id], text, modelParts });
+      other.onApplied?.({ ids: [id], text, modelParts, ...(media.length ? { media } : {}) });
       return id;
     },
     withdraw: async (ids) => (isEngineTurn(steerKey) ? { ids: [], delivered: ids } : other.withdraw(ids)),

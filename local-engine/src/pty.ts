@@ -4,7 +4,10 @@ import { unknownKind } from "./ids.ts";
 import { chunkTerminalWrite, id, WS_METHODS, type RpcStreamValue } from "./t3.ts";
 import type { TerminalSession } from "./types.ts";
 
-export type PtyOutput = { readonly type: "data"; readonly data: string } | { readonly type: "exit"; readonly code: number | null };
+export type PtyOutput =
+  | { readonly type: "data"; readonly data: string }
+  | { readonly type: "activity"; readonly running: boolean }
+  | { readonly type: "exit"; readonly code: number | null };
 
 export interface PtyInput {
   readonly threadId: string;
@@ -87,15 +90,29 @@ export async function openPty(connection: T3Connection, input: PtyInput, onOutpu
       case "closed":
         end(null);
         return;
-      // Says only whether a program runs in the shell. Skynet does not show that.
       case "activity":
+        // It tells only changes. The list below also tells what runs when this view opens.
         return;
       default:
         unknownKind("terminal event", event);
     }
   };
   // No `cwd`: with it T3 would start a new shell by itself when this one is gone.
-  const unsubscribe = connection.subscribe(WS_METHODS.terminalAttach, () => ({ ...key, ...cursor }), onEvent, () => end(null));
+  const leaveOutput = connection.subscribe(WS_METHODS.terminalAttach, () => ({ ...key, ...cursor }), onEvent, () => end(null));
+  let running = false;
+  const leaveList = connection.subscribe(WS_METHODS.subscribeTerminalMetadata, () => ({}), (event) => {
+    if (ended || event.type === "remove") return;
+    const own = (event.type === "snapshot" ? event.terminals : [event.terminal]).find(
+      (terminal) => terminal.threadId === key.threadId && terminal.terminalId === key.terminalId,
+    );
+    if (own === undefined || own.hasRunningSubprocess === running) return;
+    running = own.hasRunningSubprocess;
+    onOutput({ type: "activity", running });
+  }, () => {}); // Without the list the terminal still works.
+  const unsubscribe = () => {
+    leaveOutput();
+    leaveList();
+  };
   stop = unsubscribe;
   if (ended) unsubscribe();
 

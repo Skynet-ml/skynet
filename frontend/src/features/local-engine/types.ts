@@ -136,6 +136,8 @@ export interface ChatSnapshot {
   readonly hasEarlier: boolean;
   /** What T3 says for the chat's CLI session: true when `steer` joins the running turn. `null` before the first session. */
   readonly steer: boolean | null;
+  /** Whether a message that joins the running turn can have files. `null` before the first session. */
+  readonly steerFiles: boolean | null;
   /** The goal that the CLI works on. */
   readonly goal: { readonly objective: string; readonly status: string } | null;
 }
@@ -410,6 +412,12 @@ export interface SignInSession {
   cancel(): Promise<void>;
 }
 
+export interface CliUpdate {
+  /** `busy`: running work of this CLI did not end in time, or another update of it runs. */
+  readonly status: "running" | "updated" | "unchanged" | "busy" | "failed";
+  readonly message: string | null;
+}
+
 export interface ProvidersApi {
   list(): Promise<readonly AccountInfo[]>;
   watch(onChange: (accounts: readonly AccountInfo[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
@@ -430,6 +438,13 @@ export interface ProvidersApi {
   setOrder(accounts: readonly string[]): Promise<void>;
   /** The ACP agents that can be added: `save` with driver `acpRegistry` and `config: { source: "registry", agentId }`. */
   searchRegistry?(query: string): Promise<ReadonlyArray<{ readonly id: string; readonly name: string; readonly version: string; readonly description: string }>>;
+  /**
+   * Updates the account's CLI in the background, at most once at a time. It waits for running work of the CLI.
+   * `unsupported` when the engine does not know who installed the CLI.
+   */
+  startUpdate(account: string): Promise<CliUpdate>;
+  /** The last `startUpdate` of this account. */
+  updateState(account: string): Promise<CliUpdate>;
   signIn(account: string, onStep: (step: SignInStep) => void): Promise<SignInSession>;
   signOut(account: string): Promise<void>;
 }
@@ -454,6 +469,14 @@ export interface UsageAccount {
   readonly resetCredits: number;
   readonly nextCreditId: string | null;
   readonly creditExpiresAt: string | null;
+  /** The kinds of resets, when the CLI has more than one. Give the `creditId` of the picked one to `redeemReset`. */
+  readonly resetOptions: ReadonlyArray<{
+    readonly creditId: string;
+    /** T3's English name, such as "Weekly reset". */
+    readonly label: string;
+    readonly count: number;
+    readonly expiresAt: string | null;
+  }>;
 }
 
 export interface UsageApi {
@@ -478,7 +501,13 @@ export interface TerminalSession {
 export interface TerminalApi {
   open(
     input: { readonly chatId: string; readonly terminalId: string; readonly columns: number; readonly rows: number },
-    onOutput: (output: { readonly type: "data"; readonly data: string } | { readonly type: "exit"; readonly code: number | null }) => void,
+    onOutput: (
+      output:
+        | { readonly type: "data"; readonly data: string }
+        /** Whether a program runs in the shell. T3 looks once a second. */
+        | { readonly type: "activity"; readonly running: boolean }
+        | { readonly type: "exit"; readonly code: number | null },
+    ) => void,
   ): Promise<TerminalSession>;
 }
 
@@ -512,9 +541,17 @@ export interface McpFailure {
   readonly signIn: McpSignInTarget | null;
 }
 
+export interface StorageApi {
+  /** The size of the engine's own database file and the free space inside it; null when the engine does not say it in time. */
+  database(): Promise<{ readonly bytes: number; readonly freeBytes: number } | null>;
+}
+
 export interface ImportApi {
-  /** Old sessions that a CLI already stored on this computer. */
-  scan(): Promise<
+  /**
+   * Old sessions that a CLI already stored on this computer. With `only`, one account that T3 can ask
+   * for its list, and one folder; `unsupported` when T3 cannot ask it.
+   */
+  scan(only?: { readonly folder: string; readonly account: string }): Promise<
     ReadonlyArray<{
       readonly id: string;
       readonly driver: string;
@@ -530,6 +567,8 @@ export interface ImportApi {
   >;
   /** Takes ids of the last `scan`. A folder gives one result for each new chat, all with the same `sessionId`. */
   import(sessionIds: readonly string[]): Promise<ReadonlyArray<{ readonly sessionId: string; readonly chatId: string | null; readonly error: string | null }>>;
+  /** The CLIs' own ids of the sessions that the chats of a folder use, so no list offers them again. */
+  used(folder: string): Promise<readonly string[]>;
 }
 
 export interface ChangesApi {
@@ -685,6 +724,7 @@ export interface LocalChat {
   readonly terminal: TerminalApi;
   readonly mcp: McpApi;
   readonly import: ImportApi;
+  readonly storage: StorageApi;
   readonly changes: ChangesApi;
   readonly git: GitApi;
   readonly pullRequests: PullRequestsApi;

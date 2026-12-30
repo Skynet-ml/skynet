@@ -32,6 +32,7 @@ import {
 } from "@/shared/lib/api";
 import { useWait } from "@/shared/hooks/use-wait";
 import { parseSourceKey } from "@/shared/lib/api-route";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { holdsQuery } from "@/shared/ui/agent/chat-find";
@@ -472,7 +473,7 @@ function WorkspaceChangesCard({
   const [open, setOpen] = React.useState(false);
   const [view, setView] = React.useState(START);
   const { against, turn, commit, ignoreSpace } = view;
-  const [mode, setMode] = React.useState<"unified" | "split">("unified");
+  const { diffLayout: mode } = useDevicePrefs();
   const [query, setQuery] = React.useState("");
   const repositoryBranches = useBranches(local ? null : repository, open);
   const folderBranches = useFolderBranches(chatId, local && open);
@@ -820,7 +821,7 @@ function WorkspaceChangesCard({
               <button
                 type="button"
                 aria-label={modeLabel}
-                onClick={() => setMode(mode === "unified" ? "split" : "unified")}
+                onClick={() => setDevicePrefs({ diffLayout: mode === "unified" ? "split" : "unified" })}
                 className="grid size-7 place-items-center transition-colors hover:bg-accent hover:text-foreground"
               >
                 <ModeIcon className="size-3.5" aria-hidden="true" />

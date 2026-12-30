@@ -617,6 +617,9 @@
     "mcp.cli_disabled": "CLI 控制服务器已关闭。请先在 Skynet 的设置中将其打开。",
     "mcp.client_not_found": "此连接已不存在。",
     "agent.branch.busy": "聊天“{chat}”正在此文件夹中工作。请在它结束后再切换分支。",
-    "agent.branch.failed": "Git 未切换分支：{reason}"
+    "agent.branch.failed": "Git 未切换分支：{reason}",
+    "agent.restart.engine_off": "应用在此回复期间关闭了。对话引擎未能启动，因此无法继续此回复。请发送消息以继续。",
+    "agent.restart.account_removed": "应用在此回复期间关闭了。此回复使用的账户已移除，因此无法继续。请选择其他账户并发送消息以继续。",
+    "agent.restart.failed": "应用在此回复期间关闭了，Skynet 无法继续此回复。请发送消息以继续。"
   }
 }

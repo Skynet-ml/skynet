@@ -66,6 +66,7 @@ export function toCheckpoints(projection: WithCheckpoints): ReadonlyArray<ChatCh
 export function toChatView({ shell }: Context, { projection, historyCursor }: LoadedState): Omit<ChatSnapshot, "messages"> {
   const thread = shell.thread(projection.thread.id);
   const provider = projection.providerThreads.find((entry) => entry.id === projection.thread.activeProviderThreadId);
+  const turns = projection.providerSessions.find((session) => session.id === provider?.providerSessionId)?.capabilities.turns;
   return {
     chat: toSummary(thread, shell.folderPath(thread.projectId)),
     nativeSessionId: provider?.nativeThreadRef?.nativeId ?? null,
@@ -80,7 +81,8 @@ export function toChatView({ shell }: Context, { projection, historyCursor }: Lo
       })),
     checkpoints: toCheckpoints(projection),
     hasEarlier: historyCursor !== null,
-    steer: projection.providerSessions.find((session) => session.id === provider?.providerSessionId)?.capabilities.turns.supportsActiveSteering ?? null,
+    steer: turns?.supportsActiveSteering ?? null,
+    steerFiles: turns ? turns.supportsActiveSteering && turns.activeSteeringAcceptsAttachments !== false : null,
     goal: goalOf(projection),
   };
 }

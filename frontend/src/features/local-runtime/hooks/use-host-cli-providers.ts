@@ -1,10 +1,12 @@
 "use client";
 
 import * as React from "react";
+import { engineCall } from "@/features/local-engine";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
-import type { HostCliProvider, RegistryAgent } from "../lib/add-provider";
+import { registryMatches, type HostCliProvider, type RegistryAgent } from "../lib/add-provider";
+import { engineReady } from "../lib/engine-accounts";
 import {
   cancelEngineSignIn,
   engineSignInState,
@@ -29,8 +31,22 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 // The registry's answer to the empty search, which the add-provider dialog shows first.
 let firstRegistryPage: RegistryAgent[] | null = null;
 
-/** Search the ACP registry for agents that run on this Mac; nothing installs. */
+/**
+ * Search the ACP registry for agents that run on this Mac; nothing installs.
+ * The engine finds and sorts the agents; Skynet's list says which ones it offers, and their state.
+ */
 export async function searchRegistryAgents(query: string): Promise<RegistryAgent[]> {
+  if (query && (await engineReady())) {
+    try {
+      const [found, listed] = await Promise.all([
+        engineCall<ReadonlyArray<{ readonly id: string }>>("providers", "searchRegistry", query),
+        searchRegistryAgents(""),
+      ]);
+      return registryMatches(listed, found);
+    } catch {
+      // Skynet's own search below still answers.
+    }
+  }
   const body = await call<{ agents: RegistryAgent[] }>(
     `${BASE}/registry?query=${encodeURIComponent(query)}`,
   );

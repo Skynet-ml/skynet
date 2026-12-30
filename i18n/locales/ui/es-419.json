@@ -88,5 +88,8 @@
   "app.update.progress": "Descargando actualización: {done} de {total} ({percent})",
   "app.update.progress_time": "Descargando actualización: {done} de {total} ({percent}) · quedan unos {time}",
   "app.update.installing": "Instalando actualización",
-  "app.update.remind_later": "Recordármelo en una hora"
+  "app.update.remind_later": "Recordármelo en una hora",
+  "settings.upkeep.size.engine_database.description": "Los chats con los agentes de CLI en esta computadora.",
+  "settings.upkeep.size.engine_database.free": "Los chats con los agentes de CLI en esta computadora. {size} de ese espacio está libre.",
+  "settings.upkeep.size.app_database.description": "El historial y los datos de la app en esta computadora."
 }

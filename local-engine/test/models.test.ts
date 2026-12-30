@@ -20,7 +20,7 @@ test("listClis names every CLI account with its models and abilities", async () 
   const byAccount = new Map(clis.map((cli) => [cli.account, cli]));
   assert.deepEqual([byAccount.get("turns_a")?.driver, byAccount.get("turns_a")?.name, byAccount.get("turns_a")?.steer], ["acpRegistry", "agent-a", null]);
   // The session says it: this CLI has no way to join a running turn.
-  await view.until(() => view.updates.some((update) => update.type === "chat" && update.snapshot.steer === false) || undefined, "the steering of the session");
+  await view.until(() => view.updates.some((update) => update.type === "chat" && update.snapshot.steer === false && update.snapshot.steerFiles === false) || undefined, "the steering of the session");
   assert.equal(byAccount.get("turns_a")?.planMode, true);
   assert.deepEqual(byAccount.get("turns_a")?.models.find((model) => model.id === "small")?.options.find((option) => option.id === "effort"), {
     id: "effort", label: "Effort", type: "select", current: "low", role: "reasoning",

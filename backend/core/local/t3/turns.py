@@ -703,14 +703,16 @@ class EngineRun:
             return
         if self._turn.unattended and event == "pending_approval":
             await self._answer(client, "answerApproval", {"requestId": data["id"], "decision": "decline"})
-            event, data = "tool_end", {"id": data["id"], "tool": data.get("tool"), "result": USER_AWAY}
+            result = {"id": data["id"], "tool": data.get("tool"), "result": USER_AWAY}
+            frame = {"event": "tool_end", "data": result}
         elif self._turn.unattended and event == "user_input_request":
             await self._answer(client, "dismissQuestion", data["request_id"])
-            event, data = "tool_end", {"id": data["request_id"], "tool": "ask_user", "result": USER_AWAY}
-        if event in ("pending_approval", "user_input_request"):
+            result = {"id": data["request_id"], "tool": "ask_user", "result": USER_AWAY}
+            frame = {"event": "tool_end", "data": result}
+        elif event in ("pending_approval", "user_input_request"):
             self.cards.add(str(data.get("id") or data.get("request_id")))
-        self._ended.add(event)
-        await self._publish({"event": event, "data": data})
+        self._ended.add(str(frame["event"]))
+        await self._publish({"data": {}, **frame})
 
     async def _answer(self, client: T3Client, method: str, answer: Any) -> None:
         """Answer a card of the engine.

@@ -13,6 +13,7 @@ import { useSyncExternalStore } from "react";
 import {
   CHAT_SIZE_MAX,
   CHAT_SIZE_MIN,
+  CHAT_WIDTHS,
   DEVICE_PREFS_COOKIE,
   DEVICE_PREFS_KEY,
   MOTION_EVENT,
@@ -32,6 +33,8 @@ export interface DevicePrefs {
   suggestions: boolean;
   /** Offer to compact a large Claude Code chat before the first message after a long break. */
   compactIdle: boolean;
+  /** Local CLI chats: the CLI compacts a chat beside the turn, while the user continues to work. */
+  compactInBackground: boolean;
   /** The microphone's label, not its id: a browser makes a new id for each port. Empty is the system's. */
   microphone: string;
   /** The language of offline dictation in the desktop app. Empty is the app's language. */
@@ -56,6 +59,16 @@ export interface DevicePrefs {
   fileLinkTarget: "panel" | "dialog";
   /** A double-click on inline code selects the whole snippet, not one word. */
   selectInlineCode: boolean;
+  /** How the chat's changes show a diff: one column, or old and new side by side. */
+  diffLayout: "unified" | "split";
+  /** How wide the messages and the composer grow on a large screen. */
+  chatWidth: keyof typeof CHAT_WIDTHS;
+  /** The clock of the times in a chat. "locale" is the clock of the app's language. */
+  timeFormat: "locale" | "12-hour" | "24-hour";
+  /** Draw formulas. Off shows their TeX source. */
+  renderMath: boolean;
+  /** Open a chat with the user's last message at the top, not at the end of the reply. */
+  openAtLastMessage: boolean;
 }
 
 export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
@@ -63,6 +76,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   followUp: "queue",
   suggestions: true,
   compactIdle: true,
+  compactInBackground: false,
   microphone: "",
   dictationLanguage: "",
   chatSize: DEFAULT_CHAT_SIZE,
@@ -79,6 +93,11 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   linkTarget: "system",
   fileLinkTarget: "panel",
   selectInlineCode: false,
+  diffLayout: "unified",
+  chatWidth: "comfortable",
+  timeFormat: "locale",
+  renderMath: true,
+  openAtLastMessage: false,
 };
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
@@ -118,6 +137,7 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   followUp: oneOf("queue", "steer"),
   suggestions: isFlag,
   compactIdle: isFlag,
+  compactInBackground: isFlag,
   microphone: (v) => typeof v === "string" && v.length <= TEXT_MAX,
   dictationLanguage: (v) => typeof v === "string" && /^([a-z]{2,3})?$/.test(v),
   chatSize: (v) => typeof v === "number" && v >= CHAT_SIZE_MIN && v <= CHAT_SIZE_MAX,
@@ -134,6 +154,11 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   linkTarget: oneOf("system", "app"),
   fileLinkTarget: oneOf("panel", "dialog"),
   selectInlineCode: isFlag,
+  diffLayout: oneOf("unified", "split"),
+  chatWidth: oneOf(...Object.keys(CHAT_WIDTHS)),
+  timeFormat: oneOf("locale", "12-hour", "24-hour"),
+  renderMath: isFlag,
+  openAtLastMessage: isFlag,
 };
 
 const KEYS = Object.keys(DEFAULT_DEVICE_PREFS) as Array<keyof DevicePrefs>;
@@ -212,6 +237,9 @@ function applyToPage(prefs: DevicePrefs): void {
   const root = document.documentElement;
   if (prefs.chatSize === DEFAULT_CHAT_SIZE) root.style.removeProperty("--chat-font-size");
   else root.style.setProperty("--chat-font-size", `${prefs.chatSize / 16}rem`);
+  const width = CHAT_WIDTHS[prefs.chatWidth];
+  if (width) root.style.setProperty("--chat-width", width);
+  else root.style.removeProperty("--chat-width");
   root.toggleAttribute("data-reduce-motion", prefs.reduceMotion === "on");
   window.dispatchEvent(new Event(MOTION_EVENT));
 }

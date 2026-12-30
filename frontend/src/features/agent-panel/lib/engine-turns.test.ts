@@ -96,7 +96,7 @@ const SERVER = "skynet-0123456789abcdef";
 const T = "turn-1";
 const chatOf = (id: string, status = "running") => ({ ...real.approval![0].snapshot.chat, id, status });
 const snapshot = (id: string, messageId: string, frames: Any[] = []) => ({
-  chat: chatOf(id), activeTurnId: T, queued: [], hasEarlier: false, checkpoints: [], steer: true,
+  chat: chatOf(id), activeTurnId: T, queued: [], hasEarlier: false, checkpoints: [], steer: true, steerFiles: true,
   messages: [
     { id: messageId, turnId: T, role: "user", text: "hi", frames: [] },
     { id: "reply", turnId: T, role: "assistant", text: "", frames },
@@ -354,4 +354,24 @@ test("a command of the CLI goes as it is, and the output of a command arrives wh
   await turn.push(frame("tool_output", { id: "t1", chunk: "line 1\n" }));
   assert.deepEqual(turn.of("onToolOutput"), [{ id: "t1", chunk: "line 1\n", skipped: false }]);
   await turn.end();
+});
+
+test("a steer takes its files along, and a CLI that takes none makes the next files wait", async () => {
+  const media = [{ id: "shot", name: "shot.png", kind: "image" }];
+  const turn = await start("c1", { steer_key: "m9" });
+  world.sent = [];
+  const applied: Any[] = [];
+  const channel = seam.engineSteerChannel("m9", { onApplied: (event: Any) => applied.push(event) } as Any, true);
+  assert.equal(channel.files?.(), true);
+  const id = await channel.post({ kind: "text", text: "see" } as Any, media as Any);
+  assert.equal(world.sent[0].delivery, "steer");
+  assert.deepEqual(world.sent[0].attachments.map((file: Any) => [file.name, file.mimeType]), [["shot.png", "image/png"]]);
+  assert.deepEqual(applied.map((event) => [event.ids, event.media]), [[[id], media]]);
+
+  world.answers.set("threads.get", (chat: string) => ({ ...snapshot(chat, "m9"), steerFiles: false }));
+  assert.equal(await channel.post({ kind: "text", text: "more" } as Any, media as Any), null);
+  assert.equal(world.sent.length, 1);
+  assert.equal(channel.files?.(), false);
+  await turn.end();
+  assert.equal(seam.engineSteerChannel("m9", {} as Any).files, undefined, "a chat of the present path keeps its rule");
 });

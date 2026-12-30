@@ -44,6 +44,8 @@ Object.assign(globalThis, {
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
+  CustomEvent: dom.window.CustomEvent,
+  localStorage: dom.window.localStorage,
   MutationObserver: dom.window.MutationObserver,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
@@ -70,6 +72,7 @@ dom.window.document.elementFromPoint = () => under;
 const { createRoot } = await import("react-dom/client");
 const { UserMessageRail, replyPreview } = await import("./user-message-rail");
 const { AgentThread } = await import("./agent-thread");
+const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 
 after(() => dom.window.close());
 
@@ -343,4 +346,52 @@ void test("a long reply is cut before the card clamps it", () => {
   assert.equal(replyPreview("  short  "), "short");
   assert.equal(replyPreview("x".repeat(1023)).length, 1023);
   assert.equal(replyPreview("x".repeat(1024)).length, 384);
+});
+
+/** Open a saved chat whose last user message lies 900 px below the top; returns the scroll place. */
+async function openedAt(streaming: boolean) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (openKey: string | null, token: number) =>
+    React.act(async () =>
+      root.render(
+        <AgentThread openKey={openKey} streaming={streaming} scrollDeps={[token]}>
+          {openKey &&
+            INDEXES.map((index) => (
+              <div
+                key={index}
+                data-user-message={index}
+                ref={(el) => void (el && rect(el, index === 6 ? 900 : 0))}
+              />
+            ))}
+        </AgentThread>,
+      ),
+    );
+  await render(null, 0);
+  const box = container.querySelector<HTMLElement>(".overflow-y-auto.px-4")!;
+  rect(box, 100);
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 5000 });
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 600 });
+  await render("chat-1", 1);
+  const opened = box.scrollTop;
+  box.scrollTop = 40;
+  await React.act(async () => void box.dispatchEvent(new dom.window.Event("scroll")));
+  await render("chat-1", 2);
+  const later = box.scrollTop;
+  await React.act(async () => root.unmount());
+  container.remove();
+  return { opened, later };
+}
+
+void test("a chat opens at the end, or at the last user message when Settings says so", async () => {
+  assert.equal((await openedAt(false)).opened, 5000);
+  setDevicePrefs({ openAtLastMessage: true });
+  try {
+    // The end, then 900 - 100 px to the message, less the 16 px of padding.
+    assert.deepEqual(await openedAt(false), { opened: 5784, later: 40 });
+    assert.equal((await openedAt(true)).opened, 5000);
+  } finally {
+    setDevicePrefs(DEFAULT_DEVICE_PREFS);
+  }
 });
