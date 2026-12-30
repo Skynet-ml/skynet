@@ -25,6 +25,28 @@ when, and if, to design them.
   chooses the repository. The changes card already shows the uncommitted changes
   of nested repositories, but has no choice for the commit action.
 
+Asked for on 2026-12-30, also by the T3 engine work. All are "missing": no design
+yet, and Gilad did not choose an order. They belong to screens that exist.
+
+- Account change sign near the message box, before a send. It says if the new
+  account continues the same CLI session, or starts a new one with a hand-over
+  note. The engine gives this as the `continuation` hint.
+- Secret from the user in the message box (T3: `/secret`). The model gets only a
+  reference to the secret, never its value.
+- Quick file picker.
+- Git action in the chat header.
+- Merge a fork back into its chat.
+- Side question (`/btw`).
+- Formatted text in the composer.
+- Thread details panel.
+- Import of projects during onboarding.
+- Usage cost.
+- Change of keyboard shortcuts.
+- View of delegated work: agents that start agents.
+- MCP apps and saved visuals in a chat.
+- Browser: recordings, profiles and annotations.
+- Split terminals.
+
 ## Changes to existing files
 
 - `frontend/src/features/agent-panel/components/ConversationDrawer.tsx`: new
