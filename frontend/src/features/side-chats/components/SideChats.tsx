@@ -1,0 +1,271 @@
+"use client";
+
+import { type ComponentProps, useState } from "react";
+
+import { formatMsg, msg } from "@/shared/lib/messages";
+import type { CatalogModel } from "@/shared/types/api";
+import {
+  AGENT_STOP_CLASS,
+  AgentChatHeader,
+  AgentChatRow,
+} from "@/shared/ui/agent/agent-chat-frame";
+import { AgentThread } from "@/shared/ui/agent/agent-thread";
+import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
+import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
+import { Composer } from "@/shared/ui/agent/composer";
+import { ComposerModelMenu } from "@/shared/ui/agent/composer-model-menu";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { ArrowUUpLeft, ChatsCircle, Plus } from "@/shared/ui/icons";
+import { ListDetail } from "@/shared/ui/list-detail";
+import { Button } from "@/shared/ui/primitives/button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
+
+import { text } from "../text";
+import type { SideChat, SideChatActions } from "../types";
+
+type TranscriptParts = Pick<
+  ComponentProps<typeof ChatTranscript>,
+  "toolNames" | "renderToolCall" | "isStepCall" | "stepKind" | "stepLabel"
+>;
+
+export interface SideChatsProps {
+  chats: SideChat[];
+  /** The open side chat, or null for the list. */
+  openId: string | null;
+  onOpen: (id: string | null) => void;
+  actions: SideChatActions;
+  /** The models that the parent chat can use. */
+  models: CatalogModel[];
+  formatElapsed: (ms: number) => string;
+  /** How the main chat draws tool calls. */
+  transcript: TranscriptParts;
+  /** The skeleton of a chat that loads. */
+  loading: React.ReactNode;
+}
+
+/** The side chats of a chat: the subagent list and view, with a message box. */
+export function SideChats({ chats, openId, onOpen, ...rest }: SideChatsProps) {
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const open = chats.find((chat) => chat.id === openId);
+  return (
+    <ListDetail id={open?.id ?? null}>
+      {open ? (
+        <SideChatView
+          key={open.id}
+          chat={open}
+          draft={drafts[open.id] ?? ""}
+          onDraft={(draft) => setDrafts((all) => ({ ...all, [open.id]: draft }))}
+          onBack={() => onOpen(null)}
+          {...rest}
+        />
+      ) : (
+        <SideChatList chats={chats} onOpen={onOpen} {...rest} />
+      )}
+    </ListDetail>
+  );
+}
+
+function IconAction({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <TooltipButton tooltip={label}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={label}
+        onClick={onClick}
+        className={AGENT_STOP_CLASS}
+      >
+        {children}
+      </Button>
+    </TooltipButton>
+  );
+}
+
+function SideChatList({
+  chats,
+  onOpen,
+  actions,
+  models,
+  formatElapsed,
+}: Pick<SideChatsProps, "chats" | "onOpen" | "actions" | "models" | "formatElapsed">) {
+  if (!chats.length)
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center p-3">
+        <EmptyState
+          icon={ChatsCircle}
+          variant="compact"
+          title={text("empty_title")}
+          description={text("empty_body")}
+          action={{ label: text("new"), onClick: actions.create }}
+        />
+      </div>
+    );
+  const running = chats.filter((chat) => chat.state === "running").length;
+  return (
+    <div data-list-scroll className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3">
+      <div className="flex items-center justify-between gap-2 px-2 text-xs text-muted-foreground">
+        <span className="font-medium">
+          {running > 0 && formatMsg("agent.background.running_count", { count: running })}
+        </span>
+        <IconAction label={text("new")} onClick={actions.create}>
+          <Plus className="size-3.5" aria-hidden="true" />
+        </IconAction>
+      </div>
+      <ul className="flex flex-col">
+        {chats.map((chat) => {
+          const name = chat.name ?? text("new");
+          return (
+            <AgentChatRow
+              key={chat.id}
+              id={chat.id}
+              name={name}
+              icon={
+                <span className="inline-flex shrink-0 text-muted-foreground">
+                  <ChatsCircle className="size-3.5" aria-hidden="true" />
+                </span>
+              }
+              state={chat.state}
+              waiting={chat.waiting}
+              elapsed={chat.elapsedMs}
+              format={formatElapsed}
+              detail={chat.detail}
+              // The chip shows a given name only for a model that comes from the parent chat.
+              model={{ modelId: null, effort: null }}
+              fallback={{
+                modelId: chat.model,
+                effort: chat.effort,
+                name: models.find((model) => model.value === chat.model)?.label,
+              }}
+              openLabel={`${text("open")}: ${name}`}
+              onOpen={() => onOpen(chat.id)}
+              onStop={() => actions.stop(chat.id)}
+            />
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function SideChatView({
+  chat,
+  draft,
+  onDraft,
+  onBack,
+  actions,
+  models,
+  formatElapsed,
+  transcript,
+  loading,
+}: Omit<SideChatsProps, "chats" | "openId" | "onOpen"> & {
+  chat: SideChat;
+  draft: string;
+  onDraft: (draft: string) => void;
+  onBack: () => void;
+}) {
+  const { id, messages } = chat;
+  const running = chat.state === "running";
+  const last = messages.at(-1);
+  const submit = () => {
+    if (!draft.trim()) return;
+    actions.send(id, draft.trim());
+    onDraft("");
+  };
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <AgentChatHeader
+        name={chat.name ?? text("new")}
+        state={chat.state}
+        waiting={chat.waiting}
+        elapsed={chat.elapsedMs}
+        format={formatElapsed}
+        backLabel={text("back")}
+        onBack={onBack}
+        actions={
+          // Only a finished reply can go to the main chat.
+          !running &&
+          last?.role === "assistant" &&
+          chat.load === "ready" && (
+            <IconAction label={text("add_to_chat")} onClick={() => actions.addToChat(id)}>
+              <ArrowUUpLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+            </IconAction>
+          )
+        }
+      />
+      {chat.load === "ready" ? (
+        <AgentThread
+          className="overscroll-contain"
+          streaming={running}
+          isEmpty={messages.length === 0}
+          emptyState={
+            <EmptyState
+              icon={ChatsCircle}
+              variant="compact"
+              title={text("start_title")}
+              description={text("start_body")}
+            />
+          }
+          scrollDeps={[
+            messages.length,
+            last?.content,
+            last?.toolCalls?.length,
+            last?.thinkingSegments?.at(-1)?.reasoning,
+            chat.error,
+          ]}
+        >
+          <ChatTranscript
+            {...transcript}
+            messages={messages}
+            streaming={running}
+            editAndResend={() => false}
+            editable={false}
+            animatePairs
+            trailing={chat.error && <ChatErrorBanner message={chat.error} />}
+          />
+        </AgentThread>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-hidden px-3 py-4">
+          {chat.load === "loading" ? (
+            loading
+          ) : (
+            <ChatErrorBanner
+              message={text("load_failed")}
+              retryLabel={msg("notifications.retry")}
+              onRetry={() => actions.reload(id)}
+            />
+          )}
+        </div>
+      )}
+      <Composer
+        focusKey={1}
+        value={draft}
+        onChange={onDraft}
+        onSubmit={submit}
+        onStop={() => actions.stop(id)}
+        placeholder={text("placeholder")}
+        disabled={chat.load !== "ready"}
+        streaming={running}
+        attachments={false}
+        dictation={false}
+        barEnd={
+          <ComposerModelMenu
+            value={chat.model}
+            onChange={(model) => actions.setModel(id, model)}
+            effort={chat.effort}
+            onEffortChange={(effort) => actions.setEffort(id, effort)}
+            models={models}
+          />
+        }
+      />
+    </div>
+  );
+}

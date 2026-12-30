@@ -8,6 +8,7 @@ One row per T3 Code feature that had no Skynet screen. Texts are in
 | --- | --- | --- | --- | --- |
 | organise-chats | List approved. A right-click on the sidebar picks "Group by" (Your groups, Status, Date, Folder, None) and "Sort by". Each heading has an icon. No pin mark below a Pinned heading. Status marks are round and 1.25 times bigger. Sidebar texts and icons are about 1.2 times bigger. Each heading always shows its chevron. | `frontend/src/features/organise-chats/` | List state: loading, failed (with retry) or ready. Per chat: waiting, busy, unread, `settledAt`, `snoozedUntil`, `group`, `tags`. Actions: mark done or open, snooze or wake, set group, toggle tag, save the manual order. | Rows in the Chat settings tab (automatic done, snooze times). The "Woke" mark. A new empty group shows only when it has a chat. A chat that works can be marked as done. |
 | projects | Postponed: Gilad decided to build no screen for now. No menu item, page or sidebar part. The engine still serves projects, for parity with T3. | None | T3's server has all project calls (`projects.*`, `projectClone.*`, `subscribeProjectClones`). The adapter uses only `projects.mutate`, to make a project for each chat folder (`local-engine/src/project.ts`). Keep that. | The adapter has no methods for clone, order, defaults or removal. In `features.ts`, mark the missing screen as Gilad's decision, not as a gap. |
+| side-chats | Approved. A side chat looks the same as a subagent chat, and the user can send messages in it. The message box has the model and effort choice. A side chat always has the same permissions, folder and environment as its main chat, so it shows no control for them. "Add to the main chat" is an icon in the header of a side chat that is done. | `frontend/src/features/side-chats/` and `frontend/src/shared/ui/agent/agent-chat-frame.tsx` | Per chat: name, state, waiting, times, messages, load state, error, model, effort. Start: `thread.fork` with `sideChat: true`. Model: `thread.model-selection.set`. Add to chat: `thread.merge_back`. `/side <question>` in the main chat starts one. | A side chat goes away with its main chat, so it has no delete button. A side chat with no message goes away when the user leaves it. Not designed: "Ask in side chat" for selected text, and T3's choice of where a side chat opens (`sideThreadOpenTarget`). |
 
 ## Asked for later
 
@@ -35,9 +36,20 @@ when, and if, to design them.
   `sidebar-row.ts`, `ConversationDrawer.tsx`, `ConversationDrawerSkeleton.tsx`,
   `Sidebar.tsx`, `SidebarMode.tsx`, `SidebarHeadingActions.tsx` and
   `WorkspaceGroupHeader.tsx`.
+- `frontend/src/shared/ui/agent/agent-chat-frame.tsx` (new): the rows and the
+  header of the subagents tab, now shared with the side chats.
+  `subagents-tab.tsx` uses them and looks the same as before.
+- `ListDetail.tsx` moved from the artifacts feature to
+  `frontend/src/shared/ui/list-detail.tsx`. `JobsTab.tsx` has the new import.
 
 ## At the join
 
 - Keep the view and the manual order in local storage, as the app's own chat list does.
 - "Status" replaces the app's own "Status" choice. Keep the app's other menu
   items: environment, filters, schedules, archived chats, mark all as read.
+- Side chats: `thread.fork` starts a side chat in the folder and the permission
+  mode of the main chat. We found no T3 code that passes on a later change. When
+  the main chat changes its permission or interaction mode, send the same
+  `thread.runtime-mode.set` or `thread.interaction-mode.set` to its side chats.
+- Side chats: show approvals of a side chat with the approval cards of the main
+  chat.

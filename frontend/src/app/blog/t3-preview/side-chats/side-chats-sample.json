@@ -1,0 +1,84 @@
+{
+  "en": {
+    "main": "Main chat",
+    "pane": "Side chats",
+    "mainAsk": "Move the login page to the new session store and keep the old cookies valid.",
+    "mainReply": "I read the login page and the session store. I am changing the cookie reader now, so old and new cookies both work.",
+    "mainPlaceholder": "Type /side and a question",
+    "added": "Result of the side chat “{name}”:",
+    "replies": [
+      "Yes. The old cookie holds only the user id and an end date, so the new store can read it without a change.\n\n- **Old cookie:** read one time, then replaced.\n- **New cookie:** 30 days, renewed on each visit.",
+      "I checked the tests too. `session.test.ts` covers the old cookie, but no test covers a cookie that is out of date.",
+      "The short answer: keep both readers for one release, then remove the old one."
+    ],
+    "error": "The model did not answer. Send the message again.",
+    "long": "Why does the session store write the same cookie two times when the user signs in from a second browser window at the same moment as the first one",
+    "chats": [
+      {
+        "name": "How long do old cookies stay valid?",
+        "ask": "How long do old cookies stay valid after this change?",
+        "reply": "They stay valid until their own end date, at most 30 days. After the first visit the store gives the user a new cookie.",
+        "detail": "They stay valid until their own end date, at most 30 days."
+      },
+      {
+        "name": "Find a name for the store",
+        "ask": "Suggest a short name for the new session store.",
+        "reply": "Reading how the other stores are named.",
+        "detail": "Reading how the other stores are named."
+      },
+      {
+        "name": "Run the login tests",
+        "ask": "Run only the login tests and tell me the result.",
+        "reply": "I want to run `npm run test:login`. May I start it?",
+        "detail": "Waits for your approval"
+      },
+      {
+        "name": "Compare with the phone app",
+        "ask": "Does the phone app use the same cookie?",
+        "reply": "",
+        "detail": "The model did not answer"
+      }
+    ]
+  },
+  "he": {
+    "main": "הצ'אט הראשי",
+    "pane": "צ'אטי צד",
+    "mainAsk": "העבירו את דף הכניסה למאגר הסשנים החדש ושמרו על תוקף העוגיות הישנות.",
+    "mainReply": "קראתי את דף הכניסה ואת מאגר הסשנים. עכשיו אני משנה את קורא העוגיות, כדי שגם הישנות וגם החדשות יעבדו.",
+    "mainPlaceholder": "הקלידו ⁦/side⁩ ושאלה",
+    "added": "התוצאה של צ'אט הצד „{name}”:",
+    "replies": [
+      "כן. בעוגייה הישנה יש רק מזהה משתמש ותאריך סיום, ולכן המאגר החדש קורא אותה בלי שינוי.\n\n- **עוגייה ישנה:** נקראת פעם אחת ואז מוחלפת.\n- **עוגייה חדשה:** 30 יום, מתחדשת בכל ביקור.",
+      "בדקתי גם את הבדיקות. הקובץ `session.test.ts` מכסה את העוגייה הישנה, אבל אין בדיקה לעוגייה שפג תוקפה.",
+      "התשובה הקצרה: להשאיר את שני הקוראים לגרסה אחת, ואז להסיר את הישן."
+    ],
+    "error": "המודל לא ענה. שלחו את ההודעה שוב.",
+    "long": "למה מאגר הסשנים כותב את אותה עוגייה פעמיים כשהמשתמש נכנס מחלון דפדפן שני בדיוק באותו רגע שבו הוא נכנס מהחלון הראשון",
+    "chats": [
+      {
+        "name": "כמה זמן עוגיות ישנות תקפות?",
+        "ask": "כמה זמן העוגיות הישנות תקפות אחרי השינוי?",
+        "reply": "הן תקפות עד תאריך הסיום שלהן, 30 יום לכל היותר. אחרי הביקור הראשון המאגר נותן למשתמש עוגייה חדשה.",
+        "detail": "הן תקפות עד תאריך הסיום שלהן, 30 יום לכל היותר."
+      },
+      {
+        "name": "שם למאגר החדש",
+        "ask": "הציעו שם קצר למאגר הסשנים החדש.",
+        "reply": "קורא איך נקראים המאגרים האחרים.",
+        "detail": "קורא איך נקראים המאגרים האחרים."
+      },
+      {
+        "name": "הרצת בדיקות הכניסה",
+        "ask": "הריצו רק את בדיקות הכניסה וספרו לי את התוצאה.",
+        "reply": "אני רוצה להריץ את `npm run test:login`. אפשר להתחיל?",
+        "detail": "מחכה לאישור שלכם"
+      },
+      {
+        "name": "השוואה לאפליקציית הטלפון",
+        "ask": "האם אפליקציית הטלפון משתמשת באותה עוגייה?",
+        "reply": "",
+        "detail": "המודל לא ענה"
+      }
+    ]
+  }
+}
