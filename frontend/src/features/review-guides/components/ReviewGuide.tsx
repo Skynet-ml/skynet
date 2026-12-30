@@ -379,7 +379,7 @@ function StopPage({
   return (
     <section className="flex max-w-3xl flex-col gap-6 px-4 py-5 @3xl:px-6">
       <div className="flex flex-col gap-2">
-        <h3 dir="auto" className="text-base! font-semibold break-words">
+        <h3 dir="auto" className="text-base! font-semibold! break-words">
           {stop.title}
         </h3>
         <Markdown body={stop.summary} />

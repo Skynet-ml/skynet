@@ -8,10 +8,14 @@ export function withoutPrivateData(text: string): string {
       .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]")
       // Quoted text goes whole: a path in quotes can hold spaces.
       .replace(/"[^"]*"|`[^`]*`|(?<![\p{L}\p{N}])'[^']*'/gu, "[text]")
-      .replace(/(^|[\s([{=:,])(~|[A-Za-z]:)?[\\/][^\s"')\]},;]+/g, "$1[path]")
+      // A path can hold spaces, so it goes up to the next mark, with any words after it.
+      .replace(
+        /(^|[\s([{=:,])(~|[A-Za-z]:)?[\\/][^"'\n;,)\]}]+?(?=:\s|["'\n;,)\]}]|$)/g,
+        "$1[path]",
+      )
       .replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, "[address]")
       .replace(
-        /\b(bearer|basic|token|secret|password|api[_-]?key|authorization)\b(\s*[=:]\s*|\s+)(?:(?:bearer|basic)\s+)?\S+/gi,
+        /\b(bearer|basic|[\w-]*(?:token|secret|password|passwd|cookie|credential|api[_-]?key|authorization)[\w-]*)\b(\s*[=:]\s*|\s+)(?:(?:bearer|basic)\s+)?\S+/gi,
         "$1 [secret]",
       )
       .replace(/\b(sk|pk|ghp|gho|ghs|github_pat|xox[a-z]|AKIA)[-_]?[A-Za-z0-9_-]{8,}/g, "[secret]")

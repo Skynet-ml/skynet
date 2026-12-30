@@ -170,3 +170,7 @@ yet, and Gilad did not choose an order. They belong to screens that exist.
 - All screens: `screenText` (`screen-texts.ts`) becomes `msg`, and the texts of
   `.engine-i18n/` go into the catalogs. `screen-texts.ts`, `load-texts.ts` and
   `preview-frame.tsx` go away.
+- `app-pages.test.ts` fails on this branch, on purpose: it asks to add the preview
+  pages to the search. It passes again when the preview folder goes away.
+- diagnostics: the copied report cleans the error texts with patterns. Patterns can
+  miss a private value. If the engine can send an error code, use the code.

@@ -113,7 +113,7 @@ function Group({
   return (
     <section>
       <div className="flex min-h-8 items-center justify-between">
-        <h3 className="text-sm! font-medium">{title}</h3>
+        <h3 className="text-sm! font-medium!">{title}</h3>
         {menu && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -283,7 +283,7 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
             </div>
             <div className="min-w-0 max-w-3xl">
               <section aria-label={text("activity")} className="flex flex-col gap-4">
-                <h3 className="text-sm! font-medium">{text("activity")}</h3>
+                <h3 className="text-sm! font-medium!">{text("activity")}</h3>
                 {ready.hasOlder && (
                   <Button
                     type="button"

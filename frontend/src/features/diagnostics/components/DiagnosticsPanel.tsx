@@ -42,7 +42,7 @@ function Part({
   return (
     <section className="space-y-3 border-t border-border/40 pt-4">
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm! font-medium">{title}</h3>
+        <h3 className="text-sm! font-medium!">{title}</h3>
         {action}
       </div>
       {children}

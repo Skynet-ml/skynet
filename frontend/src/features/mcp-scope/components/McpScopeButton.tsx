@@ -178,7 +178,7 @@ function Panel({
   return (
     <section aria-label={text("title")}>
       <div className="flex min-h-11 items-center gap-1 ps-3 pe-2">
-        <h3 className="flex-1 text-sm! font-medium">{text("title")}</h3>
+        <h3 className="flex-1 text-sm! font-medium!">{text("title")}</h3>
         {changed.length > 0 && (
           <TooltipButton tooltip={text(above ? "reset_chat" : "reset")}>
             <Button

@@ -87,7 +87,7 @@ export function RunView({
         />
         {!live && (run.result || run.detail) && (
           <section className="flex flex-col gap-1 border-t border-border/40 px-4 py-4">
-            <h3 className="text-sm! font-semibold">
+            <h3 className="text-sm! font-semibold!">
               {text(run.result ? "result" : `state_${run.status}`)}
             </h3>
             <Markdown>{run.result ?? run.detail ?? ""}</Markdown>

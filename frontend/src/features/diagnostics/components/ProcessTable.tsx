@@ -12,6 +12,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import type { ProcessInfo } from "../types";
 
+/** The table exports its rows, so the command stays out: it can hold paths and secrets. */
 type Row = Omit<ProcessInfo, "canStop"> & { stop: string };
 
 export function ProcessTable({
@@ -27,7 +28,9 @@ export function ProcessTable({
   const text = screenText("diagnostics");
   const [asked, setAsked] = useState<ProcessInfo | null>(null);
   const byPid = new Map(processes.map((item) => [item.pid, item]));
-  const rows = processes.map(({ canStop: _, ...item }): Row => ({ ...item, stop: "" }));
+  const rows = processes.map(
+    ({ canStop: _, ...item }): Row => ({ ...item, stop: "", command: "" }),
+  );
   return (
     <>
       <SortableTable<Row>
@@ -72,13 +75,13 @@ export function ProcessTable({
           {
             key: "command",
             label: text("command"),
-            render: (row) => (
+            render: ({ pid }) => (
               <bdi
                 dir="ltr"
-                title={row.command}
+                title={byPid.get(pid)?.command}
                 className="block max-w-64 truncate font-mono text-xs text-muted-foreground"
               >
-                {row.command}
+                {byPid.get(pid)?.command}
               </bdi>
             ),
           },

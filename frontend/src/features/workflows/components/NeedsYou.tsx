@@ -20,7 +20,7 @@ function Foot({ title, children }: { title: React.ReactNode; children: React.Rea
       className="max-h-[65%] shrink-0 overflow-y-auto border-t border-border bg-card"
     >
       <div className="flex flex-col gap-3 p-4">
-        <h3 id={id} dir="auto" className="text-sm! font-semibold break-words">
+        <h3 id={id} dir="auto" className="text-sm! font-semibold! break-words">
           {title}
         </h3>
         {children}
