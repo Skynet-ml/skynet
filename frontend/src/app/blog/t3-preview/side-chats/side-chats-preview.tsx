@@ -4,9 +4,16 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { ChatThreadSkeleton, ToolCallRow, useToolNames } from "@/features/agent-panel";
 import { provideTexts, SideChats, type SideChat, type Texts } from "@/features/side-chats";
+import { noteCliModels } from "@/shared/lib/cli-providers";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import type { CatalogModel } from "@/shared/types/api";
-import { AgentThread, ChatTranscript, Composer, type AgentMessage } from "@/shared/ui/agent";
+import {
+  AgentThread,
+  ChatTranscript,
+  Composer,
+  ComposerModelMenu,
+  type AgentMessage,
+} from "@/shared/ui/agent";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { Segmented } from "@/shared/ui/segmented";
 import bar from "../preview-bar.json";
@@ -20,7 +27,7 @@ const model = (value: string, label: string, efforts = EFFORTS): CatalogModel =>
   value,
   label,
   display_name: label,
-  provider: "anthropic",
+  provider: value.split("/")[0] ?? "",
   supports_thinking: true,
   reasoning_efforts: efforts,
   default_reasoning_effort: "medium",
@@ -28,9 +35,29 @@ const model = (value: string, label: string, efforts = EFFORTS): CatalogModel =>
   available: true,
   featured: true,
 });
-const OPUS = model("anthropic/claude-opus-5.6", "Claude Opus 5.6");
-const HAIKU = model("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", EFFORTS.slice(0, 3));
-const MODELS = [OPUS, model("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6"), HAIKU];
+const OPUS = model("claude-code/opus", "Opus 5.6");
+const HAIKU = model("claude-code/haiku", "Haiku 5.5", EFFORTS.slice(0, 3));
+const CODEX = model("codex-cli/gpt-5.5", "GPT-5.5");
+const MODELS = [
+  OPUS,
+  model("claude-code/sonnet", "Sonnet 5.6"),
+  HAIKU,
+  CODEX,
+  model("codex-cli/gpt-5.4-mini", "GPT-5.4 mini", EFFORTS.slice(0, 3)),
+  model("copilot/gpt-5.5", "GPT-5.5"),
+  model("opencode/kimi-k2", "Kimi K2", []),
+  model("acp:cursor/grok-code", "Grok Code", []),
+  {
+    ...model("openrouter/anthropic/claude-opus-5.6", "Claude Opus 5.6"),
+    provider: "anthropic",
+  },
+  {
+    ...model("openrouter/openai/gpt-5.5", "GPT-5.5"),
+    provider: "openai",
+  },
+];
+noteCliModels(MODELS.filter((row) => !row.value.startsWith("openrouter/")));
+const MENU = { models: MODELS, allModels: MODELS, side: "local" as const };
 
 const isStepCall = () => true;
 const stepKind = () => "search" as const;
@@ -88,7 +115,7 @@ function sampleChats(words: typeof samples.en, now: number): SideChat[] {
         messages,
         load: "ready",
         error: states[i] === "failed" ? words.error : null,
-        model: (i === 1 ? HAIKU : OPUS).value,
+        model: ([OPUS, HAIKU, CODEX][i] ?? OPUS).value,
         effort: i === 1 ? "low" : "high",
       };
     })
@@ -105,6 +132,8 @@ function Preview({ texts, now }: PreviewProps) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [state, setState] = useState<State>("ready");
   const [draft, setDraft] = useState("");
+  const [mainModel, setMainModel] = useState<string | null>(OPUS.value);
+  const [mainEffort, setMainEffort] = useState<string | null>("high");
   const [main, setMain] = useState<AgentMessage[]>([
     { role: "user", content: words.mainAsk },
     { role: "assistant", content: words.mainReply },
@@ -195,8 +224,8 @@ function Preview({ texts, now }: PreviewProps) {
         elapsedMs: null,
         messages: [],
         load: "ready",
-        model: OPUS.value,
-        effort: "high",
+        model: mainModel,
+        effort: mainEffort,
       },
       ...all,
     ]);
@@ -285,6 +314,15 @@ function Preview({ texts, now }: PreviewProps) {
             streaming={false}
             attachments={false}
             dictation={false}
+            barEnd={
+              <ComposerModelMenu
+                {...MENU}
+                value={mainModel}
+                onChange={setMainModel}
+                effort={mainEffort}
+                onEffortChange={setMainEffort}
+              />
+            }
             slash={{
               commands: [
                 {
@@ -313,7 +351,7 @@ function Preview({ texts, now }: PreviewProps) {
               if (!id) setChats((all) => all.filter((c) => c.messages.length));
               setOpenId(id);
             }}
-            models={MODELS}
+            modelMenu={() => MENU}
             formatElapsed={clock}
             transcript={{ toolNames, renderToolCall, isStepCall, stepKind }}
             loading={<ChatThreadSkeleton />}

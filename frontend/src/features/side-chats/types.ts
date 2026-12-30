@@ -29,6 +29,7 @@ export interface SideChatActions {
   /** Send a message. A chat that works takes it into its running turn. */
   send: (id: string, message: string) => void;
   stop: (id: string) => void;
+  /** A model of another CLI moves the chat to that CLI. */
   setModel: (id: string, model: string | null) => void;
   setEffort: (id: string, effort: string | null) => void;
   /** Put the result of the side chat into the main chat. */

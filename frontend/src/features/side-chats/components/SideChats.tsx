@@ -3,7 +3,6 @@
 import { type ComponentProps, useState } from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
-import type { CatalogModel } from "@/shared/types/api";
 import {
   AGENT_STOP_CLASS,
   AgentChatHeader,
@@ -28,14 +27,20 @@ type TranscriptParts = Pick<
   "toolNames" | "renderToolCall" | "isStepCall" | "stepKind" | "stepLabel"
 >;
 
+/** All that the main chat gives its model menu, except the pick itself. */
+type ModelMenu = Omit<
+  ComponentProps<typeof ComposerModelMenu>,
+  "value" | "onChange" | "effort" | "onEffortChange"
+>;
+
 export interface SideChatsProps {
   chats: SideChat[];
   /** The open side chat, or null for the list. */
   openId: string | null;
   onOpen: (id: string | null) => void;
   actions: SideChatActions;
-  /** The models that the parent chat can use. */
-  models: CatalogModel[];
+  /** The model menu of the main chat for a side chat: every CLI, account and key. */
+  modelMenu: (chat: SideChat) => ModelMenu;
   formatElapsed: (ms: number) => string;
   /** How the main chat draws tool calls. */
   transcript: TranscriptParts;
@@ -94,9 +99,9 @@ function SideChatList({
   chats,
   onOpen,
   actions,
-  models,
+  modelMenu,
   formatElapsed,
-}: Pick<SideChatsProps, "chats" | "onOpen" | "actions" | "models" | "formatElapsed">) {
+}: Pick<SideChatsProps, "chats" | "onOpen" | "actions" | "modelMenu" | "formatElapsed">) {
   if (!chats.length)
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-3">
@@ -123,6 +128,7 @@ function SideChatList({
       <ul className="flex flex-col">
         {chats.map((chat) => {
           const name = chat.name ?? text("new");
+          const { allModels, models } = modelMenu(chat);
           return (
             <AgentChatRow
               key={chat.id}
@@ -143,7 +149,7 @@ function SideChatList({
               fallback={{
                 modelId: chat.model,
                 effort: chat.effort,
-                name: models.find((model) => model.value === chat.model)?.label,
+                name: (allModels ?? models)?.find((model) => model.value === chat.model)?.label,
               }}
               openLabel={`${text("open")}: ${name}`}
               onOpen={() => onOpen(chat.id)}
@@ -162,7 +168,7 @@ function SideChatView({
   onDraft,
   onBack,
   actions,
-  models,
+  modelMenu,
   formatElapsed,
   transcript,
   loading,
@@ -258,11 +264,11 @@ function SideChatView({
         dictation={false}
         barEnd={
           <ComposerModelMenu
+            {...modelMenu(chat)}
             value={chat.model}
             onChange={(model) => actions.setModel(id, model)}
             effort={chat.effort}
             onEffortChange={(effort) => actions.setEffort(id, effort)}
-            models={models}
           />
         }
       />
