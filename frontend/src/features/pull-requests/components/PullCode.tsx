@@ -5,10 +5,10 @@ import * as React from "react";
 import { Caret, Counts, DiffView, FileGlyph, PathLabel } from "@/features/submit";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { CheckCircle } from "@/shared/ui/icons";
+import { IconAction } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
 import { text } from "../text";
 import type { DraftComment, PullDetail, PullFile, PullThread } from "../types";
-import { IconAction } from "./parts";
 import { Thread } from "./PullActivity";
 
 interface CodeProps {

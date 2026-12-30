@@ -1,0 +1,60 @@
+"use client";
+
+import { CaretDown } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/shared/ui/primitives/dropdown-menu";
+import type { IssueSummary } from "../types";
+import { StateIcon, text } from "./parts";
+
+const CLASS = "gap-1.5 max-lg:min-h-11";
+
+/** The issues of a chat, in its header. One opens at once; more than one open from a menu. */
+export function ChatIssueLinks({
+  issues,
+  onOpen,
+}: {
+  issues: IssueSummary[];
+  onOpen: (id: string) => void;
+}) {
+  const [first] = issues;
+  if (!first) return null;
+  if (issues.length === 1)
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className={CLASS}
+        aria-label={text("open_issue", { key: first.key, title: first.title })}
+        onClick={() => onOpen(first.id)}
+      >
+        <StateIcon state={first.state} />
+        <bdi>{first.key}</bdi>
+      </Button>
+    );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" className={CLASS}>
+          <StateIcon state={first.state} />
+          {text("many", { n: issues.length })}
+          <CaretDown aria-hidden className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="max-w-80">
+        {issues.map((issue) => (
+          <DropdownMenuItem key={issue.id} onSelect={() => onOpen(issue.id)}>
+            <StateIcon state={issue.state} />
+            <bdi className="shrink-0 text-muted-foreground">{issue.key}</bdi>
+            <bdi className="truncate">{issue.title}</bdi>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

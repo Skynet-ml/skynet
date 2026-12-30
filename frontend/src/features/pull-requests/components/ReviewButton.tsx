@@ -14,13 +14,16 @@ import type { Verdict } from "../types";
 export function ReviewButton({
   verdicts,
   pending,
+  open,
+  onOpenChange: setOpen,
   onSubmit,
 }: {
   verdicts: Verdict[];
   pending: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onSubmit: (verdict: Verdict, body: string) => void;
 }) {
-  const [open, setOpen] = React.useState(false);
   const [verdict, setVerdict] = React.useState<Verdict>(verdicts[0] ?? "comment");
   const [body, setBody] = React.useState("");
   // An approval needs no words. The other verdicts need a reason or a line comment.

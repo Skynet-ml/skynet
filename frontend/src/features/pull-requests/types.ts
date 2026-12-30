@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { DiffLine } from "@/features/submit";
 
 export type Load = "ready" | "loading" | "failed";
@@ -112,6 +113,16 @@ export interface DraftComment {
   endLine?: number;
   text: string;
 }
+
+/** Draws the Guide tab. Without it the tab is not there. */
+export type GuideSlot = (view: {
+  pull: PullSummary;
+  detail: PullDetail;
+  drafts: DraftComment[];
+  setDrafts: (next: DraftComment[]) => void;
+  /** Opens the review box; absent when the user cannot review. */
+  openReview?: () => void;
+}) => ReactNode;
 
 /** The work that a chat starts with. */
 export type ChatTask = "open" | "fix-checks" | "fix-conflicts" | "answer-reviews";

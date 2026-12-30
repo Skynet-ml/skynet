@@ -27,6 +27,7 @@
   "pull_requests.unknown_conflict": { "en": "Conflict check is not finished", "he": "בדיקת ההתנגשות לא הסתיימה" },
   "pull_requests.behind": { "en": "{n} commits behind {base}", "he": "{n} קומיטים מאחורי {base}" },
   "pull_requests.back": { "en": "Back to pull requests", "he": "חזרה לבקשות המשיכה" },
+  "pull_requests.guide": { "en": "Guide", "he": "מדריך" },
   "pull_requests.code": { "en": "Code", "he": "קוד" },
   "pull_requests.open_host": { "en": "Open on GitHub", "he": "פתיחה ב-GitHub" },
   "pull_requests.work": { "en": "Work on it in a chat", "he": "עבודה עליה בצ'אט" },

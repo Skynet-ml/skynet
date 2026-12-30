@@ -2,33 +2,11 @@
 
 import * as React from "react";
 
-import { formatRelativeTime } from "@/shared/lib/formatters";
-import { MessageMarkdown, RawText } from "@/shared/ui/agent/lazy-message-markdown";
 import { Button } from "@/shared/ui/primitives/button";
 import { ChatText, CheckCircle, GitCommit, XCircle } from "@/shared/ui/icons";
+import { Byline, Markdown, WriteBox } from "@/shared/ui/repo-item";
 import { text } from "../text";
 import type { PullEvent, PullThread } from "../types";
-import { WriteBox } from "./parts";
-
-export function Markdown({ body }: { body: string }) {
-  return (
-    <div dir="auto" className="text-sm leading-relaxed break-words">
-      <React.Suspense fallback={<RawText text={body} />}>
-        <MessageMarkdown content={body} headingLevelOffset={2} />
-      </React.Suspense>
-    </div>
-  );
-}
-
-function Byline({ author, at, did }: { author: string; at: string; did?: string }) {
-  return (
-    <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
-      <bdi className="font-medium text-foreground">{author}</bdi>
-      {did && <span>{did}</span>}
-      <span>{formatRelativeTime(at)}</span>
-    </p>
-  );
-}
 
 export function Thread({
   thread,

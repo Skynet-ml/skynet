@@ -1,0 +1,68 @@
+{
+  "en": {
+    "cases": {
+      "page": "Page",
+      "chat": "Beside a chat"
+    },
+    "ask": "Fix the window that opens behind the others.",
+    "reply": "I found the cause. The window takes the focus before the screen is ready. I will move that call and add a test.",
+    "started": "A chat started with this issue.",
+    "opened": "The app opens this here.",
+    "mainArea": "Chat",
+    "long": " when the user has more than one screen and moves the app between them while a run is still writing its result",
+    "body": "The window opens behind the other windows after an update.\n\n**Steps**\n\n1. Install the update.\n2. Open the app from the Dock.\n\nThe window should come to the front. The call is in `main/window.ts`.",
+    "comments": [
+      "I see this too, only after an update. A normal start is fine.",
+      "The focus call runs before the window is ready. I can take this."
+    ],
+    "old": "First seen in version 1.8.",
+    "rename": "Window opens behind other windows",
+    "pull": "Bring the window to the front after an update",
+    "pull2": "Log the order of the window calls",
+    "chats": ["Window focus after an update", "Slow first start", "Notes for the next release"],
+    "titles": [
+      "Window opens behind other windows after an update",
+      "Export of a long chat stops at 100 messages",
+      "Add a shortcut that opens the last chat",
+      "The usage chart has no label in dark mode",
+      "Server restarts twice after a deploy",
+      "Say which key is missing when a sign-in fails",
+      "Support for a second workspace folder",
+      "Old runs stay in the list after they are deleted"
+    ],
+    "labels": ["bug", "design", "server", "good first issue"]
+  },
+  "he": {
+    "cases": {
+      "page": "עמוד",
+      "chat": "לצד צ'אט"
+    },
+    "ask": "צריך לתקן את החלון שנפתח מאחורי האחרים.",
+    "reply": "מצאתי את הסיבה. החלון מבקש מיקוד לפני שהמסך מוכן. אעביר את הקריאה הזאת ואוסיף בדיקה.",
+    "started": "נפתח צ'אט עם הנושא הזה.",
+    "opened": "האפליקציה פותחת את זה כאן.",
+    "mainArea": "צ'אט",
+    "long": " כשיש יותר ממסך אחד והאפליקציה עוברת ביניהם בזמן שהרצה עדיין כותבת את התוצאה שלה",
+    "body": "אחרי עדכון, החלון נפתח מאחורי החלונות האחרים.\n\n**שלבים**\n\n1. מתקינים את העדכון.\n2. פותחים את האפליקציה מה-Dock.\n\nהחלון אמור לעבור לחזית. הקריאה נמצאת ב-`main/window.ts`.",
+    "comments": [
+      "זה קורה גם אצלי, רק אחרי עדכון. הפעלה רגילה עובדת כמו שצריך.",
+      "הקריאה למיקוד רצה לפני שהחלון מוכן. אפשר לשייך אליי."
+    ],
+    "old": "נראה לראשונה בגרסה 1.8.",
+    "rename": "חלון נפתח מאחורי חלונות אחרים",
+    "pull": "העברת החלון לחזית אחרי עדכון",
+    "pull2": "רישום הסדר של קריאות החלון",
+    "chats": ["מיקוד החלון אחרי עדכון", "הפעלה ראשונה איטית", "הערות לגרסה הבאה"],
+    "titles": [
+      "החלון נפתח מאחורי חלונות אחרים אחרי עדכון",
+      "ייצוא של צ'אט ארוך נעצר אחרי 100 הודעות",
+      "הוספת קיצור שפותח את הצ'אט האחרון",
+      "לתרשים השימוש אין כיתוב במצב כהה",
+      "השרת מופעל מחדש פעמיים אחרי פריסה",
+      "הצגת המפתח החסר כשההתחברות נכשלת",
+      "תמיכה בתיקיית עבודה שנייה",
+      "הרצות ישנות נשארות ברשימה אחרי מחיקה"
+    ],
+    "labels": ["באג", "עיצוב", "שרת", "מתאים להתחלה"]
+  }
+}

@@ -16,9 +16,11 @@ import {
 import { useToolNames } from "@/features/agent-panel";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { AgentThread, ChatTranscript, Composer } from "@/shared/ui/agent";
+import { provideScreenTexts, type ScreenTexts } from "@/shared/lib/screen-texts";
 import { Segmented } from "@/shared/ui/segmented";
 import bar from "../preview-bar.json";
 import { switchTo } from "../preview-switch";
+import { useSampleGuides } from "../review-guides/sample-guides";
 import { sampleDetail, samplePulls } from "./pull-requests-sample";
 import samples from "./pull-requests-sample.json";
 
@@ -26,8 +28,17 @@ type State = keyof typeof bar.en.states;
 type Layout = "page" | "chat";
 interface PreviewProps {
   texts: Texts;
+  guideTexts: ScreenTexts;
   now: number;
 }
+
+/** Each sample pull request shows another state of its guide; the others have a guide. */
+const GUIDES = {
+  "acme/desktop#211": "stale",
+  "acme/server#98": "none",
+  "acme/server#95": "failed",
+  "acme/desktop#207": "writing",
+} as const;
 
 /** The sample ages use the clock of the browser, so the page renders only there. */
 export function PullRequestsPreview(props: PreviewProps) {
@@ -42,8 +53,9 @@ export function PullRequestsPreview(props: PreviewProps) {
 const details = (words: typeof samples.en, pulls: PullSummary[], now: number) =>
   Object.fromEntries(pulls.map((p) => [p.id, sampleDetail(words, p, now)]));
 
-function Preview({ texts, now }: PreviewProps) {
+function Preview({ texts, guideTexts, now }: PreviewProps) {
   provideTexts(texts);
+  provideScreenTexts(guideTexts);
   const he = getActiveLocale() === "he";
   const bars = bar[he ? "he" : "en"];
   const words = samples[he ? "he" : "en"];
@@ -53,6 +65,7 @@ function Preview({ texts, now }: PreviewProps) {
   const [all, setAll] = useState<Record<string, PullDetail>>(() => details(words, pulls, now));
   const [openId, setOpenId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const guide = useSampleGuides(he, now, (id) => GUIDES[id as keyof typeof GUIDES] ?? "ready");
   const toolNames = useToolNames(undefined);
 
   const show = (next: State) => {
@@ -211,6 +224,7 @@ function Preview({ texts, now }: PreviewProps) {
             detail={detail}
             detailLoad={load}
             actions={actions}
+            guide={guide}
           />
         </main>
       ) : (
@@ -240,7 +254,13 @@ function Preview({ texts, now }: PreviewProps) {
           </section>
           <aside className="flex w-full min-w-0 flex-col overflow-auto border-s border-border/40 md:w-[30rem]">
             {chatPull && (
-              <ChatPullRequest pull={chatPull} detail={detail} load={load} actions={actions} />
+              <ChatPullRequest
+                pull={chatPull}
+                detail={detail}
+                load={load}
+                actions={actions}
+                guide={guide}
+              />
             )}
           </aside>
         </div>

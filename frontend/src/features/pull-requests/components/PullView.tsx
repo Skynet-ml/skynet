@@ -9,8 +9,7 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { CountPill } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { LoadingState } from "@/shared/ui/loading-state";
-import { Bone } from "@/shared/ui/skeleton";
-import { ArrowSquareOut, ChatsCircle, DotsThree, WarningCircle } from "@/shared/ui/icons";
+import { ChatsCircle, DotsThree, WarningCircle } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -27,19 +26,20 @@ import {
   UNDERLINE_TABS_TRIGGER_CLASS,
 } from "@/shared/ui/primitives/tabs";
 import { Segmented } from "@/shared/ui/segmented";
-import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { HostLink, IconAction, ItemBones, Markdown, WriteBox } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
 import { text } from "../text";
 import type {
   DraftComment,
+  GuideSlot,
   Load,
   MergeMethod,
   PullActions,
   PullDetail,
   PullSummary,
 } from "../types";
-import { IconAction, StateIcon, stateName, WriteBox } from "./parts";
-import { Markdown, PullActivity } from "./PullActivity";
+import { StateIcon, stateName } from "./parts";
+import { PullActivity } from "./PullActivity";
 import { PullCode } from "./PullCode";
 import { Readiness } from "./Readiness";
 import { ReviewButton } from "./ReviewButton";
@@ -52,6 +52,7 @@ export interface PullViewProps {
   /** Line comments that are not sent yet. */
   drafts: DraftComment[];
   setDrafts: (next: DraftComment[]) => void;
+  guide?: GuideSlot;
   onBack?: () => void;
 }
 
@@ -107,16 +108,6 @@ function MergeButton({
   );
 }
 
-function ViewBones() {
-  return (
-    <div className="flex flex-col gap-4 px-4 py-5">
-      {["w-40", "w-56", "w-48", "w-full", "w-full", "w-2/3"].map((width, n) => (
-        <Bone key={n} className={cn("h-4", width)} />
-      ))}
-    </div>
-  );
-}
-
 /** One pull request. The page and the pane beside a chat all show this part. */
 export function PullView({
   pull,
@@ -125,9 +116,11 @@ export function PullView({
   actions,
   drafts,
   setDrafts,
+  guide,
   onBack,
 }: PullViewProps) {
   const [tab, setTab] = React.useState("summary");
+  const [reviewOpen, setReviewOpen] = React.useState(false);
   const { id } = pull;
   const open = pull.state === "open";
   const menu = (detail?.actions ?? []).filter((action) => action !== "update-branch");
@@ -149,19 +142,7 @@ export function PullView({
               icon={ChatsCircle}
               onClick={() => actions.openInChat(id, "open")}
             />
-            <TooltipButton tooltip={text("open_host")}>
-              <Button
-                asChild
-                aria-label={text("open_host")}
-                variant="ghost"
-                size="icon-sm"
-                className="text-muted-foreground max-lg:size-11"
-              >
-                <a href={pull.url} target="_blank" rel="noreferrer" aria-label={text("open_host")}>
-                  <ArrowSquareOut />
-                </a>
-              </Button>
-            </TooltipButton>
+            <HostLink label={text("open_host")} url={pull.url} />
             {menu.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -190,6 +171,8 @@ export function PullView({
                   <ReviewButton
                     verdicts={detail.verdicts}
                     pending={drafts.length}
+                    open={reviewOpen}
+                    onOpenChange={setReviewOpen}
                     onSubmit={(verdict, body) => {
                       actions.submitReview(id, { verdict, body, comments: drafts });
                       setDrafts([]);
@@ -227,13 +210,18 @@ export function PullView({
           action={{ label: text("retry"), onClick: actions.reload }}
         />
       ) : load === "loading" || !detail ? (
-        <LoadingState name="pull-request" skeleton={<ViewBones />} />
+        <LoadingState name="pull-request" skeleton={<ItemBones />} />
       ) : (
         <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
           <TabsList className={cn(UNDERLINE_TABS_LIST_CLASS, "shrink-0 justify-start px-2")}>
             <TabsTrigger value="summary" className={cn(TAB_CLASS, "flex-none")}>
               {text("summary")}
             </TabsTrigger>
+            {guide && (
+              <TabsTrigger value="guide" className={cn(TAB_CLASS, "flex-none")}>
+                {text("guide")}
+              </TabsTrigger>
+            )}
             <TabsTrigger value="timeline" className={cn(TAB_CLASS, "flex-none")}>
               {text("activity")}
             </TabsTrigger>
@@ -281,6 +269,18 @@ export function PullView({
               </div>
             </div>
           </TabsContent>
+          {guide && (
+            <TabsContent value="guide" className="flex min-h-0 flex-1 flex-col">
+              {guide({
+                pull,
+                detail,
+                drafts,
+                setDrafts,
+                openReview:
+                  open && detail.verdicts.length > 0 ? () => setReviewOpen(true) : undefined,
+              })}
+            </TabsContent>
+          )}
           <TabsContent value="timeline" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             <div className="flex max-w-3xl flex-col gap-4">
               <PullActivity events={detail.events} onReply={reply} onResolve={resolve} />
