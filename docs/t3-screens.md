@@ -46,6 +46,8 @@ yet, and Gilad did not choose an order. They belong to screens that exist.
 - MCP apps and saved visuals in a chat.
 - Browser: recordings, profiles and annotations.
 - Split terminals.
+- Default model of a CLI. The engine supports it (`models.setDefault`), but
+  Skynet has no control for it.
 
 ## Changes to existing files
 
