@@ -327,7 +327,7 @@ export function SidebarModeToggle({
                   "transition-transform duration-200 group-hover:-translate-y-px motion-reduce:transition-none",
               )}
             >
-              <Icon className="size-4" aria-hidden="true" />
+              <Icon className="size-6" aria-hidden="true" />
             </span>
           </button>
         );
@@ -1017,7 +1017,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           (items.length > 0 ? (
             list(items, true)
           ) : (
-            <p className="flex min-h-8 items-center ps-2.5 text-xs text-muted-foreground">
+            <p className="flex min-h-10 items-center ps-2.5 text-lg text-muted-foreground">
               {msg("sidebar.chats.no_unreads")}
             </p>
           ))}
@@ -1128,7 +1128,7 @@ function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () 
   const untitled = msg("auto.features.agent.panel.components.conversationdrawer.untitled");
   return (
     <>
-      <p className="mt-4 flex h-8 items-center truncate ps-2.5 text-xs text-muted-foreground">
+      <p className="mt-4 flex h-10 items-center truncate ps-2.5 text-lg text-muted-foreground">
         {msg("sidebar.chats.shared_with_me")}
       </p>
       <div className="pt-1">
@@ -1167,7 +1167,7 @@ function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () 
                 >
                   {title}
                 </span>
-                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground">
+                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.9375rem] text-muted-foreground">
                   {item.owner}
                 </span>
               </button>

@@ -60,6 +60,8 @@ export const DEFAULT_LIST_VIEW: ListView = {
 };
 
 export interface OrganisedChatsProps {
+  load: "loading" | "failed" | "ready";
+  onRetry: () => void;
   view: ListView;
   onView: (view: ListView) => void;
   /** The chat ids in the order that the user made by hand. A chat that is not in it shows first. */

@@ -39,7 +39,7 @@ export function ChatSection({
           icon={icon}
           open={open}
           onToggle={() => setOpen(!open)}
-          actions={count && <CountPill className="me-1">{chats.length}</CountPill>}
+          actions={count && <CountPill className="me-1 text-[1.03125rem]">{chats.length}</CountPill>}
           menu={viewMenu}
         />
       )}

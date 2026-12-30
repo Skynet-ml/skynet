@@ -291,7 +291,7 @@ export function ConversationList({
               className="mt-2 flow-root first:mt-0 lg:-mb-0.5"
             >
               {group.label && !flat && (
-                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.9375rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
                   {group.key === "pinned" ? (
                     <PushPin className="size-3 shrink-0" aria-hidden="true" />
                   ) : (
@@ -597,13 +597,13 @@ const ConversationRow = React.memo(function ConversationRow({
             {mark}
           </span>
         )}
-        {/* The sidebar row title has the normal weight and a 20px line, as the Claude app's. */}
-        <ClippedTitle title={title} className="font-normal leading-5">
+        {/* The sidebar row title has the normal weight and a 28px line, as the Claude app's. */}
+        <ClippedTitle title={title} className="font-normal leading-7">
           <RevealTitle text={title} from={titleBeforeRename} />
         </ClippedTitle>
         {detail && (
           <span
-            className="max-w-[40%] shrink-0 truncate text-[0.625rem] text-muted-foreground"
+            className="max-w-[40%] shrink-0 truncate text-[0.9375rem] text-muted-foreground"
             dir="auto"
           >
             {detail}
@@ -611,7 +611,7 @@ const ConversationRow = React.memo(function ConversationRow({
         )}
         {row.workspace && !hideWorkspace && !detail && (
           <span
-            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground"
+            className="min-w-0 max-w-[40%] shrink truncate text-[0.9375rem] text-muted-foreground"
             title={workspaceFullName(row.workspace)}
             dir="auto"
           >

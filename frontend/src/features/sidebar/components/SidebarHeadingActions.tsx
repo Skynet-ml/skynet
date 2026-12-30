@@ -278,7 +278,7 @@ export function NewChatNavItem({
         // The same idle and hover look as NavItem, so the row reads as one of the pages.
         collapsed
           ? "sidebar-collapse-in justify-center p-2.5 text-sidebar-foreground/60 duration-200 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/40 aria-expanded:text-sidebar-foreground"
-          : "min-h-[44px] w-full ps-2.5 pe-1.5 text-sm text-sidebar-foreground/75 duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/50 aria-expanded:text-sidebar-foreground lg:min-h-9",
+          : "min-h-[44px] w-full ps-2.5 pe-1.5 text-[1.3125rem] text-sidebar-foreground/75 duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent/50 aria-expanded:text-sidebar-foreground lg:min-h-9",
       )}
     >
       {collapsed ? (

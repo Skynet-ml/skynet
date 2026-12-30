@@ -6,7 +6,7 @@ One row per T3 Code feature that had no Skynet screen. Texts are in
 
 | Feature | Decision | Component files | Data and actions from the engine | Open points |
 | --- | --- | --- | --- | --- |
-| organise-chats | List approved. A right-click on the sidebar picks "Group by" (Your groups, Status, Date, Folder, None) and "Sort by". Each heading has an icon. No pin mark below a Pinned heading. Status marks are round. | `frontend/src/features/organise-chats/` | Per chat: waiting, busy, unread, `settledAt`, `snoozedUntil`, `group`, `tags`. Actions: mark done or open, snooze or wake, set group, toggle tag, save the manual order. | Rows in the Chat settings tab (automatic done, snooze times). The "Woke" mark. A new empty group shows only when it has a chat. A chat that works can be marked as done. |
+| organise-chats | List approved. A right-click on the sidebar picks "Group by" (Your groups, Status, Date, Folder, None) and "Sort by". Each heading has an icon. No pin mark below a Pinned heading. Status marks are round and 1.5 times bigger, as are the sidebar texts and the switcher icons. | `frontend/src/features/organise-chats/` | List state: loading, failed (with retry) or ready. Per chat: waiting, busy, unread, `settledAt`, `snoozedUntil`, `group`, `tags`. Actions: mark done or open, snooze or wake, set group, toggle tag, save the manual order. | Rows in the Chat settings tab (automatic done, snooze times). The "Woke" mark. A new empty group shows only when it has a chat. A chat that works can be marked as done. |
 
 ## Changes to existing files
 
@@ -15,7 +15,13 @@ One row per T3 Code feature that had no Skynet screen. Texts are in
   does not change.
 - `frontend/src/features/sidebar/index.ts`: more exports, no change in behavior.
 - `frontend/src/shared/ui/sidebar-row-status-mark.tsx`: the marks are round
-  again. This changes every sidebar list that shows them.
+  again and 1.5 times bigger. This changes every list that shows them, also the
+  subagents tab and the side pane.
+- Sidebar texts are 1.5 times bigger, for chats and optimizations. Rows,
+  headings, heading icons, switcher icons and skeletons grow with them:
+  `sidebar-row.ts`, `ConversationDrawer.tsx`, `ConversationDrawerSkeleton.tsx`,
+  `Sidebar.tsx`, `SidebarMode.tsx`, `SidebarHeadingActions.tsx` and
+  `WorkspaceGroupHeader.tsx`.
 
 ## At the join
 

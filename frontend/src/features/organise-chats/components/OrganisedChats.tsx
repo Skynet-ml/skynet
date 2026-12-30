@@ -1,12 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import { ConversationList } from "@/features/agent-panel";
 import {
   CONTEXT_MENU_PARTS,
   reorderChatIds,
   SidebarListEmpty,
+  SidebarListError,
   VIEW_MENU_CLASS,
 } from "@/features/sidebar";
+import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
 import { ChatsCircle } from "@/shared/ui/icons";
 import {
@@ -14,6 +17,7 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from "@/shared/ui/primitives/context-menu";
+import { WaitProgress } from "@/shared/ui/wait-progress";
 import { ignoreForeignPress, openMenuByKey } from "@/shared/ui/sidebar-row";
 import { sectionsOf, sortChats } from "../list-view";
 import { text } from "../text";
@@ -28,11 +32,15 @@ const NAME_MAX = { group: 80, tag: 64 } as const;
 
 type Question = { kind: "group" | "tag" | "time"; id: string };
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
 /**
  * The chats of the sidebar. A right-click on the list or on a heading opens the choices
  * for its sections and its order, as in the app's own chat list.
  */
 export function OrganisedChats({
+  load,
+  onRetry,
   view,
   onView,
   order,
@@ -47,6 +55,14 @@ export function OrganisedChats({
 }: OrganisedChatsProps) {
   const [question, setQuestion] = useState<Question | null>(null);
   const close = () => setQuestion(null);
+  // Chats that are here already stay on screen while the list loads again.
+  const bare = chats.length === 0;
+  const wait = useWait({
+    key: "chat-list:local",
+    active: load === "loading" && bare,
+    failed: load === "failed",
+    skeletonFirst: true,
+  });
   const menuItems: SectionProps["menuItems"] = (row, closeMenu) => {
     const item = chats.find(({ chat }) => chat.id === row.id);
     return (
@@ -91,7 +107,30 @@ export function OrganisedChats({
             onKeyDown={openMenuByKey}
             className="min-h-full rounded-lg pb-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            {sorted.length === 0 && <SidebarListEmpty icon={ChatsCircle} title={text("empty")} />}
+            {bare && load === "loading" && (
+              <div className="relative">
+                <ConversationList
+                  conversations={[]}
+                  loading
+                  skeletonShape={{ heading: "group", groups: [1, 3, 2, 2] }}
+                  activeId={null}
+                  unreadIds={NO_IDS}
+                  busyIds={NO_IDS}
+                  {...list}
+                />
+                <WaitProgress wait={wait} label={msg("sidebar.chats.loading")} floating />
+              </div>
+            )}
+            {bare && load === "failed" && (
+              <SidebarListError
+                message={msg("sidebar.chats.load_failed")}
+                onRetry={onRetry}
+                retrying={false}
+              />
+            )}
+            {bare && load === "ready" && (
+              <SidebarListEmpty icon={ChatsCircle} title={text("empty")} />
+            )}
             {sectionsOf(sorted, view.groupBy, groups).map(({ key, ...section }) => (
               <ChatSection
                 key={`${view.groupBy}:${key}`}

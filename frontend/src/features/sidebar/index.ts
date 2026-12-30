@@ -12,6 +12,7 @@ export {
   menuSubmenu,
   SidebarGroupHeader,
   SidebarListEmpty,
+  SidebarListError,
   VIEW_MENU_CLASS,
 } from "./components/WorkspaceGroupHeader";
 export { useHostedRetry } from "./hooks/use-hosted-retry";

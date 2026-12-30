@@ -28,11 +28,11 @@ export function SidebarRowStatusMark({
   label,
   color = "var(--status-running)",
 }: SidebarRowStatusMarkProps) {
-  const base = "inline-flex size-2.5 shrink-0 items-center justify-center rounded-full";
+  const base = "inline-flex size-3.75 shrink-0 items-center justify-center rounded-full";
   if (status === "working") {
     return (
       <span role="img" aria-label={label} className={base} style={{ color }}>
-        <Spinner now className="size-2.5" />
+        <Spinner now className="size-3.75" />
       </span>
     );
   }
@@ -41,18 +41,18 @@ export function SidebarRowStatusMark({
       <span
         role="img"
         aria-label={label}
-        className={cn(base, "border-[1.5px] border-[var(--warning)]")}
+        className={cn(base, "border-[2.25px] border-[var(--warning)]")}
       >
-        <span className="size-1 rounded-full bg-[var(--warning)]" />
+        <span className="size-1.5 rounded-full bg-[var(--warning)]" />
       </span>
     );
   }
   return (
     <span role="img" aria-label={label} className={base}>
       {status === "unread" ? (
-        <span className="size-2 rounded-full bg-[var(--status-running)]" />
+        <span className="size-3 rounded-full bg-[var(--status-running)]" />
       ) : (
-        <span className="size-2 rounded-full" style={{ backgroundColor: color }} />
+        <span className="size-3 rounded-full" style={{ backgroundColor: color }} />
       )}
     </span>
   );

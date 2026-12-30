@@ -134,7 +134,7 @@ export function SidebarListEmpty({ icon, title }: { icon: MenuIcon; title: strin
       icon={icon}
       iconWrap="tile"
       title={title}
-      className="px-1 py-10 [&_p]:text-balance"
+      className="px-1 py-10 [&_p]:max-w-[16rem] [&_p]:text-[1.03125rem] [&_p]:text-balance [&_p:first-of-type]:text-[1.21875rem]"
     />
   );
 }
@@ -159,7 +159,7 @@ export function SidebarListError({
   return (
     <InlineErrorRow
       message={message}
-      className="mt-2 items-center py-2"
+      className="mt-2 items-center py-2 text-lg"
       action={
         <RetryIconButton
           label={msg("settings.retry")}
@@ -271,7 +271,7 @@ export function SidebarGroupHeader({
 }) {
   const name = (
     <>
-      {Icon && <Icon className="size-4 shrink-0" aria-hidden="true" />}
+      {Icon && <Icon className="size-6 shrink-0" aria-hidden="true" />}
       <span className="min-w-0 truncate" dir="auto">
         {label}
       </span>
@@ -280,7 +280,7 @@ export function SidebarGroupHeader({
   const header = (
     <div
       className={cn(
-        "group/project mt-5 mb-1 flex h-8 items-center gap-1 ps-2.5 pe-1 text-sm text-muted-foreground",
+        "group/project mt-5 mb-1 flex h-10 items-center gap-1 ps-2.5 pe-1 text-[1.3125rem] text-muted-foreground",
         className,
       )}
     >

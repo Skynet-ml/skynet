@@ -18,6 +18,8 @@ import { organiseChatsSample } from "./organise-chats-sample";
 import { switchTo } from "./preview-switch";
 import bar from "./preview-bar.json";
 
+type State = keyof typeof bar.en.states;
+
 interface PreviewProps {
   texts: Texts;
   now: number;
@@ -45,6 +47,16 @@ function Preview({ texts, now }: PreviewProps) {
   const [groups, setGroups] = useState(sample.groups);
   const [tags, setTags] = useState(sample.tags);
   const [activeId, setActiveId] = useState<string | null>("4");
+
+  const [state, setState] = useState<State>("ready");
+  const long = state === "long";
+  const shown = long
+    ? chats.map((item) => ({
+        ...item,
+        chat: { ...item.chat, title: `${words.long.title} ${item.chat.id}` },
+        group: item.group && `${words.long.group} ${groups.indexOf(item.group) + 1}`,
+      }))
+    : chats;
 
   const change = (id: string, next: (item: OrganisedChat) => Partial<OrganisedChat>) =>
     setChats((all) => all.map((item) => (item.chat.id === id ? { ...item, ...next(item) } : item)));
@@ -101,8 +113,13 @@ function Preview({ texts, now }: PreviewProps) {
             onView={setView}
             order={order}
             onOrder={setOrder}
-            chats={chats}
-            groups={groups}
+            load={state === "loading" || state === "failed" ? state : "ready"}
+            onRetry={() => {
+              setState("loading");
+              setTimeout(() => setState("ready"), 1500);
+            }}
+            chats={state === "ready" || long ? shown : []}
+            groups={long ? groups.map((_, i) => `${words.long.group} ${i + 1}`) : groups}
             tags={tags}
             snoozeTimes={sample.snoozeTimes}
             activeId={activeId}
@@ -114,6 +131,19 @@ function Preview({ texts, now }: PreviewProps) {
       <main className="flex flex-1 flex-col items-start gap-3 p-6">
         <p className="text-sm">{words.hint}</p>
         <p className="text-sm text-muted-foreground">{words.note}</p>
+        <div className="flex flex-wrap gap-3 text-sm">
+          {(Object.keys(words.states) as State[]).map((name) => (
+            <button
+              key={name}
+              type="button"
+              aria-pressed={state === name}
+              className="cursor-pointer underline-offset-4 aria-pressed:underline"
+              onClick={() => setState(name)}
+            >
+              {words.states[name]}
+            </button>
+          ))}
+        </div>
         <Segmented
           label="Language"
           value={he ? "he" : "en"}
