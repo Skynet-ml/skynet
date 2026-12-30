@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Crosshair, Keyboard, Lock, SpeakerHigh, SpeakerSlash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
@@ -28,25 +28,24 @@ export function SnapShotSettings({
   onChange: (change: Partial<SnapSettings>) => void;
   onOpenPermission: () => void;
 }) {
-  const text = screenText("snap_shot");
   const blocked = settings.enabled && source === "no-permission";
   return (
     <>
       <PrefSwitch
         icon={Crosshair}
-        label={text("setting")}
-        description={text("setting_hint")}
+        label={msg("snap_shot.setting")}
+        description={msg("snap_shot.setting_hint")}
         checked={settings.enabled}
         onChange={(enabled) => onChange({ enabled })}
       />
       {blocked && (
         <SettingsRow
           icon={Lock}
-          label={text("permission_title")}
-          description={text("setting_permission")}
+          label={msg("snap_shot.permission_title")}
+          description={msg("snap_shot.setting_permission")}
         >
           <Button type="button" variant="outline" size="sm" onClick={onOpenPermission}>
-            {text("open_settings")}
+            {msg("snap_shot.open_settings")}
           </Button>
         </SettingsRow>
       )}
@@ -59,12 +58,12 @@ export function SnapShotSettings({
           />
           <PrefSelect
             icon={settings.sound === "off" ? SpeakerSlash : SpeakerHigh}
-            label={text("sound")}
-            description={text("sound_hint")}
+            label={msg("snap_shot.sound")}
+            description={msg("snap_shot.sound_hint")}
             value={settings.sound}
             options={SOUNDS.map((value) => ({
               value,
-              label: text(`sound_${value}`),
+              label: msg(`snap_shot.sound_${value}`),
               icon: value === "off" ? SpeakerSlash : SpeakerHigh,
             }))}
             onChange={(sound) => onChange({ sound })}
@@ -84,7 +83,6 @@ function ShortcutRow({
   takenBy: (shortcut: string) => string | null;
   onChange: (shortcut: string) => void;
 }) {
-  const text = screenText("snap_shot");
   const [recording, setRecording] = useState(false);
   const [conflict, setConflict] = useState<string | null>(null);
   const held = useRef(new Set<string>());
@@ -122,12 +120,12 @@ function ShortcutRow({
   return (
     <SettingsRow
       icon={Keyboard}
-      label={text("shortcut")}
+      label={msg("snap_shot.shortcut")}
       description={
         <span aria-live="polite">
           {conflict
-            ? text("shortcut_conflict", { name: conflict })
-            : text(recording ? "shortcut_recording" : "shortcut_hint")}
+            ? msg("snap_shot.shortcut_conflict", { name: conflict })
+            : msg(recording ? "snap_shot.shortcut_recording" : "snap_shot.shortcut_hint")}
         </span>
       }
     >
@@ -137,7 +135,7 @@ function ShortcutRow({
         variant="outline"
         size="sm"
         className={TOUCH_FIELD_SM}
-        aria-label={text("shortcut_change")}
+        aria-label={msg("snap_shot.shortcut_change")}
         aria-pressed={recording}
         onClick={() => {
           setConflict(null);
@@ -149,7 +147,7 @@ function ShortcutRow({
           setRecording(false);
         }}
       >
-        {recording ? text("shortcut_press") : <ShortcutKeys shortcut={shortcut} />}
+        {recording ? msg("snap_shot.shortcut_press") : <ShortcutKeys shortcut={shortcut} />}
       </Button>
     </SettingsRow>
   );

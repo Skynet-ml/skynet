@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Code } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -13,7 +13,6 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { readSource } from "../read-source";
 import type { CustomFrontendRowProps } from "../types";
 
-const text = screenText("custom_frontends");
 
 /** The field for a new source. It asks for trust, because the page gets the access of the app. */
 function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
@@ -34,7 +33,7 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
         }}
       >
         <label htmlFor={id} className="text-xs text-muted-foreground">
-          {text("field")}
+          {msg("custom_frontends.field")}
         </label>
         <div className="flex items-center gap-2">
           <Input
@@ -52,22 +51,22 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
             }}
           />
           <Button type="submit" variant="outline" disabled={!written.trim()}>
-            {text("use")}
+            {msg("custom_frontends.use")}
           </Button>
         </div>
         {invalid && (
           <p id={`${id}-error`} role="alert" className="text-xs text-[var(--danger)]">
-            {text("invalid")}
+            {msg("custom_frontends.invalid")}
           </p>
         )}
       </form>
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}
-        title={text("trust_title")}
-        description={text("trust_text")}
-        confirmLabel={text("trust")}
-        cancelLabel={text("cancel")}
+        title={msg("custom_frontends.trust_title")}
+        description={msg("custom_frontends.trust_text")}
+        confirmLabel={msg("custom_frontends.trust")}
+        cancelLabel={msg("custom_frontends.cancel")}
         onConfirm={() => {
           setAsking(false);
           if (read) onUse(read.source);
@@ -79,7 +78,7 @@ function SourceForm({ onUse }: Pick<CustomFrontendRowProps, "onUse">) {
         >
           {read?.source}
         </code>
-        {read?.plainHttp && <InlineErrorRow message={text("plain_http")} />}
+        {read?.plainHttp && <InlineErrorRow message={msg("custom_frontends.plain_http")} />}
       </ConfirmDialog>
     </>
   );
@@ -90,10 +89,10 @@ export function CustomFrontendRow(props: CustomFrontendRowProps) {
   const { source, unavailable, checking, onUse, onRestore, onRetry } = props;
   return (
     <section className="flex flex-col gap-2.5">
-      <SettingsHeading icon={Code}>{text("title")}</SettingsHeading>
+      <SettingsHeading icon={Code}>{msg("custom_frontends.title")}</SettingsHeading>
       <div className="flex flex-col gap-0.5">
-        <p className="text-sm font-medium">{text("label")}</p>
-        <p className="text-xs text-pretty text-muted-foreground">{text("description")}</p>
+        <p className="text-sm font-medium">{msg("custom_frontends.label")}</p>
+        <p className="text-xs text-pretty text-muted-foreground">{msg("custom_frontends.description")}</p>
       </div>
       {source === null ? (
         <SourceForm onUse={onUse} />
@@ -102,21 +101,21 @@ export function CustomFrontendRow(props: CustomFrontendRowProps) {
           {unavailable && (
             <InlineErrorRow
               className="items-center"
-              message={text("unavailable")}
+              message={msg("custom_frontends.unavailable")}
               action={
-                <RetryIconButton label={text("retry")} loading={checking} onClick={onRetry} />
+                <RetryIconButton label={msg("custom_frontends.retry")} loading={checking} onClick={onRetry} />
               }
             />
           )}
           <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
             <div className="min-w-0">
-              {!unavailable && <p className="text-xs text-muted-foreground">{text("active")}</p>}
+              {!unavailable && <p className="text-xs text-muted-foreground">{msg("custom_frontends.active")}</p>}
               <code dir="ltr" className="block [overflow-wrap:anywhere] text-start text-sm">
                 {source}
               </code>
             </div>
             <Button size="sm" variant="outline" className="shrink-0" onClick={onRestore}>
-              {text("restore")}
+              {msg("custom_frontends.restore")}
             </Button>
           </div>
         </div>

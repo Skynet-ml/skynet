@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
@@ -19,7 +19,6 @@ import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { MAX_SNOOZE_MINUTES, WEEKDAYS, type SnoozeChoice, type SnoozeDay } from "../snooze-choices";
 
-const text = screenText("organise_chats_settings");
 
 const UNIT_MINUTES = { minute: 1, hour: 60, day: 1440 };
 type Unit = keyof typeof UNIT_MINUTES;
@@ -29,7 +28,7 @@ const DAYS: SnoozeDay[] = ["today", "tomorrow", ...WEEKDAYS];
 /** The word of a day. Any Sunday starts the week of names. */
 const dayLabel = (day: SnoozeDay) =>
   day === "today" || day === "tomorrow"
-    ? text(day)
+    ? msg(`organise_chats_settings.${day}`)
     : new Intl.DateTimeFormat(getActiveIntlLocale(), { weekday: "long" }).format(
         new Date(2026, 0, 4 + WEEKDAYS.indexOf(day)),
       );
@@ -96,12 +95,12 @@ export function SnoozeChoiceForm({
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
           size="sm"
-          label={text("add")}
+          label={msg("organise_chats_settings.add")}
           value={kind}
           onChange={setKind}
           options={[
-            { value: "after", label: text("kind_after") },
-            { value: "at", label: text("kind_at") },
+            { value: "after", label: msg("organise_chats_settings.kind_after") },
+            { value: "at", label: msg("organise_chats_settings.kind_at") },
           ]}
         />
         {kind === "after" ? (
@@ -112,13 +111,13 @@ export function SnoozeChoiceForm({
               min={1}
               max={max}
               value={amount}
-              aria-label={text("amount")}
+              aria-label={msg("organise_chats_settings.amount")}
               onChange={setAmount}
             />
             <Pick
-              label={text("unit")}
+              label={msg("organise_chats_settings.unit")}
               value={unit}
-              options={UNITS.map((value) => ({ value, label: text(value) }))}
+              options={UNITS.map((value) => ({ value, label: msg(`organise_chats_settings.${value}`) }))}
               onChange={(next) => {
                 setUnit(next);
                 setAmount(Math.min(amount, MAX_SNOOZE_MINUTES / UNIT_MINUTES[next]));
@@ -128,7 +127,7 @@ export function SnoozeChoiceForm({
         ) : (
           <>
             <Pick
-              label={text("which_day")}
+              label={msg("organise_chats_settings.which_day")}
               value={day}
               options={DAYS.map((value) => ({ value, label: dayLabel(value) }))}
               onChange={setDay}
@@ -136,7 +135,7 @@ export function SnoozeChoiceForm({
             <Input
               type="time"
               required
-              aria-label={text("time")}
+              aria-label={msg("organise_chats_settings.time")}
               className={cn(TOUCH_FIELD_SM, "w-32")}
               value={time}
               onChange={(event) => setTime(event.target.value)}
@@ -146,15 +145,15 @@ export function SnoozeChoiceForm({
       </div>
       {taken && (
         <p role="alert" className="text-xs text-[var(--danger)]">
-          {text("duplicate")}
+          {msg("organise_chats_settings.duplicate")}
         </p>
       )}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={taken}>
-          {text("save")}
+          {msg("organise_chats_settings.save")}
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-          {text("cancel")}
+          {msg("organise_chats_settings.cancel")}
         </Button>
       </div>
     </form>

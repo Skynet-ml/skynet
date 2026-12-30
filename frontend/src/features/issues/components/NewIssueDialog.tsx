@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
@@ -16,7 +17,6 @@ import {
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import type { NewIssue } from "../types";
-import { text } from "./parts";
 
 const FIELD = "flex flex-col gap-1.5";
 
@@ -36,7 +36,7 @@ export function NewIssueDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg" aria-describedby={undefined}>
-        <DialogTitleRow title={text("new")} />
+        <DialogTitleRow title={msg("issues.new")} />
         <form
           className="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -48,7 +48,7 @@ export function NewIssueDialog({
           {repositories.length > 1 && (
             <div className={FIELD}>
               <Label htmlFor={`${id}-repository`} className="text-xs">
-                {text("repository")}
+                {msg("issues.repository")}
               </Label>
               <Select value={repository} onValueChange={setRepository}>
                 <SelectTrigger id={`${id}-repository`} className="w-full max-lg:min-h-11">
@@ -66,7 +66,7 @@ export function NewIssueDialog({
           )}
           <div className={FIELD}>
             <Label htmlFor={`${id}-title`} className="text-xs">
-              {text("name")}
+              {msg("issues.name")}
             </Label>
             <Input
               id={`${id}-title`}
@@ -80,7 +80,7 @@ export function NewIssueDialog({
           </div>
           <div className={FIELD}>
             <Label htmlFor={`${id}-body`} className="text-xs">
-              {text("description")}
+              {msg("issues.description")}
             </Label>
             <Textarea
               id={`${id}-body`}
@@ -92,10 +92,10 @@ export function NewIssueDialog({
           </div>
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>
-              {text("cancel")}
+              {msg("issues.cancel")}
             </Button>
             <Button type="submit" disabled={!title.trim()}>
-              {text("create")}
+              {msg("issues.create")}
             </Button>
           </DialogFooter>
         </form>

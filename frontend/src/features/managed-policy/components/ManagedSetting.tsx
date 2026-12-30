@@ -2,11 +2,10 @@
 
 import { useId, type ReactNode } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Lock } from "@/shared/ui/icons";
 import type { ManagedPolicy } from "../types";
 
-const text = screenText("managed_policy");
 
 /**
  * Put it around any settings row. With a policy, every control in the row is off, and a line
@@ -34,7 +33,7 @@ export function ManagedSetting({
       <p id={note} className="flex items-start gap-3 pb-3 text-xs text-foreground">
         <Lock className="mt-px size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 text-pretty">
-          <bdi>{text("locked", { organization: policy.organization })}</bdi>{" "}
+          <bdi>{msg("managed_policy.locked", { organization: policy.organization })}</bdi>{" "}
           {policy.reason && <bdi>{policy.reason}</bdi>}{" "}
           {policy.supportUrl && (
             <a
@@ -43,7 +42,7 @@ export function ManagedSetting({
               rel="noreferrer"
               className="underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {text("support")}
+              {msg("managed_policy.support")}
             </a>
           )}
         </span>

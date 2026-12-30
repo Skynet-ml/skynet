@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { Disclosure } from "@/shared/ui/disclosure";
@@ -51,17 +51,16 @@ function Part({
 }
 
 function Logs({ logs, onOpenFolder }: { logs: LogLine[]; onOpenFolder: () => void }) {
-  const text = screenText("diagnostics");
   const [open, setOpen] = useState(false);
   const time = new Intl.DateTimeFormat(getActiveIntlLocale(), { timeStyle: "medium" });
   return (
     <section className="relative border-t border-border/40 pt-4">
       <div className="absolute end-0 top-5.5 pointer-coarse:top-4 lg:top-3">
-        <TooltipButton tooltip={text("open_folder")}>
+        <TooltipButton tooltip={msg("diagnostics.open_folder")}>
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label={text("open_folder")}
+            aria-label={msg("diagnostics.open_folder")}
             onClick={onOpenFolder}
             className="text-muted-foreground hover:text-foreground"
           >
@@ -71,18 +70,18 @@ function Logs({ logs, onOpenFolder }: { logs: LogLine[]; onOpenFolder: () => voi
       </div>
       <Disclosure
         id="diagnostics-logs"
-        label={text("logs", { count: logs.length })}
+        label={msg("diagnostics.logs", { count: logs.length })}
         open={open}
         onOpenChange={setOpen}
       >
         {logs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{text("no_logs")}</p>
+          <p className="text-sm text-muted-foreground">{msg("diagnostics.no_logs")}</p>
         ) : (
           <ol
             dir="ltr"
             // A box that scrolls must take the keyboard focus, or the keys cannot scroll it.
             tabIndex={0}
-            aria-label={text("logs", { count: logs.length })}
+            aria-label={msg("diagnostics.logs", { count: logs.length })}
             className="max-h-72 space-y-1 overflow-y-auto border border-border p-3 font-mono text-xs"
           >
             {logs.map((line) => (
@@ -142,23 +141,22 @@ export function DiagnosticsPanel({
   onOpenLogs: () => void;
   onCopied?: () => void;
 }) {
-  const text = screenText("diagnostics");
   return (
     <section aria-labelledby="diagnostics-title" className="space-y-5">
       <div>
         <div className="flex min-h-8 items-center gap-1">
           <div className="min-w-0 flex-1">
             <SettingsHeading id="diagnostics-title" icon={Pulse}>
-              {text("title")}
+              {msg("diagnostics.title")}
             </SettingsHeading>
           </div>
           {data && (
-            <TooltipButton tooltip={text("copy_tip")}>
+            <TooltipButton tooltip={msg("diagnostics.copy_tip")}>
               <CopyButton
                 text={reportText(data)}
                 size="icon-sm"
-                ariaLabel={text("copy")}
-                copiedAriaLabel={text("copied")}
+                ariaLabel={msg("diagnostics.copy")}
+                copiedAriaLabel={msg("diagnostics.copied")}
                 onCopied={onCopied}
                 className="text-muted-foreground hover:text-foreground"
               />
@@ -166,7 +164,7 @@ export function DiagnosticsPanel({
           )}
           {data && (
             <RetryIconButton
-              label={text("refresh")}
+              label={msg("diagnostics.refresh")}
               loading={refreshing}
               loadingName="diagnostics"
               onClick={onRefresh}
@@ -174,15 +172,15 @@ export function DiagnosticsPanel({
           )}
         </div>
         <p className="text-sm text-muted-foreground">
-          {data ? text("checked", { time: formatRelativeTime(data.checkedAt) }) : text("about")}
+          {data ? msg("diagnostics.checked", { time: formatRelativeTime(data.checkedAt) }) : msg("diagnostics.about")}
         </p>
       </div>
       {failed && (
         <InlineErrorRow
-          title={text("failed")}
-          message={text("failed_help")}
+          title={msg("diagnostics.failed")}
+          message={msg("diagnostics.failed_help")}
           action={
-            <RetryIconButton label={text("retry")} loading={refreshing} onClick={onRefresh} />
+            <RetryIconButton label={msg("diagnostics.retry")} loading={refreshing} onClick={onRefresh} />
           }
         />
       )}
@@ -192,45 +190,45 @@ export function DiagnosticsPanel({
           <InfoRows
             className="max-w-md text-sm"
             rows={[
-              { icon: Tag, label: text("version"), value: data.service.version, dir: "ltr" },
-              { icon: Package, label: text("system"), value: data.service.system, dir: "ltr" },
+              { icon: Tag, label: msg("diagnostics.version"), value: data.service.version, dir: "ltr" },
+              { icon: Package, label: msg("diagnostics.system"), value: data.service.system, dir: "ltr" },
               {
                 icon: Clock,
-                label: text("started"),
+                label: msg("diagnostics.started"),
                 value: formatRelativeTime(data.service.startedAt),
               },
-              { icon: Cpu, label: text("service_pid"), value: String(data.service.pid) },
+              { icon: Cpu, label: msg("diagnostics.service_pid"), value: String(data.service.pid) },
             ]}
           />
-          <Part title={text("processes")}>
+          <Part title={msg("diagnostics.processes")}>
             <ProcessTable processes={data.processes} stopping={stopping} onStop={onStop} />
           </Part>
           <Part
-            title={text("history")}
+            title={msg("diagnostics.history")}
             action={
               <Segmented
                 size="sm"
                 square
                 fitLabels
-                label={text("history")}
+                label={msg("diagnostics.history")}
                 value={String(historyWindow)}
                 onChange={(value) => onHistoryWindowChange(Number(value) as HistoryWindow)}
                 options={WINDOWS.map((minutes) => ({
                   value: String(minutes),
-                  label: text(`window_${minutes}`),
+                  label: msg(`diagnostics.window_${minutes}`),
                 }))}
               />
             }
           >
             <UsageHistory samples={data.samples} />
           </Part>
-          <Part title={text("errors")}>
+          <Part title={msg("diagnostics.errors")}>
             {data.errors.length === 0 ? (
               <EmptyState
                 variant="compact"
                 icon={CheckCircle}
-                title={text("no_errors")}
-                description={text("no_errors_help")}
+                title={msg("diagnostics.no_errors")}
+                description={msg("diagnostics.no_errors_help")}
               />
             ) : (
               <ul className="divide-y divide-border/40">
@@ -240,7 +238,7 @@ export function DiagnosticsPanel({
                       <bdi>{item.message}</bdi>
                     </p>
                     <p className="text-xs text-muted-foreground tabular-nums">
-                      {text("error_times", {
+                      {msg("diagnostics.error_times", {
                         count: item.count,
                         time: formatRelativeTime(item.lastAt),
                       })}

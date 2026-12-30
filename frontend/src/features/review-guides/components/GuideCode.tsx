@@ -3,12 +3,11 @@
 import * as React from "react";
 
 import { Caret, Counts, DiffView, FileGlyph, PathLabel, type DiffLine } from "@/features/submit";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cnGrid } from "@/shared/ui/disclosure";
 import { excerptLines } from "../tour";
 import type { GuideDraft, GuideExcerpt, GuideFile } from "../types";
 
-const text = screenText("review_guides");
 
 export interface DraftProps {
   drafts: GuideDraft[];
@@ -77,7 +76,7 @@ export function Excerpt({
         {lines.length ? (
           <Lines path={excerpt.path} lines={lines} {...draftProps} />
         ) : (
-          <p className="px-3 py-3 text-xs text-muted-foreground">{text("no_lines")}</p>
+          <p className="px-3 py-3 text-xs text-muted-foreground">{msg("review_guides.no_lines")}</p>
         )}
       </div>
     </figure>
@@ -124,7 +123,7 @@ export function StopFile({
               ))
             ) : (
               <p className="border-t border-border/60 px-3 py-3 text-xs text-muted-foreground">
-                {text("no_lines")}
+                {msg("review_guides.no_lines")}
               </p>
             ))}
         </div>

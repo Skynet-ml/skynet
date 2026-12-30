@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import type { ReactNode } from "react";
 
 import { useWait } from "@/shared/hooks/use-wait";
@@ -7,7 +8,6 @@ import { ArrowRight, CheckCircle, Clock, WarningCircle } from "@/shared/ui/icons
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import { WaitProgress } from "@/shared/ui/wait-progress";
-import { text } from "../text";
 import type { Handoff } from "../types";
 
 /** The first move takes about this long, until this computer has its own times. */
@@ -39,11 +39,11 @@ export function HandoffStatus({
     return (
       <Row
         icon={<Clock className="size-4 text-muted-foreground" aria-hidden="true" />}
-        title={text("waiting", values)}
-        detail={text("waiting_hint")}
+        title={msg("machine_handoff.waiting", values)}
+        detail={msg("machine_handoff.waiting_hint")}
       >
         <Button variant="outline" size="sm" onClick={onKeepHere}>
-          {text("keep_here")}
+          {msg("machine_handoff.keep_here")}
         </Button>
       </Row>
     );
@@ -51,11 +51,11 @@ export function HandoffStatus({
     return (
       <Row
         icon={<CheckCircle className="size-4 text-[var(--success)]" aria-hidden="true" />}
-        title={text("moved", values)}
-        detail={text("moved_hint")}
+        title={msg("machine_handoff.moved", values)}
+        detail={msg("machine_handoff.moved_hint")}
       >
         <Button size="sm" onClick={onOpenThere}>
-          {text("open_there")}
+          {msg("machine_handoff.open_there")}
           <ArrowRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
         </Button>
       </Row>
@@ -64,14 +64,14 @@ export function HandoffStatus({
     <Row
       alert
       icon={<WarningCircle className="size-4 text-[var(--danger)]" aria-hidden="true" />}
-      title={text("failed", values)}
-      detail={text("failed_hint", { reason: handoff.reason })}
+      title={msg("machine_handoff.failed", values)}
+      detail={msg("machine_handoff.failed_hint", { reason: handoff.reason })}
     >
       <Button variant="ghost" size="sm" onClick={onDismiss}>
-        {text("stay")}
+        {msg("machine_handoff.stay")}
       </Button>
       <Button variant="outline" size="sm" onClick={onRetry}>
-        {text("retry")}
+        {msg("machine_handoff.retry")}
       </Button>
     </Row>
   );
@@ -93,15 +93,15 @@ function Moving({
     measured,
     typicalMs: FIRST_MOVE_MS,
   });
-  const title = text("moving", { name: machine });
+  const title = msg("machine_handoff.moving", { name: machine });
   if (!wait)
     return (
-      <Row icon={<Spinner now className="size-4" />} title={title} detail={text("moving_hint")} />
+      <Row icon={<Spinner now className="size-4" />} title={title} detail={msg("machine_handoff.moving_hint")} />
     );
   return (
     <div role="status" className="flex flex-col gap-2 border-t border-border/60 px-4 py-3">
       <WaitProgress wait={wait} label={title} className="max-w-none" />
-      <p className="text-xs text-muted-foreground">{text("moving_hint")}</p>
+      <p className="text-xs text-muted-foreground">{msg("machine_handoff.moving_hint")}</p>
     </div>
   );
 }

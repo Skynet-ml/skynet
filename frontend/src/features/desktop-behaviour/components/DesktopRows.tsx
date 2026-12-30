@@ -1,11 +1,10 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { AppWindow, Bell, Keyboard, TerminalWindow, Trash } from "@/shared/ui/icons";
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
 import type { DesktopRowsProps, QuitShortcut } from "../types";
 
-const text = screenText("desktop_behaviour");
 
 const QUIT: QuitShortcut[] = ["hold", "double-click", "direct"];
 const SWITCHES = [
@@ -21,18 +20,18 @@ export function DesktopRows({ settings, onChange }: DesktopRowsProps) {
     <>
       <PrefSelect
         icon={Keyboard}
-        label={text("quit")}
-        description={text("quit_description")}
+        label={msg("desktop_behaviour.quit")}
+        description={msg("desktop_behaviour.quit_description")}
         value={settings?.quitShortcut ?? null}
-        options={QUIT.map((value) => ({ value, label: text(`quit_${value}`) }))}
+        options={QUIT.map((value) => ({ value, label: msg(`desktop_behaviour.quit_${value}`) }))}
         onChange={(quitShortcut) => onChange({ quitShortcut })}
       />
       {SWITCHES.map(({ key, name, icon }) => (
         <PrefSwitch
           key={key}
           icon={icon}
-          label={text(name)}
-          description={text(`${name}_description`)}
+          label={msg(`desktop_behaviour.${name}`)}
+          description={msg(`desktop_behaviour.${name}_description`)}
           checked={settings?.[key] ?? null}
           onChange={(on) => onChange({ [key]: on })}
         />

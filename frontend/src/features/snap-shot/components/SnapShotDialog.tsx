@@ -1,7 +1,7 @@
 "use client";
 
 import { FOCUS_RING } from "@/shared/lib/focus-ring";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { AppWindow, Crosshair } from "@/shared/ui/icons";
@@ -25,7 +25,6 @@ const GRID = "grid grid-cols-2 gap-3 sm:grid-cols-3";
 
 /** Choose a window or an area to capture. Without the macOS permission it says how to allow it. */
 export function SnapShotDialog({ open, onOpenChange, source, ...rest }: SnapShotDialogProps) {
-  const text = screenText("snap_shot");
   const blocked = source.status === "no-permission" || source.status === "needs-restart";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -40,14 +39,14 @@ export function SnapShotDialog({ open, onOpenChange, source, ...rest }: SnapShot
           <Permission restart={source.status === "needs-restart"} {...rest} />
         ) : (
           <>
-            <DialogTitleRow title={text("choose_title")} description={text("choose_body")} />
+            <DialogTitleRow title={msg("snap_shot.choose_title")} description={msg("snap_shot.choose_body")} />
             <div aria-busy={source.status === "loading"} className={GRID}>
               {source.status === "loading" &&
                 [0, 1, 2].map((n) => (
                   <div key={n} aria-hidden="true" className="flex flex-col gap-1.5">
                     <Bone className="aspect-video w-full" />
                     <span className="text-xs">
-                      <TextBone>{text("choose_title")}</TextBone>
+                      <TextBone>{msg("snap_shot.choose_title")}</TextBone>
                     </span>
                   </div>
                 ))}
@@ -82,7 +81,7 @@ export function SnapShotDialog({ open, onOpenChange, source, ...rest }: SnapShot
                 ))}
             </div>
             {source.status === "ready" && source.windows.length === 0 && (
-              <p className="text-sm text-muted-foreground">{text("no_windows")}</p>
+              <p className="text-sm text-muted-foreground">{msg("snap_shot.no_windows")}</p>
             )}
             <DialogFooter>
               <Button
@@ -93,7 +92,7 @@ export function SnapShotDialog({ open, onOpenChange, source, ...rest }: SnapShot
                 onClick={() => rest.onCapture({ kind: "area" })}
               >
                 <Crosshair aria-hidden="true" />
-                {text("area")}
+                {msg("snap_shot.area")}
               </Button>
             </DialogFooter>
           </>
@@ -108,18 +107,17 @@ function Permission({
   onOpenPermission,
   onRestart,
 }: Pick<SnapShotDialogProps, "onOpenPermission" | "onRestart"> & { restart: boolean }) {
-  const text = screenText("snap_shot");
   return (
     <>
       <DialogTitleRow
-        title={text(restart ? "restart_title" : "permission_title")}
-        description={text(restart ? "restart_body" : "permission_body")}
+        title={msg(restart ? "snap_shot.restart_title" : "snap_shot.permission_title")}
+        description={msg(restart ? "snap_shot.restart_body" : "snap_shot.permission_body")}
       />
       {!restart && (
         <ol className="flex list-decimal flex-col gap-1.5 ps-5 text-sm">
-          <li>{text("permission_step_1")}</li>
-          <li>{text("permission_step_2")}</li>
-          <li>{text("permission_step_3")}</li>
+          <li>{msg("snap_shot.permission_step_1")}</li>
+          <li>{msg("snap_shot.permission_step_2")}</li>
+          <li>{msg("snap_shot.permission_step_3")}</li>
         </ol>
       )}
       <DialogFooter>
@@ -128,7 +126,7 @@ function Permission({
           className="col-span-full"
           onClick={restart ? onRestart : onOpenPermission}
         >
-          {text(restart ? "restart" : "open_settings")}
+          {msg(restart ? "snap_shot.restart" : "snap_shot.open_settings")}
         </Button>
       </DialogFooter>
     </>

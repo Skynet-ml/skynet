@@ -2,13 +2,12 @@
 
 import { useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { ChartBar } from "@/shared/ui/icons";
 import { PrefSelect } from "@/shared/ui/pref-rows";
 import type { TelemetryLevel, TelemetryRowProps } from "../types";
 
-const text = screenText("telemetry");
 
 const LEVELS: TelemetryLevel[] = ["off", "minimal", "full"];
 
@@ -21,10 +20,10 @@ export function TelemetryRow({ level, onChange }: TelemetryRowProps) {
     <>
       <PrefSelect
         icon={ChartBar}
-        label={text("label")}
-        description={level ? text(`hint_${level}`) : undefined}
+        label={msg("telemetry.label")}
+        description={level ? msg(`telemetry.hint_${level}`) : undefined}
         value={level}
-        options={LEVELS.map((value) => ({ value, label: text(value) }))}
+        options={LEVELS.map((value) => ({ value, label: msg(`telemetry.${value}`) }))}
         onChange={(next) => {
           if (LEVELS.indexOf(next) <= LEVELS.indexOf(current)) return onChange(next);
           setWanted(next);
@@ -34,10 +33,10 @@ export function TelemetryRow({ level, onChange }: TelemetryRowProps) {
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}
-        title={text("confirm_title")}
-        description={text(`hint_${wanted}`)}
-        confirmLabel={text("confirm")}
-        cancelLabel={text("cancel")}
+        title={msg("telemetry.confirm_title")}
+        description={msg(`telemetry.hint_${wanted}`)}
+        confirmLabel={msg("telemetry.confirm")}
+        cancelLabel={msg("telemetry.cancel")}
         onConfirm={() => {
           setAsking(false);
           onChange(wanted);

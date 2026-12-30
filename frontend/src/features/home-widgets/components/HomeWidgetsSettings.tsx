@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import { useState } from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -24,7 +25,6 @@ import { SettingsHeading } from "@/shared/ui/settings-row";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { text } from "../text";
 import type { HomeWidget, WidgetActions, WidgetInWork, WidgetsLoad } from "../types";
 import { PhonePreview } from "./PhonePreview";
 
@@ -59,22 +59,22 @@ export function HomeWidgetsSettings({
   return (
     <section className="@container flex flex-col gap-3 py-3">
       <div className="flex min-h-8 items-center justify-between gap-3">
-        <SettingsHeading icon={DeviceMobile}>{text("title")}</SettingsHeading>
+        <SettingsHeading icon={DeviceMobile}>{msg("home_widgets.title")}</SettingsHeading>
         {!empty && load !== "failed" && (
           <Button size="sm" disabled={load === "loading"} onClick={() => setAsked(null)}>
             <Plus className="size-3.5" aria-hidden="true" />
-            {text("new")}
+            {msg("home_widgets.new")}
           </Button>
         )}
       </div>
       {load === "loading" && <Loading />}
       {load === "failed" && (
         <InlineErrorRow
-          title={text("list_failed")}
-          message={text("list_failed_hint")}
+          title={msg("home_widgets.list_failed")}
+          message={msg("home_widgets.list_failed_hint")}
           action={
             <Button variant="ghost" size="xs" onClick={actions.reload}>
-              {text("retry")}
+              {msg("home_widgets.retry")}
             </Button>
           }
         />
@@ -84,9 +84,9 @@ export function HomeWidgetsSettings({
           icon={DeviceMobile}
           iconWrap="tile"
           variant="compact"
-          title={text("empty")}
-          description={text("empty_hint")}
-          action={{ label: text("new"), icon: Plus, onClick: () => setAsked(null) }}
+          title={msg("home_widgets.empty")}
+          description={msg("home_widgets.empty_hint")}
+          action={{ label: msg("home_widgets.new"), icon: Plus, onClick: () => setAsked(null) }}
         />
       )}
       {load === "ready" && !empty && (
@@ -139,10 +139,10 @@ export function HomeWidgetsSettings({
         open={removed !== null}
         onOpenChange={(open) => !open && setRemoved(null)}
         variant="danger"
-        title={text("remove_title", { name: removed?.title ?? "" })}
-        description={text("remove_hint")}
-        confirmLabel={text("remove")}
-        cancelLabel={text("cancel")}
+        title={msg("home_widgets.remove_title", { name: removed?.title ?? "" })}
+        description={msg("home_widgets.remove_hint")}
+        confirmLabel={msg("home_widgets.remove")}
+        cancelLabel={msg("home_widgets.cancel")}
         onConfirm={() => {
           if (removed) actions.remove(removed.id);
           setRemoved(null);
@@ -157,12 +157,12 @@ function Status({ widget: { busy, failure, refreshedAt } }: { widget: HomeWidget
     return (
       <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Spinner now className="size-3" />
-        {text(busy)}
+        {msg(`home_widgets.${busy}`)}
       </span>
     );
   return (
     <span className={cn("text-xs", failure ? "text-[var(--danger)]" : "text-muted-foreground")}>
-      {text(failure ? "not_refreshed" : "refreshed", { time: formatRelativeTime(refreshedAt) })}
+      {msg(failure ? "home_widgets.not_refreshed" : "home_widgets.refreshed", { time: formatRelativeTime(refreshedAt) })}
     </span>
   );
 }
@@ -176,23 +176,23 @@ function InWorkRow({ work, actions }: { work: WidgetInWork; actions: WidgetActio
         </span>
         {work.failure ? (
           <span role="alert" className="text-xs text-[var(--danger)]">
-            {text("not_made", { reason: work.failure })}
+            {msg("home_widgets.not_made", { reason: work.failure })}
           </span>
         ) : (
           <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Spinner now className="size-3" />
-            {text("making")}
+            {msg("home_widgets.making")}
           </span>
         )}
       </span>
       <span className="flex shrink-0">
         <Action
           icon={ChatText}
-          label={text("open_chat")}
+          label={msg("home_widgets.open_chat")}
           onClick={() => actions.openChat(work.chatId)}
         />
         {work.failure && (
-          <Action icon={X} label={text("dismiss")} onClick={() => actions.dismiss(work.id)} />
+          <Action icon={X} label={msg("home_widgets.dismiss")} onClick={() => actions.dismiss(work.id)} />
         )}
       </span>
     </div>
@@ -217,32 +217,32 @@ function Detail({
       <div className="flex justify-end">
         <Action
           icon={ArrowsClockwise}
-          label={text("refresh")}
+          label={msg("home_widgets.refresh")}
           disabled={busy !== null}
           onClick={() => actions.refresh(id)}
         />
         {chat && (
           <Action
             icon={ChatText}
-            label={text("made_in", { name: chat.title })}
+            label={msg("home_widgets.made_in", { name: chat.title })}
             onClick={() => actions.openChat(chat.id)}
           />
         )}
         <Action
           icon={PencilSimple}
-          label={text("change")}
+          label={msg("home_widgets.change")}
           disabled={busy !== null}
           onClick={onChange}
         />
-        <Action icon={Trash} label={text("remove")} danger onClick={onRemove} />
+        <Action icon={Trash} label={msg("home_widgets.remove")} danger onClick={onRemove} />
       </div>
       {failure && !busy && (
         <p role="alert" className="text-xs text-pretty text-[var(--danger)]">
-          {text("failure", { reason: failure })}
+          {msg("home_widgets.failure", { reason: failure })}
         </p>
       )}
       <PhonePreview widget={widget} />
-      <p className="text-xs text-pretty text-muted-foreground">{text("add_hint")}</p>
+      <p className="text-xs text-pretty text-muted-foreground">{msg("home_widgets.add_hint")}</p>
     </div>
   );
 }
@@ -291,15 +291,15 @@ function AskDialog({
   onAsk: (request: string) => void;
 }) {
   const [request, setRequest] = useState("");
-  const label = text(widget ? "change_label" : "new_label");
+  const label = msg(widget ? "home_widgets.change_label" : "home_widgets.new_label");
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={(next) => !next && onClose()}
-      title={widget ? text("change_title", { name: widget.title }) : text("new_title")}
-      description={text("ask_hint")}
-      confirmLabel={text("ask")}
-      cancelLabel={text("cancel")}
+      title={widget ? msg("home_widgets.change_title", { name: widget.title }) : msg("home_widgets.new_title")}
+      description={msg("home_widgets.ask_hint")}
+      confirmLabel={msg("home_widgets.ask")}
+      cancelLabel={msg("home_widgets.cancel")}
       confirmDisabled={request.trim() === ""}
       onConfirm={() => {
         onAsk(request.trim());
@@ -311,7 +311,7 @@ function AskDialog({
         rows={4}
         value={request}
         aria-label={label}
-        placeholder={text(widget ? "change_example" : "new_example")}
+        placeholder={msg(widget ? "home_widgets.change_example" : "home_widgets.new_example")}
         onChange={(event) => setRequest(event.target.value)}
       />
     </ConfirmDialog>
@@ -320,16 +320,16 @@ function AskDialog({
 
 function Loading() {
   return (
-    <div role="status" aria-label={text("loading")} className="flex items-start gap-6">
+    <div role="status" aria-label={msg("home_widgets.loading")} className="flex items-start gap-6">
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         {[0, 1, 2].map((row) => (
           <div key={row} className={ROW}>
             <span className="flex flex-col">
               <span className="text-sm">
-                <TextBone>{text("title")}</TextBone>
+                <TextBone>{msg("home_widgets.title")}</TextBone>
               </span>
               <span className="text-xs">
-                <TextBone>{text("making")}</TextBone>
+                <TextBone>{msg("home_widgets.making")}</TextBone>
               </span>
             </span>
           </div>

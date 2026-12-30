@@ -1,14 +1,13 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CheckCircle, MinusCircle, Target } from "@/shared/ui/icons";
 import type { IssueState } from "../types";
 
-export const text = screenText("issues");
 
 export function stateName(state: IssueState) {
-  return state.name || text(`state_${state.reason ?? state.category}`);
+  return state.name || msg(`issues.state_${state.reason ?? state.category}`);
 }
 
 export function StateIcon({ state, className }: { state: IssueState; className?: string }) {

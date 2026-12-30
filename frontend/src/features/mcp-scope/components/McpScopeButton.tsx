@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ArrowCounterClockwise, Gear, Plug } from "@/shared/ui/icons";
@@ -34,11 +34,10 @@ interface McpScopeProps {
 
 /** The button of the composer bar that turns MCP servers on or off for this chat or its folder. */
 export function McpScopeButton(props: McpScopeProps) {
-  const text = screenText("mcp_scope");
   const [open, setOpen] = useState(false);
   const { servers, chat, folder } = props;
   const count = differing(servers ?? [], chat, folder?.overrides).length;
-  const label = count ? text("button_changed", { count }) : text("title");
+  const label = count ? msg("mcp_scope.button_changed", { count }) : msg("mcp_scope.title");
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <TooltipButton side="top" tooltip={label}>
@@ -79,7 +78,6 @@ function Panel({
   onChange,
   onOpenSettings,
 }: McpScopeProps) {
-  const text = screenText("mcp_scope");
   const id = useId();
   const [picked, setPicked] = useState<McpScope>("chat");
   const scope = folder ? picked : "chat";
@@ -92,8 +90,8 @@ function Panel({
       return (
         <div className="p-3 pt-0">
           <InlineErrorRow
-            message={text("failed")}
-            action={<RetryIconButton label={text("retry")} loading={retrying} onClick={onRetry} />}
+            message={msg("mcp_scope.failed")}
+            action={<RetryIconButton label={msg("mcp_scope.retry")} loading={retrying} onClick={onRetry} />}
           />
         </div>
       );
@@ -117,9 +115,9 @@ function Panel({
         <EmptyState
           variant="compact"
           icon={Plug}
-          title={text("empty")}
-          description={text("empty_help")}
-          action={{ label: text("open_settings"), onClick: onOpenSettings }}
+          title={msg("mcp_scope.empty")}
+          description={msg("mcp_scope.empty_help")}
+          action={{ label: msg("mcp_scope.open_settings"), onClick: onOpenSettings }}
         />
       );
     return (
@@ -129,7 +127,7 @@ function Panel({
             const usual = inherited(server, above);
             const on = own[server.name] ?? usual;
             const fromFolder = above?.[server.name] !== undefined && usual !== server.on;
-            const source = `${fromFolder ? "folder" : "settings"}_${usual ? "on" : "off"}`;
+            const source = `${fromFolder ? "folder" : "settings"}_${usual ? "on" : "off"}` as const;
             return (
               <li
                 key={server.name}
@@ -151,10 +149,10 @@ function Panel({
                     )}
                   >
                     {on === usual
-                      ? text(source)
-                      : text("differs", {
-                          here: text(`only_${scope}_${on ? "on" : "off"}`),
-                          usual: text(source),
+                      ? msg(`mcp_scope.${source}`)
+                      : msg("mcp_scope.differs", {
+                          here: msg(`mcp_scope.only_${scope}_${on ? "on" : "off"}`),
+                          usual: msg(`mcp_scope.${source}`),
                         })}
                   </span>
                 </label>
@@ -169,22 +167,22 @@ function Panel({
           })}
         </ul>
         <p className="border-t border-border/40 px-3 py-2 text-xs text-muted-foreground">
-          {text(scope === "chat" ? "applies_chat" : "applies_folder")}
+          {msg(scope === "chat" ? "mcp_scope.applies_chat" : "mcp_scope.applies_folder")}
         </p>
       </>
     );
   };
 
   return (
-    <section aria-label={text("title")}>
+    <section aria-label={msg("mcp_scope.title")}>
       <div className="flex min-h-11 items-center gap-1 ps-3 pe-2">
-        <h3 className="flex-1 text-sm! font-medium!">{text("title")}</h3>
+        <h3 className="flex-1 text-sm! font-medium!">{msg("mcp_scope.title")}</h3>
         {changed.length > 0 && (
-          <TooltipButton tooltip={text(above ? "reset_chat" : "reset")}>
+          <TooltipButton tooltip={msg(above ? "mcp_scope.reset_chat" : "mcp_scope.reset")}>
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label={text(above ? "reset_chat" : "reset")}
+              aria-label={msg(above ? "mcp_scope.reset_chat" : "mcp_scope.reset")}
               className="text-muted-foreground hover:text-foreground"
               onClick={() => onChange(scope, {})}
             >
@@ -192,11 +190,11 @@ function Panel({
             </Button>
           </TooltipButton>
         )}
-        <TooltipButton tooltip={text("open_settings")}>
+        <TooltipButton tooltip={msg("mcp_scope.open_settings")}>
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label={text("open_settings")}
+            aria-label={msg("mcp_scope.open_settings")}
             className="text-muted-foreground hover:text-foreground"
             onClick={onOpenSettings}
           >
@@ -210,10 +208,10 @@ function Panel({
             size="sm"
             value={scope}
             onChange={setPicked}
-            label={text("level")}
+            label={msg("mcp_scope.level")}
             options={[
-              { value: "chat", label: text("this_chat") },
-              { value: "folder", label: text("this_folder") },
+              { value: "chat", label: msg("mcp_scope.this_chat") },
+              { value: "folder", label: msg("mcp_scope.this_folder") },
             ]}
           />
           {scope === "folder" && (

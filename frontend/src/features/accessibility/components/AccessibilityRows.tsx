@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import {
   AppWindow,
   ArrowCounterClockwise,
@@ -19,7 +19,6 @@ import {
   type Announcements,
 } from "../types";
 
-const text = screenText("accessibility");
 
 const ANNOUNCEMENTS: Announcements[] = ["status", "messages", "everything"];
 
@@ -38,18 +37,18 @@ function ContrastControl({
         max={200}
         step={10}
         value={value}
-        aria-label={text("contrast")}
+        aria-label={msg("accessibility.contrast")}
         aria-valuetext={`${value}%`}
         onChange={(event) => onChange(Number(event.target.value))}
         className="h-11 min-w-0 flex-1 cursor-pointer accent-primary-fill outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8"
       />
       <output className="min-w-10 text-end text-sm tabular-nums">{`${value}%`}</output>
-      <TooltipButton tooltip={text("contrast_reset")}>
+      <TooltipButton tooltip={msg("accessibility.contrast_reset")}>
         <Button
           variant="ghost"
           size="icon-sm"
           className="text-muted-foreground hover:text-foreground disabled:invisible"
-          aria-label={text("contrast_reset")}
+          aria-label={msg("accessibility.contrast_reset")}
           disabled={value === DEFAULT_ACCESSIBILITY.contrast}
           onClick={() => onChange(DEFAULT_ACCESSIBILITY.contrast)}
         >
@@ -66,16 +65,16 @@ export function AccessibilityRows({ settings, onChange }: AccessibilityRowsProps
     <>
       <PrefSelect
         icon={SpeakerHigh}
-        label={text("announcements")}
-        description={settings ? text(`hint_${settings.announcements}`) : undefined}
+        label={msg("accessibility.announcements")}
+        description={settings ? msg(`accessibility.hint_${settings.announcements}`) : undefined}
         value={settings?.announcements ?? null}
-        options={ANNOUNCEMENTS.map((value) => ({ value, label: text(`announcements_${value}`) }))}
+        options={ANNOUNCEMENTS.map((value) => ({ value, label: msg(`accessibility.announcements_${value}`) }))}
         onChange={(announcements) => onChange({ announcements })}
       />
       <SettingsRow
         icon={SlidersHorizontal}
-        label={text("contrast")}
-        description={text("contrast_description")}
+        label={msg("accessibility.contrast")}
+        description={msg("accessibility.contrast_description")}
       >
         {settings ? (
           <ContrastControl
@@ -88,8 +87,8 @@ export function AccessibilityRows({ settings, onChange }: AccessibilityRowsProps
       </SettingsRow>
       <PrefSwitch
         icon={AppWindow}
-        label={text("window_title")}
-        description={text("window_title_description")}
+        label={msg("accessibility.window_title")}
+        description={msg("accessibility.window_title_description")}
         checked={settings?.statusInWindowTitle ?? null}
         onChange={(statusInWindowTitle) => onChange({ statusInWindowTitle })}
       />

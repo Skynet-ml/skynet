@@ -1,7 +1,7 @@
 "use client";
 
 import { PrefSelect, PrefSwitch } from "@/shared/ui/pref-rows";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Code, Gauge, Play, SpeakerHigh, Square } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -35,21 +35,20 @@ export function ReadAloudSettings({
   /** Start or stop the sample. */
   onSample: (play: boolean) => void;
 }) {
-  const text = screenText("read_aloud");
-  const names = [{ id: DEFAULT, name: text("voice_default") }, ...voices];
-  const sample = text(sampling ? "sample_stop" : "sample");
+  const names = [{ id: DEFAULT, name: msg("read_aloud.voice_default") }, ...voices];
+  const sample = msg(sampling ? "read_aloud.sample_stop" : "read_aloud.sample");
   return (
     <>
       <PrefSwitch
         icon={SpeakerHigh}
-        label={text("setting")}
-        description={text("setting_hint")}
+        label={msg("read_aloud.setting")}
+        description={msg("read_aloud.setting_hint")}
         checked={settings.enabled}
         onChange={(enabled) => onChange({ enabled })}
       />
       {settings.enabled && (
         <>
-          <SettingsRow icon={SpeakerHigh} label={text("voice")} description={text("voice_hint")}>
+          <SettingsRow icon={SpeakerHigh} label={msg("read_aloud.voice")} description={msg("read_aloud.voice_hint")}>
             <TooltipButton tooltip={sample}>
               <Button
                 type="button"
@@ -71,7 +70,7 @@ export function ReadAloudSettings({
             >
               <SelectTrigger
                 size="sm"
-                aria-label={text("voice")}
+                aria-label={msg("read_aloud.voice")}
                 className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "flex-1 sm:flex-none")}
                 widthFor={names.map(({ name }) => name)}
               >
@@ -88,8 +87,8 @@ export function ReadAloudSettings({
           </SettingsRow>
           <PrefSelect
             icon={Gauge}
-            label={text("speed")}
-            description={text("speed_hint")}
+            label={msg("read_aloud.speed")}
+            description={msg("read_aloud.speed_hint")}
             value={String(settings.speed)}
             options={READ_SPEEDS.map((speed) => ({
               value: String(speed),
@@ -103,8 +102,8 @@ export function ReadAloudSettings({
           />
           <PrefSwitch
             icon={Code}
-            label={text("skip_code")}
-            description={text("skip_code_hint")}
+            label={msg("read_aloud.skip_code")}
+            description={msg("read_aloud.skip_code_hint")}
             checked={settings.skipCode}
             onChange={(skipCode) => onChange({ skipCode })}
           />

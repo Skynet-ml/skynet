@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { ArrowClockwise, HardDrives } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -16,14 +16,13 @@ import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import type { BackgroundServiceRowProps, ServiceAction, ServiceState } from "../types";
 
-const text = screenText("background_service");
 
 function Status({ service, busy }: Pick<BackgroundServiceRowProps, "service" | "busy">) {
   if (busy)
     return (
       <span className="flex items-center gap-1.5">
         <Spinner now size="xs" />
-        {text(`busy_${busy}`)}
+        {msg(`background_service.busy_${busy}`)}
       </span>
     );
   switch (service.status) {
@@ -31,19 +30,19 @@ function Status({ service, busy }: Pick<BackgroundServiceRowProps, "service" | "
       return (
         <>
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <StatusPill tone="success">{text("running")}</StatusPill>
-            <span>{text("version", { version: service.version })}</span>
+            <StatusPill tone="success">{msg("background_service.running")}</StatusPill>
+            <span>{msg("background_service.version", { version: service.version })}</span>
           </span>
-          {service.updateReady && <span className="text-foreground">{text("update_ready")}</span>}
+          {service.updateReady && <span className="text-foreground">{msg("background_service.update_ready")}</span>}
         </>
       );
     case "broken":
       return (
         <>
-          <StatusPill tone="failed">{text("broken")}</StatusPill>
-          <span>{text("broken_hint")}</span>
+          <StatusPill tone="failed">{msg("background_service.broken")}</StatusPill>
+          <span>{msg("background_service.broken_hint")}</span>
           <span>
-            {text("log")}
+            {msg("background_service.log")}
             <bdi dir="ltr" className="block font-mono text-start [overflow-wrap:anywhere]">
               {service.logPath}
             </bdi>
@@ -51,7 +50,7 @@ function Status({ service, busy }: Pick<BackgroundServiceRowProps, "service" | "
         </>
       );
     case "unavailable":
-      return <span className="text-foreground">{text(service.reason)}</span>;
+      return <span className="text-foreground">{msg(`background_service.${service.reason}`)}</span>;
     default:
       return null;
   }
@@ -71,12 +70,12 @@ function Control({
   return (
     <>
       {service.status === "running" && (
-        <TooltipButton tooltip={text("restart")}>
+        <TooltipButton tooltip={msg("background_service.restart")}>
           <Button
             variant="ghost"
             size="icon-sm"
             className="-my-1.5 text-muted-foreground hover:text-foreground"
-            aria-label={text("restart")}
+            aria-label={msg("background_service.restart")}
             disabled={busy !== null}
             onClick={() => act("restart")}
           >
@@ -87,7 +86,7 @@ function Control({
       <Switch
         checked={busy === "install" || (installed && busy !== "remove")}
         disabled={busy !== null || service.status === "unavailable"}
-        aria-label={text("label")}
+        aria-label={msg("background_service.label")}
         onCheckedChange={(on) => act(on ? "install" : "remove")}
       />
     </>
@@ -103,8 +102,8 @@ export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
     return (
       <InlineErrorRow
         className="my-3 items-center"
-        message={text("failed")}
-        action={<RetryIconButton label={text("retry")} onClick={onRetry} />}
+        message={msg("background_service.failed")}
+        action={<RetryIconButton label={msg("background_service.retry")} onClick={onRetry} />}
       />
     );
   const act = (action: ServiceAction) => {
@@ -118,16 +117,16 @@ export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
       <SettingsRow
         inline
         icon={HardDrives}
-        label={text("label")}
+        label={msg("background_service.label")}
         description={
           <span className="flex flex-col items-start gap-1.5">
-            {text("description")}
+            {msg("background_service.description")}
             <span role="status" className="flex flex-col items-start gap-1.5 empty:hidden">
               <Status service={service} busy={busy} />
             </span>
             {service.status === "broken" && !busy && (
               <Button size="sm" variant="outline" onClick={() => act("repair")}>
-                {text("repair")}
+                {msg("background_service.repair")}
               </Button>
             )}
           </span>
@@ -138,10 +137,10 @@ export function BackgroundServiceRow(props: BackgroundServiceRowProps) {
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={text(`${asking}_title`)}
-        description={text(`${asking}_text`, { count: workingChats })}
-        confirmLabel={text(asking === "remove" ? "remove_confirm" : "restart")}
-        cancelLabel={text("cancel")}
+        title={msg(`background_service.${asking}_title`)}
+        description={msg(`background_service.${asking}_text`, { count: workingChats })}
+        confirmLabel={msg(asking === "remove" ? "background_service.remove_confirm" : "background_service.restart")}
+        cancelLabel={msg("background_service.cancel")}
         variant="danger"
         onConfirm={() => {
           setOpen(false);

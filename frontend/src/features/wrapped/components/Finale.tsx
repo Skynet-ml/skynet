@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { DownloadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -13,18 +13,17 @@ import type { WrappedReport } from "../types";
 
 /** The year on one card, to save as a picture or copy as text. Only counts, nothing from a chat. */
 export function Finale({ report }: { report: WrappedReport }) {
-  const text = screenText("wrapped");
   const [failed, setFailed] = useState(false);
   const number = new Intl.NumberFormat(getActiveIntlLocale(), { maximumFractionDigits: 0 });
-  const heading = text("name", { year: report.year });
-  const title = text(`title_${report.title}`);
+  const heading = msg("wrapped.name", { year: report.year });
+  const title = msg(`wrapped.title_${report.title}`);
   const stats = [
-    { value: number.format(report.prompts), label: text("card_prompts") },
-    { value: number.format(report.chatsDone), label: text("card_chats") },
+    { value: number.format(report.prompts), label: msg("wrapped.card_prompts") },
+    { value: number.format(report.chatsDone), label: msg("wrapped.card_chats") },
     report.mainModels?.[0]
-      ? { value: report.mainModels[0].model, label: text("card_model") }
-      : { value: number.format(report.daily.length), label: text("card_days") },
-    { value: number.format(Math.max(1, report.peakAgents)), label: text("card_agents") },
+      ? { value: report.mainModels[0].model, label: msg("wrapped.card_model") }
+      : { value: number.format(report.daily.length), label: msg("wrapped.card_days") },
+    { value: number.format(Math.max(1, report.peakAgents)), label: msg("wrapped.card_agents") },
   ];
   const save = async () => {
     try {
@@ -44,8 +43,8 @@ export function Finale({ report }: { report: WrappedReport }) {
   return (
     <div className="w-full space-y-4">
       <div className="flex items-center gap-1">
-        <h3 className="flex-1 text-xl! font-semibold">{text("finale")}</h3>
-        <TooltipButton tooltip={text("copy")}>
+        <h3 className="flex-1 text-xl! font-semibold">{msg("wrapped.finale")}</h3>
+        <TooltipButton tooltip={msg("wrapped.copy")}>
           <CopyButton
             size="icon-sm"
             className="text-muted-foreground hover:text-foreground"
@@ -53,15 +52,15 @@ export function Finale({ report }: { report: WrappedReport }) {
               `${heading}: ${title}`,
               ...stats.map(({ value, label }) => `${label}: ${value}`),
             ].join("\n")}
-            ariaLabel={text("copy")}
-            copiedAriaLabel={text("copied")}
+            ariaLabel={msg("wrapped.copy")}
+            copiedAriaLabel={msg("wrapped.copied")}
           />
         </TooltipButton>
-        <TooltipButton tooltip={text("save")}>
+        <TooltipButton tooltip={msg("wrapped.save")}>
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label={text("save")}
+            aria-label={msg("wrapped.save")}
             className="text-muted-foreground hover:text-foreground"
             onClick={() => void save()}
           >
@@ -85,7 +84,7 @@ export function Finale({ report }: { report: WrappedReport }) {
       </div>
       {failed && (
         <p role="alert" className="text-sm text-destructive">
-          {text("save_failed")}
+          {msg("wrapped.save_failed")}
         </p>
       )}
     </div>

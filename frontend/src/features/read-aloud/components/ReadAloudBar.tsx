@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Crosshair, Pause, Play, X, type Icon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -32,7 +32,6 @@ export function ReadAloudBar({
   onJump: () => void;
   onStop: () => void;
 }) {
-  const text = screenText("read_aloud");
   const action = (label: string, Icon: Icon, onClick: () => void) => (
     <TooltipButton tooltip={label} side="top">
       <Button type="button" variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}>
@@ -43,7 +42,7 @@ export function ReadAloudBar({
   return (
     <div
       role="group"
-      aria-label={text("bar")}
+      aria-label={msg("read_aloud.bar")}
       className="flex min-w-0 items-center gap-1 border border-border/60 bg-card px-1.5 py-1"
     >
       {state === "loading" ? (
@@ -51,15 +50,15 @@ export function ReadAloudBar({
           <Spinner now />
         </span>
       ) : state === "playing" ? (
-        action(text("pause"), Pause, () => onPauseChange(true))
+        action(msg("read_aloud.pause"), Pause, () => onPauseChange(true))
       ) : (
-        action(text("resume"), Play, () => onPauseChange(false))
+        action(msg("read_aloud.resume"), Play, () => onPauseChange(false))
       )}
       <span role="status" className="min-w-0 flex-1 truncate text-sm">
-        {text(`state_${state}`)}
+        {msg(`read_aloud.state_${state}`)}
       </span>
       <Select value={String(speed)} onValueChange={(v) => onSpeed(Number(v) as ReadSpeed)}>
-        <SelectTrigger size="sm" aria-label={text("speed")} className={TOUCH_FIELD_SM}>
+        <SelectTrigger size="sm" aria-label={msg("read_aloud.speed")} className={TOUCH_FIELD_SM}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -70,8 +69,8 @@ export function ReadAloudBar({
           ))}
         </SelectContent>
       </Select>
-      {action(text("jump"), Crosshair, onJump)}
-      {action(text("stop"), X, onStop)}
+      {action(msg("read_aloud.jump"), Crosshair, onJump)}
+      {action(msg("read_aloud.stop"), X, onStop)}
     </div>
   );
 }

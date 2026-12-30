@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { CheckCircle, GitMerge } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { PrefSwitch } from "@/shared/ui/pref-rows";
@@ -10,7 +10,6 @@ import { Bone } from "@/shared/ui/skeleton";
 import { DEFAULT_CHAT_LIST_SETTINGS, type ChatListSettingsRowsProps } from "../settings";
 import { SnoozeChoicesRow } from "./SnoozeChoicesRow";
 
-const text = screenText("organise_chats_settings");
 
 /** The Chat list part of the Chat tab: when a chat is done by itself, and the Snooze menu. */
 export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRowsProps) {
@@ -20,8 +19,8 @@ export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRow
       <SettingsRow
         inline={days === null}
         icon={CheckCircle}
-        label={text("auto_done")}
-        description={text("auto_done_description")}
+        label={msg("organise_chats_settings.auto_done")}
+        description={msg("organise_chats_settings.auto_done_description")}
       >
         {settings ? (
           <>
@@ -33,15 +32,15 @@ export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRow
                   min={1}
                   max={90}
                   value={days}
-                  aria-label={text("days_label")}
+                  aria-label={msg("organise_chats_settings.days_label")}
                   onChange={(doneAfterDays) => onChange({ doneAfterDays })}
                 />
-                <span className="text-xs text-muted-foreground">{text("days")}</span>
+                <span className="text-xs text-muted-foreground">{msg("organise_chats_settings.days")}</span>
               </span>
             )}
             <Switch
               checked={days !== null}
-              aria-label={text("auto_done")}
+              aria-label={msg("organise_chats_settings.auto_done")}
               onCheckedChange={(on) =>
                 onChange({ doneAfterDays: on ? DEFAULT_CHAT_LIST_SETTINGS.doneAfterDays : null })
               }
@@ -53,8 +52,8 @@ export function ChatListSettingsRows({ settings, onChange }: ChatListSettingsRow
       </SettingsRow>
       <PrefSwitch
         icon={GitMerge}
-        label={text("on_merge")}
-        description={text("on_merge_description")}
+        label={msg("organise_chats_settings.on_merge")}
+        description={msg("organise_chats_settings.on_merge_description")}
         checked={settings?.doneOnMerge ?? null}
         onChange={(doneOnMerge) => onChange({ doneOnMerge })}
       />

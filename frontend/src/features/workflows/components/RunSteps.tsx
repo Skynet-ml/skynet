@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { formatElapsed, formatTimeLeft } from "@/shared/lib/formatters";
@@ -11,7 +12,7 @@ import { CaretDown, ChatText } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { groupSteps, secondsBetween } from "../lib/steps";
 import type { WorkflowQuestion, WorkflowRun, WorkflowStep } from "../types";
-import { Markdown, StateMark, text, type MarkState } from "./parts";
+import { Markdown, StateMark, type MarkState } from "./parts";
 
 const ENDED = ["completed", "stopped", "cancelled", "skipped"];
 
@@ -25,20 +26,20 @@ function stateOf(step: WorkflowStep, run: WorkflowRun): MarkState {
 
 /** What the step is or waits for, in a few words. */
 function stepNote(step: WorkflowStep, state: MarkState, question?: WorkflowQuestion) {
-  if (state === "cancelled") return text("state_cancelled");
+  if (state === "cancelled") return msg("workflows.state_cancelled");
   if (step.kind === "ask") {
-    if (question?.answer) return text("you_chose", { choice: question.answer.value });
-    return text(state === "asks" ? "asks_you" : "asked_you");
+    if (question?.answer) return msg("workflows.you_chose", { choice: question.answer.value });
+    return msg(state === "asks" ? "workflows.asks_you" : "workflows.asked_you");
   }
   if (state === "waiting") {
     if (step.kind === "sleep" && step.wakesAt) {
       const left = Math.max(0, (Date.parse(step.wakesAt) - Date.now()) / 1000);
-      return text("wakes_in", { time: formatTimeLeft(left, getActiveLocale()) });
+      return msg("workflows.wakes_in", { time: formatTimeLeft(left, getActiveLocale()) });
     }
-    if (step.kind === "queue" && step.ahead) return text("queued", { n: step.ahead });
+    if (step.kind === "queue" && step.ahead) return msg("workflows.queued", { n: step.ahead });
     if (step.kind === "wait" && step.detail) return step.detail;
   }
-  return step.kind === "step" || step.kind === "agent" ? null : text(`kind_${step.kind}`);
+  return step.kind === "step" || step.kind === "agent" ? null : msg(`workflows.kind_${step.kind}`);
 }
 
 /** The steps of a run in the order they started, on a line of round marks. */
@@ -75,7 +76,7 @@ export function RunSteps({
   );
 
   return (
-    <ol aria-label={text("steps")} className="flex flex-col px-4 py-3">
+    <ol aria-label={msg("workflows.steps")} className="flex flex-col px-4 py-3">
       {groups.map((group, n) => {
         const last = n === groups.length - 1;
         const [first] = group;
@@ -84,7 +85,7 @@ export function RunSteps({
           <li key={first?.name} className="relative">
             {!last && <Rail />}
             <p className="ps-7.5 pt-2 pb-1 text-xs text-muted-foreground">
-              {text("parallel", { n: group.length })}
+              {msg("workflows.parallel", { n: group.length })}
             </p>
             <ol className="ps-7.5">{group.map((step, k) => row(step, k === group.length - 1))}</ol>
           </li>
@@ -126,13 +127,13 @@ function StepRow({
   const note = stepNote(step, state, question);
   const head = (
     <>
-      <StateMark state={state} label={text(`state_${state}`)} />
+      <StateMark state={state} label={msg(`workflows.state_${state}`)} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline gap-2">
           <bdi className="min-w-0 text-sm font-medium break-words">{step.name}</bdi>
           {step.attempts > 1 && (
             <span className="shrink-0 text-xs text-muted-foreground">
-              {text("attempt", { n: step.attempts })}
+              {msg("workflows.attempt", { n: step.attempts })}
             </span>
           )}
           <span className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums">
@@ -234,7 +235,7 @@ function ChatLink({
         onClick={() => onOpen(chatId)}
       >
         <ChatText aria-hidden />
-        {text(live ? "watch" : "open_chat")}
+        {msg(live ? "workflows.watch" : "workflows.open_chat")}
       </Button>
     </div>
   );

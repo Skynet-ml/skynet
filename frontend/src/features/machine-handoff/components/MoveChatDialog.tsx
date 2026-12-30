@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import { useId, useState } from "react";
 
 import { cn } from "@/shared/lib/utils";
@@ -9,7 +10,7 @@ import { InfoRows } from "@/shared/ui/info-rows";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
-import { counted, text } from "../text";
+import { counted } from "../text";
 import type { HandoffContents, Machine } from "../types";
 
 interface MoveChatDialogProps {
@@ -51,11 +52,11 @@ export function MoveChatDialog({
     <ConfirmDialog
       open={open}
       onOpenChange={close}
-      title={text(none ? "none_title" : "title")}
-      description={text(none ? "none_hint" : "description")}
-      cancelLabel={text("cancel")}
+      title={msg(none ? "machine_handoff.none_title" : "machine_handoff.title")}
+      description={msg(none ? "machine_handoff.none_hint" : "machine_handoff.description")}
+      cancelLabel={msg("machine_handoff.cancel")}
       confirmLabel={
-        none ? text("link") : chosen ? text("move_to", { name: chosen.name }) : text("move")
+        none ? msg("machine_handoff.link") : chosen ? msg("machine_handoff.move_to", { name: chosen.name }) : msg("machine_handoff.move")
       }
       confirmDisabled={!none && !chosen}
       onConfirm={() => {
@@ -67,11 +68,11 @@ export function MoveChatDialog({
       {load === "loading" && <Loading />}
       {load === "failed" && (
         <InlineErrorRow
-          title={text("list_failed")}
-          message={text("list_failed_hint")}
+          title={msg("machine_handoff.list_failed")}
+          message={msg("machine_handoff.list_failed_hint")}
           action={
             <Button variant="ghost" size="xs" onClick={onRetry}>
-              {text("retry")}
+              {msg("machine_handoff.retry")}
             </Button>
           }
         />
@@ -80,7 +81,7 @@ export function MoveChatDialog({
         <div className="flex min-w-0 flex-col gap-4">
           <Machines machines={machines} chosen={chosen?.id ?? null} onChoose={setPicked} />
           {contents && <Contents contents={contents} needsRepository={chosen?.needsRepository} />}
-          {working && <p className="text-xs text-muted-foreground">{text("waits")}</p>}
+          {working && <p className="text-xs text-muted-foreground">{msg("machine_handoff.waits")}</p>}
         </div>
       )}
     </ConfirmDialog>
@@ -99,7 +100,7 @@ function Machines({
   const group = useId();
   return (
     <fieldset className="flex max-h-56 min-w-0 flex-col gap-2 overflow-y-auto">
-      <legend className="sr-only">{text("computers")}</legend>
+      <legend className="sr-only">{msg("machine_handoff.computers")}</legend>
       {machines.map(({ id, name, block }) => (
         <label
           key={id}
@@ -132,7 +133,7 @@ function Machines({
               {name}
             </span>
             {block && (
-              <span className="text-xs text-muted-foreground">{text(`block_${block}`)}</span>
+              <span className="text-xs text-muted-foreground">{msg(`machine_handoff.block_${block}`)}</span>
             )}
           </span>
         </label>
@@ -156,34 +157,34 @@ function Contents({
     : [];
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-sm font-medium">{text("goes")}</p>
+      <p className="text-sm font-medium">{msg("machine_handoff.goes")}</p>
       <InfoRows
         className="text-sm"
         rows={[
-          { icon: ChatText, label: text("chat"), value: counted("messages", messages) },
+          { icon: ChatText, label: msg("machine_handoff.chat"), value: counted("messages", messages) },
           ...(code
             ? [
-                { icon: GitBranch, label: text("branch"), value: code.branch, dir: "ltr" as const },
+                { icon: GitBranch, label: msg("machine_handoff.branch"), value: code.branch, dir: "ltr" as const },
                 {
                   icon: PencilSimple,
-                  label: text("changes"),
+                  label: msg("machine_handoff.changes"),
                   value: changes.length
                     ? changes.map((line) => (
                         <span key={line} className="block">
                           {line}
                         </span>
                       ))
-                    : text("no_changes"),
+                    : msg("machine_handoff.no_changes"),
                 },
               ]
             : []),
         ]}
       />
       {needsRepository && (
-        <p className="text-xs text-muted-foreground">{text("brings_repository")}</p>
+        <p className="text-xs text-muted-foreground">{msg("machine_handoff.brings_repository")}</p>
       )}
       <p className="text-xs text-pretty text-muted-foreground">
-        {text(code ? "stays" : "stays_no_code")}
+        {msg(code ? "machine_handoff.stays" : "machine_handoff.stays_no_code")}
       </p>
     </div>
   );
@@ -191,7 +192,7 @@ function Contents({
 
 function Loading() {
   return (
-    <div role="status" aria-label={text("loading")} className="flex flex-col gap-2">
+    <div role="status" aria-label={msg("machine_handoff.loading")} className="flex flex-col gap-2">
       {[0, 1].map((row) => (
         <div
           key={row}
@@ -200,7 +201,7 @@ function Loading() {
           <Bone className="size-4 rounded-full" />
           <Bone className="size-4" />
           <span className="text-sm">
-            <TextBone>{text("computers")}</TextBone>
+            <TextBone>{msg("machine_handoff.computers")}</TextBone>
           </span>
         </div>
       ))}

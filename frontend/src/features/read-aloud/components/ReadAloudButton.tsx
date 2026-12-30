@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Play, SpeakerHigh, Square } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
@@ -19,7 +19,7 @@ export function ReadAloudButton({
   onResume: () => void;
   onStop: () => void;
 }) {
-  const label = screenText("read_aloud")(`button_${state}`);
+  const label = msg(`read_aloud.button_${state}`);
   const Icon = { idle: SpeakerHigh, loading: null, playing: Square, paused: Play }[state];
   return (
     <TooltipButton tooltip={label} side="top">

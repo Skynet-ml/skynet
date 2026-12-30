@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Folder, Robot } from "@/shared/ui/icons";
 import { InfoRows, type InfoRow } from "@/shared/ui/info-rows";
@@ -28,21 +28,20 @@ export function PromptLinkDialog({
   /** Put the text in the draft. This never sends it. */
   onUse: () => void;
 }) {
-  const text = screenText("prompt_links");
   const model = [prompt.cli, prompt.model].filter(Boolean).join(" · ");
   const rows: InfoRow[] = [
     {
       icon: Folder,
-      label: text("repo"),
-      value: prompt.repo ?? text("no_repo"),
+      label: msg("prompt_links.repo"),
+      value: prompt.repo ?? msg("prompt_links.no_repo"),
       dir: prompt.repo ? "ltr" : undefined,
     },
-    ...(model ? [{ icon: Robot, label: text("model"), value: model, dir: "ltr" as const }] : []),
+    ...(model ? [{ icon: Robot, label: msg("prompt_links.model"), value: model, dir: "ltr" as const }] : []),
   ];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className={WIDTH}>
-        <DialogTitleRow title={text("title")} description={text("body")} />
+        <DialogTitleRow title={msg("prompt_links.title")} description={msg("prompt_links.body")} />
         <p
           dir="auto"
           tabIndex={0}
@@ -52,15 +51,15 @@ export function PromptLinkDialog({
         </p>
         <InfoRows rows={rows} className="text-sm" />
         {prompt.hidden > 0 && (
-          <InlineWarningRow message={text("hidden", { count: prompt.hidden })} />
+          <InlineWarningRow message={msg("prompt_links.hidden", { count: prompt.hidden })} />
         )}
-        {hasDraft && <InlineWarningRow message={text("has_draft")} />}
+        {hasDraft && <InlineWarningRow message={msg("prompt_links.has_draft")} />}
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-            {text("cancel")}
+            {msg("prompt_links.cancel")}
           </Button>
           <Button type="button" onClick={onUse}>
-            {text(hasDraft ? "replace" : "use")}
+            {msg(hasDraft ? "prompt_links.replace" : "prompt_links.use")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -76,17 +75,16 @@ export function PromptLinkErrorDialog({
   error: PromptLinkError | null;
   onClose: () => void;
 }) {
-  const text = screenText("prompt_links");
   return (
     <Dialog open={error !== null} onOpenChange={onClose}>
       <DialogContent className={WIDTH}>
         <DialogTitleRow
-          title={text("error_title")}
-          description={error && text(`error_${error}`, { max: PROMPT_LINK_MAX })}
+          title={msg("prompt_links.error_title")}
+          description={error && msg(`prompt_links.error_${error}`, { max: PROMPT_LINK_MAX })}
         />
         <DialogFooter>
           <Button type="button" className="col-span-full" onClick={onClose}>
-            {text("close")}
+            {msg("prompt_links.close")}
           </Button>
         </DialogFooter>
       </DialogContent>

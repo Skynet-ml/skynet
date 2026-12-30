@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import {
   ArrowRight,
   CheckCircle,
@@ -14,7 +15,6 @@ import {
 import { Byline, Markdown } from "@/shared/ui/repo-item";
 import { cn } from "@/shared/lib/utils";
 import type { IssueEvent } from "../types";
-import { text } from "./parts";
 
 const ICONS: Record<IssueEvent["kind"], Icon> = {
   comment: ChatText,
@@ -50,7 +50,7 @@ export function IssueActivity({ events }: { events: IssueEvent[] }) {
                 did={
                   event.kind === "comment"
                     ? undefined
-                    : text(`did_${event.kind}`, { what: event.what })
+                    : msg(`issues.did_${event.kind}`, { what: event.what })
                 }
               />
               {event.kind === "comment" && <Markdown body={event.body} />}

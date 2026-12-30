@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { AppWindow, ArrowUUpLeft } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Button } from "@/shared/ui/primitives/button";
@@ -14,7 +14,7 @@ export function PopOutItem({ onPopOut }: { onPopOut: () => void }) {
   return (
     <DropdownMenuItem onSelect={onPopOut}>
       <AppWindow className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      {screenText("pop_out")("open")}
+      {msg("pop_out.open")}
     </DropdownMenuItem>
   );
 }
@@ -29,7 +29,7 @@ export function PopOutWindow({
   onReturn: PopOutActions["onReturn"];
   children: ReactNode;
 }) {
-  const back = screenText("pop_out")("return");
+  const back = msg("pop_out.return");
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/40 ps-4 pe-2">
@@ -49,20 +49,19 @@ export function PopOutWindow({
 
 /** What the main window shows in place of a chat that is in its own window. */
 export function PoppedOutNotice({ onReturn, onShow }: PopOutActions) {
-  const text = screenText("pop_out");
   return (
     <EmptyState
       className="m-auto"
       icon={AppWindow}
-      title={text("away_title")}
-      description={text("away_body")}
+      title={msg("pop_out.away_title")}
+      description={msg("pop_out.away_body")}
     >
       <div className="flex flex-wrap justify-center gap-2">
         <Button type="button" onClick={onReturn}>
-          {text("return_here")}
+          {msg("pop_out.return_here")}
         </Button>
         <Button type="button" variant="ghost" onClick={onShow}>
-          {text("show")}
+          {msg("pop_out.show")}
         </Button>
       </div>
     </EmptyState>

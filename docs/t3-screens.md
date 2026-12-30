@@ -1,10 +1,8 @@
 # T3 screens: decisions and join notes
 
-One row per T3 Code feature that had no Skynet screen. Texts are in
-`.engine-i18n/<feature>.json`. From the pull request screen on, each screen has one
-layout: the structure of T3, adapted to the parts and styles of Skynet. Gilad asked
-for this, and asked to build them without a review of each one. Sample data and the preview page are in
-`frontend/src/app/blog/t3-preview/`. Remove that folder at the join.
+One row per T3 Code feature that had no Skynet screen. Texts are in the UI catalogs
+(`i18n/locales/ui/`). Each screen has one layout: the structure of T3, adapted to the
+parts and styles of Skynet. The sample data and the preview pages are removed.
 
 | Feature | Decision | Component files | Data and actions from the engine | Open points |
 | --- | --- | --- | --- | --- |
@@ -167,10 +165,5 @@ yet, and Gilad did not choose an order. They belong to screens that exist.
 - mcp-scope: `McpServers.tsx` shows only Skynet's own servers now. The user's own servers must come from the engine.
 - nested-commit: `WorkspaceChangesCard` in this worktree has no commit action. The action is in the Git card of the engine branch. Join this part with that card and its commit dialog, so there is one of each.
 - nested-commit: `changes.repositories(chatId)` gives the paths. `git.run` and `git.watchStatus` take only a chat now; they need a `repository` argument. The engine must also say which paths are submodules.
-- All screens: `screenText` (`screen-texts.ts`) becomes `msg`, and the texts of
-  `.engine-i18n/` go into the catalogs. `screen-texts.ts`, `load-texts.ts` and
-  `preview-frame.tsx` go away.
-- `app-pages.test.ts` fails on this branch, on purpose: it asks to add the preview
-  pages to the search. It passes again when the preview folder goes away.
 - diagnostics: the copied report has only the count and time of each error, not its text.
   If the engine can send an error code, add the code.

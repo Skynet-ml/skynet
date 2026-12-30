@@ -4,7 +4,7 @@ import { useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
 import { getActiveDir } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ArrowClockwise, CaretLeft, CaretRight, Pause, Play } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -77,7 +77,6 @@ function Progress({
 }
 
 function Story({ report, onClose }: StoryProps) {
-  const text = screenText("wrapped");
   const reduced = useReducedMotion();
   const slides = slidesOf(report);
   const last = slides.length - 1;
@@ -132,16 +131,16 @@ function Story({ report, onClose }: StoryProps) {
         <Button variant="ghost" onClick={() => (at === 0 ? onClose() : step(-1))}>
           <CaretRight className="ltr:hidden" aria-hidden="true" />
           <CaretLeft className="rtl:hidden" aria-hidden="true" />
-          {text(at === 0 ? "close" : "back")}
+          {msg(at === 0 ? "wrapped.close" : "wrapped.back")}
         </Button>
         <span className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-          {text("place", { at: at + 1, count: slides.length })}
+          {msg("wrapped.place", { at: at + 1, count: slides.length })}
           {at < last && (
-            <TooltipButton tooltip={text(playing ? "pause" : "play")}>
+            <TooltipButton tooltip={msg(playing ? "wrapped.pause" : "wrapped.play")}>
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label={text(playing ? "pause" : "play")}
+                aria-label={msg(playing ? "wrapped.pause" : "wrapped.play")}
                 onClick={() => setPlaying(!playing)}
               >
                 {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
@@ -152,11 +151,11 @@ function Story({ report, onClose }: StoryProps) {
         {at === last ? (
           <Button variant="outline" onClick={replay}>
             <ArrowClockwise aria-hidden="true" />
-            {text("replay")}
+            {msg("wrapped.replay")}
           </Button>
         ) : (
           <Button onClick={() => step(1)}>
-            {text("next")}
+            {msg("wrapped.next")}
             <CaretLeft className="ltr:hidden" aria-hidden="true" />
             <CaretRight className="rtl:hidden" aria-hidden="true" />
           </Button>
@@ -176,12 +175,11 @@ export function WrappedStory({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const text = screenText("wrapped");
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
-        <DialogTitle className="sr-only">{text("name", { year: report.year })}</DialogTitle>
-        <DialogDescription className="sr-only">{text("about")}</DialogDescription>
+        <DialogTitle className="sr-only">{msg("wrapped.name", { year: report.year })}</DialogTitle>
+        <DialogDescription className="sr-only">{msg("wrapped.about")}</DialogDescription>
         <Story report={report} onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>

@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -22,7 +23,7 @@ import { Segmented } from "@/shared/ui/segmented";
 import type { IssueActions, IssueDetail, IssueSummary, LinkedChat, Load } from "../types";
 import { IssueView } from "./IssueView";
 import { NewIssueDialog } from "./NewIssueDialog";
-import { LabelName, StateIcon, text } from "./parts";
+import { LabelName, StateIcon } from "./parts";
 
 type Scope = "everyone" | "assigned" | "opened" | "mentions";
 type StateFilter = "open" | "closed" | "all";
@@ -109,16 +110,16 @@ export function Issues({
       <Segmented
         size="sm"
         fitLabels
-        label={text("title")}
+        label={msg("issues.title")}
         value={scope}
         onChange={setScope}
         className={cn("w-full", !current && "md:w-[30rem]")}
-        options={SCOPES.map((value) => ({ value, label: text(value) }))}
+        options={SCOPES.map((value) => ({ value, label: msg(`issues.${value}`) }))}
       />
       <SearchField
         value={query}
         onValueChange={setQuery}
-        placeholder={text("search")}
+        placeholder={msg("issues.search")}
         className="min-w-40 flex-1"
       />
       <DropdownMenu>
@@ -127,31 +128,31 @@ export function Issues({
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={text("filter")}
+            aria-label={msg("issues.filter")}
             className={cn("max-lg:size-11", !narrowed && "text-muted-foreground")}
           >
             <FunnelSimple />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-44">
-          <DropdownMenuLabel>{text("state")}</DropdownMenuLabel>
+          <DropdownMenuLabel>{msg("issues.state")}</DropdownMenuLabel>
           {STATES.map((value) =>
-            choice(state === value, text(`filter_${value}`), () => setState(value)),
+            choice(state === value, msg(`issues.filter_${value}`), () => setState(value)),
           )}
           {repositories.length > 1 && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel>{text("repository")}</DropdownMenuLabel>
-              {choice(!repository, text("any_repository"), () => setRepository(null))}
+              <DropdownMenuLabel>{msg("issues.repository")}</DropdownMenuLabel>
+              {choice(!repository, msg("issues.any_repository"), () => setRepository(null))}
               {repositories.map((name) =>
                 choice(repository === name, name, () => setRepository(name)),
               )}
             </>
           )}
           <DropdownMenuSeparator />
-          <DropdownMenuLabel>{text("sort")}</DropdownMenuLabel>
+          <DropdownMenuLabel>{msg("issues.sort")}</DropdownMenuLabel>
           {SORTS.map((value) =>
-            choice(sort === value, text(`sort_${value}`), () => setSort(value)),
+            choice(sort === value, msg(`issues.sort_${value}`), () => setSort(value)),
           )}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -166,8 +167,8 @@ export function Issues({
       <EmptyState
         variant="compact"
         icon={WarningCircle}
-        title={text("failed")}
-        action={{ label: text("retry"), onClick: actions.reload }}
+        title={msg("issues.failed")}
+        action={{ label: msg("issues.retry"), onClick: actions.reload }}
       />
     );
   } else if (!issues.length) {
@@ -175,8 +176,8 @@ export function Issues({
       <EmptyState
         variant="compact"
         icon={Target}
-        title={text("empty")}
-        description={text("empty_more")}
+        title={msg("issues.empty")}
+        description={msg("issues.empty_more")}
       />
     );
   } else if (!shown.length) {
@@ -184,9 +185,9 @@ export function Issues({
       <EmptyState
         variant="compact"
         icon={Target}
-        title={text("no_match")}
+        title={msg("issues.no_match")}
         action={{
-          label: text("clear"),
+          label: msg("issues.clear"),
           onClick: () => {
             setQuery("");
             setState("open");
@@ -212,7 +213,7 @@ export function Issues({
         {onMore && (
           <div className="flex justify-center p-3">
             <Button type="button" variant="ghost" size="sm" onClick={onMore}>
-              {text("more")}
+              {msg("issues.more")}
             </Button>
           </div>
         )}
@@ -223,13 +224,13 @@ export function Issues({
   return (
     <>
       <ItemPage
-        title={text("title")}
+        title={msg("issues.title")}
         action={
           load === "ready" &&
           repositories.length > 0 && (
             <Button type="button" size="sm" onClick={() => setCreating(true)}>
               <Plus aria-hidden />
-              {text("new")}
+              {msg("issues.new")}
             </Button>
           )
         }
@@ -287,9 +288,9 @@ function IssueRow({
       </span>
       <span className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
         {people ? (
-          <span className="truncate">{text("assigned_to", { people })}</span>
+          <span className="truncate">{msg("issues.assigned_to", { people })}</span>
         ) : (
-          <span>{text("no_assignees")}</span>
+          <span>{msg("issues.no_assignees")}</span>
         )}
         {issue.labels.slice(0, 2).map((label) => (
           <LabelName key={label.name} {...label} />
@@ -297,7 +298,7 @@ function IssueRow({
         {issue.comments > 0 && (
           <span
             className="ms-auto inline-flex shrink-0 items-center gap-1 tabular-nums"
-            aria-label={text("comments", { n: issue.comments })}
+            aria-label={msg("issues.comments", { n: issue.comments })}
           >
             <ChatText aria-hidden className="size-3.5" />
             {issue.comments}

@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
@@ -25,7 +25,6 @@ export function CommitDialog({
   onRun: (request: CommitRequest) => void;
   onClose: () => void;
 }) {
-  const text = screenText("nested_commit");
   const id = useId();
   const { files, branch, defaultBranch = false } = repository;
   const [message, setMessage] = useState("");
@@ -41,24 +40,24 @@ export function CommitDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogTitleRow
-          title={text(step)}
+          title={msg(`nested_commit.${step}`)}
           description={
             <>
-              {text("repository")} <bdi dir="ltr">{name}</bdi>
+              {msg("nested_commit.repository")} <bdi dir="ltr">{name}</bdi>
               {" · "}
               {branch ? (
                 <>
-                  {text("branch")} <bdi dir="ltr">{branch}</bdi>
+                  {msg("nested_commit.branch")} <bdi dir="ltr">{branch}</bdi>
                 </>
               ) : (
-                text("no_branch")
+                msg("nested_commit.no_branch")
               )}
             </>
           }
         />
         <div className="space-y-1.5">
           <label htmlFor={`${id}-message`} className="text-sm font-medium">
-            {text("message")}
+            {msg("nested_commit.message")}
           </label>
           <Textarea
             id={`${id}-message`}
@@ -69,7 +68,7 @@ export function CommitDialog({
             onChange={(event) => setMessage(event.target.value)}
           />
           <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-            {text("message_hint")}
+            {msg("nested_commit.message_hint")}
           </p>
         </div>
         <div className="min-w-0 space-y-2">
@@ -77,7 +76,7 @@ export function CommitDialog({
             <SelectCheckbox
               checked={chosen.length === files.length}
               indeterminate={chosen.length > 0 && chosen.length < files.length}
-              ariaLabel={text("all_files")}
+              ariaLabel={msg("nested_commit.all_files")}
               onToggle={() =>
                 setLeft(
                   chosen.length === files.length
@@ -86,7 +85,7 @@ export function CommitDialog({
                 )
               }
             />
-            {text("files", { count: chosen.length, total: files.length })}
+            {msg("nested_commit.files", { count: chosen.length, total: files.length })}
           </div>
           <ul className="max-h-48 overflow-y-auto border border-border">
             {files.map(({ path, added, removed }) => (
@@ -116,10 +115,10 @@ export function CommitDialog({
         {branch !== null && (
           <div className="flex items-center justify-between gap-4 text-sm">
             <label htmlFor={`${id}-branch`} className="min-w-0 cursor-pointer">
-              {text("new_branch")}
+              {msg("nested_commit.new_branch")}
               {defaultBranch && (
                 <span className="block text-xs text-muted-foreground">
-                  {text("on_default", { branch })}
+                  {msg("nested_commit.on_default", { branch })}
                 </span>
               )}
             </label>
@@ -127,11 +126,11 @@ export function CommitDialog({
           </div>
         )}
         {branch === null && (
-          <p className="text-xs text-muted-foreground">{text("no_branch_help")}</p>
+          <p className="text-xs text-muted-foreground">{msg("nested_commit.no_branch_help")}</p>
         )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            {text("cancel")}
+            {msg("nested_commit.cancel")}
           </Button>
           <Button
             disabled={chosen.length === 0}
@@ -145,7 +144,7 @@ export function CommitDialog({
               })
             }
           >
-            {text(step)}
+            {msg(`nested_commit.${step}`)}
           </Button>
         </DialogFooter>
       </DialogContent>

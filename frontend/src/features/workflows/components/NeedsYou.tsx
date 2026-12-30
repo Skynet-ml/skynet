@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { QuestionChoices } from "@/shared/ui/agent";
@@ -9,7 +10,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Spinner } from "@/shared/ui/spinner";
 import type { RunActions, WorkflowQuestion, WorkflowRun } from "../types";
-import { Markdown, text } from "./parts";
+import { Markdown } from "./parts";
 
 /** The part at the foot of a run that waits for the user. */
 function Foot({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
@@ -74,9 +75,9 @@ export function QuestionBox({
         rows={2}
         value={reason}
         disabled={sending !== null}
-        aria-label={text("reason")}
+        aria-label={msg("workflows.reason")}
         aria-invalid={problem?.kind === "reason" || undefined}
-        placeholder={text("reason")}
+        placeholder={msg("workflows.reason")}
         className="min-h-16 text-sm"
         onChange={(event) => {
           setReason(event.target.value);
@@ -85,7 +86,7 @@ export function QuestionBox({
       />
       {problem && (
         <InlineErrorRow
-          message={text(problem.kind === "reason" ? "needs_reason" : "not_sent", {
+          message={msg(problem.kind === "reason" ? "workflows.needs_reason" : "workflows.not_sent", {
             choice: problem.choice,
           })}
         />
@@ -104,7 +105,7 @@ export function QuestionBox({
         {sending && (
           <span className="flex items-center gap-2 text-xs text-muted-foreground">
             <Spinner now className="size-3.5" />
-            {text("sending", { choice: sending })}
+            {msg("workflows.sending", { choice: sending })}
           </span>
         )}
       </div>
@@ -117,7 +118,7 @@ export function QuestionBox({
           onClick={() => actions.openChat(chatId)}
         >
           <ChatText aria-hidden />
-          {text("ask_first")}
+          {msg("workflows.ask_first")}
         </Button>
       )}
     </Foot>
@@ -127,18 +128,18 @@ export function QuestionBox({
 /** Why a run is paused, and how to go on. */
 export function PausedBox({ run, onResume }: { run: WorkflowRun; onResume: () => void }) {
   return (
-    <Foot title={run.step ? text("paused_at", { step: run.step }) : text("state_paused")}>
+    <Foot title={run.step ? msg("workflows.paused_at", { step: run.step }) : msg("workflows.state_paused")}>
       {run.detail && (
         <p dir="auto" className="text-sm break-words">
           {run.detail}
         </p>
       )}
       <p className="text-sm text-muted-foreground">
-        {text(run.retired ? "retired" : "resume_more")}
+        {msg(run.retired ? "workflows.retired" : "workflows.resume_more")}
       </p>
       {!run.retired && (
         <Button type="button" className="self-start max-lg:min-h-11" onClick={onResume}>
-          {text("resume")}
+          {msg("workflows.resume")}
         </Button>
       )}
     </Foot>

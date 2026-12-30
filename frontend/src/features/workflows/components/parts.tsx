@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
   CheckCircle,
@@ -20,7 +20,6 @@ import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import type { RunStatus } from "../types";
 
-export const text = screenText("workflows");
 
 export type MarkState = RunStatus | "failed" | "asks";
 

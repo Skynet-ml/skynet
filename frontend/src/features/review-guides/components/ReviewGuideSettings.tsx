@@ -2,14 +2,13 @@
 
 import * as React from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { BookOpenText, Cpu, TextAlignLeft } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { SettingsRow } from "@/shared/ui/settings-row";
 
-const text = screenText("review_guides");
 
 /** The rows of the settings page: guides on or off, who writes them, and how. */
 export function ReviewGuideSettings({
@@ -34,21 +33,21 @@ export function ReviewGuideSettings({
     <div>
       <SettingsRow
         icon={BookOpenText}
-        label={text("setting")}
-        description={text("setting_more")}
+        label={msg("review_guides.setting")}
+        description={msg("review_guides.setting_more")}
         inline
       >
-        <Switch checked={on} onCheckedChange={onToggle} aria-label={text("setting")} />
+        <Switch checked={on} onCheckedChange={onToggle} aria-label={msg("review_guides.setting")} />
       </SettingsRow>
       {on && (
         <>
-          <SettingsRow icon={Cpu} label={text("model")} description={text("model_more")}>
+          <SettingsRow icon={Cpu} label={msg("review_guides.model")} description={msg("review_guides.model_more")}>
             {modelMenu}
           </SettingsRow>
           <SettingsRow
             icon={TextAlignLeft}
-            label={text("instructions")}
-            description={text("instructions_more")}
+            label={msg("review_guides.instructions")}
+            description={msg("review_guides.instructions_more")}
           >
             {draft && (
               <Button
@@ -61,7 +60,7 @@ export function ReviewGuideSettings({
                   onInstructions("");
                 }}
               >
-                {text("reset")}
+                {msg("review_guides.reset")}
               </Button>
             )}
           </SettingsRow>
@@ -69,8 +68,8 @@ export function ReviewGuideSettings({
             dir="auto"
             rows={4}
             value={draft}
-            aria-label={text("instructions")}
-            placeholder={text("instructions_hint")}
+            aria-label={msg("review_guides.instructions")}
+            placeholder={msg("review_guides.instructions_hint")}
             className="text-sm"
             onChange={(event) => setDraft(event.target.value)}
             onBlur={save}

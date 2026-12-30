@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import {
   AgentRobot,
   AppleLogo,
@@ -13,7 +14,6 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { StatusPill } from "@/shared/ui/status-badge";
-import { text } from "../text";
 import type { Device, DeviceActions, DeviceGap, DevicesLoad, PlatformStatus } from "../types";
 import { DeviceList, DeviceListSkeleton } from "./DeviceList";
 
@@ -43,14 +43,14 @@ export function DevicesSettings({
     <div className="flex flex-col">
       <SettingsRow
         icon={AgentRobot}
-        label={text("agents")}
-        description={text("agents_hint")}
+        label={msg("devices.agents")}
+        description={msg("devices.agents_hint")}
         inline
       >
         <Switch
           checked={agentsAllowed}
           onCheckedChange={onAgentsAllowed}
-          aria-label={text("agents")}
+          aria-label={msg("devices.agents")}
         />
       </SettingsRow>
       {load === "ready" &&
@@ -60,20 +60,20 @@ export function DevicesSettings({
             <SettingsRow
               key={platform}
               icon={platform === "ios" ? AppleLogo : DeviceMobile}
-              label={text(`platform_${platform}`)}
-              description={text(gap ? `gap_${gap}` : `ready_${platform}`)}
+              label={msg(`devices.platform_${platform}`)}
+              description={msg(gap ? `devices.gap_${gap}` : `devices.ready_${platform}`)}
               inline={!page}
             >
               {page ? (
                 <Button asChild variant="outline" size="sm" className="self-start">
                   <a href={page} target="_blank" rel="noreferrer">
-                    {text(`get_${gap}`)}
+                    {msg(gap === "xcode" ? "devices.get_xcode" : "devices.get_android_sdk")}
                     <ArrowSquareOut className="size-3.5" aria-hidden="true" />
                   </a>
                 </Button>
               ) : (
                 <StatusPill tone={gap ? "pending" : "success"}>
-                  {text(gap ? "not_ready" : "ready")}
+                  {msg(gap ? "devices.not_ready" : "devices.ready")}
                 </StatusPill>
               )}
             </SettingsRow>
@@ -81,9 +81,9 @@ export function DevicesSettings({
         })}
       <section className="flex flex-col gap-2 py-3">
         <div className="flex min-h-8 items-center">
-          <SettingsHeading icon={DeviceMobile}>{text("on_this_computer")}</SettingsHeading>
+          <SettingsHeading icon={DeviceMobile}>{msg("devices.on_this_computer")}</SettingsHeading>
           <RetryIconButton
-            label={text("refresh")}
+            label={msg("devices.refresh")}
             icon={ArrowsClockwise}
             onClick={actions.refresh}
             disabled={load === "loading"}
@@ -92,13 +92,13 @@ export function DevicesSettings({
         <div className="ps-7">
           {load === "loading" && <DeviceListSkeleton />}
           {load === "failed" && (
-            <InlineErrorRow title={text("failed")} message={text("failed_hint")} />
+            <InlineErrorRow title={msg("devices.failed")} message={msg("devices.failed_hint")} />
           )}
           {load === "ready" &&
             (devices.length > 0 ? (
               <DeviceList devices={devices} actions={actions} />
             ) : (
-              <p className="text-xs text-muted-foreground">{text("settings_empty")}</p>
+              <p className="text-xs text-muted-foreground">{msg("devices.settings_empty")}</p>
             ))}
         </div>
       </section>

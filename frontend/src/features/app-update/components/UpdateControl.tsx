@@ -2,7 +2,7 @@
 
 import { updateProgressLabel } from "@/shared/layout/update-button";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { IconSwap } from "@/shared/ui/icon-swap";
 import { ArrowClockwise, DownloadSimple, WarningCircle } from "@/shared/ui/icons";
@@ -20,7 +20,6 @@ export function UpdateControl(props: {
   actions: UpdateActions;
 }) {
   const { state } = props;
-  const text = screenText("app_update");
   const { run, dialog } = useUpdateStep(props);
   // A check runs often and by itself, so the sidebar says nothing about it.
   if (state.kind === "current" || state.kind === "checking") return null;
@@ -28,8 +27,12 @@ export function UpdateControl(props: {
 
   const label =
     state.kind === "failed"
-      ? text(`failed_${state.step}_retry`)
-      : text(`${state.kind}_tip`, { version: state.version });
+      ? msg(
+          state.step === "install"
+            ? "app_update.failed_install_retry"
+            : "app_update.failed_download_retry",
+        )
+      : msg(`app_update.${state.kind}_tip`, { version: state.version });
   const detail =
     state.kind === "downloading"
       ? updateProgressLabel(state.progress, getActiveIntlLocale())

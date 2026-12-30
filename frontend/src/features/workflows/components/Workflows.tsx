@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -40,7 +41,7 @@ import type {
   WorkflowRunDetail,
 } from "../types";
 import { FileView, type FileDraft } from "./FileView";
-import { IconAction, RowBones, StateMark, text } from "./parts";
+import { IconAction, RowBones, StateMark } from "./parts";
 import { RunView } from "./RunView";
 
 type Tab = "waiting" | "runs" | "files";
@@ -141,9 +142,9 @@ export function Workflows({
       <EmptyState
         variant="compact"
         icon={WarningCircle}
-        title={text("failed")}
-        description={text("failed_more")}
-        action={{ label: text("retry"), onClick: onReload }}
+        title={msg("workflows.failed")}
+        description={msg("workflows.failed_more")}
+        action={{ label: msg("workflows.retry"), onClick: onReload }}
       />
     );
   } else if (tab === "files" ? !shownFiles.length : !shownRuns.length) {
@@ -151,9 +152,9 @@ export function Workflows({
       <EmptyState
         variant="compact"
         icon={FlowArrow}
-        title={text("no_match")}
+        title={msg("workflows.no_match")}
         action={{
-          label: text("clear"),
+          label: msg("workflows.clear"),
           onClick: () => {
             setQuery("");
             setWorkflow(null);
@@ -164,14 +165,16 @@ export function Workflows({
       <EmptyState
         variant="compact"
         icon={FlowArrow}
-        title={text(`empty_${tab}`)}
-        description={text(
-          tab === "runs" && !files.length ? "empty_files_more" : `empty_${tab}_more`,
+        title={msg(`workflows.empty_${tab}`)}
+        description={msg(
+          tab === "runs" && !files.length
+            ? "workflows.empty_files_more"
+            : `workflows.empty_${tab}_more`,
         )}
         action={
           tab !== "waiting" && !files.length
             ? {
-                label: text("new"),
+                label: msg("workflows.new"),
                 onClick: () => {
                   setTab("files");
                   setNaming(true);
@@ -215,7 +218,7 @@ export function Workflows({
   return (
     <div className="flex h-full min-h-0 w-full flex-1">
       <section
-        aria-label={text("title")}
+        aria-label={msg("workflows.title")}
         className={cn(
           "min-w-0 flex-col",
           current
@@ -224,9 +227,9 @@ export function Workflows({
         )}
       >
         <div className="flex min-h-15 items-center justify-between gap-2 px-4 pt-3 pb-2">
-          <h1 className="text-lg! font-semibold">{text("title")}</h1>
+          <h1 className="text-lg! font-semibold">{msg("workflows.title")}</h1>
           <IconAction
-            label={text("new")}
+            label={msg("workflows.new")}
             icon={Plus}
             disabled={load !== "ready"}
             onClick={() => {
@@ -239,20 +242,20 @@ export function Workflows({
           <Segmented
             size="sm"
             fitLabels
-            label={text("title")}
+            label={msg("workflows.title")}
             value={tab}
             onChange={pickTab}
             className={cn("w-full", !current && "md:w-96")}
             options={TABS.map((value) => ({
               value,
-              label: text(`tab_${value}`),
+              label: msg(`workflows.tab_${value}`),
               trailing: load === "ready" && <CountPill>{counts[value]}</CountPill>,
             }))}
           />
           <SearchField
             value={query}
             onValueChange={setQuery}
-            placeholder={text(tab === "files" ? "search_files" : "search")}
+            placeholder={msg(tab === "files" ? "workflows.search_files" : "workflows.search")}
             className="min-w-40 flex-1"
           />
           {tab !== "files" && (
@@ -281,7 +284,7 @@ export function Workflows({
           {tab === "files" && load === "ready" && files.length > 0 && (
             <p className="border-b border-border/40 px-4 py-3 text-xs text-muted-foreground">
               {/* Marks that keep the path left to right inside a Hebrew sentence. */}
-              {text("files_help", { directory: `\u2066${directory}\u2069` })}
+              {msg("workflows.files_help", { directory: `\u2066${directory}\u2069` })}
             </p>
           )}
           {body}
@@ -346,14 +349,14 @@ function RunFilter({
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label={text("filter")}
+          aria-label={msg("workflows.filter")}
           className={cn("max-lg:size-11", !workflow && !showSkipped && "text-muted-foreground")}
         >
           <FunnelSimple />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-48">
-        <DropdownMenuLabel>{text("filter_workflow")}</DropdownMenuLabel>
+        <DropdownMenuLabel>{msg("workflows.filter_workflow")}</DropdownMenuLabel>
         {[null, ...names].map((name) => (
           <DropdownMenuItem
             key={name ?? ""}
@@ -361,7 +364,7 @@ function RunFilter({
             aria-checked={workflow === name}
             onSelect={() => setWorkflow(name)}
           >
-            <bdi className="flex-1">{name ?? text("filter_all")}</bdi>
+            <bdi className="flex-1">{name ?? msg("workflows.filter_all")}</bdi>
             {mark(workflow === name)}
           </DropdownMenuItem>
         ))}
@@ -371,7 +374,7 @@ function RunFilter({
           aria-checked={showSkipped}
           onSelect={() => setShowSkipped(!showSkipped)}
         >
-          <span className="flex-1">{text("show_skipped")}</span>
+          <span className="flex-1">{msg("workflows.show_skipped")}</span>
           {mark(showSkipped)}
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -405,9 +408,9 @@ function ListRow({
 /** What a run does now, or how it ended. */
 function runNote(run: WorkflowRun, question: WorkflowQuestion | undefined) {
   if (question && run.status === "waiting") return question.title;
-  if (run.status === "paused" && run.step) return text("paused_at", { step: run.step });
+  if (run.status === "paused" && run.step) return msg("workflows.paused_at", { step: run.step });
   if ((run.status === "running" || run.status === "waiting") && run.step) return run.step;
-  return text(`state_${run.status}`);
+  return msg(`workflows.state_${run.status}`);
 }
 
 function RunRow({
@@ -425,7 +428,7 @@ function RunRow({
   const state = asks ? "asks" : run.status;
   return (
     <ListRow current={current} onOpen={onOpen}>
-      <StateMark state={state} label={text(`state_${state}`)} />
+      <StateMark state={state} label={msg(`workflows.state_${state}`)} />
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <bdi className="line-clamp-2 text-sm font-medium break-words">{run.title}</bdi>
         <span dir="auto" className="truncate text-start text-xs">
@@ -434,7 +437,7 @@ function RunRow({
         <span className="flex min-w-0 gap-3 text-xs text-muted-foreground">
           <bdi className="truncate">{run.workflow}</bdi>
           <span className="shrink-0">
-            {text(run.stepsDone === 1 ? "steps_one" : "steps_done", { n: run.stepsDone })}
+            {msg(run.stepsDone === 1 ? "workflows.steps_one" : "workflows.steps_done", { n: run.stepsDone })}
           </span>
           <span className="ms-auto shrink-0">{formatRelativeTime(run.updatedAt)}</span>
         </span>
@@ -471,19 +474,19 @@ function FileRow({
           </bdi>
           {unsaved && (
             <span className="ms-auto shrink-0 text-xs text-muted-foreground">
-              {text("unsaved")}
+              {msg("workflows.unsaved")}
             </span>
           )}
         </span>
-        {broken && <span className="text-xs">{text("problems")}</span>}
+        {broken && <span className="text-xs">{msg("workflows.problems")}</span>}
         {!broken && !file.workflows.length && (
-          <span className="text-xs text-muted-foreground">{text("defines_none")}</span>
+          <span className="text-xs text-muted-foreground">{msg("workflows.defines_none")}</span>
         )}
         {file.workflows.map((workflow) => (
           <span key={workflow.name} className="flex flex-wrap gap-x-3 text-xs">
             <bdi>{workflow.name}</bdi>
             <bdi className="text-muted-foreground">
-              {workflow.triggers.join(", ") || text("by_hand")}
+              {workflow.triggers.join(", ") || msg("workflows.by_hand")}
             </bdi>
           </span>
         ))}
@@ -524,7 +527,7 @@ function NewFile({
           dir="ltr"
           value={input}
           placeholder="release.ts"
-          aria-label={text("file_name")}
+          aria-label={msg("workflows.file_name")}
           aria-invalid={exists || undefined}
           className="min-w-0 flex-1"
           onChange={(event) => {
@@ -536,15 +539,15 @@ function NewFile({
           }}
         />
         <Button type="submit" disabled={!name || exists || state === "creating"}>
-          {text("create")}
+          {msg("workflows.create")}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel}>
-          {text("cancel")}
+          {msg("workflows.cancel")}
         </Button>
       </div>
       {(exists || state === "failed") && (
         <p role="alert" className="text-xs text-[var(--danger)]">
-          {text(exists ? "file_exists" : "save_failed")}
+          {msg(exists ? "workflows.file_exists" : "workflows.save_failed")}
         </p>
       )}
     </form>

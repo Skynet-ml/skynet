@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
@@ -42,7 +43,7 @@ import type {
   Load,
 } from "../types";
 import { IssueActivity } from "./IssueActivity";
-import { LabelName, StateIcon, stateName, text } from "./parts";
+import { LabelName, StateIcon, stateName } from "./parts";
 
 export interface IssueViewProps {
   issue: IssueSummary;
@@ -68,7 +69,7 @@ function StateButton({
   const [only] = others;
   if (!only) return null;
   const turns = others.every((state) => state.category !== now.category);
-  const label = text(!turns ? "change_state" : now.category === "open" ? "close" : "reopen");
+  const label = msg(!turns ? "issues.change_state" : now.category === "open" ? "issues.close" : "issues.reopen");
   if (others.length === 1)
     return (
       <Button type="button" size="sm" variant="secondary" onClick={() => onPick(only)}>
@@ -165,7 +166,7 @@ function EditIssue({
       <Input
         dir="auto"
         autoFocus
-        aria-label={text("name")}
+        aria-label={msg("issues.name")}
         value={name}
         className="max-lg:min-h-11"
         onChange={(event) => setName(event.target.value)}
@@ -173,17 +174,17 @@ function EditIssue({
       <Textarea
         dir="auto"
         rows={8}
-        aria-label={text("description")}
-        placeholder={text("description")}
+        aria-label={msg("issues.description")}
+        placeholder={msg("issues.description")}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
       />
       <div className="flex justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>
-          {text("cancel")}
+          {msg("issues.cancel")}
         </Button>
         <Button type="submit" size="sm" disabled={!name.trim()}>
-          {text("save")}
+          {msg("issues.save")}
         </Button>
       </div>
     </form>
@@ -209,7 +210,7 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
   return (
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex flex-col gap-2 border-b border-border/60 px-4 pt-4 pb-3">
-        {onBack && <BackLink label={text("back")} onClick={onBack} />}
+        {onBack && <BackLink label={msg("issues.back")} onClick={onBack} />}
         <div className="flex flex-wrap items-start justify-end gap-x-3 gap-y-2">
           <h2 dir="auto" className="min-w-60 flex-1 text-lg! font-semibold break-words">
             {issue.title}{" "}
@@ -218,13 +219,13 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
           <div className="flex items-center gap-1">
             {can("edit") && (
               <IconAction
-                label={text("edit")}
+                label={msg("issues.edit")}
                 icon={PencilSimple}
                 aria-pressed={editing}
                 onClick={() => setEditing(!editing)}
               />
             )}
-            <HostLink label={text("open_host")} url={issue.url} />
+            <HostLink label={msg("issues.open_host")} url={issue.url} />
             {ready && (
               <div className="ms-1 flex items-center gap-2">
                 {can("state") && (
@@ -235,7 +236,7 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                   />
                 )}
                 <Button type="button" size="sm" onClick={() => actions.startChat(id)}>
-                  {text("start")}
+                  {msg("issues.start")}
                 </Button>
               </div>
             )}
@@ -249,15 +250,15 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
           <bdi>{issue.repository}</bdi>
           <bdi>{issue.author}</bdi>
           <span>{formatRelativeTime(issue.createdAt)}</span>
-          {ready && !ready.can.length && <span>{text("read_only")}</span>}
+          {ready && !ready.can.length && <span>{msg("issues.read_only")}</span>}
         </div>
       </header>
       {load === "failed" ? (
         <EmptyState
           variant="compact"
           icon={WarningCircle}
-          title={text("failed_one")}
-          action={{ label: text("retry"), onClick: actions.reload }}
+          title={msg("issues.failed_one")}
+          action={{ label: msg("issues.retry"), onClick: actions.reload }}
         />
       ) : !ready ? (
         <LoadingState name="issue" skeleton={<ItemBones />} />
@@ -275,15 +276,15 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
               ) : ready.body ? (
                 <Markdown body={ready.body} />
               ) : (
-                <p className="text-sm text-muted-foreground">{text("no_description")}</p>
+                <p className="text-sm text-muted-foreground">{msg("issues.no_description")}</p>
               )}
             </div>
             <div className="min-w-0 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1">
               <Details issue={issue} detail={ready} free={free} actions={actions} />
             </div>
             <div className="min-w-0 max-w-3xl">
-              <section aria-label={text("activity")} className="flex flex-col gap-4">
-                <h3 className="text-sm! font-medium!">{text("activity")}</h3>
+              <section aria-label={msg("issues.activity")} className="flex flex-col gap-4">
+                <h3 className="text-sm! font-medium!">{msg("issues.activity")}</h3>
                 {ready.hasOlder && (
                   <Button
                     type="button"
@@ -292,22 +293,22 @@ export function IssueView({ issue, detail, load, chats, actions, onBack }: Issue
                     className="-ms-3 self-start"
                     onClick={() => actions.loadOlder(id)}
                   >
-                    {text("older")}
+                    {msg("issues.older")}
                   </Button>
                 )}
                 {ready.commentsFailed ? (
                   <p role="status" className="text-sm text-muted-foreground">
-                    {text("comments_failed")}
+                    {msg("issues.comments_failed")}
                   </p>
                 ) : ready.events.length ? (
                   <IssueActivity events={ready.events} />
                 ) : (
-                  <p className="text-sm text-muted-foreground">{text("no_activity")}</p>
+                  <p className="text-sm text-muted-foreground">{msg("issues.no_activity")}</p>
                 )}
                 {can("comment") && (
                   <WriteBox
-                    hint={text("comment_hint")}
-                    action={text("comment")}
+                    hint={msg("issues.comment_hint")}
+                    action={msg("issues.comment")}
                     onSend={(body) => actions.comment(id, body)}
                   />
                 )}
@@ -337,9 +338,9 @@ function Details({
   return (
     <div className="grid grid-cols-1 gap-x-10 gap-y-4 @md:grid-cols-2 @4xl:grid-cols-1">
       <Group
-        title={text("chats")}
-        empty={!chats.length && text("no_chats")}
-        change={text("link_chat")}
+        title={msg("issues.chats")}
+        empty={!chats.length && msg("issues.no_chats")}
+        change={msg("issues.link_chat")}
         menu={
           free.length > 0 &&
           free.map((chat) => (
@@ -356,7 +357,7 @@ function Details({
                 <bdi className="truncate">{chat.title}</bdi>
               </button>
               <IconAction
-                label={text("unlink_chat", { title: chat.title })}
+                label={msg("issues.unlink_chat", { title: chat.title })}
                 icon={LinkBreak}
                 onClick={() => actions.unlinkChat(id, chat.id)}
               />
@@ -365,7 +366,7 @@ function Details({
         </ul>
       </Group>
       {pulls.length > 0 && (
-        <Group title={text("pulls")} empty={false} change="">
+        <Group title={msg("issues.pulls")} empty={false} change="">
           <ul>
             {pulls.map((pull) => {
               const Glyph = pull.state === "merged" ? GitMerge : GitPullRequest;
@@ -374,14 +375,14 @@ function Details({
                   <button type="button" className={ROW} onClick={() => actions.openPull(pull.id)}>
                     <Glyph
                       role="img"
-                      aria-label={text(`pull_${pull.state}`)}
+                      aria-label={msg(`issues.pull_${pull.state}`)}
                       className={`size-4 shrink-0 ${PULL_COLOR[pull.state]}`}
                     />
                     <bdi className="truncate">{pull.title}</bdi>
                     <bdi className="shrink-0 text-muted-foreground">#{pull.number}</bdi>
                   </button>
                   {pull.closes && (
-                    <p className="ps-6 text-xs text-muted-foreground">{text("closes")}</p>
+                    <p className="ps-6 text-xs text-muted-foreground">{msg("issues.closes")}</p>
                   )}
                 </li>
               );
@@ -390,9 +391,9 @@ function Details({
         </Group>
       )}
       <Group
-        title={text("assignees")}
-        empty={!assignees.length && text("no_assignees")}
-        change={text("change_assignees")}
+        title={msg("issues.assignees")}
+        empty={!assignees.length && msg("issues.no_assignees")}
+        change={msg("issues.change_assignees")}
         menu={
           can.includes("assignees") &&
           people.map((person) => {
@@ -422,9 +423,9 @@ function Details({
         </p>
       </Group>
       <Group
-        title={text("labels")}
-        empty={!labels.length && text("no_labels")}
-        change={text("change_labels")}
+        title={msg("issues.labels")}
+        empty={!labels.length && msg("issues.no_labels")}
+        change={msg("issues.change_labels")}
         menu={
           can.includes("labels") &&
           allLabels.map((label) => {

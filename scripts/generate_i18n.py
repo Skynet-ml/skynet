@@ -89,7 +89,7 @@ PLURAL_CATEGORIES = frozenset({"zero", "one", "two", "few", "many", "other"})
 MESSAGE_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 # UI keys include auto-extracted, digit-leading segments (``...literal.16``),
 # so they use a looser dotted-identifier rule than the backend message keys.
-UI_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
+UI_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_-]+)+$")
 
 
 def _load_catalog() -> dict[str, Any]:

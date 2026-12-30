@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Sparkle } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -27,15 +27,14 @@ export function WrappedEntry({
   retrying?: boolean;
   onRetry: () => void;
 }) {
-  const text = screenText("wrapped");
   const [open, setOpen] = useState(false);
   if (failed)
     return (
       <div className="py-3">
         <InlineErrorRow
-          title={text("failed")}
-          message={text("failed_help")}
-          action={<RetryIconButton label={text("retry")} loading={retrying} onClick={onRetry} />}
+          title={msg("wrapped.failed")}
+          message={msg("wrapped.failed_help")}
+          action={<RetryIconButton label={msg("wrapped.retry")} loading={retrying} onClick={onRetry} />}
         />
       </div>
     );
@@ -44,20 +43,20 @@ export function WrappedEntry({
     <>
       <SettingsRow
         icon={Sparkle}
-        label={text("name", { year })}
+        label={msg("wrapped.name", { year })}
         description={
           report === null ? (
-            <TextBone>{text("about")}</TextBone>
+            <TextBone>{msg("wrapped.about")}</TextBone>
           ) : enough ? (
-            text("about")
+            msg("wrapped.about")
           ) : (
-            text("too_few", { count: report.prompts, least: MIN_PROMPTS })
+            msg("wrapped.too_few", { count: report.prompts, least: MIN_PROMPTS })
           )
         }
       >
         {(enough || report === null) && (
           <Button size="sm" variant="outline" disabled={!enough} onClick={() => setOpen(true)}>
-            {text("open")}
+            {msg("wrapped.open")}
           </Button>
         )}
       </SettingsRow>

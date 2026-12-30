@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { BackLink } from "@/shared/ui/back-link";
@@ -10,7 +11,7 @@ import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { LazyCodeEditor } from "@/shared/ui/lazy-code-editor";
 import { Button } from "@/shared/ui/primitives/button";
 import type { FileActions, WorkflowFile } from "../types";
-import { IconAction, text } from "./parts";
+import { IconAction } from "./parts";
 
 /** Text that is not saved, and the saved text it started from. */
 export interface FileDraft {
@@ -66,14 +67,14 @@ export function FileView({
   return (
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex flex-col gap-2 border-b border-border/60 px-4 pt-4 pb-3">
-        <BackLink label={text("back")} onClick={onBack} />
+        <BackLink label={msg("workflows.back")} onClick={onBack} />
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <h2 className="min-w-0 flex-1 text-lg! font-semibold break-all">
             <bdi dir="ltr">{file.name}</bdi>
           </h2>
           <div className="flex items-center gap-1">
             <IconAction
-              label={text("delete")}
+              label={msg("workflows.delete")}
               icon={Trash}
               disabled={saving}
               onClick={() => setDeleting(true)}
@@ -85,24 +86,24 @@ export function FileView({
               disabled={!dirty || saving}
               onClick={() => void save()}
             >
-              {text("save")}
+              {msg("workflows.save")}
             </Button>
           </div>
         </div>
         <p role="status" className="text-xs text-muted-foreground">
-          {text(state)}
+          {msg(`workflows.${state}`)}
         </p>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        {failed && <InlineErrorRow message={text("save_failed")} />}
+        {failed && <InlineErrorRow message={msg("workflows.save_failed")} />}
         {!dirty && file.problems.length > 0 && (
           <InlineErrorRow
-            title={text("problems")}
+            title={msg("workflows.problems")}
             message={
               <ul>
                 {file.problems.map((problem) => (
                   <li key={`${problem.line} ${problem.message}`}>
-                    {problem.line !== undefined && `${text("line", { n: problem.line })} `}
+                    {problem.line !== undefined && `${msg("workflows.line", { n: problem.line })} `}
                     <bdi dir="ltr">{problem.message}</bdi>
                   </li>
                 ))}
@@ -112,14 +113,14 @@ export function FileView({
         )}
         {moved && (
           <InlineWarningRow
-            title={text("moved")}
+            title={msg("workflows.moved")}
             message={
               <button
                 type="button"
                 className="cursor-pointer underline underline-offset-4 max-lg:min-h-11"
                 onClick={() => setDraft(undefined)}
               >
-                {text("moved_load")}
+                {msg("workflows.moved_load")}
               </button>
             }
           />
@@ -148,10 +149,10 @@ export function FileView({
         open={deleting}
         onOpenChange={setDeleting}
         variant="danger"
-        title={text("delete_ask")}
-        description={text("delete_more", { file: file.name })}
-        confirmLabel={text("delete")}
-        cancelLabel={text("keep")}
+        title={msg("workflows.delete_ask")}
+        description={msg("workflows.delete_more", { file: file.name })}
+        confirmLabel={msg("workflows.delete")}
+        cancelLabel={msg("workflows.keep")}
         onConfirm={() => {
           setDraft(undefined);
           actions.deleteFile(file.name);

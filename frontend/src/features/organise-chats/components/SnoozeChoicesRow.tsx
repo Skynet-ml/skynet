@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ClockCountdown, Plus, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
@@ -18,7 +18,6 @@ import {
 } from "../snooze-choices";
 import { SnoozeChoiceForm } from "./SnoozeChoiceForm";
 
-const text = screenText("organise_chats_settings");
 
 /** The words of one choice, such as "In 3 hours" or "Monday at 9:00 AM". */
 function choiceLabel(choice: SnoozeChoice, now: Date): string {
@@ -38,10 +37,10 @@ function choiceLabel(choice: SnoozeChoice, now: Date): string {
   const at = wakesAt(choice, now);
   const day =
     choice.day === "today" || choice.day === "tomorrow"
-      ? text(choice.day)
+      ? msg(`organise_chats_settings.${choice.day}`)
       : new Intl.DateTimeFormat(locale, { weekday: "long" }).format(at);
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(at);
-  return text("at", { day, time });
+  return msg("organise_chats_settings.at", { day, time });
 }
 
 /** The user's own list for the Snooze menu, with the soonest first. */
@@ -60,16 +59,16 @@ export function SnoozeChoicesRow({
       <SettingsRow
         inline
         icon={ClockCountdown}
-        label={text("snooze")}
-        description={text("snooze_description", { max: MAX_SNOOZE_CHOICES })}
+        label={msg("organise_chats_settings.snooze")}
+        description={msg("organise_chats_settings.snooze_description", { max: MAX_SNOOZE_CHOICES })}
       >
         {choices && !adding && !full && (
-          <TooltipButton tooltip={text("add")}>
+          <TooltipButton tooltip={msg("organise_chats_settings.add")}>
             <Button
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
-              aria-label={text("add")}
+              aria-label={msg("organise_chats_settings.add")}
               onClick={() => setAdding(true)}
             >
               <Plus aria-hidden />
@@ -77,7 +76,7 @@ export function SnoozeChoicesRow({
           </TooltipButton>
         )}
       </SettingsRow>
-      <ul className="flex flex-col pb-3 ps-7" aria-label={text("snooze")}>
+      <ul className="flex flex-col pb-3 ps-7" aria-label={msg("organise_chats_settings.snooze")}>
         {!choices &&
           [1, 2, 3].map((row) => (
             <li key={row} className="flex h-9 items-center">
@@ -85,7 +84,7 @@ export function SnoozeChoicesRow({
             </li>
           ))}
         {choices?.length === 0 && !adding && (
-          <li className="py-1.5 text-xs text-muted-foreground">{text("snooze_empty")}</li>
+          <li className="py-1.5 text-xs text-muted-foreground">{msg("organise_chats_settings.snooze_empty")}</li>
         )}
         {choices &&
           sortSnoozeChoices(choices, now).map(({ choice, passed }) => {
@@ -95,15 +94,15 @@ export function SnoozeChoicesRow({
                 <span className="min-w-0 flex-1">
                   {name}
                   {passed && (
-                    <span className="ps-2 text-xs text-muted-foreground">{text("passed")}</span>
+                    <span className="ps-2 text-xs text-muted-foreground">{msg("organise_chats_settings.passed")}</span>
                   )}
                 </span>
-                <TooltipButton tooltip={text("remove", { name })}>
+                <TooltipButton tooltip={msg("organise_chats_settings.remove", { name })}>
                   <Button
                     variant="ghost"
                     size="icon-sm"
                     className="text-muted-foreground hover:text-foreground"
-                    aria-label={text("remove", { name })}
+                    aria-label={msg("organise_chats_settings.remove", { name })}
                     onClick={() => onChange(choices.filter((other) => !sameChoice(other, choice)))}
                   >
                     <X aria-hidden />
@@ -112,7 +111,7 @@ export function SnoozeChoicesRow({
               </li>
             );
           })}
-        {full && <li className="py-1.5 text-xs text-muted-foreground">{text("full")}</li>}
+        {full && <li className="py-1.5 text-xs text-muted-foreground">{msg("organise_chats_settings.full")}</li>}
         {choices && adding && (
           <li>
             <SnoozeChoiceForm

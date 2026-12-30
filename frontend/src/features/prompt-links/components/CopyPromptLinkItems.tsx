@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { LinkSimple } from "@/shared/ui/icons";
 import { DropdownMenuItem } from "@/shared/ui/primitives/dropdown-menu";
 import { makePromptLink, PROMPT_LINK_MAX } from "../prompt-link";
@@ -20,7 +20,6 @@ export function CopyPromptLinkItems({
   context: PromptLinkContext;
   onCopy: (link: string) => void;
 }) {
-  const text = screenText("prompt_links");
   const plain = makePromptLink(origin, prompt);
   const full = makePromptLink(origin, prompt, context);
   const icon = <LinkSimple className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
@@ -28,18 +27,18 @@ export function CopyPromptLinkItems({
     return (
       <DropdownMenuItem disabled>
         {icon}
-        {text(prompt.trim() ? "copy_too_long" : "copy_empty", { max: PROMPT_LINK_MAX })}
+        {msg(prompt.trim() ? "prompt_links.copy_too_long" : "prompt_links.copy_empty", { max: PROMPT_LINK_MAX })}
       </DropdownMenuItem>
     );
   return (
     <>
       <DropdownMenuItem onSelect={() => onCopy(plain)}>
         {icon}
-        {text("copy")}
+        {msg("prompt_links.copy")}
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => onCopy(full)}>
         {icon}
-        {text("copy_context")}
+        {msg("prompt_links.copy_context")}
       </DropdownMenuItem>
     </>
   );

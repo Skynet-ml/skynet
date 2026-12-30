@@ -1,8 +1,8 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Check, Minus, Plus } from "@/shared/ui/icons";
-import { text } from "../text";
 import type { HomeWidget, WidgetElement, WidgetTone } from "../types";
 
 const TEXT_TONE: Record<WidgetTone, string> = {
@@ -26,7 +26,7 @@ export function PhonePreview({ widget }: { widget: HomeWidget }) {
   return (
     <div
       role="img"
-      aria-label={text("preview", { name: widget.title })}
+      aria-label={msg("home_widgets.preview", { name: widget.title })}
       className="w-64 shrink-0 border border-border bg-[var(--surface-3)] px-4 pt-8 pb-6"
     >
       <div

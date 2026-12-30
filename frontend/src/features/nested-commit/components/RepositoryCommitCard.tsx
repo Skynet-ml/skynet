@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { BusyLabel } from "@/shared/ui/spinner";
 import { CaretDown, Check, DotsThree, GitBranch } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -45,7 +45,6 @@ export function RepositoryCommitCard({
   onRetry,
   onRun,
 }: RepositoryCommitCardProps) {
-  const text = screenText("nested_commit");
   const [picked, setPicked] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"commit" | "commit_push" | null>(null);
 
@@ -53,8 +52,8 @@ export function RepositoryCommitCard({
     return (
       <div className="px-4 py-1">
         <InlineErrorRow
-          message={text("failed_load")}
-          action={<RetryIconButton label={text("retry")} loading={retrying} onClick={onRetry} />}
+          message={msg("nested_commit.failed_load")}
+          action={<RetryIconButton label={msg("nested_commit.retry")} loading={retrying} onClick={onRetry} />}
         />
       </div>
     );
@@ -63,7 +62,7 @@ export function RepositoryCommitCard({
       <SkeletonStatus className="px-4 py-1">
         <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm">
           <span className="min-w-0 flex-1">
-            <TextBone>{text("choose")}</TextBone>
+            <TextBone>{msg("nested_commit.choose")}</TextBone>
           </span>
           <Bone className="h-6 w-24" />
         </div>
@@ -86,18 +85,18 @@ export function RepositoryCommitCard({
   };
   const facts = (repository: RepositoryStatus) =>
     [
-      repository.files.length > 0 && text("changed", { count: repository.files.length }),
-      repository.ahead > 0 && text("ahead", { count: repository.ahead }),
+      repository.files.length > 0 && msg("nested_commit.changed", { count: repository.files.length }),
+      repository.ahead > 0 && msg("nested_commit.ahead", { count: repository.ahead }),
     ]
       .filter(Boolean)
-      .join(" · ") || text("clean");
+      .join(" · ") || msg("nested_commit.clean");
 
   if (!chosen && repositories.every((repository) => stepsOf(repository).length === 0))
     return (
       <div className="px-4 py-1">
         <p className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
           <GitBranch className="size-4 shrink-0" aria-hidden="true" />
-          {text("nothing")}
+          {msg("nested_commit.nothing")}
         </p>
       </div>
     );
@@ -112,7 +111,7 @@ export function RepositoryCommitCard({
                 <button
                   type="button"
                   aria-label={
-                    chosen ? text("repository_is", { name: nameOf(chosen) }) : text("choose")
+                    chosen ? msg("nested_commit.repository_is", { name: nameOf(chosen) }) : msg("nested_commit.choose")
                   }
                   className="press flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default pointer-coarse:min-h-11"
                 >
@@ -122,7 +121,7 @@ export function RepositoryCommitCard({
                       {nameOf(chosen)}
                     </bdi>
                   ) : (
-                    <span className="truncate">{text("choose")}</span>
+                    <span className="truncate">{msg("nested_commit.choose")}</span>
                   )}
                   <CaretDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                 </button>
@@ -143,12 +142,12 @@ export function RepositoryCommitCard({
                       </span>
                       <span className="block text-xs text-muted-foreground">
                         {[
-                          text(
+                          msg(
                             repository.path === ""
-                              ? "main"
+                              ? "nested_commit.main"
                               : repository.submodule
-                                ? "submodule"
-                                : "nested",
+                                ? "nested_commit.submodule"
+                                : "nested_commit.nested",
                           ),
                           facts(repository),
                         ].join(" · ")}
@@ -162,7 +161,7 @@ export function RepositoryCommitCard({
             <span className="min-w-0 truncate text-xs text-muted-foreground">
               {chosen && (
                 <>
-                  {chosen.branch ? <bdi dir="ltr">{chosen.branch}</bdi> : text("no_branch")}
+                  {chosen.branch ? <bdi dir="ltr">{chosen.branch}</bdi> : msg("nested_commit.no_branch")}
                   {" · "}
                   {facts(chosen)}
                 </>
@@ -172,19 +171,19 @@ export function RepositoryCommitCard({
           {first && (
             <Button size="xs" disabled={working} onClick={() => start(first)}>
               <BusyLabel busy={working} name={`git-${first}`}>
-                {text(first)}
+                {msg(`nested_commit.${first}`)}
               </BusyLabel>
             </Button>
           )}
           {others.length > 0 && (
             <DropdownMenu>
-              <TooltipButton tooltip={text("more")}>
+              <TooltipButton tooltip={msg("nested_commit.more")}>
                 <DropdownMenuTrigger asChild>
                   <Button
                     size="icon-xs"
                     variant="ghost"
                     disabled={working}
-                    aria-label={text("more")}
+                    aria-label={msg("nested_commit.more")}
                   >
                     <DotsThree aria-hidden="true" />
                   </Button>
@@ -193,7 +192,7 @@ export function RepositoryCommitCard({
               <DropdownMenuContent align="end">
                 {others.map((step) => (
                   <DropdownMenuItem key={step} onSelect={() => start(step)}>
-                    {text(step)}
+                    {msg(`nested_commit.${step}`)}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -202,21 +201,21 @@ export function RepositoryCommitCard({
         </div>
         {shown?.state === "working" && (
           <p role="status" className={`${LINE} text-muted-foreground`}>
-            {text(`phase_${shown.phase}`)}
+            {msg(`nested_commit.phase_${shown.phase}`)}
           </p>
         )}
         {shown?.state === "done" && (
           <p role="status" className={`${LINE} text-muted-foreground`}>
-            {text(`done_${shown.step}`)}{" "}
+            {msg(`nested_commit.done_${shown.step}`)}{" "}
             {chosen?.submodule && shown.step !== "push" && main && (
               <>
-                {text("main_too")}{" "}
+                {msg("nested_commit.main_too")}{" "}
                 <button
                   type="button"
                   className="cursor-pointer text-foreground underline underline-offset-4"
                   onClick={() => setPicked("")}
                 >
-                  {text("go_main")}
+                  {msg("nested_commit.go_main")}
                 </button>
               </>
             )}
@@ -224,7 +223,7 @@ export function RepositoryCommitCard({
         )}
         {shown?.state === "failed" && (
           <div role="alert" className={LINE}>
-            <p className="text-destructive">{text("failed")}</p>
+            <p className="text-destructive">{msg("nested_commit.failed")}</p>
             {shown.output && (
               <pre
                 dir="ltr"

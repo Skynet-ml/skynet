@@ -5,7 +5,7 @@ import { useState } from "react";
 import { updateProgressLabel } from "@/shared/layout/update-button";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { ArrowsClockwise, Stack } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
@@ -46,7 +46,6 @@ export function UpdateSettings({
   actions: UpdateActions;
 }) {
   const { state, actions } = update;
-  const text = screenText("app_update");
   const { run, dialog } = useUpdateStep(update);
   const [nextChannel, setNextChannel] = useState<UpdateChannel | null>(null);
   const failed = state.kind === "failed";
@@ -54,28 +53,28 @@ export function UpdateSettings({
   const status =
     state.kind === "current"
       ? checkedAt
-        ? text("current", { time: formatRelativeTime(checkedAt) })
-        : text("never_checked")
+        ? msg("app_update.current", { time: formatRelativeTime(checkedAt) })
+        : msg("app_update.never_checked")
       : state.kind === "failed"
         ? null
-        : text(`${state.kind}_line`, { version: "version" in state ? state.version : "" });
+        : msg(`app_update.${state.kind}_line`, { version: "version" in state ? state.version : "" });
   const action =
     state.kind === "available"
-      ? text("download")
+      ? msg("app_update.download")
       : state.kind === "ready" || state.kind === "installing"
-        ? text("restart_now")
-        : text("check");
+        ? msg("app_update.restart_now")
+        : msg("app_update.check");
   return (
     <div>
       <SettingsRow
         icon={ArrowsClockwise}
-        label={text("title")}
+        label={msg("app_update.title")}
         description={
           version === null ? (
-            <TextBone>{text("installed", { version: "1.00.0" })}</TextBone>
+            <TextBone>{msg("app_update.installed", { version: "1.00.0" })}</TextBone>
           ) : (
             <span className="flex flex-col gap-0.5">
-              <span>{text("installed", { version })}</span>
+              <span>{msg("app_update.installed", { version })}</span>
               {status && <span role="status">{status}</span>}
             </span>
           )
@@ -97,7 +96,7 @@ export function UpdateSettings({
       {state.kind === "downloading" && (
         <div className="space-y-1 py-3 sm:ps-7">
           <TaskProgress
-            aria-label={text("downloading_line", { version: state.version })}
+            aria-label={msg("app_update.downloading_line", { version: state.version })}
             value={state.progress?.received}
             max={state.progress?.total}
           />
@@ -109,20 +108,20 @@ export function UpdateSettings({
       {failed && (
         <div className="py-3">
           <InlineErrorRow
-            message={text(`failed_${state.step}`)}
+            message={msg(`app_update.failed_${state.step}`)}
             action={
               <Button size="xs" variant="outline" onClick={run ?? undefined}>
-                {text("retry")}
+                {msg("app_update.retry")}
               </Button>
             }
           />
         </div>
       )}
-      <SettingsRow icon={Stack} label={text("channel")} description={text(`${channel}_help`)}>
+      <SettingsRow icon={Stack} label={msg("app_update.channel")} description={msg(`app_update.${channel}_help`)}>
         <Select value={channel} onValueChange={(value) => setNextChannel(value as UpdateChannel)}>
           <SelectTrigger
             size="sm"
-            aria-label={text("channel")}
+            aria-label={msg("app_update.channel")}
             className={`${TOUCH_FIELD_SM} ${SETTINGS_SELECT_CLASS}`}
           >
             <SelectValue />
@@ -130,7 +129,7 @@ export function UpdateSettings({
           <SelectContent>
             {CHANNELS.map((option) => (
               <SelectItem key={option} value={option}>
-                {text(option)}
+                {msg(`app_update.${option}`)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -139,10 +138,10 @@ export function UpdateSettings({
       <ConfirmDialog
         open={nextChannel !== null}
         onOpenChange={(open) => !open && setNextChannel(null)}
-        title={text(nextChannel === "preview" ? "to_preview" : "to_stable")}
-        description={text(nextChannel === "preview" ? "to_preview_help" : "to_stable_help")}
-        confirmLabel={text("switch")}
-        cancelLabel={text("cancel")}
+        title={msg(nextChannel === "preview" ? "app_update.to_preview" : "app_update.to_stable")}
+        description={msg(nextChannel === "preview" ? "app_update.to_preview_help" : "app_update.to_stable_help")}
+        confirmLabel={msg("app_update.switch")}
+        cancelLabel={msg("app_update.cancel")}
         onConfirm={() => {
           if (nextChannel) onChannelChange(nextChannel);
           setNextChannel(null);

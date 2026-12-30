@@ -2,10 +2,9 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import type { QuitShortcut } from "../types";
 
-const text = screenText("desktop_behaviour");
 
 /** The app's question after the quit shortcut: hold it, or press it again. It goes away by itself. */
 export function QuitNotice({
@@ -33,7 +32,7 @@ export function QuitNotice({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
           >
-            {text(`notice_${mode}`, { shortcut: `\u2068${shortcut}\u2069` })}
+            {msg(`desktop_behaviour.notice_${mode}`, { shortcut: `\u2068${shortcut}\u2069` })}
           </motion.p>
         )}
       </AnimatePresence>

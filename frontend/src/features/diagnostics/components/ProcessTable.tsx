@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { formatBytes } from "@/shared/lib/formatters";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { XSquare } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -25,7 +25,6 @@ export function ProcessTable({
   stopping: number[];
   onStop: (pid: number) => void;
 }) {
-  const text = screenText("diagnostics");
   const [asked, setAsked] = useState<ProcessInfo | null>(null);
   const byPid = new Map(processes.map((item) => [item.pid, item]));
   const rows = processes.map(
@@ -40,21 +39,21 @@ export function ProcessTable({
         initialSort="cpu"
         initialDir="desc"
         columns={[
-          { key: "name", label: text("name"), className: "font-medium" },
-          { key: "cpu", label: text("cpu"), render: (row) => `${row.cpu.toFixed(1)}%` },
+          { key: "name", label: msg("diagnostics.name"), className: "font-medium" },
+          { key: "cpu", label: msg("diagnostics.cpu"), render: (row) => `${row.cpu.toFixed(1)}%` },
           {
             key: "memoryBytes",
-            label: text("memory"),
+            label: msg("diagnostics.memory"),
             render: (row) => formatBytes(row.memoryBytes),
           },
-          { key: "pid", label: text("pid") },
+          { key: "pid", label: msg("diagnostics.pid") },
           {
             key: "stop",
-            label: text("action"),
+            label: msg("diagnostics.action"),
             render: ({ pid }) => {
               const item = byPid.get(pid);
               if (!item?.canStop) return null;
-              const label = text("stop_name", { name: item.name });
+              const label = msg("diagnostics.stop_name", { name: item.name });
               const busy = stopping.includes(pid);
               return (
                 <TooltipButton tooltip={label}>
@@ -74,7 +73,7 @@ export function ProcessTable({
           },
           {
             key: "command",
-            label: text("command"),
+            label: msg("diagnostics.command"),
             render: ({ pid }) => (
               <bdi
                 dir="ltr"
@@ -91,10 +90,10 @@ export function ProcessTable({
         open={asked !== null}
         onOpenChange={(open) => !open && setAsked(null)}
         variant="danger"
-        title={text("stop_title", { name: asked?.name ?? "" })}
-        description={text("stop_help")}
-        confirmLabel={text("stop")}
-        cancelLabel={text("cancel")}
+        title={msg("diagnostics.stop_title", { name: asked?.name ?? "" })}
+        description={msg("diagnostics.stop_help")}
+        confirmLabel={msg("diagnostics.stop")}
+        cancelLabel={msg("diagnostics.cancel")}
         onConfirm={() => {
           if (asked) onStop(asked.pid);
           setAsked(null);

@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import type { ComponentType, KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { useRef } from "react";
 
@@ -21,7 +22,6 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Bone } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WaitProgress } from "@/shared/ui/wait-progress";
-import { text } from "../text";
 import type { Device, DeviceActions, DeviceButton, DevicesLoad } from "../types";
 import { DeviceList, DeviceListSkeleton } from "./DeviceList";
 
@@ -104,24 +104,24 @@ function Picker({ load, devices, onOpen, actions, onSettings }: DeviceTabProps) 
   return (
     <>
       <div className={BAR}>
-        <p className="min-w-0 flex-1 truncate px-1 text-[13px] font-medium">{text("title")}</p>
+        <p className="min-w-0 flex-1 truncate px-1 text-[13px] font-medium">{msg("devices.title")}</p>
         <ToolButton
-          label={text("refresh")}
+          label={msg("devices.refresh")}
           icon={ArrowsClockwise}
           onClick={actions.refresh}
           disabled={load === "loading"}
         />
       </div>
       {load === "failed" ? (
-        <Message icon={WarningCircle} title={text("failed")} description={text("failed_hint")}>
+        <Message icon={WarningCircle} title={msg("devices.failed")} description={msg("devices.failed_hint")}>
           <Button variant="outline" size="sm" onClick={actions.refresh}>
-            {text("retry")}
+            {msg("devices.retry")}
           </Button>
         </Message>
       ) : empty ? (
-        <Message icon={DeviceMobile} title={text("empty")} description={text("empty_hint")}>
+        <Message icon={DeviceMobile} title={msg("devices.empty")} description={msg("devices.empty_hint")}>
           <Button variant="outline" size="sm" onClick={onSettings}>
-            {text("see_missing")}
+            {msg("devices.see_missing")}
           </Button>
         </Message>
       ) : (
@@ -168,7 +168,7 @@ function OpenDevice({
     <>
       <div className={BAR}>
         <ToolButton
-          label={text("back_to_list")}
+          label={msg("devices.back_to_list")}
           icon={CaretLeft}
           className="rtl:-scale-x-100"
           onClick={() => onOpen(null)}
@@ -179,16 +179,16 @@ function OpenDevice({
         >
           <bdi>{name}</bdi>
         </p>
-        <ToolButton label={text("picture")} icon={ImageIcon} onClick={onPicture} disabled={!on} />
+        <ToolButton label={msg("devices.picture")} icon={ImageIcon} onClick={onPicture} disabled={!on} />
         <ToolButton
-          label={text("rotate")}
+          label={msg("devices.rotate")}
           icon={ArrowClockwise}
           onClick={onRotate}
           disabled={!on}
         />
         {!physical && (
           <ToolButton
-            label={text("turn_off")}
+            label={msg("devices.turn_off")}
             icon={Power}
             onClick={() => actions.stop(id)}
             disabled={state === "off"}
@@ -201,28 +201,28 @@ function OpenDevice({
           className="flex h-[38px] shrink-0 items-center gap-2.5 border-b border-border px-3 text-[13px] text-muted-foreground"
         >
           <AgentRobot className="size-4 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">{text("agent_drives")}</span>
+          <span className="min-w-0 flex-1 truncate">{msg("devices.agent_drives")}</span>
           <Button variant="ghost" size="xs" onClick={onTakeOver}>
-            {text("take_over")}
+            {msg("devices.take_over")}
           </Button>
         </div>
       )}
       {state === "starting" && <Starting key={id} name={name} />}
       {state === "off" && (
-        <Message icon={Power} title={text("is_off", { name })} description={text("is_off_hint")}>
+        <Message icon={Power} title={msg("devices.is_off", { name })} description={msg("devices.is_off_hint")}>
           <Button size="sm" onClick={() => actions.start(id)}>
-            {text("start")}
+            {msg("devices.start")}
           </Button>
         </Message>
       )}
       {state === "lost" && (
         <Message
           icon={WarningCircle}
-          title={text("lost", { name })}
-          description={text(physical ? "lost_phone_hint" : "lost_hint")}
+          title={msg("devices.lost", { name })}
+          description={msg(physical ? "devices.lost_phone_hint" : "devices.lost_hint")}
         >
           <Button variant="outline" size="sm" onClick={() => actions.start(id)}>
-            {text("reconnect")}
+            {msg("devices.reconnect")}
           </Button>
         </Message>
       )}
@@ -235,15 +235,15 @@ function OpenDevice({
           <div dir="ltr" className="flex h-12 shrink-0 items-center justify-center gap-6">
             {platform === "android" && (
               <ToolButton
-                label={text("button_back")}
+                label={msg("devices.button_back")}
                 icon={CaretLeft}
                 onClick={() => onButton("back")}
               />
             )}
-            <ToolButton label={text("button_home")} icon={House} onClick={() => onButton("home")} />
+            <ToolButton label={msg("devices.button_home")} icon={House} onClick={() => onButton("home")} />
             {platform === "android" && (
               <ToolButton
-                label={text("button_recents")}
+                label={msg("devices.button_recents")}
                 icon={Rows}
                 onClick={() => onButton("recents")}
               />
@@ -283,7 +283,7 @@ function Screen({
     <div className="[container-type:size] flex min-h-0 flex-1 items-center justify-center overflow-hidden mx-4 mt-4">
       <div
         role="application"
-        aria-label={text("screen", { name })}
+        aria-label={msg("devices.screen", { name })}
         tabIndex={0}
         dir="ltr"
         className="relative cursor-pointer touch-none select-none overflow-hidden border border-border bg-[var(--surface-1)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -316,7 +316,7 @@ function Starting({ name }: { name: string }) {
       className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 p-6"
     >
       <Bone className="aspect-[9/19] h-[min(20rem,60%)]" />
-      <WaitProgress wait={wait} label={text("starting", { name })} className="max-w-xs" />
+      <WaitProgress wait={wait} label={msg("devices.starting", { name })} className="max-w-xs" />
     </div>
   );
 }

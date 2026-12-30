@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import { CaretDown } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -9,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 import type { IssueSummary } from "../types";
-import { StateIcon, text } from "./parts";
+import { StateIcon } from "./parts";
 
 const CLASS = "gap-1.5 max-lg:min-h-11";
 
@@ -30,7 +31,7 @@ export function ChatIssueLinks({
         variant="ghost"
         size="sm"
         className={CLASS}
-        aria-label={text("open_issue", { key: first.key, title: first.title })}
+        aria-label={msg("issues.open_issue", { key: first.key, title: first.title })}
         onClick={() => onOpen(first.id)}
       >
         <StateIcon state={first.state} />
@@ -42,7 +43,7 @@ export function ChatIssueLinks({
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="ghost" size="sm" className={CLASS}>
           <StateIcon state={first.state} />
-          {text("many", { n: issues.length })}
+          {msg("issues.many", { n: issues.length })}
           <CaretDown aria-hidden className="size-3.5" />
         </Button>
       </DropdownMenuTrigger>

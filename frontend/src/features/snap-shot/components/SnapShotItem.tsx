@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { Crosshair } from "@/shared/ui/icons";
 import { DropdownMenuItem } from "@/shared/ui/primitives/dropdown-menu";
 import { ShortcutKeys } from "./ShortcutKeys";
@@ -10,7 +10,7 @@ export function SnapShotItem({ shortcut, onOpen }: { shortcut?: string; onOpen: 
   return (
     <DropdownMenuItem onSelect={onOpen}>
       <Crosshair className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <span className="flex-1">{screenText("snap_shot")("take")}</span>
+      <span className="flex-1">{msg("snap_shot.take")}</span>
       {shortcut && <ShortcutKeys shortcut={shortcut} />}
     </DropdownMenuItem>
   );

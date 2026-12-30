@@ -1,16 +1,19 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import { DeviceMobile, Play, Square } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Bone, TextBone } from "@/shared/ui/skeleton";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { text } from "../text";
 import type { Device, DeviceActions, DeviceState } from "../types";
 
 const TONE = { off: "cancelled", starting: "running", on: "success", lost: "failed" } as const;
 
-const GROUPS: Array<{ name: string; has: (device: Device) => boolean }> = [
+const GROUPS: Array<{
+  name: "group_running" | "group_phones" | "group_ios" | "group_android";
+  has: (device: Device) => boolean;
+}> = [
   { name: "group_running", has: (d) => d.state !== "off" },
   { name: "group_phones", has: (d) => d.state === "off" && d.physical },
   {
@@ -25,7 +28,7 @@ const GROUPS: Array<{ name: string; has: (device: Device) => boolean }> = [
 
 export function DeviceStatus({ state, physical }: { state: DeviceState; physical: boolean }) {
   const name = physical && state === "on" ? "connected" : state;
-  return <StatusPill tone={TONE[state]}>{text(`state_${name}`)}</StatusPill>;
+  return <StatusPill tone={TONE[state]}>{msg(`devices.state_${name}`)}</StatusPill>;
 }
 
 /** The devices in groups, the running ones first. A row opens the device, and its button starts or stops it. */
@@ -45,8 +48,8 @@ export function DeviceList({
         const rows = devices.filter(has);
         if (rows.length === 0) return null;
         return (
-          <section key={name} aria-label={text(name)}>
-            <p className="pb-1 text-xs text-muted-foreground">{text(name)}</p>
+          <section key={name} aria-label={msg(`devices.${name}`)}>
+            <p className="pb-1 text-xs text-muted-foreground">{msg(`devices.${name}`)}</p>
             <ul>
               {rows.map((device) => (
                 <DeviceRow key={device.id} device={device} actions={actions} onOpen={onOpen} />
@@ -70,7 +73,7 @@ function DeviceRow({
 }) {
   const { id, name, version, physical, state } = device;
   const running = state !== "off";
-  const label = text(running ? "stop_named" : "start_named", { name });
+  const label = msg(running ? "devices.stop_named" : "devices.start_named", { name });
   const Icon = running ? Square : Play;
   const about = (
     <>
@@ -120,7 +123,7 @@ function DeviceRow({
 
 export function DeviceListSkeleton() {
   return (
-    <div role="status" aria-label={text("loading")} className="flex flex-col">
+    <div role="status" aria-label={msg("devices.loading")} className="flex flex-col">
       {[0, 1, 2, 3].map((row) => (
         <div
           key={row}

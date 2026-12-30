@@ -1,7 +1,6 @@
 "use client";
 
 import { msg } from "@/shared/lib/messages";
-import { screenText } from "@/shared/lib/screen-texts";
 import { LinkSimple, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -11,7 +10,7 @@ export function PromptLinkNote({ onDismiss }: { onDismiss: () => void }) {
   return (
     <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
       <LinkSimple className="size-3.5 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 flex-1">{screenText("prompt_links")("note")}</span>
+      <span className="min-w-0 flex-1">{msg("prompt_links.note")}</span>
       <TooltipButton tooltip={msg("shared.dismiss")}>
         <Button
           type="button"

@@ -1,10 +1,9 @@
 "use client";
 
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import type { AskDialogProps } from "../types";
 
-const text = screenText("desktop_behaviour");
 
 export function DeleteChatDialog({ title, ...dialog }: AskDialogProps & { title: string }) {
   return (
@@ -13,12 +12,12 @@ export function DeleteChatDialog({ title, ...dialog }: AskDialogProps & { title:
       variant="danger"
       title={
         <span dir="auto" className="break-words">
-          {text("delete_title", { title })}
+          {msg("desktop_behaviour.delete_title", { title })}
         </span>
       }
-      description={text("delete_text")}
-      confirmLabel={text("delete_confirm")}
-      cancelLabel={text("cancel")}
+      description={msg("desktop_behaviour.delete_text")}
+      confirmLabel={msg("desktop_behaviour.delete_confirm")}
+      cancelLabel={msg("desktop_behaviour.cancel")}
     />
   );
 }
@@ -29,10 +28,10 @@ export function CloseTerminalDialog({ command, ...dialog }: AskDialogProps & { c
     <ConfirmDialog
       {...dialog}
       variant="danger"
-      title={text("terminal_title")}
-      description={text("terminal_text")}
-      confirmLabel={text("terminal_confirm")}
-      cancelLabel={text("cancel")}
+      title={msg("desktop_behaviour.terminal_title")}
+      description={msg("desktop_behaviour.terminal_text")}
+      confirmLabel={msg("desktop_behaviour.terminal_confirm")}
+      cancelLabel={msg("desktop_behaviour.cancel")}
     >
       <code
         dir="ltr"

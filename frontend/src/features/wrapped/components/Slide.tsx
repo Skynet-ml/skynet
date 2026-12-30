@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { monthlyPace, type SlideId } from "../lib/slides";
 import type { WrappedReport } from "../types";
 import { Bars, Columns, Runs } from "./visuals";
@@ -42,13 +42,12 @@ function formats() {
 }
 
 function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content | null {
-  const text = screenText("wrapped");
   const f = formats();
   switch (id) {
     case "start":
       return {
-        headline: text("start", { year: report.year, count: f.count(report.prompts) }),
-        detail: text("start_more", {
+        headline: msg("wrapped.start", { year: report.year, count: f.count(report.prompts) }),
+        detail: msg("wrapped.start_more", {
           chats: f.count(report.chatsDone),
           days: f.count(report.daily.length),
         }),
@@ -57,14 +56,14 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const [first] = report.mainModels ?? [];
       if (!first) return null;
       return {
-        headline: text("models", { model: first.model }),
-        detail: text("models_more", { days: f.count(first.days) }),
+        headline: msg("wrapped.models", { model: first.model }),
+        detail: msg("wrapped.models_more", { days: f.count(first.days) }),
         visual: (
           <Bars
             marks={(report.mainModels ?? []).slice(0, 5).map(({ model, days }) => ({
               label: model,
               value: days,
-              shown: text("days", { count: f.count(days) }),
+              shown: msg("wrapped.days", { count: f.count(days) }),
             }))}
           />
         ),
@@ -74,13 +73,13 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const { spend } = report;
       if (!spend) return null;
       const marks = spend.models.map(({ model, usd }) => ({ label: model, value: usd }));
-      if (spend.restUsd > 0) marks.push({ label: text("rest"), value: spend.restUsd });
+      if (spend.restUsd > 0) marks.push({ label: msg("wrapped.rest"), value: spend.restUsd });
       return {
-        headline: text("spend", { usd: f.usd(spend.totalUsd) }),
+        headline: msg("wrapped.spend", { usd: f.usd(spend.totalUsd) }),
         detail: [
-          text("spend_more", { day: f.day(spend.since) }),
+          msg("wrapped.spend_more", { day: f.day(spend.since) }),
           spend.peakDay &&
-            text("spend_peak", { day: f.day(spend.peakDay.day), usd: f.usd(spend.peakDay.usd) }),
+            msg("wrapped.spend_peak", { day: f.day(spend.peakDay.day), usd: f.usd(spend.peakDay.usd) }),
         ]
           .filter(Boolean)
           .join(" "),
@@ -91,12 +90,12 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const handoffs = report.handoffs ?? [];
       const total = handoffs.reduce((sum, item) => sum + item.tasks, 0);
       return {
-        headline: text("handoffs", { count: f.count(total) }),
-        detail: text("handoffs_more"),
+        headline: msg("wrapped.handoffs", { count: f.count(total) }),
+        detail: msg("wrapped.handoffs_more"),
         visual: (
           <Bars
             marks={handoffs.slice(0, 5).map(({ from, to, tasks }) => ({
-              label: text("from_to", { from, to }),
+              label: msg("wrapped.from_to", { from, to }),
               value: tasks,
               shown: f.count(tasks),
             }))}
@@ -110,13 +109,13 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const busiest = hours.prompts.indexOf(Math.max(...hours.prompts));
       const { quiet } = hours;
       return {
-        headline: text("hours", { hour: hour(busiest) }),
+        headline: msg("wrapped.hours", { hour: hour(busiest) }),
         detail: quiet
-          ? text("hours_quiet", { from: hour(quiet.from), to: hour(quiet.from + quiet.length) })
-          : text("hours_no_quiet"),
+          ? msg("wrapped.hours_quiet", { from: hour(quiet.from), to: hour(quiet.from + quiet.length) })
+          : msg("wrapped.hours_no_quiet"),
         visual: (
           <Columns
-            title={text("hours_chart")}
+            title={msg("wrapped.hours_chart")}
             ticks={6}
             marks={hours.prompts.map((value, at) => ({
               label: hour(at),
@@ -132,14 +131,14 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const [first, last] = [months[0], months.at(-1)];
       if (!first || !last) return null;
       return {
-        headline: text("pace", { count: f.count(last.prompts) }),
-        detail: text("pace_more", {
+        headline: msg("wrapped.pace", { count: f.count(last.prompts) }),
+        detail: msg("wrapped.pace_more", {
           month: f.longMonth(first.month),
           count: f.count(first.prompts),
         }),
         visual: (
           <Columns
-            title={text("pace_chart")}
+            title={msg("wrapped.pace_chart")}
             ticks={12}
             marks={months.map(({ month, prompts }) => ({
               label: f.month(month),
@@ -152,16 +151,16 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
     }
     case "agents":
       return {
-        headline: text("agents", { count: f.count(report.peakAgents) }),
-        detail: text("agents_more"),
+        headline: msg("wrapped.agents", { count: f.count(report.peakAgents) }),
+        detail: msg("wrapped.agents_more"),
       };
     case "away": {
       const { away } = report;
       if (!away) return null;
       const [from, to] = [f.clock(away.start), f.clock(away.end)];
       return {
-        headline: text("away", { hours: f.count(away.agentHours) }),
-        detail: text("away_more", { from, to }),
+        headline: msg("wrapped.away", { hours: f.count(away.agentHours) }),
+        detail: msg("wrapped.away_more", { from, to }),
         visual: <Runs {...away} from={from} to={to} />,
       };
     }
@@ -169,11 +168,11 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const { longestChat } = report;
       if (!longestChat) return null;
       return {
-        headline: text("longest", { count: f.count(longestChat.prompts) }),
-        detail: text("longest_more", { days: f.count(longestChat.days.length) }),
+        headline: msg("wrapped.longest", { count: f.count(longestChat.prompts) }),
+        detail: msg("wrapped.longest_more", { days: f.count(longestChat.days.length) }),
         visual: (
           <Columns
-            title={text("longest_chart")}
+            title={msg("wrapped.longest_chart")}
             ticks={5}
             marks={longestChat.days.map(({ day, prompts }) => ({
               label: f.shortDay(day),
@@ -188,17 +187,17 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
       const { workday } = report;
       if (!workday) return null;
       return {
-        headline: text("workday", { hours: f.count(workday.agentHours) }),
-        detail: text("workday_more", {
+        headline: msg("wrapped.workday", { hours: f.count(workday.agentHours) }),
+        detail: msg("wrapped.workday_more", {
           day: f.day(workday.day),
           chats: f.count(workday.chats.length),
         }),
         visual: (
           <Bars
             marks={workday.chats.slice(0, 5).map((hours, i) => ({
-              label: text("chat", { number: i + 1 }),
+              label: msg("wrapped.chat", { number: i + 1 }),
               value: hours,
-              shown: text("hours_long", { count: f.count(hours) }),
+              shown: msg("wrapped.hours_long", { count: f.count(hours) }),
             }))}
           />
         ),
@@ -206,8 +205,8 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
     }
     case "title":
       return {
-        headline: text(`title_${report.title}`),
-        detail: text(`title_${report.title}_why`),
+        headline: msg(`wrapped.title_${report.title}`),
+        detail: msg(`wrapped.title_${report.title}_why`),
       };
   }
 }
@@ -220,7 +219,7 @@ export function Slide({ id, report }: { id: Exclude<SlideId, "finale">; report: 
     <div className="flex w-full flex-col gap-8">
       <div className="space-y-2">
         {id === "title" && (
-          <p className="text-sm text-muted-foreground">{screenText("wrapped")("your_title")}</p>
+          <p className="text-sm text-muted-foreground">{msg("wrapped.your_title")}</p>
         )}
         <h3 className="text-balance text-3xl! font-semibold leading-tight! sm:text-4xl!">
           {shown.headline}

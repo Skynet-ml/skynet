@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Disclosure } from "@/shared/ui/disclosure";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -38,7 +38,6 @@ import type {
 } from "../types";
 import { Excerpt, StopFile } from "./GuideCode";
 
-const text = screenText("review_guides");
 
 export interface ReviewGuideProps {
   guide: Guide | null;
@@ -71,7 +70,7 @@ export function ReviewGuide(props: ReviewGuideProps) {
       className="text-muted-foreground"
       onClick={onSettings}
     >
-      {text("settings")}
+      {msg("review_guides.settings")}
     </Button>
   );
 
@@ -87,7 +86,7 @@ export function ReviewGuide(props: ReviewGuideProps) {
       <div role="status" className="mx-auto flex w-full max-w-md flex-col gap-3 px-4 py-14">
         <p className="flex items-center gap-2.5 text-sm font-medium">
           <Spinner now size="sm" className="shrink-0 text-muted-foreground" />
-          {text("writing", { writer })}
+          {msg("review_guides.writing", { writer })}
         </p>
         {run.activity && (
           <p dir="auto" className="truncate text-sm text-muted-foreground">
@@ -95,7 +94,7 @@ export function ReviewGuide(props: ReviewGuideProps) {
           </p>
         )}
         <p className="text-sm text-pretty text-muted-foreground">
-          {text("writing_more", { ago: formatRelativeTime(run.startedAt) })}
+          {msg("review_guides.writing_more", { ago: formatRelativeTime(run.startedAt) })}
         </p>
       </div>
     );
@@ -104,9 +103,9 @@ export function ReviewGuide(props: ReviewGuideProps) {
       <EmptyState
         variant="compact"
         icon={WarningCircle}
-        title={text("failed")}
-        description={text("failed_more", { writer })}
-        action={{ label: text("retry"), onClick: onWrite }}
+        title={msg("review_guides.failed")}
+        description={msg("review_guides.failed_more", { writer })}
+        action={{ label: msg("review_guides.retry"), onClick: onWrite }}
       >
         <div className="flex w-full max-w-md flex-col items-center gap-2">
           {settings}
@@ -118,9 +117,9 @@ export function ReviewGuide(props: ReviewGuideProps) {
     <EmptyState
       variant="compact"
       icon={BookOpenText}
-      title={text("none")}
-      description={text("none_more", { writer })}
-      action={{ label: text("write"), onClick: onWrite }}
+      title={msg("review_guides.none")}
+      description={msg("review_guides.none_more", { writer })}
+      action={{ label: msg("review_guides.write"), onClick: onWrite }}
     >
       {settings}
     </EmptyState>
@@ -131,7 +130,7 @@ function Details({ detail }: { detail: string }) {
   const [open, setOpen] = React.useState(false);
   const id = React.useId();
   return (
-    <Disclosure id={id} label={text("details")} open={open} onOpenChange={setOpen}>
+    <Disclosure id={id} label={msg("review_guides.details")} open={open} onOpenChange={setOpen}>
       <pre
         dir="ltr"
         className="max-h-48 overflow-auto bg-muted/50 p-3 text-start text-xs whitespace-pre-wrap"
@@ -158,11 +157,11 @@ function GuideNotice({
     >
       {view.running && <Spinner now size="xs" className="shrink-0" />}
       <span className="flex-1">
-        {text(view.running ? "rewriting" : view.failed ? "rewrite_failed" : "stale")}
+        {msg(view.running ? "review_guides.rewriting" : view.failed ? "review_guides.rewrite_failed" : "review_guides.stale")}
       </span>
       {!view.running && (
         <Button type="button" variant="ghost" size="xs" onClick={onWrite}>
-          {text(view.failed ? "retry" : "rewrite")}
+          {msg(view.failed ? "review_guides.retry" : "review_guides.rewrite")}
         </Button>
       )}
     </div>
@@ -214,15 +213,15 @@ function Tour({
     return () => window.removeEventListener("keydown", listen);
   }, []);
 
-  const place = text("place", { n: at + 1, total: stops.length });
+  const place = msg("review_guides.place", { n: at + 1, total: stops.length });
   return (
     <div className="flex min-h-0 flex-1">
       <nav
-        aria-label={text("stops")}
+        aria-label={msg("review_guides.stops")}
         className="hidden w-60 shrink-0 flex-col overflow-y-auto border-e border-border/60 @3xl:flex"
       >
         <p className="px-4 pt-3.5 pb-2 text-xs text-muted-foreground tabular-nums">
-          {text("read_count", { n: progress.read.length, total: stops.length })}
+          {msg("review_guides.read_count", { n: progress.read.length, total: stops.length })}
         </p>
         <ol>
           {stops.map((each, n) => (
@@ -268,20 +267,20 @@ function Tour({
             </DropdownMenuContent>
           </DropdownMenu>
           <span className="invisible min-w-0 flex-1 truncate text-muted-foreground @md:visible">
-            {text("written", { writer: guide.writer, ago: formatRelativeTime(guide.writtenAt) })}
+            {msg("review_guides.written", { writer: guide.writer, ago: formatRelativeTime(guide.writtenAt) })}
           </span>
           {canRewrite && (
-            <IconAction label={text("rewrite")} icon={ArrowsClockwise} onClick={onWrite} />
+            <IconAction label={msg("review_guides.rewrite")} icon={ArrowsClockwise} onClick={onWrite} />
           )}
           <IconAction
-            label={text("previous")}
+            label={msg("review_guides.previous")}
             icon={CaretLeft}
             className="[&_svg]:rtl:-scale-x-100"
             disabled={at === 0}
             onClick={() => go(at - 1)}
           />
           <IconAction
-            label={text("next")}
+            label={msg("review_guides.next")}
             icon={CaretRight}
             className="[&_svg]:rtl:-scale-x-100"
             disabled={!next}
@@ -306,11 +305,11 @@ function Tour({
                   className="max-w-full max-lg:min-h-11"
                   onClick={() => go(at + 1)}
                 >
-                  <span className="truncate">{text("next_to", { title: next.title })}</span>
+                  <span className="truncate">{msg("review_guides.next_to", { title: next.title })}</span>
                 </Button>
               ) : (
                 <Button type="button" className="max-lg:min-h-11" onClick={finish}>
-                  {text("finish")}
+                  {msg("review_guides.finish")}
                 </Button>
               )}
             </div>
@@ -329,7 +328,7 @@ function StopLabel({ stop, n, read }: { stop: GuideStop; n: number; read: boolea
         {read ? (
           <CheckCircle
             role="img"
-            aria-label={text("read")}
+            aria-label={msg("review_guides.read")}
             className="size-4 text-muted-foreground"
           />
         ) : (
@@ -344,11 +343,11 @@ function StopLabel({ stop, n, read }: { stop: GuideStop; n: number; read: boolea
           {stop.attention && (
             <span className="inline-flex items-center gap-1 text-[var(--warning)]">
               <Eye aria-hidden className="size-3.5" />
-              {text("look_closely")}
+              {msg("review_guides.look_closely")}
             </span>
           )}
           {!stop.attention &&
-            text(paths.size === 0 ? "no_code" : paths.size === 1 ? "one_file" : "files", {
+            msg(paths.size === 0 ? "review_guides.no_code" : paths.size === 1 ? "review_guides.one_file" : "review_guides.files", {
               n: paths.size,
             })}
         </span>
@@ -388,7 +387,7 @@ function StopPage({
         <div className="flex gap-2.5 bg-muted/60 px-4 py-3 text-sm">
           <Eye aria-hidden className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
           <div className="flex min-w-0 flex-col gap-0.5">
-            <p className="font-medium">{text(`attention_${stop.attention.kind}`)}</p>
+            <p className="font-medium">{msg(`review_guides.attention_${stop.attention.kind}`)}</p>
             <p dir="auto" className="text-pretty">
               {stop.attention.note}
             </p>
@@ -411,7 +410,7 @@ function StopPage({
               <p className="flex flex-wrap items-baseline gap-x-2">
                 <bdi className="font-medium">{note.title}</bdi>
                 <span className="text-xs text-muted-foreground tabular-nums">
-                  {text("line", { n: note.line })}
+                  {msg("review_guides.line", { n: note.line })}
                 </span>
               </p>
               <p dir="auto" className="text-pretty text-muted-foreground">
@@ -424,7 +423,7 @@ function StopPage({
       {own.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-muted/60 px-4 py-2 text-sm">
           <span className="min-w-48 flex-1">
-            {text(own.length === 1 ? "one_draft" : "drafts", { n: own.length })}
+            {msg(own.length === 1 ? "review_guides.one_draft" : "review_guides.drafts", { n: own.length })}
           </span>
           <Button
             type="button"
@@ -436,13 +435,13 @@ function StopPage({
               setDrafts(drafts.filter((draft) => !own.includes(draft)));
             }}
           >
-            {text("ask_lines")}
+            {msg("review_guides.ask_lines")}
           </Button>
         </div>
       )}
       {stop.files.length > 0 && (
         <div className="flex flex-col gap-2">
-          <h4 className={PART}>{text(stop.excerpts.length ? "also" : "files_here")}</h4>
+          <h4 className={PART}>{msg(stop.excerpts.length ? "review_guides.also" : "review_guides.files_here")}</h4>
           <ul className="border border-border/70">
             {stop.files.map((part) => (
               <StopFile
@@ -458,7 +457,7 @@ function StopPage({
         </div>
       )}
       <div className="flex flex-col gap-2">
-        <h4 className={PART}>{text("ask_title")}</h4>
+        <h4 className={PART}>{msg("review_guides.ask_title")}</h4>
         {stop.questions.length > 0 && (
           <ul className="-mx-2 flex flex-col">
             {stop.questions.map((question) => (
@@ -475,7 +474,7 @@ function StopPage({
             ))}
           </ul>
         )}
-        <WriteBox hint={text("ask_hint")} action={text("ask")} onSend={ask} />
+        <WriteBox hint={msg("review_guides.ask_hint")} action={msg("review_guides.ask")} onSend={ask} />
       </div>
     </section>
   );

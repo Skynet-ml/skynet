@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { screenText } from "@/shared/lib/screen-texts";
+import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Disclosure } from "@/shared/ui/disclosure";
@@ -41,7 +41,6 @@ function Body({
   onOpenChange,
   onSubmit,
 }: HelpDialogProps & { kind: HelpKind }) {
-  const text = screenText("ask_for_help");
   const id = useId();
   const [message, setMessage] = useState("");
   const [chosen, setChosen] = useState(() =>
@@ -52,19 +51,19 @@ function Body({
   if (send.status === "sent")
     return (
       <>
-        <DialogTitleRow title={text("sent_title")} description={text("sent_body")} />
+        <DialogTitleRow title={msg("ask_for_help.sent_title")} description={msg("ask_for_help.sent_body")} />
         <p className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">{text("reference")}</span>
+          <span className="text-muted-foreground">{msg("ask_for_help.reference")}</span>
           <code dir="ltr">{send.reference}</code>
           <CopyButton
             text={send.reference}
-            ariaLabel={text("copy")}
-            copiedAriaLabel={text("copied")}
+            ariaLabel={msg("ask_for_help.copy")}
+            copiedAriaLabel={msg("ask_for_help.copied")}
           />
         </p>
         <DialogFooter>
           <Button type="button" className="col-span-full" onClick={() => onOpenChange(false)}>
-            {text("done")}
+            {msg("ask_for_help.done")}
           </Button>
         </DialogFooter>
       </>
@@ -78,20 +77,20 @@ function Body({
         if (message.trim() && !sending) onSubmit(kind, message.trim(), chosen);
       }}
     >
-      <DialogTitleRow title={text(`${kind}_title`)} description={text(`${kind}_body`)} />
+      <DialogTitleRow title={msg(`ask_for_help.${kind}_title`)} description={msg(`ask_for_help.${kind}_body`)} />
       <Textarea
         dir="auto"
         rows={4}
         autoFocus
         value={message}
         disabled={sending}
-        aria-label={text(`${kind}_field`)}
-        placeholder={text(`${kind}_field`)}
+        aria-label={msg(`ask_for_help.${kind}_field`)}
+        placeholder={msg(`ask_for_help.${kind}_field`)}
         onChange={(event) => setMessage(event.target.value)}
       />
       <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1">
         <p id={id} className="text-xs text-muted-foreground">
-          {text(attachments.length > 0 ? "attached" : "attached_none")}
+          {msg(attachments.length > 0 ? "ask_for_help.attached" : "ask_for_help.attached_none")}
         </p>
         {attachments.map((attachment) => (
           <Attachment
@@ -110,15 +109,15 @@ function Body({
         ))}
       </section>
       {send.status === "failed" && (
-        <InlineErrorRow title={text("failed_title")} message={send.reason} />
+        <InlineErrorRow title={msg("ask_for_help.failed_title")} message={send.reason} />
       )}
       <DialogFooter>
         <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-          {text("cancel")}
+          {msg("ask_for_help.cancel")}
         </Button>
         <Button type="submit" disabled={!message.trim() || sending} aria-busy={sending}>
           <BusyLabel busy={sending} name="help-send">
-            {text(send.status === "failed" ? "retry" : `${kind}_submit`)}
+            {msg(send.status === "failed" ? "ask_for_help.retry" : `ask_for_help.${kind}_submit`)}
           </BusyLabel>
         </Button>
       </DialogFooter>

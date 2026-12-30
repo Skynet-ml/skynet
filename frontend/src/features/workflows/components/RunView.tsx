@@ -1,5 +1,6 @@
 "use client";
 
+import { msg } from "@/shared/lib/messages";
 import * as React from "react";
 
 import { formatElapsed, formatRelativeTime } from "@/shared/lib/formatters";
@@ -20,7 +21,7 @@ import type {
   WorkflowRunDetail,
 } from "../types";
 import { PausedBox, QuestionBox } from "./NeedsYou";
-import { IconAction, Markdown, StateMark, text } from "./parts";
+import { IconAction, Markdown, StateMark } from "./parts";
 import { RunSteps } from "./RunSteps";
 
 const LIVE = ["running", "waiting", "paused"];
@@ -61,8 +62,8 @@ export function RunView({
       <EmptyState
         variant="compact"
         icon={WarningCircle}
-        title={text("run_failed")}
-        action={{ label: text("retry"), onClick: () => actions.reloadRun(run.id) }}
+        title={msg("workflows.run_failed")}
+        action={{ label: msg("workflows.retry"), onClick: () => actions.reloadRun(run.id) }}
       />
     );
   } else if (load === "loading" || !detail) {
@@ -71,7 +72,7 @@ export function RunView({
     body = (
       <>
         {detail.links.length > 0 && (
-          <ul aria-label={text("links")} className="border-b border-border/40 px-4 py-2">
+          <ul aria-label={msg("workflows.links")} className="border-b border-border/40 px-4 py-2">
             {detail.links.map((link) => (
               <li key={link.url}>
                 <TouchedLink link={link} />
@@ -88,7 +89,7 @@ export function RunView({
         {!live && (run.result || run.detail) && (
           <section className="flex flex-col gap-1 border-t border-border/40 px-4 py-4">
             <h3 className="text-sm! font-semibold!">
-              {text(run.result ? "result" : `state_${run.status}`)}
+              {msg(run.result ? "workflows.result" : `workflows.state_${run.status}`)}
             </h3>
             <Markdown>{run.result ?? run.detail ?? ""}</Markdown>
           </section>
@@ -100,24 +101,24 @@ export function RunView({
   return (
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex flex-col gap-2 border-b border-border/60 px-4 pt-4 pb-3">
-        {onBack && <BackLink label={text("back")} onClick={onBack} />}
+        {onBack && <BackLink label={msg("workflows.back")} onClick={onBack} />}
         <div className="flex items-start justify-between gap-3">
           <h2 dir="auto" className="min-w-0 flex-1 text-lg! font-semibold break-words">
             {run.title}
           </h2>
           {live && (
-            <IconAction label={text("stop")} icon={Square} onClick={() => setStopping(true)} />
+            <IconAction label={msg("workflows.stop")} icon={Square} onClick={() => setStopping(true)} />
           )}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className="flex items-center gap-1 text-foreground">
             <StateMark state={open ? "asks" : run.status} label="" />
-            {text(open ? "asks_you" : `state_${run.status}`)}
+            {msg(open ? "workflows.asks_you" : `workflows.state_${run.status}`)}
           </span>
           <bdi>{run.workflow}</bdi>
           <span>{formatRelativeTime(run.startedAt)}</span>
           {run.status !== "paused" && (
-            <span className="tabular-nums">{text(live ? "so_far" : "took", { time })}</span>
+            <span className="tabular-nums">{msg(live ? "workflows.so_far" : "workflows.took", { time })}</span>
           )}
         </div>
       </header>
@@ -136,10 +137,10 @@ export function RunView({
         open={stopping}
         onOpenChange={setStopping}
         variant="danger"
-        title={text("stop_ask")}
-        description={text("stop_more", { title: run.title })}
-        confirmLabel={text("stop")}
-        cancelLabel={text("keep")}
+        title={msg("workflows.stop_ask")}
+        description={msg("workflows.stop_more", { title: run.title })}
+        confirmLabel={msg("workflows.stop")}
+        cancelLabel={msg("workflows.keep")}
         onConfirm={() => {
           actions.cancel(run.id);
           setStopping(false);
@@ -160,7 +161,7 @@ function TouchedLink({ link }: { link: WorkflowLink }) {
     >
       <Mark
         role="img"
-        aria-label={text(`link_${link.kind}`)}
+        aria-label={msg(`workflows.link_${link.kind}`)}
         className="size-4 shrink-0 text-muted-foreground"
       />
       <bdi className="truncate">{link.title}</bdi>
