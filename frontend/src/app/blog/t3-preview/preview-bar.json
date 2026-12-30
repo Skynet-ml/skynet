@@ -1,0 +1,16 @@
+{
+  "en": {
+    "hint": "Right-click a heading or the empty space of the sidebar to group and sort the chats.",
+    "note": "Switches of this preview page, not part of the design",
+    "light": "Light",
+    "dark": "Dark",
+    "hebrew": "עברית"
+  },
+  "he": {
+    "hint": "לחיצה ימנית על כותרת או על שטח ריק בסרגל הצד פותחת את הקיבוץ והמיון.",
+    "note": "מתגים של דף התצוגה, לא חלק מהעיצוב",
+    "light": "בהיר",
+    "dark": "כהה",
+    "hebrew": "עברית"
+  }
+}

@@ -15,7 +15,7 @@ interface SidebarRowStatusMarkProps {
 /**
  * The live mark in the trailing slot of a sidebar row, for optimization rows and chat rows.
  * Working is the shared spinner (a static arc with reduced motion). Unread is a filled dot in
- * the running color, as are working and done. A question is an amber frame around a dot, so it differs from unread in shape and color.
+ * the running color, as are working and done. A question is an amber ring around a dot, so it differs from unread in shape and color.
  * Every mark is static except the working arc: nothing pulses.
  *
  * Args:
@@ -28,7 +28,7 @@ export function SidebarRowStatusMark({
   label,
   color = "var(--status-running)",
 }: SidebarRowStatusMarkProps) {
-  const base = "inline-flex size-2.5 shrink-0 items-center justify-center";
+  const base = "inline-flex size-2.5 shrink-0 items-center justify-center rounded-full";
   if (status === "working") {
     return (
       <span role="img" aria-label={label} className={base} style={{ color }}>
@@ -43,16 +43,16 @@ export function SidebarRowStatusMark({
         aria-label={label}
         className={cn(base, "border-[1.5px] border-[var(--warning)]")}
       >
-        <span className="size-1 bg-[var(--warning)]" />
+        <span className="size-1 rounded-full bg-[var(--warning)]" />
       </span>
     );
   }
   return (
     <span role="img" aria-label={label} className={base}>
       {status === "unread" ? (
-        <span className="size-2 bg-[var(--status-running)]" />
+        <span className="size-2 rounded-full bg-[var(--status-running)]" />
       ) : (
-        <span className="size-2" style={{ backgroundColor: color }} />
+        <span className="size-2 rounded-full" style={{ backgroundColor: color }} />
       )}
     </span>
   );

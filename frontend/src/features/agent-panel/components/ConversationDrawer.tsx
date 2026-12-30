@@ -97,6 +97,8 @@ export interface ConversationListProps {
   flat?: boolean;
   /** Hide each row's repository or folder name, as a group heading above the rows shows it. */
   hideWorkspace?: boolean;
+  /** Hide the pin of the pinned rows, as a "Pinned" heading above the rows says it. */
+  hidePin?: boolean;
   onPick: (id: string) => void;
   onRename: (id: string, title: string) => void;
   /** Mark the chat read (`read` true) or unread. */
@@ -110,6 +112,10 @@ export interface ConversationListProps {
   onRegenerateTitle: (id: string) => void;
   onArchive: (id: string) => void;
   onDelete: (id: string) => void;
+  /** More rows for a chat's menu, above the usual ones. `close` closes the menu. */
+  menuItems?: (row: ConversationSummary, close: () => void) => React.ReactNode;
+  /** A short text at the end of a row, in the place of its repository or folder name. */
+  detail?: (row: ConversationSummary) => string | null;
 }
 
 interface ConversationGroup {
@@ -180,6 +186,7 @@ export function ConversationList({
   onReorder,
   flat = false,
   hideWorkspace = false,
+  hidePin = false,
   onPick,
   onRename,
   onToggleRead,
@@ -189,6 +196,8 @@ export function ConversationList({
   onRegenerateTitle,
   onArchive,
   onDelete,
+  menuItems,
+  detail,
 }: ConversationListProps) {
   // What a screen reader hears after a keyboard move.
   const [moveStatus, setMoveStatus] = React.useState("");
@@ -263,9 +272,12 @@ export function ConversationList({
               busy={busyIds.has(row.id)}
               waiting={waitingIds?.has(row.id) ?? false}
               hideWorkspace={hideWorkspace}
+              hidePin={hidePin}
               movable={Boolean(onReorder)}
               renaming={renaming?.id === row.id}
               actions={actions}
+              menuItems={menuItems}
+              detail={detail?.(row) ?? null}
             />
           ));
           return (
@@ -341,12 +353,16 @@ interface RowProps {
   waiting: boolean;
   /** Hide the repository or folder name. */
   hideWorkspace: boolean;
+  /** Hide the pin of a pinned chat. */
+  hidePin: boolean;
   /** The user can move the row. */
   movable: boolean;
   /** The row shows its title in a text field. */
   renaming: boolean;
   /** One stable object for all rows, so a row draws again only when it changes. */
   actions: RowActions;
+  menuItems: ConversationListProps["menuItems"];
+  detail: string | null;
 }
 
 interface RowActions extends Record<string, (...args: never[]) => void> {
@@ -463,9 +479,12 @@ const ConversationRow = React.memo(function ConversationRow({
   busy,
   waiting,
   hideWorkspace,
+  hidePin,
   movable,
   renaming,
   actions,
+  menuItems,
+  detail,
 }: RowProps) {
   const { pick: onPick, togglePin: onTogglePin } = actions;
   const onMove = movable ? (delta: number) => actions.move(row.id, delta) : undefined;
@@ -582,7 +601,15 @@ const ConversationRow = React.memo(function ConversationRow({
         <ClippedTitle title={title} className="font-normal leading-5">
           <RevealTitle text={title} from={titleBeforeRename} />
         </ClippedTitle>
-        {row.workspace && !hideWorkspace && (
+        {detail && (
+          <span
+            className="max-w-[40%] shrink-0 truncate text-[0.625rem] text-muted-foreground"
+            dir="auto"
+          >
+            {detail}
+          </span>
+        )}
+        {row.workspace && !hideWorkspace && !detail && (
           <span
             className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground"
             title={workspaceFullName(row.workspace)}
@@ -591,7 +618,7 @@ const ConversationRow = React.memo(function ConversationRow({
             {workspaceShortName(row.workspace)}
           </span>
         )}
-        {row.pinned && (
+        {row.pinned && !hidePin && (
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
       </button>
@@ -641,6 +668,12 @@ const ConversationRow = React.memo(function ConversationRow({
             onClick={(e) => e.stopPropagation()}
           >
             <SlidingHighlight />
+            {menuItems && (
+              <>
+                {menuItems(row, () => setMenuOpen(false))}
+                <div role="separator" className={menuSeparatorClass} />
+              </>
+            )}
             {target && (
               <PopoverPrimitive.Close asChild>
                 <button type="button" onClick={target.open} className={COMPACT_POPOVER_ITEM_CLASS}>
