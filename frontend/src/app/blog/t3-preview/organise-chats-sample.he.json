@@ -1,0 +1,20 @@
+{
+  "Release 2.4": "גרסה 2.4",
+  "Billing bugs": "באגים בחיוב",
+  "urgent": "דחוף",
+  "review": "לבדיקה",
+  "idea": "רעיון",
+  "Plan the week": "תכנון השבוע",
+  "Write the release notes": "כתיבת הערות הגרסה",
+  "Move the build to Node 24": "העברת הבנייה ל-Node 24",
+  "Check the upgrade on old accounts": "בדיקת השדרוג בחשבונות ישנים",
+  "Invoice shows the wrong tax": "מס שגוי בחשבונית",
+  "Refund twice after a retry": "החזר כפול אחרי ניסיון חוזר",
+  "Faster search on the home page": "חיפוש מהיר יותר בדף הבית",
+  "Clean up the test data": "ניקוי נתוני הבדיקות",
+  "Ask again about the font license": "לשאול שוב על רישיון הגופן",
+  "Remove the old API": "הסרת ה-API הישן",
+  "Dark mode for the emails": "מצב כהה למיילים",
+  "Fix the login redirect": "תיקון ההפניה בכניסה",
+  "Rename the settings page": "שינוי שם לדף ההגדרות"
+}

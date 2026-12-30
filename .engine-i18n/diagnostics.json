@@ -1,0 +1,77 @@
+{
+  "diagnostics.title": { "en": "Diagnostics", "he": "אבחון" },
+  "diagnostics.about": {
+    "en": "What the chat service on this computer does now.",
+    "he": "מה שירות הצ׳אטים במחשב הזה עושה עכשיו."
+  },
+  "diagnostics.checked": {
+    "en": "Checked {time}. The check runs only while this tab is open.",
+    "he": "נבדק {time}. הבדיקה פועלת רק כשהלשונית פתוחה."
+  },
+  "diagnostics.copy": { "en": "Copy report", "he": "העתקת דוח" },
+  "diagnostics.copy_tip": {
+    "en": "Copy a report without paths, commands or chat texts",
+    "he": "העתקת דוח בלי נתיבים, פקודות או תוכן של צ׳אטים"
+  },
+  "diagnostics.copied": { "en": "Report copied", "he": "הדוח הועתק" },
+  "diagnostics.refresh": { "en": "Check again", "he": "בדיקה מחדש" },
+  "diagnostics.retry": { "en": "Try again", "he": "ניסיון נוסף" },
+  "diagnostics.failed": {
+    "en": "The chat service does not answer",
+    "he": "שירות הצ׳אטים לא עונה"
+  },
+  "diagnostics.failed_help": {
+    "en": "Try again. If it fails again, restart Skynet.",
+    "he": "נסו שוב. אם זה לא עוזר, הפעילו מחדש את Skynet."
+  },
+  "diagnostics.version": { "en": "Version", "he": "גרסה" },
+  "diagnostics.system": { "en": "System", "he": "מערכת" },
+  "diagnostics.started": { "en": "Started", "he": "הופעל" },
+  "diagnostics.service_pid": {
+    "en": "Service process ID",
+    "he": "מזהה התהליך של השירות"
+  },
+  "diagnostics.processes": { "en": "Processes", "he": "תהליכים" },
+  "diagnostics.name": { "en": "Name", "he": "שם" },
+  "diagnostics.cpu": { "en": "Processor", "he": "מעבד" },
+  "diagnostics.memory": { "en": "Memory", "he": "זיכרון" },
+  "diagnostics.pid": { "en": "Process ID", "he": "מזהה" },
+  "diagnostics.command": { "en": "Command", "he": "פקודה" },
+  "diagnostics.action": { "en": "Stop", "he": "עצירה" },
+  "diagnostics.stop": { "en": "Stop process", "he": "עצירת התהליך" },
+  "diagnostics.stop_name": { "en": "Stop {name}", "he": "עצירת {name}" },
+  "diagnostics.stop_title": { "en": "Stop {name}?", "he": "לעצור את {name}?" },
+  "diagnostics.stop_help": {
+    "en": "A chat that uses this process stops in the middle of its work. File changes stay.",
+    "he": "צ׳אט שמשתמש בתהליך הזה ייעצר באמצע העבודה. השינויים בקבצים נשמרים."
+  },
+  "diagnostics.cancel": { "en": "Cancel", "he": "ביטול" },
+  "diagnostics.history": { "en": "Use over time", "he": "שימוש לאורך זמן" },
+  "diagnostics.window_5": { "en": "5 min", "he": "5 דק׳" },
+  "diagnostics.window_15": { "en": "15 min", "he": "15 דק׳" },
+  "diagnostics.window_60": { "en": "1 hour", "he": "שעה" },
+  "diagnostics.average_and_peak": {
+    "en": "Average {average} · Peak {peak}",
+    "he": "ממוצע {average} · שיא {peak}"
+  },
+  "diagnostics.no_history": {
+    "en": "The chart starts after a few seconds of measurement.",
+    "he": "התרשים יופיע אחרי כמה שניות של מדידה."
+  },
+  "diagnostics.errors": { "en": "Errors", "he": "שגיאות" },
+  "diagnostics.no_errors": { "en": "No errors", "he": "אין שגיאות" },
+  "diagnostics.no_errors_help": {
+    "en": "If a chat fails, the reason shows here.",
+    "he": "אם צ׳אט ייכשל, הסיבה תופיע כאן."
+  },
+  "diagnostics.error_times": {
+    "en": "Times: {count} · Last {time}",
+    "he": "מספר פעמים: {count} · לאחרונה {time}"
+  },
+  "diagnostics.logs": { "en": "Logs ({count})", "he": "יומן ({count})" },
+  "diagnostics.no_logs": { "en": "The log is empty.", "he": "היומן ריק." },
+  "diagnostics.open_folder": {
+    "en": "Open the logs folder",
+    "he": "פתיחת תיקיית היומנים"
+  }
+}

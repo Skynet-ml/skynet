@@ -1,0 +1,7 @@
+{
+  "cases": [
+    { "value": "full", "label": { "en": "Full year", "he": "שנה מלאה" } },
+    { "value": "short", "label": { "en": "Little data", "he": "מעט נתונים" } }
+  ],
+  "usage": { "en": "Usage", "he": "שימוש" }
+}

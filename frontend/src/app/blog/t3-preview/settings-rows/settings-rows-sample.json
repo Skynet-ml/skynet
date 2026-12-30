@@ -1,0 +1,46 @@
+{
+  "en": {
+    "cases": {
+      "chat": "Chat",
+      "clis": "CLIs",
+      "privacy": "Privacy",
+      "mods": "Mods",
+      "locked": "Locked by an organization",
+      "questions": "Questions"
+    },
+    "words": {
+      "app": "App",
+      "nothing": "No new rows in this tab",
+      "quit_hold": "Quit: hold",
+      "quit_twice": "Quit: press twice",
+      "delete": "Delete a chat",
+      "terminal": "Close a terminal",
+      "chat_title": "Fix the date filter in the runs table",
+      "organization": "Example Corp",
+      "reason": "Our security rules need it.",
+      "long_reason": "Our security rules for computers with customer code need this value on every device, also on devices that you own and use for work at home."
+    }
+  },
+  "he": {
+    "cases": {
+      "chat": "צ׳אט",
+      "clis": "ספקי CLI",
+      "privacy": "פרטיות",
+      "mods": "מודים",
+      "locked": "נעול על ידי ארגון",
+      "questions": "שאלות"
+    },
+    "words": {
+      "app": "אפליקציה",
+      "nothing": "אין שורות חדשות בלשונית הזאת",
+      "quit_hold": "יציאה: לחיצה ארוכה",
+      "quit_twice": "יציאה: שתי לחיצות",
+      "delete": "מחיקת צ׳אט",
+      "terminal": "סגירת טרמינל",
+      "chat_title": "תיקון מסנן התאריכים בטבלת ההרצות",
+      "organization": "חברה לדוגמה",
+      "reason": "כללי האבטחה שלנו דורשים את זה.",
+      "long_reason": "כללי האבטחה שלנו למחשבים עם קוד של לקוחות דורשים את הערך הזה בכל מכשיר, גם במכשירים פרטיים שאתם משתמשים בהם לעבודה מהבית."
+    }
+  }
+}

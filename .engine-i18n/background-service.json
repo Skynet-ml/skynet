@@ -1,0 +1,98 @@
+{
+  "background_service.label": {
+    "en": "Keep chats working after the app closes",
+    "he": "הצ׳אטים ממשיכים לעבוד גם כשהאפליקציה סגורה"
+  },
+  "background_service.description": {
+    "en": "A small program on this computer runs the chats. It starts when you sign in to the computer.",
+    "he": "תוכנה קטנה במחשב הזה מפעילה את הצ׳אטים. היא מתחילה לפעול כשאתם נכנסים למחשב."
+  },
+  "background_service.running": {
+    "en": "Running",
+    "he": "פועלת"
+  },
+  "background_service.version": {
+    "en": "Version {version}",
+    "he": "גרסה {version}"
+  },
+  "background_service.update_ready": {
+    "en": "Restart it to use the new version.",
+    "he": "הפעילו אותה מחדש כדי לעבור לגרסה החדשה."
+  },
+  "background_service.broken": {
+    "en": "Not working",
+    "he": "לא פועלת"
+  },
+  "background_service.broken_hint": {
+    "en": "Repair installs it again. Your chats stay.",
+    "he": "התיקון מתקין אותה מחדש. הצ׳אטים נשארים."
+  },
+  "background_service.log": {
+    "en": "Log file:",
+    "he": "קובץ יומן:"
+  },
+  "background_service.unsupported": {
+    "en": "This computer does not support it.",
+    "he": "המחשב הזה לא תומך בזה."
+  },
+  "background_service.other_home": {
+    "en": "It already runs for another copy of the app on this computer. Turn it off there first.",
+    "he": "היא כבר פועלת עבור עותק אחר של האפליקציה במחשב הזה. קודם כבו אותה שם."
+  },
+  "background_service.restart": {
+    "en": "Restart",
+    "he": "הפעלה מחדש"
+  },
+  "background_service.repair": {
+    "en": "Repair",
+    "he": "תיקון"
+  },
+  "background_service.busy_install": {
+    "en": "Turning on…",
+    "he": "מופעלת…"
+  },
+  "background_service.busy_remove": {
+    "en": "Turning off…",
+    "he": "נכבית…"
+  },
+  "background_service.busy_restart": {
+    "en": "Restarting…",
+    "he": "מופעלת מחדש…"
+  },
+  "background_service.busy_repair": {
+    "en": "Repairing…",
+    "he": "בתיקון…"
+  },
+  "background_service.failed": {
+    "en": "Could not check if chats can work in the background.",
+    "he": "לא הצלחנו לבדוק אם הצ׳אטים יכולים לעבוד ברקע."
+  },
+  "background_service.retry": {
+    "en": "Check again",
+    "he": "בדיקה חוזרת"
+  },
+  "background_service.remove_title": {
+    "en": "Stop working in the background?",
+    "he": "להפסיק את העבודה ברקע?"
+  },
+  "background_service.remove_text": {
+    "en": "Chats working now: {count}. They stop. After this, chats work only while the app is open.",
+    "he": "צ׳אטים שעובדים עכשיו: {count}. הם ייעצרו. מעכשיו הצ׳אטים יעבדו רק כשהאפליקציה פתוחה."
+  },
+  "background_service.remove_confirm": {
+    "en": "Turn off",
+    "he": "כיבוי"
+  },
+  "background_service.restart_title": {
+    "en": "Restart the background program?",
+    "he": "להפעיל מחדש את תוכנת הרקע?"
+  },
+  "background_service.restart_text": {
+    "en": "Chats working now: {count}. The restart interrupts them, and the app disconnects for a few seconds.",
+    "he": "צ׳אטים שעובדים עכשיו: {count}. ההפעלה מחדש קוטעת אותם, והאפליקציה מתנתקת לכמה שניות."
+  },
+  "background_service.cancel": {
+    "en": "Cancel",
+    "he": "ביטול"
+  }
+}

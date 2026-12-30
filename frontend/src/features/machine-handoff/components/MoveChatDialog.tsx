@@ -1,0 +1,209 @@
+"use client";
+
+import { useId, useState } from "react";
+
+import { cn } from "@/shared/lib/utils";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { ChatText, Desktop, GitBranch, PencilSimple } from "@/shared/ui/icons";
+import { InfoRows } from "@/shared/ui/info-rows";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { Button } from "@/shared/ui/primitives/button";
+import { Bone, TextBone } from "@/shared/ui/skeleton";
+import { counted, text } from "../text";
+import type { HandoffContents, Machine } from "../types";
+
+interface MoveChatDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  load: "loading" | "failed" | "ready";
+  machines: Machine[];
+  contents: HandoffContents | null;
+  /** The agent works now, so the move waits for the end of its answer. */
+  working: boolean;
+  onMove: (machine: Machine) => void;
+  onRetry: () => void;
+  onLinkComputer: () => void;
+}
+
+/** Choose the computer for a chat, and see what goes with it. The move itself shows in the chat. */
+export function MoveChatDialog({
+  open,
+  onOpenChange,
+  load,
+  machines,
+  contents,
+  working,
+  onMove,
+  onRetry,
+  onLinkComputer,
+}: MoveChatDialogProps) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const free = machines.filter((machine) => machine.block === null);
+  // One free computer needs no choice.
+  const chosen =
+    free.find((machine) => machine.id === picked) ?? (free.length === 1 ? free[0] : null);
+  const none = load === "ready" && machines.length === 0;
+  const close = (next: boolean) => {
+    if (!next) setPicked(null);
+    onOpenChange(next);
+  };
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={close}
+      title={text(none ? "none_title" : "title")}
+      description={text(none ? "none_hint" : "description")}
+      cancelLabel={text("cancel")}
+      confirmLabel={
+        none ? text("link") : chosen ? text("move_to", { name: chosen.name }) : text("move")
+      }
+      confirmDisabled={!none && !chosen}
+      onConfirm={() => {
+        if (none) onLinkComputer();
+        else if (chosen) onMove(chosen);
+        close(false);
+      }}
+    >
+      {load === "loading" && <Loading />}
+      {load === "failed" && (
+        <InlineErrorRow
+          title={text("list_failed")}
+          message={text("list_failed_hint")}
+          action={
+            <Button variant="ghost" size="xs" onClick={onRetry}>
+              {text("retry")}
+            </Button>
+          }
+        />
+      )}
+      {load === "ready" && !none && (
+        <div className="flex min-w-0 flex-col gap-4">
+          <Machines machines={machines} chosen={chosen?.id ?? null} onChoose={setPicked} />
+          {contents && <Contents contents={contents} needsRepository={chosen?.needsRepository} />}
+          {working && <p className="text-xs text-muted-foreground">{text("waits")}</p>}
+        </div>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+function Machines({
+  machines,
+  chosen,
+  onChoose,
+}: {
+  machines: Machine[];
+  chosen: string | null;
+  onChoose: (id: string) => void;
+}) {
+  const group = useId();
+  return (
+    <fieldset className="flex max-h-56 min-w-0 flex-col gap-2 overflow-y-auto">
+      <legend className="sr-only">{text("computers")}</legend>
+      {machines.map(({ id, name, block }) => (
+        <label
+          key={id}
+          className={cn(
+            "flex min-h-11 items-center gap-3 border border-border/60 px-3 py-2 transition-colors",
+            "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring",
+            block ? "cursor-not-allowed" : "cursor-pointer hover:bg-accent/40",
+            chosen === id && "border-primary-fill bg-accent/55",
+          )}
+        >
+          <input
+            type="radio"
+            name={group}
+            value={id}
+            checked={chosen === id}
+            disabled={block !== null}
+            onChange={() => onChoose(id)}
+            className="size-4 shrink-0 accent-[var(--primary)]"
+          />
+          <Desktop className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="flex min-w-0 flex-1 flex-col items-start">
+            <span
+              dir="auto"
+              title={name}
+              className={cn(
+                "max-w-full truncate text-sm font-medium",
+                block && "text-muted-foreground",
+              )}
+            >
+              {name}
+            </span>
+            {block && (
+              <span className="text-xs text-muted-foreground">{text(`block_${block}`)}</span>
+            )}
+          </span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+function Contents({
+  contents: { messages, code },
+  needsRepository = false,
+}: {
+  contents: HandoffContents;
+  needsRepository?: boolean;
+}) {
+  const changes = code
+    ? [
+        code.filesNotCommitted > 0 && counted("files", code.filesNotCommitted),
+        code.commitsNotPushed > 0 && counted("commits", code.commitsNotPushed),
+      ].filter((line) => line !== false)
+    : [];
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm font-medium">{text("goes")}</p>
+      <InfoRows
+        className="text-sm"
+        rows={[
+          { icon: ChatText, label: text("chat"), value: counted("messages", messages) },
+          ...(code
+            ? [
+                { icon: GitBranch, label: text("branch"), value: code.branch, dir: "ltr" as const },
+                {
+                  icon: PencilSimple,
+                  label: text("changes"),
+                  value: changes.length
+                    ? changes.map((line) => (
+                        <span key={line} className="block">
+                          {line}
+                        </span>
+                      ))
+                    : text("no_changes"),
+                },
+              ]
+            : []),
+        ]}
+      />
+      {needsRepository && (
+        <p className="text-xs text-muted-foreground">{text("brings_repository")}</p>
+      )}
+      <p className="text-xs text-pretty text-muted-foreground">
+        {text(code ? "stays" : "stays_no_code")}
+      </p>
+    </div>
+  );
+}
+
+function Loading() {
+  return (
+    <div role="status" aria-label={text("loading")} className="flex flex-col gap-2">
+      {[0, 1].map((row) => (
+        <div
+          key={row}
+          className="flex min-h-11 items-center gap-3 border border-border/60 px-3 py-2"
+        >
+          <Bone className="size-4 rounded-full" />
+          <Bone className="size-4" />
+          <span className="text-sm">
+            <TextBone>{text("computers")}</TextBone>
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}

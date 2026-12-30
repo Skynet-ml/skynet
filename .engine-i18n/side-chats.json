@@ -1,0 +1,20 @@
+{
+  "side_chats.new": { "en": "New side chat", "he": "צ'אט צד חדש" },
+  "side_chats.open": { "en": "Open side chat", "he": "פתיחת צ'אט צד" },
+  "side_chats.back": { "en": "Back to side chats", "he": "חזרה לצ'אטי הצד" },
+  "side_chats.add_to_chat": { "en": "Add to the main chat", "he": "הוספה לצ'אט הראשי" },
+  "side_chats.placeholder": { "en": "Ask in the side chat", "he": "שאלו בצ'אט הצד" },
+  "side_chats.empty_title": { "en": "No side chats", "he": "אין צ'אטי צד" },
+  "side_chats.empty_body": {
+    "en": "Ask a question without stopping the main chat. You can also type /side in the message box.",
+    "he": "שאלו שאלה בלי לעצור את הצ'אט הראשי. אפשר גם להקליד ⁦/side⁩ בתיבת ההודעה."
+  },
+  "side_chats.start_title": { "en": "Ask anything on the side", "he": "שאלו כל דבר בצד" },
+  "side_chats.start_body": {
+    "en": "This chat knows all of the main chat. The main chat keeps working.",
+    "he": "הצ'אט הזה מכיר את כל הצ'אט הראשי. הצ'אט הראשי ממשיך לעבוד."
+  },
+  "side_chats.load_failed": { "en": "The side chat did not load.", "he": "צ'אט הצד לא נטען." },
+  "side_chats.command": { "en": "Ask in a side chat", "he": "שאלה בצ'אט צד" },
+  "side_chats.command_hint": { "en": "<question>", "he": "<שאלה>" }
+}

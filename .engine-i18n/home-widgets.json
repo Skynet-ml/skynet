@@ -1,0 +1,93 @@
+{
+  "home_widgets.title": {
+    "en": "Home screen widgets",
+    "he": "ווידג'טים למסך הבית"
+  },
+  "home_widgets.new": { "en": "New widget", "he": "ווידג'ט חדש" },
+  "home_widgets.loading": {
+    "en": "Loading your widgets",
+    "he": "טוענים את הווידג'טים שלכם"
+  },
+  "home_widgets.list_failed": {
+    "en": "Could not load your widgets",
+    "he": "לא הצלחנו לטעון את הווידג'טים שלכם"
+  },
+  "home_widgets.list_failed_hint": {
+    "en": "The widgets on your phone are not affected. Try again.",
+    "he": "הווידג'טים בטלפון לא נפגעו. נסו שוב."
+  },
+  "home_widgets.retry": { "en": "Try again", "he": "ניסיון נוסף" },
+  "home_widgets.empty": { "en": "No widgets yet", "he": "עוד אין ווידג'טים" },
+  "home_widgets.empty_hint": {
+    "en": "Ask an agent for something you want to see on your phone, such as open pull requests or the last test run.",
+    "he": "בקשו מסוכן משהו שתרצו לראות בטלפון, למשל בקשות משיכה פתוחות או הרצת הבדיקות האחרונה."
+  },
+  "home_widgets.refreshed": { "en": "Refreshed {time}", "he": "התרענן {time}" },
+  "home_widgets.not_refreshed": {
+    "en": "Did not refresh. Shows data from {time}",
+    "he": "לא התרענן. הנתונים מ{time}"
+  },
+  "home_widgets.refreshing": { "en": "Refreshing", "he": "מתרענן" },
+  "home_widgets.changing": {
+    "en": "An agent is changing it",
+    "he": "סוכן משנה אותו"
+  },
+  "home_widgets.making": {
+    "en": "An agent is making it",
+    "he": "סוכן מכין אותו"
+  },
+  "home_widgets.not_made": {
+    "en": "Not made. {reason}",
+    "he": "לא הוכן. {reason}"
+  },
+  "home_widgets.failure": {
+    "en": "{reason} The phone still shows the last good data.",
+    "he": "{reason} הטלפון עדיין מציג את הנתונים התקינים האחרונים."
+  },
+  "home_widgets.open_chat": { "en": "Open the chat", "he": "פתיחת הצ'אט" },
+  "home_widgets.made_in": {
+    "en": "Open its chat: {name}",
+    "he": "פתיחת הצ'אט שלו: {name}"
+  },
+  "home_widgets.dismiss": { "en": "Take off the list", "he": "הסרה מהרשימה" },
+  "home_widgets.refresh": { "en": "Refresh now", "he": "רענון עכשיו" },
+  "home_widgets.change": { "en": "Change", "he": "שינוי" },
+  "home_widgets.remove": { "en": "Remove", "he": "הסרה" },
+  "home_widgets.cancel": { "en": "Cancel", "he": "ביטול" },
+  "home_widgets.remove_title": {
+    "en": "Remove {name}?",
+    "he": "להסיר את {name}?"
+  },
+  "home_widgets.remove_hint": {
+    "en": "It also goes away from your phone.",
+    "he": "הוא ייעלם גם מהטלפון."
+  },
+  "home_widgets.preview": {
+    "en": "How {name} looks on a phone",
+    "he": "כך {name} נראה בטלפון"
+  },
+  "home_widgets.add_hint": {
+    "en": "To add it, touch and hold the home screen of your phone and choose Skynet from the widgets.",
+    "he": "כדי להוסיף אותו, לחצו לחיצה ארוכה על מסך הבית בטלפון ובחרו ב-Skynet מתוך הווידג'טים."
+  },
+  "home_widgets.new_title": { "en": "New widget", "he": "ווידג'ט חדש" },
+  "home_widgets.change_title": { "en": "Change {name}", "he": "שינוי {name}" },
+  "home_widgets.ask_hint": {
+    "en": "An agent does this in a new chat. The result shows here and on your phone.",
+    "he": "סוכן יעשה את זה בצ'אט חדש. התוצאה תופיע כאן ובטלפון."
+  },
+  "home_widgets.new_label": {
+    "en": "What the widget shows",
+    "he": "מה הווידג'ט מציג"
+  },
+  "home_widgets.change_label": { "en": "What to change", "he": "מה לשנות" },
+  "home_widgets.new_example": {
+    "en": "Example: show my open pull requests and which ones wait for me",
+    "he": "לדוגמה: להציג את בקשות המשיכה הפתוחות שלי ואילו מהן מחכות לי"
+  },
+  "home_widgets.change_example": {
+    "en": "Example: show only the three newest",
+    "he": "לדוגמה: להציג רק את שלוש החדשות ביותר"
+  },
+  "home_widgets.ask": { "en": "Ask an agent", "he": "לבקש מסוכן" }
+}

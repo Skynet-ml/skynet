@@ -1,0 +1,97 @@
+{
+  "review_guides.none": { "en": "No review guide yet", "he": "אין עדיין מדריך לסקירה" },
+  "review_guides.none_more": {
+    "en": "A guide is a tour of the change: the code in reading order, with the decisions that need you. {writer} reads a temporary read-only copy to write it.",
+    "he": "מדריך הוא סיור בשינוי: הקוד לפי סדר קריאה, עם ההחלטות שתלויות בכם. {writer} קורא עותק זמני לקריאה בלבד וכותב אותו."
+  },
+  "review_guides.write": { "en": "Write guide", "he": "כתיבת מדריך" },
+  "review_guides.settings": { "en": "Guide settings", "he": "הגדרות המדריך" },
+  "review_guides.writing": { "en": "{writer} is writing a guide", "he": "{writer} כותב מדריך" },
+  "review_guides.writing_more": {
+    "en": "Started {ago}. A large change takes a few minutes. You can leave this page; you get a notification when the guide is ready.",
+    "he": "התחיל {ago}. שינוי גדול לוקח כמה דקות. אפשר לעזוב את הדף, ותקבלו התראה כשהמדריך יהיה מוכן."
+  },
+  "review_guides.failed": { "en": "The guide was not written", "he": "המדריך לא נכתב" },
+  "review_guides.failed_more": {
+    "en": "{writer} stopped before the end. Try again, or choose another model in the settings.",
+    "he": "{writer} נעצר לפני הסוף. נסו שוב, או בחרו מודל אחר בהגדרות."
+  },
+  "review_guides.retry": { "en": "Try again", "he": "ניסיון נוסף" },
+  "review_guides.details": { "en": "Technical details", "he": "פרטים טכניים" },
+  "review_guides.stale": {
+    "en": "This guide is older than the newest commit.",
+    "he": "המדריך נכתב לפני הקומיט האחרון."
+  },
+  "review_guides.rewrite": { "en": "Rewrite guide", "he": "כתיבת המדריך מחדש" },
+  "review_guides.rewriting": {
+    "en": "A new version is being written. You can keep reading this one.",
+    "he": "גרסה חדשה נכתבת עכשיו. אפשר להמשיך לקרוא את זו."
+  },
+  "review_guides.rewrite_failed": {
+    "en": "The new version was not written. This is the previous guide.",
+    "he": "הגרסה החדשה לא נכתבה. זה המדריך הקודם."
+  },
+  "review_guides.stops": { "en": "Stops of the guide", "he": "תחנות המדריך" },
+  "review_guides.place": { "en": "Stop {n} of {total}", "he": "תחנה {n} מתוך {total}" },
+  "review_guides.read_count": { "en": "{n} of {total} read", "he": "נקראו {n} מתוך {total}" },
+  "review_guides.read": { "en": "Read", "he": "נקראה" },
+  "review_guides.written": { "en": "{writer}, {ago}", "he": "{writer}, {ago}" },
+  "review_guides.previous": { "en": "Previous stop (K)", "he": "התחנה הקודמת (K)" },
+  "review_guides.next": { "en": "Next stop (J)", "he": "התחנה הבאה (J)" },
+  "review_guides.next_to": { "en": "Next: {title}", "he": "הבא: {title}" },
+  "review_guides.finish": { "en": "Finish review", "he": "סיום הסקירה" },
+  "review_guides.look_closely": { "en": "Look closely", "he": "כדאי להתעמק" },
+  "review_guides.no_code": { "en": "Context, no code", "he": "רקע, בלי קוד" },
+  "review_guides.one_file": { "en": "1 file", "he": "קובץ אחד" },
+  "review_guides.files": { "en": "{n} files", "he": "{n} קבצים" },
+  "review_guides.attention_tradeoff": { "en": "A tradeoff to weigh", "he": "פשרה שצריך לשקול" },
+  "review_guides.attention_contract": { "en": "A contract to check", "he": "חוזה שצריך לבדוק" },
+  "review_guides.attention_product": { "en": "A product decision", "he": "החלטת מוצר" },
+  "review_guides.attention_risk": { "en": "A risk to judge", "he": "סיכון שצריך להעריך" },
+  "review_guides.attention_accessibility": {
+    "en": "An accessibility decision",
+    "he": "החלטת נגישות"
+  },
+  "review_guides.line": { "en": "Line {n}", "he": "שורה {n}" },
+  "review_guides.no_lines": {
+    "en": "There are no lines to show here.",
+    "he": "אין כאן שורות להצגה."
+  },
+  "review_guides.one_draft": {
+    "en": "1 note waits for your review.",
+    "he": "הערה אחת מחכה לסקירה שלכם."
+  },
+  "review_guides.drafts": {
+    "en": "{n} notes wait for your review.",
+    "he": "{n} הערות מחכות לסקירה שלכם."
+  },
+  "review_guides.ask_lines": { "en": "Ask an agent instead", "he": "לשאול סוכן במקום" },
+  "review_guides.also": { "en": "Also in this stop", "he": "עוד בתחנה הזאת" },
+  "review_guides.files_here": { "en": "Files in this stop", "he": "הקבצים בתחנה הזאת" },
+  "review_guides.ask_title": { "en": "Questions", "he": "שאלות" },
+  "review_guides.ask_hint": {
+    "en": "Ask an agent about this stop",
+    "he": "שאלו סוכן על התחנה הזאת"
+  },
+  "review_guides.ask": { "en": "Ask", "he": "שליחה" },
+  "review_guides.setting": { "en": "Review guides", "he": "מדריכים לסקירה" },
+  "review_guides.setting_more": {
+    "en": "Adds a Guide tab to pull requests: a tour of the change, written by an agent.",
+    "he": "מוסיף לבקשות משיכה לשונית מדריך: סיור בשינוי שסוכן כותב."
+  },
+  "review_guides.model": { "en": "Guide model", "he": "המודל שכותב" },
+  "review_guides.model_more": {
+    "en": "Writes the guides in a temporary read-only copy.",
+    "he": "כותב את המדריכים בעותק זמני לקריאה בלבד."
+  },
+  "review_guides.instructions": { "en": "Guide instructions", "he": "הנחיות למדריך" },
+  "review_guides.instructions_more": {
+    "en": "What to show first, what to skip, and how long to write.",
+    "he": "מה להציג קודם, על מה לדלג וכמה להאריך."
+  },
+  "review_guides.instructions_hint": {
+    "en": "Show service interfaces before implementations. Skip test files unless they change behavior.",
+    "he": "להציג ממשקים לפני מימושים. לדלג על קבצי בדיקה, אלא אם הם משנים התנהגות."
+  },
+  "review_guides.reset": { "en": "Clear", "he": "ניקוי" }
+}

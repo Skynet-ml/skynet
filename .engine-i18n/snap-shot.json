@@ -1,0 +1,114 @@
+{
+  "snap_shot.take": {
+    "en": "Capture the screen",
+    "he": "צילום מסך"
+  },
+  "snap_shot.choose_title": {
+    "en": "Capture the screen",
+    "he": "צילום מסך"
+  },
+  "snap_shot.choose_body": {
+    "en": "The picture goes into your draft. Nothing is sent yet.",
+    "he": "התמונה תיכנס לטיוטה. שום דבר לא נשלח עדיין."
+  },
+  "snap_shot.no_windows": {
+    "en": "No open windows. Open one, or capture an area.",
+    "he": "אין חלונות פתוחים. פתחו חלון או צלמו אזור."
+  },
+  "snap_shot.area": {
+    "en": "Capture an area",
+    "he": "צילום אזור"
+  },
+  "snap_shot.permission_title": {
+    "en": "Allow screen recording",
+    "he": "אישור הקלטת מסך"
+  },
+  "snap_shot.permission_body": {
+    "en": "macOS blocks pictures of other windows until you allow it.",
+    "he": "macOS חוסמת צילום של חלונות אחרים עד שתאשרו."
+  },
+  "snap_shot.permission_step_1": {
+    "en": "Open Screen Recording in System Settings.",
+    "he": "פתחו את ״הקלטת מסך״ בהגדרות המערכת."
+  },
+  "snap_shot.permission_step_2": {
+    "en": "Turn on Skynet.",
+    "he": "הפעילו את Skynet."
+  },
+  "snap_shot.permission_step_3": {
+    "en": "Come back here.",
+    "he": "חזרו לכאן."
+  },
+  "snap_shot.open_settings": {
+    "en": "Open System Settings",
+    "he": "פתיחת הגדרות המערכת"
+  },
+  "snap_shot.restart_title": {
+    "en": "Restart Skynet to finish",
+    "he": "הפעילו מחדש את Skynet"
+  },
+  "snap_shot.restart_body": {
+    "en": "macOS applies the permission after a restart. Your draft stays.",
+    "he": "האישור נכנס לתוקף אחרי הפעלה מחדש. הטיוטה תישמר."
+  },
+  "snap_shot.restart": {
+    "en": "Restart Skynet",
+    "he": "הפעלה מחדש"
+  },
+  "snap_shot.setting": {
+    "en": "Capture with a shortcut",
+    "he": "צילום בקיצור מקשים"
+  },
+  "snap_shot.setting_hint": {
+    "en": "Puts a picture of the window in front into your draft, from any app.",
+    "he": "מכניס לטיוטה תמונה של החלון הקדמי, מכל אפליקציה."
+  },
+  "snap_shot.setting_permission": {
+    "en": "macOS blocks pictures of other windows until you allow it.",
+    "he": "macOS חוסמת צילום של חלונות אחרים עד שתאשרו."
+  },
+  "snap_shot.shortcut": {
+    "en": "Shortcut",
+    "he": "קיצור מקשים"
+  },
+  "snap_shot.shortcut_hint": {
+    "en": "Select it to choose other keys.",
+    "he": "לחצו עליו כדי לבחור מקשים אחרים."
+  },
+  "snap_shot.shortcut_recording": {
+    "en": "Use Command, Control or Option with a key, or both Shift keys. Esc cancels.",
+    "he": "הקישו Command, ‏Control או Option עם מקש נוסף, או את שני מקשי Shift. ‏Esc מבטל."
+  },
+  "snap_shot.shortcut_press": {
+    "en": "Press the keys",
+    "he": "הקישו על המקשים"
+  },
+  "snap_shot.shortcut_change": {
+    "en": "Change the capture shortcut",
+    "he": "שינוי קיצור הצילום"
+  },
+  "snap_shot.shortcut_conflict": {
+    "en": "“{name}” already uses these keys. Press others.",
+    "he": "״{name}״ כבר משתמש במקשים האלה. הקישו על אחרים."
+  },
+  "snap_shot.sound": {
+    "en": "Capture sound",
+    "he": "צליל צילום"
+  },
+  "snap_shot.sound_hint": {
+    "en": "Plays when the picture is taken.",
+    "he": "נשמע ברגע הצילום."
+  },
+  "snap_shot.sound_off": {
+    "en": "Off",
+    "he": "כבוי"
+  },
+  "snap_shot.sound_whoosh": {
+    "en": "Whoosh",
+    "he": "משב"
+  },
+  "snap_shot.sound_click": {
+    "en": "Click",
+    "he": "נקישה"
+  }
+}

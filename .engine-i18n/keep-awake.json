@@ -1,0 +1,10 @@
+{
+  "keep_awake.label": {
+    "en": "Keep the computer awake while chats work",
+    "he": "המחשב נשאר ער כשצ׳אטים עובדים"
+  },
+  "keep_awake.description": {
+    "en": "It can sleep again when they finish. Closing the lid of a laptop still puts it to sleep.",
+    "he": "כשהם מסיימים הוא יכול שוב להירדם. סגירת המכסה של מחשב נייד עדיין מרדימה אותו."
+  }
+}

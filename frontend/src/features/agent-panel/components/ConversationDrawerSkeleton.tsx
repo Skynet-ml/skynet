@@ -39,25 +39,25 @@ export function ConversationDrawerSkeleton({ shape = COLD_SHAPE }: { shape?: Cha
           className={shape.heading === "group" ? "mt-5 first:mt-2" : "mt-2 first:mt-0"}
         >
           {shape.heading === "group" && (
-            <div className="mb-1 flex h-8 items-center gap-1.5 ps-2.5 pe-1 text-sm">
-              <Skeleton width={16} height={16} borderRadius={0} />
-              <Skeleton width={104} height={13} />
+            <div className="mb-1 flex h-9 items-center gap-1.5 ps-2.5 pe-1 text-[1.0625rem]">
+              <Skeleton width={20} height={20} borderRadius={0} />
+              <Skeleton width={125} height={16} />
             </div>
           )}
           {shape.heading === "date" && (
-            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem]">
-              <IconBone className="size-3" />
+            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.75rem]">
+              <IconBone className="size-3.5" />
               <Skeleton width={64} />
             </div>
           )}
           {Array.from({ length: rows }, (_, r) => (
             <div
               key={r}
-              className="flex min-h-[44px] items-center py-1.5 ps-2.5 pe-3.5 lg:mb-0.5 lg:min-h-8 any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12"
+              className="flex min-h-[44px] items-center py-1.5 ps-2.5 pe-3.5 lg:mb-0.5 lg:min-h-9 any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12"
             >
               <Skeleton
                 width={TITLE_WIDTHS[r % TITLE_WIDTHS.length]}
-                height={13}
+                height={16}
                 containerClassName="flex-1 leading-none"
               />
             </div>

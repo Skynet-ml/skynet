@@ -1,0 +1,310 @@
+{
+  "issues.title": {
+    "en": "Issues",
+    "he": "נושאים"
+  },
+  "issues.everyone": {
+    "en": "All",
+    "he": "הכול"
+  },
+  "issues.assigned": {
+    "en": "Assigned",
+    "he": "שויכו אליי"
+  },
+  "issues.opened": {
+    "en": "Created",
+    "he": "פתחתי"
+  },
+  "issues.mentions": {
+    "en": "Mentions",
+    "he": "אזכורים"
+  },
+  "issues.search": {
+    "en": "Search issues",
+    "he": "חיפוש נושאים"
+  },
+  "issues.filter": {
+    "en": "Filter and sort",
+    "he": "סינון ומיון"
+  },
+  "issues.state": {
+    "en": "State",
+    "he": "מצב"
+  },
+  "issues.filter_open": {
+    "en": "Open",
+    "he": "פתוחים"
+  },
+  "issues.filter_closed": {
+    "en": "Closed",
+    "he": "סגורים"
+  },
+  "issues.filter_all": {
+    "en": "All",
+    "he": "הכול"
+  },
+  "issues.repository": {
+    "en": "Repository",
+    "he": "מאגר"
+  },
+  "issues.any_repository": {
+    "en": "All repositories",
+    "he": "כל המאגרים"
+  },
+  "issues.sort": {
+    "en": "Sort by",
+    "he": "מיון לפי"
+  },
+  "issues.sort_updated": {
+    "en": "Recently updated",
+    "he": "עודכנו לאחרונה"
+  },
+  "issues.sort_newest": {
+    "en": "Newest first",
+    "he": "החדשים קודם"
+  },
+  "issues.state_open": {
+    "en": "Open",
+    "he": "פתוח"
+  },
+  "issues.state_closed": {
+    "en": "Closed",
+    "he": "סגור"
+  },
+  "issues.state_completed": {
+    "en": "Completed",
+    "he": "הושלם"
+  },
+  "issues.state_not-planned": {
+    "en": "Not planned",
+    "he": "לא מתוכנן"
+  },
+  "issues.new": {
+    "en": "New issue",
+    "he": "נושא חדש"
+  },
+  "issues.name": {
+    "en": "Title",
+    "he": "כותרת"
+  },
+  "issues.description": {
+    "en": "Description",
+    "he": "תיאור"
+  },
+  "issues.create": {
+    "en": "Create issue",
+    "he": "יצירת נושא"
+  },
+  "issues.cancel": {
+    "en": "Cancel",
+    "he": "ביטול"
+  },
+  "issues.save": {
+    "en": "Save",
+    "he": "שמירה"
+  },
+  "issues.back": {
+    "en": "Back to issues",
+    "he": "חזרה לנושאים"
+  },
+  "issues.edit": {
+    "en": "Edit title and description",
+    "he": "עריכת הכותרת והתיאור"
+  },
+  "issues.open_host": {
+    "en": "Open in the browser",
+    "he": "פתיחה בדפדפן"
+  },
+  "issues.start": {
+    "en": "Start a chat",
+    "he": "פתיחת צ'אט"
+  },
+  "issues.close": {
+    "en": "Close",
+    "he": "סגירה"
+  },
+  "issues.reopen": {
+    "en": "Reopen",
+    "he": "פתיחה מחדש"
+  },
+  "issues.change_state": {
+    "en": "Change state",
+    "he": "שינוי מצב"
+  },
+  "issues.read_only": {
+    "en": "Read only",
+    "he": "לקריאה בלבד"
+  },
+  "issues.no_description": {
+    "en": "No description.",
+    "he": "אין תיאור."
+  },
+  "issues.chats": {
+    "en": "Chats",
+    "he": "צ'אטים"
+  },
+  "issues.no_chats": {
+    "en": "No chat works on this yet",
+    "he": "אף צ'אט עדיין לא עובד על זה"
+  },
+  "issues.link_chat": {
+    "en": "Link a chat",
+    "he": "קישור צ'אט"
+  },
+  "issues.unlink_chat": {
+    "en": "Unlink {title}",
+    "he": "ביטול הקישור אל {title}"
+  },
+  "issues.pulls": {
+    "en": "Pull requests",
+    "he": "בקשות משיכה"
+  },
+  "issues.closes": {
+    "en": "Closes this issue",
+    "he": "סוגרת את הנושא"
+  },
+  "issues.pull_open": {
+    "en": "Open",
+    "he": "פתוחה"
+  },
+  "issues.pull_closed": {
+    "en": "Closed",
+    "he": "סגורה"
+  },
+  "issues.pull_merged": {
+    "en": "Merged",
+    "he": "מוזגה"
+  },
+  "issues.assignees": {
+    "en": "Assigned to",
+    "he": "שיוך"
+  },
+  "issues.no_assignees": {
+    "en": "Not assigned",
+    "he": "ללא שיוך"
+  },
+  "issues.change_assignees": {
+    "en": "Change who is assigned",
+    "he": "שינוי השיוך"
+  },
+  "issues.assigned_to": {
+    "en": "Assigned to {people}",
+    "he": "שיוך: {people}"
+  },
+  "issues.labels": {
+    "en": "Labels",
+    "he": "תוויות"
+  },
+  "issues.no_labels": {
+    "en": "No labels",
+    "he": "אין תוויות"
+  },
+  "issues.change_labels": {
+    "en": "Change labels",
+    "he": "שינוי התוויות"
+  },
+  "issues.activity": {
+    "en": "Activity",
+    "he": "פעילות"
+  },
+  "issues.no_activity": {
+    "en": "Nothing has happened here yet.",
+    "he": "עוד לא קרה כאן כלום."
+  },
+  "issues.older": {
+    "en": "Load older comments",
+    "he": "טעינת תגובות ישנות"
+  },
+  "issues.comments": {
+    "en": "{n} comments",
+    "he": "{n} תגובות"
+  },
+  "issues.comments_failed": {
+    "en": "The comments did not load. Open the issue in the browser to read them.",
+    "he": "התגובות לא נטענו. אפשר לפתוח את הנושא בדפדפן ולקרוא אותן."
+  },
+  "issues.comment": {
+    "en": "Comment",
+    "he": "תגובה"
+  },
+  "issues.comment_hint": {
+    "en": "Write a comment",
+    "he": "כתבו תגובה"
+  },
+  "issues.did_closed": {
+    "en": "closed this",
+    "he": "סגירת הנושא"
+  },
+  "issues.did_reopened": {
+    "en": "reopened this",
+    "he": "פתיחת הנושא מחדש"
+  },
+  "issues.did_labeled": {
+    "en": "added the label {what}",
+    "he": "הוספת התווית {what}"
+  },
+  "issues.did_unlabeled": {
+    "en": "removed the label {what}",
+    "he": "הסרת התווית {what}"
+  },
+  "issues.did_assigned": {
+    "en": "assigned {what}",
+    "he": "שיוך אל {what}"
+  },
+  "issues.did_unassigned": {
+    "en": "unassigned {what}",
+    "he": "ביטול השיוך של {what}"
+  },
+  "issues.did_renamed": {
+    "en": "renamed this to {what}",
+    "he": "שינוי השם: {what}"
+  },
+  "issues.did_referenced": {
+    "en": "mentioned this in {what}",
+    "he": "אזכור אצל {what}"
+  },
+  "issues.did_moved": {
+    "en": "moved this to {what}",
+    "he": "העברה למצב {what}"
+  },
+  "issues.failed": {
+    "en": "The issues did not load",
+    "he": "הנושאים לא נטענו"
+  },
+  "issues.failed_one": {
+    "en": "This issue did not load",
+    "he": "הנושא לא נטען"
+  },
+  "issues.retry": {
+    "en": "Try again",
+    "he": "ניסיון נוסף"
+  },
+  "issues.empty": {
+    "en": "No issues yet",
+    "he": "אין עדיין נושאים"
+  },
+  "issues.empty_more": {
+    "en": "Issues from GitHub and Linear show here when a project is connected to them.",
+    "he": "כאן מופיעים נושאים מ-GitHub ומ-Linear כשפרויקט מחובר אליהם."
+  },
+  "issues.no_match": {
+    "en": "No issues match",
+    "he": "אין נושאים מתאימים"
+  },
+  "issues.clear": {
+    "en": "Clear the filters",
+    "he": "ניקוי הסינון"
+  },
+  "issues.more": {
+    "en": "Load more",
+    "he": "טעינת עוד"
+  },
+  "issues.many": {
+    "en": "{n} issues",
+    "he": "{n} נושאים"
+  },
+  "issues.open_issue": {
+    "en": "Open issue {key}: {title}",
+    "he": "פתיחת הנושא {key}: {title}"
+  }
+}

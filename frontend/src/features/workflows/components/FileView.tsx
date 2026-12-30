@@ -1,0 +1,163 @@
+"use client";
+
+import * as React from "react";
+
+import { BackLink } from "@/shared/ui/back-link";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { Trash } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
+import { LazyCodeEditor } from "@/shared/ui/lazy-code-editor";
+import { Button } from "@/shared/ui/primitives/button";
+import type { FileActions, WorkflowFile } from "../types";
+import { IconAction, text } from "./parts";
+
+/** Text that is not saved, and the saved text it started from. */
+export interface FileDraft {
+  base: string;
+  source: string;
+}
+
+/** Write one workflow file. The draft lives above, so it stays when the user opens another item. */
+export function FileView({
+  file,
+  draft,
+  setDraft,
+  actions,
+  onBack,
+}: {
+  file: WorkflowFile;
+  draft: FileDraft | undefined;
+  setDraft: (draft: FileDraft | undefined) => void;
+  actions: FileActions;
+  onBack: () => void;
+}) {
+  const [saving, setSaving] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const source = draft?.source ?? file.source;
+  const dirty = draft !== undefined && draft.source !== file.source;
+  const moved = dirty && draft.base !== file.source;
+
+  // The user can write on while a save is on its way: that text stays a draft.
+  const latest = React.useRef(source);
+  React.useEffect(() => {
+    latest.current = source;
+  });
+  const save = async () => {
+    if (!dirty || saving) return;
+    setSaving(true);
+    setFailed(false);
+    const saved = await actions.saveFile(file.name, source).catch(() => false);
+    setSaving(false);
+    setFailed(!saved);
+    if (saved) {
+      setDraft(latest.current === source ? undefined : { base: source, source: latest.current });
+    }
+  };
+
+  const state = saving
+    ? "saving"
+    : dirty
+      ? "unsaved"
+      : file.problems.length
+        ? "saved_broken"
+        : "saved";
+  return (
+    <article className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="flex flex-col gap-2 border-b border-border/60 px-4 pt-4 pb-3">
+        <BackLink label={text("back")} onClick={onBack} />
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <h2 className="min-w-0 flex-1 text-lg! font-semibold break-all">
+            <bdi dir="ltr">{file.name}</bdi>
+          </h2>
+          <div className="flex items-center gap-1">
+            <IconAction
+              label={text("delete")}
+              icon={Trash}
+              disabled={saving}
+              onClick={() => setDeleting(true)}
+            />
+            <Button
+              type="button"
+              size="sm"
+              className="max-lg:min-h-11"
+              disabled={!dirty || saving}
+              onClick={() => void save()}
+            >
+              {text("save")}
+            </Button>
+          </div>
+        </div>
+        <p role="status" className="text-xs text-muted-foreground">
+          {text(state)}
+        </p>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+        {failed && <InlineErrorRow message={text("save_failed")} />}
+        {!dirty && file.problems.length > 0 && (
+          <InlineErrorRow
+            title={text("problems")}
+            message={
+              <ul>
+                {file.problems.map((problem) => (
+                  <li key={`${problem.line} ${problem.message}`}>
+                    {problem.line !== undefined && `${text("line", { n: problem.line })} `}
+                    <bdi dir="ltr">{problem.message}</bdi>
+                  </li>
+                ))}
+              </ul>
+            }
+          />
+        )}
+        {moved && (
+          <InlineWarningRow
+            title={text("moved")}
+            message={
+              <button
+                type="button"
+                className="cursor-pointer underline underline-offset-4 max-lg:min-h-11"
+                onClick={() => setDraft(undefined)}
+              >
+                {text("moved_load")}
+              </button>
+            }
+          />
+        )}
+        <div
+          dir="ltr"
+          onKeyDown={(event) => {
+            if (event.key.toLowerCase() !== "s" || !(event.metaKey || event.ctrlKey)) return;
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <LazyCodeEditor
+            value={source}
+            language="TypeScript"
+            height="max(16rem, calc(100svh - 18rem))"
+            onChange={(next) => {
+              setFailed(false);
+              if (next === file.source) setDraft(undefined);
+              else setDraft({ base: draft?.base ?? file.source, source: next });
+            }}
+          />
+        </div>
+      </div>
+      <ConfirmDialog
+        open={deleting}
+        onOpenChange={setDeleting}
+        variant="danger"
+        title={text("delete_ask")}
+        description={text("delete_more", { file: file.name })}
+        confirmLabel={text("delete")}
+        cancelLabel={text("keep")}
+        onConfirm={() => {
+          setDraft(undefined);
+          actions.deleteFile(file.name);
+          setDeleting(false);
+        }}
+      />
+    </article>
+  );
+}

@@ -1,0 +1,51 @@
+export interface ServiceInfo {
+  version: string;
+  system: string;
+  /** Process id of the chat service. */
+  pid: number;
+  startedAt: string;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  /** The name of the CLI or the tool, for example "Claude Code". */
+  name: string;
+  command: string;
+  /** Percent of one processor core. */
+  cpu: number;
+  memoryBytes: number;
+  /** False for the chat service itself: without it no chat works. */
+  canStop: boolean;
+}
+
+export interface UsageSample {
+  at: string;
+  cpu: number;
+  memoryBytes: number;
+}
+
+export interface ErrorInfo {
+  id: string;
+  message: string;
+  count: number;
+  lastAt: string;
+}
+
+export interface LogLine {
+  id: string;
+  at: string;
+  level: "info" | "warning" | "error";
+  message: string;
+}
+
+/** Minutes of history that the chart shows. */
+export type HistoryWindow = 5 | 15 | 60;
+
+export interface DiagnosticsData {
+  checkedAt: string;
+  service: ServiceInfo;
+  processes: ProcessInfo[];
+  samples: UsageSample[];
+  errors: ErrorInfo[];
+  logs: LogLine[];
+}

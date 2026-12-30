@@ -11,6 +11,14 @@ import {
   BackgroundStateLabel,
   FactDot,
 } from "@/shared/ui/agent/background-state";
+import {
+  AGENT_STOP_CLASS,
+  AgentChatHeader,
+  AgentChatRow,
+  AgentRowFacts,
+  AgentStatusDot,
+  AgentStopButton,
+} from "@/shared/ui/agent/agent-chat-frame";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import {
   hasSubagentModel,
@@ -43,7 +51,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 
 import { isActiveRun } from "../hooks/use-artifact-jobs";
-import { ListDetail } from "../components/ListDetail";
+import { ListDetail } from "@/shared/ui/list-detail";
 import { refreshHostedChatRuns, useHostedChatRuns } from "../hooks/use-hosted-chat-runs";
 import type { ChatRun } from "../lib/api";
 import {
@@ -320,57 +328,6 @@ function useNow(running: boolean): number {
   return now;
 }
 
-const WAITING_LABEL: MessageKey = "sidebar.chats.status_waiting";
-
-/** The words for a state; a subagent that waits for the user says so, as a chat row does. */
-function StateLabel({
-  state,
-  waiting,
-  reason,
-}: {
-  state: BackgroundState;
-  waiting?: boolean;
-  reason: string | null;
-}) {
-  if (waiting) return <span data-state-label={state}>{msg(WAITING_LABEL)}</span>;
-  return <BackgroundStateLabel state={state} reason={reason} />;
-}
-
-// The same status colors as optimization and chat rows: a running subagent shows the
-// working arc, an ended one a plain dot in its status color.
-function StatusDot({ status, waiting }: { status: SubagentStatus; waiting?: boolean }) {
-  return (
-    <span data-status={status} data-waiting={waiting || undefined} className="inline-flex shrink-0">
-      <SidebarRowStatusMark
-        status={waiting ? "question" : status === "running" ? "working" : null}
-        label={msg(waiting ? WAITING_LABEL : BACKGROUND_STATES[status].label)}
-        color={status === "running" ? undefined : BACKGROUND_STATES[status].color}
-      />
-    </span>
-  );
-}
-
-// The same look as the stop button of the terminal sign-in (CliTerminal's ACTION_CLASS).
-const STOP_CLASS =
-  "size-6 text-muted-foreground duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
-
-function StopButton({ name, onStop }: { name: string; onStop: () => void }) {
-  return (
-    <TooltipButton tooltip={msg("agent.subagents.stop")}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        onClick={onStop}
-        aria-label={formatMsg("agent.background.stop_named", { title: name })}
-        className={STOP_CLASS}
-      >
-        <Square className="size-3.5" aria-hidden="true" />
-      </Button>
-    </TooltipButton>
-  );
-}
-
 const KIND_ICON: Record<BackgroundKind, typeof AgentRobot> = {
   shell: TerminalWindow,
   optimization: ChartLineUp,
@@ -397,35 +354,6 @@ function KindIcon({ kind }: { kind: BackgroundKind }) {
   );
 }
 
-/** A row's state label and time, after its name. */
-function RowFacts({
-  state,
-  waiting,
-  elapsed,
-  format,
-  reason = null,
-}: {
-  state: BackgroundState;
-  waiting?: boolean;
-  elapsed: number | null;
-  format: (ms: number) => string;
-  reason?: string | null;
-}) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <StateLabel state={state} waiting={waiting} reason={reason} />
-      {elapsed !== null && (
-        <>
-          <FactDot />
-          <span data-elapsed className="tabular-nums">
-            {format(elapsed)}
-          </span>
-        </>
-      )}
-    </span>
-  );
-}
-
 function SubagentRow({
   entry,
   now,
@@ -441,52 +369,22 @@ function SubagentRow({
   const detail = info.status === "running" ? info.activity : info.report;
   const waiting = info.status === "running" && source.isWaiting?.(entry.call);
   return (
-    <li
-      data-subagent={entry.call.id}
-      className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-accent/50"
-    >
-      <button
-        type="button"
-        data-opens={entry.call.id}
-        onClick={onOpen}
-        aria-label={formatMsg("agent.subagents.open_named", { title: info.name })}
-        className={cn(
-          FOCUS_RING,
-          "flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-sm text-start",
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-2 text-sm">
-          <StatusDot status={info.status} waiting={waiting} />
-          <KindIcon kind="subagent" />
-          {/* As wide as its text, so a name in the other direction stays beside the icon. */}
-          <span className="flex min-w-0 flex-1">
-            <span data-name dir="auto" className="min-w-0 truncate font-medium">
-              {info.name}
-            </span>
-          </span>
-          <RowFacts
-            state={info.status}
-            waiting={waiting}
-            elapsed={info.elapsedMs}
-            format={source.formatElapsed}
-            reason={backgroundOf(entry.call).reason}
-          />
-        </span>
-        {detail && (
-          <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
-            {detail}
-          </span>
-        )}
-        {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
-          <span className="flex min-w-0 items-center ps-3.5 text-[0.6875rem] text-muted-foreground">
-            <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
-          </span>
-        )}
-      </button>
-      {info.status === "running" && source.canStop(entry.call) && (
-        <StopButton name={info.name} onStop={() => source.stop(entry.call.id)} />
-      )}
-    </li>
+    <AgentChatRow
+      id={entry.call.id}
+      name={info.name}
+      icon={<KindIcon kind="subagent" />}
+      state={info.status}
+      waiting={waiting}
+      reason={backgroundOf(entry.call).reason}
+      elapsed={info.elapsedMs}
+      format={source.formatElapsed}
+      detail={detail}
+      model={info}
+      fallback={source.defaults?.(entry.call.id)}
+      openLabel={formatMsg("agent.subagents.open_named", { title: info.name })}
+      onOpen={onOpen}
+      onStop={source.canStop(entry.call) ? () => source.stop(entry.call.id) : undefined}
+    />
   );
 }
 
@@ -525,7 +423,7 @@ function TaskRow({
       data-task={id}
       className="flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50"
     >
-      <StatusDot status={state} />
+      <AgentStatusDot status={state} />
       <KindIcon kind={kind} />
       {children ? (
         <button
@@ -542,8 +440,8 @@ function TaskRow({
           {label}
         </span>
       )}
-      <RowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
-      {state === "running" && onStop && <StopButton name={name} onStop={onStop} />}
+      <AgentRowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
+      {state === "running" && onStop && <AgentStopButton name={name} onStop={onStop} />}
       {open && children && (
         <div data-command className="min-w-0 basis-full">
           {children}
@@ -777,7 +675,7 @@ function BackgroundList({
                 data-stop-all
                 onClick={stopAll}
                 aria-label={msg("agent.background.stop_all")}
-                className={STOP_CLASS}
+                className={AGENT_STOP_CLASS}
               >
                 <Square className="size-3.5" aria-hidden="true" />
               </Button>
@@ -813,60 +711,19 @@ function SubagentDetail({
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex items-start gap-2 border-b border-border/40 px-3 py-2">
-        <TooltipButton tooltip={msg("agent.subagents.back")}>
-          <button
-            type="button"
-            data-back
-            onClick={onBack}
-            aria-label={msg("agent.subagents.back")}
-            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-soft focus-visible:ring-2 focus-visible:ring-ring transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
-          >
-            <ArrowLeft
-              className="size-3.5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5"
-              aria-hidden="true"
-            />
-          </button>
-        </TooltipButton>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span data-name dir="auto" className="max-w-full self-start truncate text-sm font-medium">
-            {info.name}
-          </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-            <span
-              data-status-label={info.status}
-              className="inline-flex shrink-0 items-center gap-1.5"
-            >
-              {/* The label reads the state out; the dot's own name would say it twice. */}
-              <span aria-hidden="true" className="inline-flex">
-                <StatusDot status={info.status} waiting={waiting} />
-              </span>
-              <StateLabel
-                state={info.status}
-                waiting={waiting}
-                reason={backgroundOf(entry.call).reason}
-              />
-            </span>
-            {info.elapsedMs !== null && (
-              <>
-                <FactDot />
-                <span className="shrink-0 tabular-nums">
-                  {source.formatElapsed(info.elapsedMs)}
-                </span>
-              </>
-            )}
-            {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
-              <>
-                <FactDot />
-                <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
-              </>
-            )}
-          </span>
-        </div>
-        {info.status === "running" && source.canStop(entry.call) && (
-          <StopButton name={info.name} onStop={() => source.stop(entry.call.id)} />
-        )}
-      </header>
+      <AgentChatHeader
+        name={info.name}
+        state={info.status}
+        waiting={waiting}
+        reason={backgroundOf(entry.call).reason}
+        elapsed={info.elapsedMs}
+        format={source.formatElapsed}
+        model={info}
+        fallback={source.defaults?.(entry.call.id)}
+        backLabel={msg("agent.subagents.back")}
+        onBack={onBack}
+        onStop={source.canStop(entry.call) ? () => source.stop(entry.call.id) : undefined}
+      />
       {/* Padding sits on the inner box, so a sticky code header sticks at the scroll box's top edge. */}
       <div data-subagent-chat className="min-h-0 flex-1 overflow-y-auto">
         <div className="px-3 py-3">

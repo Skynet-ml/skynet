@@ -1,0 +1,152 @@
+{
+  "en": {
+    "list_case": "Widgets",
+    "making_case": "Agent makes one",
+    "refused_case": "Not made",
+    "long": "Everything that waits for me in all of my repositories today, with the newest item first and the oldest one last",
+    "request": "Show how many tests failed last night",
+    "refused": "The agent could not reach the test service.",
+    "opens": "This opens the chat.",
+    "widgets": [
+      {
+        "title": "Pull requests",
+        "chat": "Widget for pull requests",
+        "failure": "",
+        "elements": [
+          { "type": "text", "style": "metric", "text": "4 open" },
+          {
+            "type": "list",
+            "items": [
+              { "text": "Empty cart page", "detail": "waits for you" },
+              { "text": "Faster search", "detail": "checks run" },
+              { "text": "Dark settings", "detail": "approved" }
+            ]
+          },
+          { "type": "button", "label": "Review the next one", "tone": "accent" }
+        ]
+      },
+      {
+        "title": "Release list",
+        "chat": "Get ready for the release",
+        "failure": "The project board did not answer.",
+        "elements": [
+          {
+            "type": "gauge",
+            "label": "Done",
+            "value": 0.6,
+            "valueText": "3 of 5",
+            "tone": "success"
+          },
+          {
+            "type": "list",
+            "items": [
+              { "text": "Update the texts", "done": true },
+              { "text": "Test on a phone", "done": true },
+              { "text": "Write the notes", "done": true },
+              { "text": "Ask for a review", "done": false },
+              { "text": "Release", "done": false }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Usage today",
+        "chat": "",
+        "failure": "",
+        "elements": [
+          {
+            "type": "row",
+            "items": [
+              { "type": "text", "style": "metric", "text": "12" },
+              { "type": "text", "style": "metric", "text": "3", "tone": "danger" }
+            ]
+          },
+          {
+            "type": "row",
+            "items": [
+              { "type": "text", "style": "caption", "tone": "secondary", "text": "chats" },
+              { "type": "text", "style": "caption", "tone": "secondary", "text": "failed runs" }
+            ]
+          },
+          { "type": "gauge", "label": "Weekly limit", "value": 0.82, "tone": "warning" },
+          { "type": "counter", "label": "Cups of coffee", "value": 2 }
+        ]
+      }
+    ]
+  },
+  "he": {
+    "list_case": "ווידג'טים",
+    "making_case": "סוכן מכין",
+    "refused_case": "לא הוכן",
+    "long": "כל מה שמחכה לי היום בכל המאגרים שלי, כשהפריט החדש ביותר ראשון והישן ביותר אחרון ברשימה",
+    "request": "להציג כמה בדיקות נכשלו הלילה",
+    "refused": "הסוכן לא הצליח להגיע לשירות הבדיקות.",
+    "opens": "כאן ייפתח הצ'אט.",
+    "widgets": [
+      {
+        "title": "בקשות משיכה",
+        "chat": "ווידג'ט לבקשות משיכה",
+        "failure": "",
+        "elements": [
+          { "type": "text", "style": "metric", "text": "4 פתוחות" },
+          {
+            "type": "list",
+            "items": [
+              { "text": "עמוד עגלה ריקה", "detail": "מחכה לך" },
+              { "text": "חיפוש מהיר יותר", "detail": "בבדיקה" },
+              { "text": "הגדרות כהות", "detail": "אושר" }
+            ]
+          },
+          { "type": "button", "label": "לבקשה הבאה", "tone": "accent" }
+        ]
+      },
+      {
+        "title": "רשימה לשחרור",
+        "chat": "הכנות לשחרור",
+        "failure": "לוח הפרויקט לא ענה.",
+        "elements": [
+          {
+            "type": "gauge",
+            "label": "הושלם",
+            "value": 0.6,
+            "valueText": "3 מתוך 5",
+            "tone": "success"
+          },
+          {
+            "type": "list",
+            "items": [
+              { "text": "עדכון הטקסטים", "done": true },
+              { "text": "בדיקה בטלפון", "done": true },
+              { "text": "כתיבת ההערות", "done": true },
+              { "text": "בקשה לסקירה", "done": false },
+              { "text": "שחרור", "done": false }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "השימוש היום",
+        "chat": "",
+        "failure": "",
+        "elements": [
+          {
+            "type": "row",
+            "items": [
+              { "type": "text", "style": "metric", "text": "12" },
+              { "type": "text", "style": "metric", "text": "3", "tone": "danger" }
+            ]
+          },
+          {
+            "type": "row",
+            "items": [
+              { "type": "text", "style": "caption", "tone": "secondary", "text": "צ'אטים" },
+              { "type": "text", "style": "caption", "tone": "secondary", "text": "הרצות שנכשלו" }
+            ]
+          },
+          { "type": "gauge", "label": "מכסה שבועית", "value": 0.82, "tone": "warning" },
+          { "type": "counter", "label": "כוסות קפה", "value": 2 }
+        ]
+      }
+    ]
+  }
+}

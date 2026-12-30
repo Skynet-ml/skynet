@@ -61,7 +61,7 @@ import {
   useTaskSort,
   type TaskSort,
 } from "../hooks/use-artifact-jobs";
-import { ListDetail } from "./ListDetail";
+import { ListDetail } from "@/shared/ui/list-detail";
 import {
   ArtifactApiError,
   messageArtifactJob,

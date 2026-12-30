@@ -1,0 +1,44 @@
+[
+  {
+    "value": "ready",
+    "label": {
+      "en": "Guide",
+      "he": "מדריך"
+    }
+  },
+  {
+    "value": "none",
+    "label": {
+      "en": "No guide",
+      "he": "אין מדריך"
+    }
+  },
+  {
+    "value": "writing",
+    "label": {
+      "en": "Being written",
+      "he": "בכתיבה"
+    }
+  },
+  {
+    "value": "failed",
+    "label": {
+      "en": "Failed",
+      "he": "נכשל"
+    }
+  },
+  {
+    "value": "stale",
+    "label": {
+      "en": "Out of date",
+      "he": "לא מעודכן"
+    }
+  },
+  {
+    "value": "settings",
+    "label": {
+      "en": "Settings",
+      "he": "הגדרות"
+    }
+  }
+]

@@ -1,0 +1,38 @@
+{
+  "en": {
+    "hint": "Right-click a heading or the empty space of the sidebar to group and sort the chats.",
+    "note": "Switches of this preview page, not part of the design",
+    "light": "Light",
+    "dark": "Dark",
+    "hebrew": "עברית",
+    "states": {
+      "ready": "Chats",
+      "loading": "Loading",
+      "failed": "Did not load",
+      "empty": "Empty",
+      "long": "Long names"
+    },
+    "long": {
+      "group": "Everything that must be ready before the release of version 2.4",
+      "title": "Find out why the invoice of some customers shows the tax of a different country"
+    }
+  },
+  "he": {
+    "hint": "לחיצה ימנית על כותרת או על שטח ריק בסרגל הצד פותחת את הקיבוץ והמיון.",
+    "note": "מתגים של דף התצוגה, לא חלק מהעיצוב",
+    "light": "בהיר",
+    "dark": "כהה",
+    "hebrew": "עברית",
+    "states": {
+      "ready": "צ'אטים",
+      "loading": "טעינה",
+      "failed": "הטעינה נכשלה",
+      "empty": "ריק",
+      "long": "שמות ארוכים"
+    },
+    "long": {
+      "group": "כל מה שצריך להיות מוכן לפני השחרור של גרסה 2.4",
+      "title": "לברר למה החשבונית של חלק מהלקוחות מציגה מס של מדינה אחרת"
+    }
+  }
+}
