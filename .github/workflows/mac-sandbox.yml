@@ -1,0 +1,93 @@
+name: mac-sandbox
+
+# Tests that start their own macOS sandbox. A sandbox cannot start inside another one, so they cannot run on a
+# developer's Mac under the test guard. Only a push to this one branch starts the job. It uses no secret.
+on:
+  push:
+    branches: ["ci/t3-mac-sandbox"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-sandbox
+  cancel-in-progress: true
+
+env:
+  T3_COMMIT: 3380463082c370298ea2629be3094dc1de3733db
+  NODE_VERSION: 26.15.1
+
+jobs:
+  sandbox:
+    name: mac · sandbox and engine tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the backend
+        working-directory: backend
+        run: uv sync --extra dev --frozen
+      - name: Check that a sandbox starts here
+        run: /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+      - name: Backend sandbox tests
+        working-directory: backend
+        run: |
+          SKYNET_LOCAL_STATE_DIR=$(mktemp -d "$RUNNER_TEMP/state.XXXX")
+          export SKYNET_LOCAL_STATE_DIR
+          uv run --frozen --extra dev pytest -q -rfEs -p no:cacheprovider \
+            core/local/tests/test_cli_sandbox.py \
+            core/local/tests/test_cli_sandbox_boundary.py \
+            core/local/tests/test_cli_turn_runner.py \
+            core/service_gateway/tests/test_attachment_sandbox.py \
+            core/service_gateway/tests/test_folder_workspace.py \
+            core/service_gateway/tests/test_generalist_agent.py \
+            core/service_gateway/tests/test_host_shell.py \
+            core/service_gateway/tests/test_local_command_runner.py \
+            core/service_gateway/tests/test_os_sandbox.py \
+            core/service_gateway/tests/test_windows_shell.py \
+            core/service_gateway/tests/test_workspace_tools.py
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "22"
+      - name: Desktop tests
+        if: ${{ !cancelled() }}
+        working-directory: desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+      # The real engine with its fake CLI. The test looks for this folder next to the repository.
+      - name: Build the pinned engine
+        id: engine
+        if: ${{ !cancelled() }}
+        run: |
+          df -h /
+          root=$(dirname "$GITHUB_WORKSPACE")/t3-engine
+          node_dir=$root/node/node-v$NODE_VERSION-darwin-arm64
+          mkdir -p "$root/node" "$root/home/tmp" "$root/t3"
+          cd "$root/node"
+          curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-darwin-arm64.tar.gz"
+          curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" \
+            | grep " node-v$NODE_VERSION-darwin-arm64.tar.gz$" | shasum -a 256 -c -
+          tar xzf "node-v$NODE_VERSION-darwin-arm64.tar.gz"
+          export PATH="$node_dir/bin:$PATH"
+          git init -q "$root/t3/$T3_COMMIT"
+          cd "$root/t3/$T3_COMMIT"
+          git fetch -q --depth 1 https://github.com/pingdotgg/t3code.git "$T3_COMMIT"
+          git checkout -q FETCH_HEAD
+          npm install --prefix "$root/node/tools" --no-audit --no-fund "$(node -p 'require("./package.json").packageManager')"
+          export PATH="$root/node/tools/node_modules/.bin:$PATH"
+          pnpm install --frozen-lockfile
+          (cd apps/server && pnpm run build:bundle)
+          sh "$GITHUB_WORKSPACE/local-engine/scripts/link-t3.sh" "$PWD"
+          df -h /
+      - name: Engine turn tests
+        if: ${{ !cancelled() && steps.engine.outcome == 'success' }}
+        working-directory: backend
+        run: |
+          SKYNET_LOCAL_STATE_DIR=$(mktemp -d "$RUNNER_TEMP/state.XXXX")
+          export SKYNET_LOCAL_STATE_DIR
+          uv run --frozen --extra dev pytest -q -rfEs -p no:cacheprovider core/local/t3/tests/test_turns_real.py
