@@ -14,12 +14,27 @@ _ACTION_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
 
 
 def _is_text(value: Any, longest: int) -> bool:
-    """Tell whether the value is a text that is not empty."""
+    """Tell whether the value is a text that is not empty.
+
+    Args:
+        value: The value from the request.
+        longest: The most characters it may have.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and bool(value.strip()) and len(value) <= longest and "\0" not in value
 
 
 def _is_source(source: dict[str, Any]) -> bool:
-    """Tell whether the value is the engine's ``CloneSource``. The route checks its folder."""
+    """Tell whether the value is the engine's ``CloneSource``. The route checks its folder.
+
+    Args:
+        source: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         {"folder", "url"} <= source.keys() <= {"folder", "url", "service", "repository", "name"}
         and _is_text(source["folder"], _LONGEST_PATH)
@@ -28,7 +43,14 @@ def _is_source(source: dict[str, Any]) -> bool:
 
 
 def _is_action(action: Any) -> bool:
-    """Tell whether the value is the command that runs when a chat becomes done, or none."""
+    """Tell whether the value is the command that runs when a chat becomes done, or none.
+
+    Args:
+        action: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return action is None or (
         isinstance(action, dict)
         and action.keys() == {"id", "name", "command"}
@@ -40,7 +62,14 @@ def _is_action(action: Any) -> bool:
 
 
 def is_model(model: Any) -> bool:
-    """Tell whether the value is the engine's ``ModelChoice``, or none."""
+    """Tell whether the value is the engine's ``ModelChoice``, or none.
+
+    Args:
+        model: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return model is None or (
         isinstance(model, dict)
         and {"account", "model"} <= model.keys() <= {"account", "model", "options"}
@@ -52,7 +81,15 @@ def is_model(model: Any) -> bool:
 
 
 def _fits(method: str, args: list[Any]) -> bool:
-    """Tell whether the arguments fit the method."""
+    """Tell whether the arguments fit the method.
+
+    Args:
+        method: The method.
+        args: The arguments from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     match method, args:
         case "cloneSettings", []:
             return True
