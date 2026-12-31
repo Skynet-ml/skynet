@@ -25,3 +25,44 @@ export async function postToEngine<T>({ http: { baseUrl, authorization } }: Pick
   await response.body?.cancel();
   throw new LocalChatError(response.status === 404 ? "not_found" : "refused", `T3 refused the request (${response.status}).`);
 }
+
+export interface EngineRequest {
+  readonly json?: unknown;
+  readonly bytes?: Uint8Array<ArrayBuffer>;
+  readonly ms?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** The parts of T3's refusals that name a cause. Their texts can repeat what was sent, so they stay here. */
+const REASON = /^[a-z][a-z_-]{1,40}$/;
+
+/** GET without a body, else POST. The answer is open, for a caller that reads it in parts. */
+export async function openFromEngine({ http: { baseUrl, authorization } }: Pick<T3Connection, "http">, path: string, { json, bytes, ms = REQUEST_MS, signal }: EngineRequest = {}): Promise<Response> {
+  const body = bytes ?? (json === undefined ? undefined : JSON.stringify(json));
+  const limit = AbortSignal.timeout(ms);
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, baseUrl), {
+      method: body === undefined ? "GET" : "POST",
+      headers: { authorization, ...(body === undefined ? {} : { "content-type": bytes ? "application/octet-stream" : "application/json" }) },
+      body: body ?? null,
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, limit]) : limit,
+    });
+  } catch {
+    throw new LocalChatError("disconnected", "T3 did not answer.");
+  }
+  if (response.ok) return response;
+  const refusal = (await response.json().catch(() => null)) as { reason?: unknown } | null;
+  const reason = typeof refusal?.reason === "string" && REASON.test(refusal.reason) ? refusal.reason : undefined;
+  throw new LocalChatError(response.status === 404 ? "not_found" : "refused", `T3 refused the request (${response.status}).`, reason ? { reason } : {});
+}
+
+export async function askEngine<T>(connection: Pick<T3Connection, "http">, path: string, request?: EngineRequest): Promise<T> {
+  const response = await openFromEngine(connection, path, request);
+  try {
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  } catch {
+    throw new LocalChatError("disconnected", "T3 did not answer.");
+  }
+}

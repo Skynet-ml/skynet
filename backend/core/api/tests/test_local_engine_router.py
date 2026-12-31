@@ -44,6 +44,14 @@ __all__ = ["engine_data", "noted"]
 
 _USER = "me@example.com"
 _ORIGIN = "http://localhost:3000"
+_SPEECH_OPTIONS = {
+    "language": "he",
+    "removeHesitation": True,
+    "skipSilence": True,
+    "toEnglish": False,
+    "correctionWord": "",
+}
+_READING = {"source": "xai", "text": "שלום", "model": "m", "voice": "v", "speed": 1, "language": "auto"}
 # The folder of the adapter with its built chat server. The real engine cannot run without it.
 _REAL_ENGINE = os.environ.get("SKYNET_ENGINE_TEST_ADAPTER", "")
 Noted = Callable[[str], list[dict[str, Any]]]
@@ -251,6 +259,26 @@ async def test_the_shortcut_calls_reach_the_engine(api: httpx.AsyncClient, metho
         ("textGeneration/testGenerator", ["text"]),
         ("voiceWords/list", []),
         ("voiceWords/save", [[{"term": "סקיינט", "aliases": ["סקי נט"]}]]),
+        ("speech/engine", []),
+        ("speech/downloadModel", ["m1"]),
+        ("speech/setAcceleration", ["gpu:0"]),
+        ("speech/linkModels", ["/models"]),
+        ("speech/saveKey", ["xai", "made-up"]),
+        ("speech/removeKey", ["xai"]),
+        ("speech/finishSignIn", [{"state": "s", "code": "c"}]),
+        ("speech/transcribe", [{"by": "openrouter", "model": "a/b", "options": _SPEECH_OPTIONS, "data": "AAA="}]),
+        ("speech/startLive", [_SPEECH_OPTIONS]),
+        ("speech/sendLive", [{"id": "take", "data": "AAA="}]),
+        ("speech/finishLive", ["take"]),
+        ("speech/setCleanUpModel", []),
+        ("speech/setCleanUpModel", [{"account": "codex", "model": "m"}]),
+        ("speech/cleanUp", [{"text": "a", "draft": "", "at": 0, "instructions": "", "correctionWord": ""}]),
+        ("readAloud/voices", ["engine"]),
+        ("readAloud/downloadModel", ["word-timing"]),
+        ("readAloud/start", [_READING]),
+        ("readAloud/audio", ["reading"]),
+        ("readAloud/timings", [{"id": "reading", "after": 3}]),
+        ("readAloud/stop", ["reading"]),
         ("threads/regenerateTitle", ["c1"]),
         ("threads/family", ["c1"]),
     ],
@@ -304,6 +332,35 @@ async def test_a_wrong_word_list_stops_in_the_backend(api: httpx.AsyncClient, no
     """The engine gets no word list that it cannot use."""
     answer = await api.post("/v1/voiceWords/save", json={"args": args})
     assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert noted("requests") == []
+
+
+@pytest.mark.parametrize(
+    ("path", "args"),
+    [
+        ("speech/engine", ["more"]),
+        ("speech/saveKey", ["other", "made-up-secret"]),
+        ("speech/saveKey", ["xai", ""]),
+        ("speech/saveKey", ["xai", "made-up-secret" * 400]),
+        ("speech/finishSignIn", [{"state": "s", "code": "made-up-secret", "more": 1}]),
+        ("speech/transcribe", [{"by": "other", "options": _SPEECH_OPTIONS, "data": "AAA="}]),
+        ("speech/transcribe", [{"by": "xai", "options": {**_SPEECH_OPTIONS, "skipSilence": "no"}, "data": "AAA="}]),
+        ("speech/transcribe", [{"by": "xai", "options": {}, "data": "AAA="}]),
+        ("speech/sendLive", [{"id": "take"}]),
+        ("speech/cleanUp", [{"text": "", "draft": "", "at": 0, "instructions": "", "correctionWord": ""}]),
+        ("readAloud/voices", ["openai"]),
+        ("readAloud/start", [{**_READING, "text": "x" * 32_001}]),
+        ("readAloud/start", [{**_READING, "from": -1}]),
+        ("readAloud/timings", [{"id": "reading", "after": True}]),
+    ],
+)
+async def test_a_wrong_call_for_speech_stops_in_the_backend(
+    api: httpx.AsyncClient, noted: Noted, path: str, args: list[object]
+) -> None:
+    """The engine gets no speech call that does not fit, and the answer never repeats a key."""
+    answer = await api.post(f"/v1/{path}", json={"args": args})
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid")
+    assert "made-up-secret" not in answer.text
     assert noted("requests") == []
 
 

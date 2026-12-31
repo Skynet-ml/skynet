@@ -43,6 +43,7 @@ from ...local.t3.pull_reviews import check_pull_review, is_open_path
 from ...local.t3.schedules import check_schedule, scheduled_worktree
 from ...local.t3.sharing import check_sharing
 from ...local.t3.source_control import check_source_control
+from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import tool_server_for
 from ...local.t3.turns import EngineTurn, start_turn
@@ -121,6 +122,44 @@ _CALLS = {
     "projectRules": {"get", "change"},
     "keybindings": {"list", "set", "remove"},
     "voiceWords": {"list", "save"},
+    "speech": {
+        "engine",
+        "downloadModel",
+        "cancelDownload",
+        "removeModel",
+        "useModel",
+        "linkModels",
+        "setAcceleration",
+        "setKeepLoaded",
+        "prepare",
+        "unload",
+        "keys",
+        "saveKey",
+        "removeKey",
+        "startSignIn",
+        "finishSignIn",
+        "openRouterModels",
+        "transcribe",
+        "startLive",
+        "sendLive",
+        "finishLive",
+        "stopLive",
+        "cleanUpModel",
+        "setCleanUpModel",
+        "cleanUp",
+    },
+    "readAloud": {
+        "voices",
+        "downloadModel",
+        "cancelDownload",
+        "removeModel",
+        "linkModels",
+        "prepare",
+        "start",
+        "audio",
+        "timings",
+        "stop",
+    },
     "managedPolicy": {"get"},
     "organise": {"setDone", "setAutoDone", "snooze", "setGroup", "setTag", "settings", "changeSettings"},
     "skills": {"disabled", "setEnabled", "ofFolder", "setOfFolder"},
@@ -806,6 +845,7 @@ def create_local_engine_router() -> APIRouter:
             check_issue(group, method, body.args)
             check_phone_access(group, method, body.args)
             check_sharing(group, method, body.args)
+            check_speech(group, method, body.args)
             check_text_rules(group, method, body.args)
             check_upkeep(group, method, body.args)
             result = await get_engine().client().call(group, method, *body.args)

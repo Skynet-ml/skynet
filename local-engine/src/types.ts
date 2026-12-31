@@ -794,6 +794,145 @@ export interface VoiceWordsApi {
   save(words: readonly VoiceWord[], folder?: string): Promise<readonly VoiceWord[]>;
 }
 
+/** The companies that turn speech into text with the user's own key. */
+export type SpeechCompany = "openai" | "xai" | "openrouter" | "elevenlabs";
+
+export interface SpeechDownload {
+  readonly state: "downloadable" | "downloading" | "verifying" | "installed";
+  /** Bytes. */
+  readonly size: number;
+  readonly downloaded: number | null;
+  /** The file outside T3's own folder. Its removal leaves the file on the disk. */
+  readonly linkedFrom: string | null;
+  /** The last download or its check stopped without the user. */
+  readonly failed: boolean;
+}
+
+export interface SpeechModel extends SpeechDownload {
+  readonly id: string;
+  readonly name: string;
+  readonly languages: readonly string[];
+  readonly recommended: boolean;
+  /** It writes the words while the user talks. */
+  readonly live: boolean;
+  readonly translates: boolean;
+  readonly active: boolean;
+}
+
+export type SpeechKeepLoaded = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1";
+
+/** `unsupported`: this T3 server has no speech models of its own, and the companies still work. */
+export type SpeechEngine =
+  | { readonly kind: "unsupported" }
+  | {
+      readonly kind: "ready";
+      readonly acceleration: string;
+      readonly devices: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+      /** How long a model stays in memory after its last use. */
+      readonly keepLoaded: SpeechKeepLoaded;
+      readonly models: readonly SpeechModel[];
+    };
+
+export interface SpeechOptions {
+  /** `auto`, or a language code. */
+  readonly language: string;
+  readonly removeHesitation: boolean;
+  readonly skipSilence: boolean;
+  readonly toEnglish: boolean;
+  /** The word that the user says before a correction. */
+  readonly correctionWord: string;
+}
+
+export interface SpeechApi {
+  engine(): Promise<SpeechEngine>;
+  /** Comes back at once. `engine` tells how far the download is. T3 uses the new model by itself when it had none. */
+  downloadModel(model: string): Promise<SpeechEngine>;
+  cancelDownload(model: string): Promise<SpeechEngine>;
+  removeModel(model: string): Promise<SpeechEngine>;
+  useModel(model: string): Promise<SpeechEngine>;
+  /** A model file, or a folder with such files. They stay where they are. */
+  linkModels(path: string): Promise<SpeechEngine>;
+  /** `auto`, `cpu`, or `gpu:` with the id of a device. */
+  setAcceleration(acceleration: string): Promise<SpeechEngine>;
+  setKeepLoaded(time: SpeechKeepLoaded): Promise<SpeechEngine>;
+  /** Loads the model before the first words, or takes it out of the memory. */
+  prepare(): Promise<void>;
+  unload(): Promise<void>;
+
+  /** Which companies have a key. The key itself never comes back. */
+  keys(): Promise<Readonly<Record<SpeechCompany, boolean>>>;
+  saveKey(company: SpeechCompany, key: string): Promise<void>;
+  removeKey(company: SpeechCompany): Promise<void>;
+  /** OpenRouter shows a code after the sign-in, and the user pastes it. Valid for 10 minutes. */
+  startSignIn(): Promise<{ readonly url: string; readonly state: string }>;
+  /** `refused` with the reason `expired`, `rejected` or `unavailable`. */
+  finishSignIn(input: { readonly state: string; readonly code: string }): Promise<void>;
+  openRouterModels(): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>>;
+
+  /**
+   * A finished recording: 16 kHz, one channel, 16 bit. With a company the audio leaves this computer.
+   * `refused` has a reason: missing-key, rejected-key, rate-limit, model-unavailable, unavailable, speech_busy, invalid_audio...
+   */
+  transcribe(take: { readonly by: "engine" | SpeechCompany; readonly model?: string; readonly options: SpeechOptions; readonly data: Uint8Array }): Promise<{ readonly text: string }>;
+  /** Words while the user talks. The engine's own models only: T3 sends a company the finished recording. */
+  startLive(options: SpeechOptions): Promise<{ readonly id: string }>;
+  /** `committed` never changes again. */
+  sendLive(part: { readonly id: string; readonly data: Uint8Array }): Promise<{ readonly committed: string; readonly tentative: string }>;
+  finishLive(id: string): Promise<{ readonly text: string }>;
+  stopLive(id: string): Promise<void>;
+
+  /** The model that cleans up the words. Null: the model that writes the short texts. */
+  cleanUpModel(): Promise<{ readonly model: ModelChoice | null }>;
+  setCleanUpModel(model?: ModelChoice): Promise<void>;
+  /** Sends the words and the text of the message box to that model, and never audio. Empty instructions are T3's own. */
+  cleanUp(input: { readonly text: string; readonly draft: string; readonly at: number; readonly instructions: string; readonly correctionWord: string }): Promise<{ readonly text: string }>;
+}
+
+/** `engine`: a voice model on this computer. OpenAI has no voices in T3. */
+export type VoiceSource = "engine" | "xai" | "openrouter" | "elevenlabs";
+
+export interface VoiceCatalog {
+  readonly defaultModel: string;
+  readonly choosesModel: boolean;
+  /** The list did not load, for example because the key is not there. */
+  readonly failed: boolean;
+  /** The words get their real times. Else the place in the text is an estimate. */
+  readonly exactWords: boolean;
+  /** The model that finds the times of the words. Its licence is for non-commercial use only. */
+  readonly wordTiming: SpeechDownload | null;
+  readonly models: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly languages: readonly string[];
+    readonly recommended: boolean;
+    readonly voices: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    /** The voice reads at the wanted speed by itself. Else the player changes the speed. */
+    readonly setsSpeed: boolean;
+    readonly download: SpeechDownload | null;
+  }>;
+}
+
+export interface ReadAloudApi {
+  voices(source: VoiceSource): Promise<VoiceCatalog>;
+  /** Comes back at once. `voices` tells how far it is. The id `word-timing` is the model for the times of the words. */
+  downloadModel(model: string): Promise<VoiceCatalog>;
+  cancelDownload(model: string): Promise<VoiceCatalog>;
+  removeModel(model: string): Promise<VoiceCatalog>;
+  linkModels(path: string): Promise<VoiceCatalog>;
+  prepare(model: string): Promise<void>;
+  /** Makes the sound of a text of 32,000 characters or less. With a company the text leaves this computer. */
+  start(input: { readonly source: VoiceSource; readonly text: string; readonly model: string; readonly voice: string; readonly speed: number; readonly language: string; readonly from?: number }): Promise<{ readonly id: string }>;
+  /** The next part of the MP3. Waits until there is one. */
+  audio(id: string): Promise<{ readonly base64: string; readonly done: boolean }>;
+  /** The words from `after` on, with their times. Waits until there are new ones. */
+  timings(input: { readonly id: string; readonly after: number }): Promise<{
+    readonly words: ReadonlyArray<{ readonly start: number; readonly end: number; readonly startSeconds: number; readonly endSeconds: number }>;
+    readonly done: boolean;
+    readonly seconds: number | null;
+  }>;
+  stop(id: string): Promise<void>;
+}
+
 export interface WindowActivity {
   /** One id for each open page, so that two windows do not replace each other. */
   readonly window: string;
@@ -3304,6 +3443,8 @@ export interface LocalChat {
   readonly keybindings: KeybindingsApi;
   readonly keepAwake: KeepAwakeApi;
   readonly voiceWords: VoiceWordsApi;
+  readonly speech: SpeechApi;
+  readonly readAloud: ReadAloudApi;
   readonly agentTheme: AgentThemeApi;
   readonly organise: OrganiseApi;
   readonly skills: SkillsApi;

@@ -27,6 +27,8 @@ import { createIssueTrackers } from "./issue-trackers.ts";
 import { createIssues } from "./issues.ts";
 import { createKeepAwake } from "./keep-awake.ts";
 import { createVoiceWords } from "./voice-words.ts";
+import { createReadAloud } from "./read-aloud.ts";
+import { createSpeech } from "./speech.ts";
 import { createAgentTheme } from "./agent-theme.ts";
 import { createMcp, detachInheritedTools } from "./mcp.ts";
 import { createMcpScope } from "./mcp-scope.ts";
@@ -109,6 +111,8 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     projectRules: createProjectRules(context),
     keepAwake: createKeepAwake(context),
     voiceWords: createVoiceWords(context),
+    speech: createSpeech(context),
+    readAloud: createReadAloud(context),
     agentTheme: createAgentTheme(context),
     keybindings: createKeybindings(context),
     organise: createOrganise(context),
