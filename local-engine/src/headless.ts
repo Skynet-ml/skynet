@@ -64,7 +64,7 @@ const STREAMED = "streamed";
 export const METHODS = {
   threads: {
     list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb",
-    delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
+    delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", linkTitles: "a", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
   },
   stream: { open: STREAMED },
   turns: {
@@ -80,7 +80,7 @@ export const METHODS = {
   projects: {
     lookupRepository: "o", cloneSettings: "", changeCloneSettings: "o", cloneFolder: "o", clone: "o", cancelClone: "s", retryClone: "s", removeClone: "s", watchClones: STREAMED,
     repositories: "s", suggestedRepositories: "s", addRepository: "ss", removeRepository: "ss", addableToWorktree: "s", addToWorktree: "ss",
-    settleActions: "s", setSettleAction: "o", defaultModel: "s", setDefaultModel: "o",
+    settleActions: "s", setSettleAction: "o", setupActions: "s", setSetupAction: "o", defaultModel: "s", setDefaultModel: "o",
   },
   keepAwake: { set: "b", activity: "", setActivity: "o", seen: "o", lastFreeze: "", load: "" },
   voiceWords: { list: "s?", save: "as?" },
@@ -121,7 +121,7 @@ export const METHODS = {
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",
   },
   issueTrackers: { list: "", connect: "o", disconnect: "o", bind: "o" },
-  files: { list: "ss?", find: "ss", searchText: "so", read: "ss", save: "so" },
+  files: { list: "ss?", find: "ss", listIgnored: "ss", searchText: "so", read: "ss", save: "so" },
   media: { readFile: "ss", attachments: "s", readAttachment: "o" },
   visuals: { open: "ss", toolInfo: "sss", callTool: "ssso", readResource: "sss", updateModelContext: "sso" },
   devices: { watch: STREAMED, setUp: "", refresh: "", setAgentsAllowed: "b", start: "o", stop: "o", picture: "o", openScreen: STREAMED, agentAccess: "s?", setAgentAccess: "o" },

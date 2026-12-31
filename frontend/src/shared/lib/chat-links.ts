@@ -14,6 +14,8 @@ export interface LinkedChat {
 
 export interface ChatSource {
   find: (id: string) => LinkedChat | null;
+  /** Look for a chat that `find` does not know. A result comes through `watch`. */
+  want?: (id: string) => void;
   /** Calls back after each change of the chats. Call the result to stop. */
   watch: (changed: () => void) => () => void;
   open: (id: string) => void;
@@ -49,6 +51,11 @@ export function findLinkedChat(id: string): LinkedChat | null {
     if (chat) return chat;
   }
   return null;
+}
+
+/** Ask for the title of a linked chat that no source knows yet. */
+export function wantLinkedChat(id: string): void {
+  if (!findLinkedChat(id)) for (const source of sources) source.want?.(id);
 }
 
 export function openLinkedChat(id: string): void {

@@ -234,16 +234,17 @@ export interface TreeNode {
   file?: RepoFile;
 }
 
-export function buildTree(files: RepoFile[]): TreeNode {
+/** `folders` are folders to show also when no file of them is known. */
+export function buildTree(files: RepoFile[], folders: readonly string[] = []): TreeNode {
   const root: TreeNode = { name: "", path: "", children: [] };
   // A lookup per folder, so a large repository does not scan each folder's list.
   const byName = new Map<TreeNode, Map<string, TreeNode>>();
-  for (const file of files) {
-    const parts = file.path.split("/");
+  const add = (whole: string, file?: RepoFile) => {
+    const parts = whole.split("/");
     let node = root;
     parts.forEach((part, n) => {
       const path = parts.slice(0, n + 1).join("/");
-      const leaf = n === parts.length - 1;
+      const leaf = file !== undefined && n === parts.length - 1;
       let names = byName.get(node);
       if (!names) byName.set(node, (names = new Map()));
       let child = names.get(part);
@@ -254,7 +255,9 @@ export function buildTree(files: RepoFile[]): TreeNode {
       }
       node = child;
     });
-  }
+  };
+  for (const file of files) add(file.path, file);
+  for (const folder of folders) add(folder);
   const sort = (node: TreeNode) => {
     node.children?.sort((x, y) =>
       !!x.children === !!y.children ? x.name.localeCompare(y.name) : x.children ? -1 : 1,

@@ -31,6 +31,14 @@ describe("nextSnapshot", () => {
     expect(nextSnapshot(snapshot, { type: "error" })).toBe(snapshot);
   });
 
+  it("a new check keeps the offer, as T3 Code does, until it finds something else", () => {
+    const offer = play(check, found);
+    expect(nextSnapshot(offer, check)).toBe(offer);
+    expect(nextSnapshot(offer, { type: "error" })).toBe(offer);
+    expect(nextSnapshot(offer, { ...found, version: "1.2.0" } as UpdateEvent).state).toEqual({ kind: "available", version: "1.2.0" });
+    expect(nextSnapshot(offer, { type: "none", at: 9 })).toMatchObject({ state: { kind: "current" }, checkedAt: 9, notes: [] });
+  });
+
   it("does not download or install before there is an update", () => {
     const snapshot = play();
     expect(nextSnapshot(snapshot, { type: "download" })).toBe(snapshot);

@@ -371,3 +371,28 @@ async def test_a_new_model_keeps_the_account_of_the_chat(
     # A message names no model, so the engine keeps the account, the options and the speed of the chat.
     await call("send_message", chat_id=chat_id, message="more", client_request_id="s2")
     assert engine.turns[-1].model is None
+
+
+async def test_an_interrupt_reaches_a_turn_that_still_opens(
+    mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer does not count the turn as stopped, and the turn stops as soon as the engine took it."""
+    call = await _agent(mac)
+    chat_id = (await _start(call, mac))["chat_id"]
+    await call("wait_for_chat", chat_id=chat_id, timeout_seconds=10)
+    opened = asyncio.Event()
+
+    async def slow_turn(username: str, turn: Any) -> FakeRun:
+        """Take the message late."""
+        await opened.wait()
+        return await engine.open_turn(username, turn)
+
+    monkeypatch.setattr(cli_mcp, "open_turn", slow_turn)
+    monkeypatch.setattr(cli_mcp, "_QUEUE_SECONDS", 0.05)
+    await call("send_message", chat_id=chat_id, message="hold", client_request_id="s1")
+    assert await call("interrupt_chat", chat_id=chat_id) == {"chat_id": chat_id, "stopped": 0, "stopping": 1}
+    assert engine.calls == []
+    opened.set()
+    ended = await call("wait_for_chat", chat_id=chat_id, timeout_seconds=5)
+    assert ended["status"] == "idle"
+    assert engine.calls == [("turns.stop", chat_id)]

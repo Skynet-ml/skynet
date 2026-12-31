@@ -43,7 +43,7 @@ def _is_source(source: dict[str, Any]) -> bool:
 
 
 def _is_action(action: Any) -> bool:
-    """Tell whether the value is the command that runs when a chat becomes done, or none.
+    """Tell whether the value is a command that the engine runs for a chat, or none.
 
     Args:
         action: The value from the request.
@@ -106,13 +106,19 @@ def _fits(method: str, args: list[Any]) -> bool:
             return _is_source(source)
         case "cancelClone" | "retryClone" | "removeClone" | "addableToWorktree", [target]:
             return _is_text(target, _LONGEST_ID)
-        case "repositories" | "suggestedRepositories" | "settleActions" | "defaultModel", [str()]:
+        case "repositories" | "suggestedRepositories" | "settleActions" | "setupActions" | "defaultModel", [str()]:
             return True
         case "addRepository" | "removeRepository", [str(), path]:
             return _is_text(path, _LONGEST_PATH)
         case "addToWorktree", [chat_id, path]:
             return _is_text(chat_id, _LONGEST_ID) and _is_text(path, _LONGEST_PATH)
         case "setSettleAction", [{"action": action, **rest}]:
+            return rest.keys() <= {"folder"} and isinstance(rest.get("folder", ""), str) and _is_action(action)
+        case "setSetupAction", [{"action": action, **rest}]:
+            if isinstance(action, dict):
+                action = dict(action)
+                if not isinstance(action.pop("waits", None), bool):
+                    return False
             return rest.keys() <= {"folder"} and isinstance(rest.get("folder", ""), str) and _is_action(action)
         case "setDefaultModel", [{"folder": str(), "model": model, **rest}]:
             return not rest and is_model(model)

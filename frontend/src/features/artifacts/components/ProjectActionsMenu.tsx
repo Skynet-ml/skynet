@@ -68,7 +68,7 @@ import {
   type ProjectFolders,
 } from "../lib/project-actions";
 import { runAction } from "../tabs/terminal-tab";
-import { SettleActions } from "./SettleActions";
+import { EngineActions } from "./EngineActions";
 
 const ICONS = {
   play: Play,
@@ -374,7 +374,12 @@ function EditDialog({
             </Button>
           </DialogFooter>
         </form>
-        {canStop && <SettleActions project={folders.project} />}
+        {canStop && (
+          <>
+            <EngineActions project={folders.project} kind="settle" />
+            <EngineActions project={folders.project} kind="setup" />
+          </>
+        )}
         <ConfirmDialog
           open={removing !== null}
           onOpenChange={(open) => !open && setRemoving(null)}

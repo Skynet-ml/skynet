@@ -222,6 +222,24 @@ test("files: list, find, search in the text, read, save, and never over a newer 
   assert.equal(existsSync(join(base, "out.txt")), false);
 });
 
+test("files: what Git ignores shows on its own level, and a search finds the files outside ignored folders", async () => {
+  const { folder } = await project("ignored");
+  writeFileSync(join(folder, ".gitignore"), "build/\n*.log\n");
+  mkdirSync(join(folder, "src"));
+  mkdirSync(join(folder, "build/deep"), { recursive: true });
+  for (const path of ["src/run.log", "src/app.ts", "build/out.js", "build/deep/x.js"]) writeFileSync(join(folder, path), "x\n");
+  git(folder, "add", ".");
+  git(folder, "commit", "-qm", "source");
+  const level = async (directory: string) =>
+    (await chat.files.list("ignored", directory)).entries.filter((entry) => entry.ignored).map(({ path, kind }) => [path, kind]);
+  assert.deepEqual(await level(""), [["build", "directory"]]);
+  assert.deepEqual(await level("src"), [["src/run.log", "file"]]);
+  assert.deepEqual((await level("build")).sort(), [["build/deep", "directory"], ["build/out.js", "file"]]);
+  assert.ok((await chat.files.list("ignored")).entries.every((entry) => !entry.ignored && !entry.path.startsWith("build")));
+  assert.deepEqual(await chat.files.listIgnored("ignored", "RUN"), { paths: ["src/run.log"], truncated: false });
+  assert.deepEqual(await chat.files.listIgnored("ignored", "out"), { paths: [], truncated: false });
+});
+
 test("media: an image of the folder and a sent attachment come back as bytes", async () => {
   const { folder } = await project("media");
   writeFileSync(join(folder, "תמונה.png"), PNG);

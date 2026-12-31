@@ -7,7 +7,7 @@ deletion cannot lean on a cascade from a single identity row: every owned table
 is cleared explicitly here, children before parents so the Postgres foreign
 keys inside each object tree stay satisfied.
 
-Two deliberate exceptions to "hard delete everything":
+Three deliberate exceptions to "hard delete everything":
 
 * Financial records (``billing_customers``, ``wallet_ledger``) and the quota
   audit trail are *anonymized*, not deleted — their retention has an accounting
@@ -16,6 +16,9 @@ Two deliberate exceptions to "hard delete everything":
   The wallet (``billing_customers``) is also *closed*: its spendable balance
   and grant go to zero, and a ``closure`` ledger row records the
   forfeited balance.
+* The records of local chat worktrees (``chat_worktrees``) lose the
+  ``username`` and stay, because the storage cleanup finds the folders of
+  deleted chats through them.
 * Product telemetry keeps its aggregate rows but drops the ``username`` that
   tied them to a person, leaving only the already-anonymous per-browser id.
 
@@ -103,6 +106,7 @@ from ..storage.models import (
     ChatPullRequestModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
+    ChatWorktreeModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ConversationEmbeddingModel,
@@ -339,6 +343,9 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         select(ChatEnvironmentModel)
         .where(ChatEnvironmentModel.username == username)
         .order_by(ChatEnvironmentModel.created_at)
+    )
+    worktree_rows = session.scalars(
+        select(ChatWorktreeModel).where(ChatWorktreeModel.username == username).order_by(ChatWorktreeModel.created_at)
     )
     skill_rows = session.execute(
         select(
@@ -858,6 +865,17 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for row in environment_rows
         ],
+        "chat_worktrees": [
+            {
+                "conversation_id": row.conversation_id,
+                "project_path": row.project_path,
+                "worktree_path": row.worktree_path,
+                "branch": row.branch,
+                "base": row.base,
+                "created_at": _iso(row.created_at),
+            }
+            for row in worktree_rows
+        ],
         "skills": StreamedSkills(
             rows=[
                 {
@@ -1235,6 +1253,8 @@ def delete_account(
         if copy
     )
     _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
+    # Without the row, the storage cleanup would never find the worktree's folder on the disk.
+    _run_anonymize(update(ChatWorktreeModel).where(ChatWorktreeModel.username == username).values(username=""))
 
     tombstone = deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))

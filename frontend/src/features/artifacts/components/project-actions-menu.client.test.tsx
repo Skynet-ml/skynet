@@ -84,6 +84,9 @@ let whenDone: { project: Settle; everywhere: Settle } = { project: null, everywh
 let engineFails = false;
 /** What the dialog asked the chat engine to save. */
 const settled: unknown[] = [];
+type Setup = (NonNullable<Settle> & { waits: boolean }) | null;
+let onSetup: { project: Setup; everywhere: Setup } = { project: null, everywhere: null };
+const setups: unknown[] = [];
 type Rule = { command: string; key: string; when: string };
 /** The shortcuts in the chat engine. */
 let rules: Rule[] = [];
@@ -95,6 +98,13 @@ function backend(url: URL, init?: RequestInit): Response {
     return engineFails
       ? Response.json({ error: { code: "engine_error" } }, { status: 502 })
       : Response.json({ result: whenDone });
+  if (url.pathname.endsWith("/projects/setupActions")) return Response.json({ result: onSetup });
+  if (url.pathname.endsWith("/projects/setSetupAction")) {
+    const [input] = (body as unknown as { args: [{ folder?: string; action: Setup }] }).args;
+    setups.push(input);
+    onSetup = { ...onSetup, [input.folder === undefined ? "everywhere" : "project"]: input.action };
+    return Response.json({ result: null });
+  }
   if (url.pathname.endsWith("/projects/setSettleAction")) {
     const [input] = (body as unknown as { args: [{ folder?: string; action: Settle }] }).args;
     settled.push(input);
@@ -154,6 +164,8 @@ afterEach(async () => {
   badAddress = engineFails = false;
   whenDone = { project: null, everywhere: null };
   settled.length = 0;
+  onSetup = { project: null, everywhere: null };
+  setups.length = 0;
   rules = [];
   keysFail = false;
   publishBindings(null);
@@ -406,6 +418,32 @@ void it("saves the command for the end of a chat, for this project and for all p
     { folder: "/p", action: null },
   ]);
   assert.equal(saved.length, 0);
+});
+
+void it("saves the command for a new worktree, and whether the agent waits for it", async () => {
+  onSetup = { project: null, everywhere: { id: "deps", name: "Deps", command: "npm ci", waits: true } };
+  await openMenu(await show());
+  await click(items().at(-1)!);
+  const section = [...dialog()!.querySelectorAll("section")].find(
+    (each) => document.getElementById(each.getAttribute("aria-labelledby") ?? "")?.textContent === msg("project_actions.setup"),
+  )!;
+  const [own, all] = [...section.querySelectorAll("form")];
+  const waits = (form: Element) => form.querySelector<HTMLElement>("[role=switch]");
+  assert.equal(waits(own!), null, "no command, no wait");
+  assert.equal(waits(all!)!.getAttribute("aria-checked"), "true");
+  await click(waits(all!)!);
+  await click(all!.querySelector<HTMLElement>("button[type=submit]")!);
+  await act(async () => {
+    const field = own!.querySelector("input")!;
+    setValue.call(field, "make deps");
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await click(own!.querySelector<HTMLElement>("button[type=submit]")!);
+  assert.deepEqual(setups, [
+    { action: { id: "deps", name: "Deps", command: "npm ci", waits: false } },
+    { folder: "/p", action: { id: "setup", name: msg("project_actions.setup"), command: "make deps", waits: false } },
+  ]);
+  assert.equal(settled.length, 0);
 });
 
 void it("keeps the typed command when the engine does not save it", async () => {

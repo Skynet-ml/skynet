@@ -288,6 +288,8 @@ The command needs:
 - A "Developer ID Application" certificate in the keychain. With more than one, set `SKYNET_DEVELOPER_ID`.
 - `APPLE_KEYCHAIN_PROFILE`: a notary profile from `xcrun notarytool store-credentials <name>`.
 - `SKYNET_SANDBOX_IMAGE_DIR`: the job sandbox image (see Build from source).
+- `SKYNET_ENGINE_BUILD_T3` and `SKYNET_ENGINE_BUILD_NODE`: the build of the chat engine. A release stops
+  without them; a development build only warns.
 - The AWS CLI profile `skynet`. `DESKTOP_RELEASES_BUCKET` overrides the bucket name.
 
 It builds the app of the environment, signs it with the Developer ID, notarizes and staples it, and

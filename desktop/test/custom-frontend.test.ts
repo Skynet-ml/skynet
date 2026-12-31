@@ -80,7 +80,7 @@ let folder: string;
 let handlers: Map<string, (event: unknown, raw?: unknown) => any>;
 let app: any;
 let quitting: boolean;
-let start: () => Promise<void>;
+let start: ReturnType<typeof setupCustomFrontend>;
 let listeners: Map<string, (event: unknown, raw?: unknown) => void>;
 
 const setup = () => {
@@ -335,4 +335,28 @@ describe("the bridge of the page", () => {
     expect(saved()).toBe(false);
     expect(app.show).toHaveBeenCalled();
   });
+});
+
+it("hides behind the app's own setup window, stays saved, and opens again", async () => {
+  await call("use", folder);
+  app.show.mockClear();
+  start.hide();
+  expect(fake.windows[0].destroyed).toBe(true);
+  expect(app.show).toHaveBeenCalledOnce();
+  expect(saved()).toBe(true);
+  await start();
+  expect(fake.windows[1].shown).toBe(true);
+});
+
+it("a page that still loads does not come up over the setup window", async () => {
+  let loaded = (_status: number) => {};
+  fake.load.mockImplementation(() => new Promise((resolve) => (loaded = resolve)));
+  const opening = call("use", folder);
+  await vi.waitFor(() => expect(fake.load).toHaveBeenCalled());
+  start.hide();
+  app.hide.mockClear();
+  loaded(200);
+  await opening;
+  expect(fake.windows[0].shown).toBe(false);
+  expect(app.hide).not.toHaveBeenCalled();
 });

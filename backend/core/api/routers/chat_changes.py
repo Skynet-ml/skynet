@@ -26,6 +26,9 @@ from ...local import worktrees
 from ...local.chat_changes import BranchError, checkout_root, read_local_changes, switch_branch
 from ...local.chat_checkpoints import CheckpointError
 from ...local.picked_folders import is_picked
+from ...local.t3.client import T3EngineError
+from ...local.t3.engine import get_engine
+from ...local.t3.tools import WORKING
 from ...service_gateway.agents.chat_repo_changes import (
     MAX_FILE_LINES,
     MAX_SHOWN_FILES,
@@ -171,12 +174,32 @@ def _work_folder(engine: Any, row: AgentConversationModel) -> tuple[Path, str | 
     return Path(path), worktree.base if worktree is not None else None
 
 
-def _busy_chats(engine: Any, folder: Path) -> list[str]:
+async def _working_engine_chats() -> list[dict[str, Any]]:
+    """List the chats of the local chat engine whose agent works now.
+
+    Returns:
+        Their summaries. Empty when the engine does not answer, as T3 Code's guard also allows the switch then.
+    """
+    if not settings.local_mode:
+        return []
+    try:
+        chats = await get_engine().client().call("threads", "list")
+    except T3EngineError as error:
+        logger.warning("Could not ask the chat engine which chats work: %s", error.code)
+        return []
+    return [chat for chat in chats if chat["status"] in WORKING]
+
+
+WorkingEngineChatsDep = Annotated[list[dict[str, Any]], Depends(_working_engine_chats)]
+
+
+def _busy_chats(engine: Any, folder: Path, working: list[dict[str, Any]]) -> list[str]:
     """Name the chats whose agent works now in the checkout of a folder.
 
     Args:
         engine: The SQLAlchemy engine.
         folder: The folder.
+        working: The engine chats of :func:`_working_engine_chats`.
 
     Returns:
         The titles, with the asking chat's own one when it works.
@@ -189,6 +212,7 @@ def _busy_chats(engine: Any, folder: Path) -> list[str]:
             )
         ).all()
     busy = []
+    named = set()
     for row in rows:
         if not turn_may_run(row):
             continue
@@ -196,6 +220,11 @@ def _busy_chats(engine: Any, folder: Path) -> list[str]:
         path = (worktree.worktree_path if worktree else None) or row.repo_path
         if path and Path(path).is_dir() and checkout_root(Path(path)) == root:
             busy.append(row.title or "")
+            named.add(row.id)
+    for chat in working:
+        path = chat["worktreePath"] or chat["folder"]
+        if chat["id"] not in named and path and Path(path).is_dir() and checkout_root(Path(path)) == root:
+            busy.append(chat["title"] or "")
     return busy
 
 
@@ -270,12 +299,13 @@ def create_chat_changes_router(*, job_store: Any) -> APIRouter:
         response_model=ChatBranches,
         summary="List the branches of a local chat's folder",
     )
-    def get_branches(conversation_id: str, user: AuthenticatedUserDep) -> ChatBranches:
+    def get_branches(conversation_id: str, user: AuthenticatedUserDep, working: WorkingEngineChatsDep) -> ChatBranches:
         """List the branches of the folder where a local chat works.
 
         Args:
             conversation_id: The chat.
             user: Authenticated caller; must own the chat.
+            working: The engine chats that work now.
 
         Returns:
             The branches; ``git`` is false for a folder in no repository.
@@ -288,7 +318,7 @@ def create_chat_changes_router(*, job_store: Any) -> APIRouter:
             found = worktrees.options(folder)
             if not found["git"]:
                 return ChatBranches()
-            busy = _busy_chats(job_store.engine, folder)
+            busy = _busy_chats(job_store.engine, folder, working)
         except (worktrees.WorktreeError, CheckpointError) as error:
             raise DomainError("agent.changes.failed", status=409) from error
         return ChatBranches(
@@ -304,13 +334,16 @@ def create_chat_changes_router(*, job_store: Any) -> APIRouter:
         response_model=ChatBranches,
         summary="Switch a local chat's folder to another branch",
     )
-    def post_branch(conversation_id: str, body: SwitchBranchRequest, user: AuthenticatedUserDep) -> ChatBranches:
+    def post_branch(
+        conversation_id: str, body: SwitchBranchRequest, user: AuthenticatedUserDep, working: WorkingEngineChatsDep
+    ) -> ChatBranches:
         """Switch to a local branch, or make one, while no agent works in the checkout.
 
         Args:
             conversation_id: The chat.
             body: The branch.
             user: Authenticated caller; must own the chat.
+            working: The engine chats that work now.
 
         Returns:
             The branches after the switch.
@@ -321,12 +354,12 @@ def create_chat_changes_router(*, job_store: Any) -> APIRouter:
         folder, _ = _local_chat(conversation_id, user.username)
         try:
             with worktrees.lock(folder):
-                if busy := _busy_chats(job_store.engine, folder):
+                if busy := _busy_chats(job_store.engine, folder, working):
                     raise DomainError("agent.branch.busy", status=409, chat=busy[0])
                 switch_branch(folder, body.branch, body.create)
         except (BranchError, CheckpointError) as error:
             raise DomainError("agent.branch.failed", status=409, reason=str(error)) from error
-        return get_branches(conversation_id, user)
+        return get_branches(conversation_id, user, working)
 
     @router.get(
         "/agent/conversations/{conversation_id}/changes",

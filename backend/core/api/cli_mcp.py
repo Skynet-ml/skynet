@@ -150,6 +150,8 @@ class _Turn:
     task: asyncio.Task[None] | None = None
     # Only for a chat of the engine.
     run: EngineRun | None = None
+    # An interrupt came before the engine took the message. A cancel could leave the message running there.
+    stop_requested: bool = False
 
 
 @dataclass(frozen=True)
@@ -864,6 +866,8 @@ class ChatControl:
                 turn.accepted = True
                 return
             turn.run = await open_turn(turn.username, message)
+            if turn.stop_requested:
+                await turn.run.stop()
             async for event in turn.run.events():
                 if event["event"] == "conversation_meta":
                     turn.conversation_id = message.chat_id
@@ -1441,12 +1445,19 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
             return {"chat_id": chat.id, "stopped": 0}
         # The waiting messages go first, so none of them starts when the running turn ends.
         if chat.engine is not None:
+            stopped = stopping = 0
             for turn in reversed(turns):
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(turn.started.wait(), _QUEUE_SECONDS)
-                if turn.run is not None:
+                if turn.finished:
+                    continue
+                if turn.run is None:
+                    turn.stop_requested = True
+                    stopping += 1
+                else:
                     await turn.run.stop()
-            return {"chat_id": chat.id, "stopped": len(turns)}
+                    stopped += 1
+            return {"chat_id": chat.id, "stopped": stopped, **({"stopping": stopping} if stopping else {})}
         for turn in turns:
             if not turn.started.is_set() and turn.task is not None:
                 turn.task.cancel()

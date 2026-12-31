@@ -190,11 +190,14 @@ export class PreviewHost {
     const tab = this.tabs.get(keyOf(key));
     if (!tab) return;
     switch (raw.type) {
-      case "host.close":
-        this.shared.delete(tab.page.id);
+      case "host.close": {
+        // The engine can end its use of a page of the user, but not the page.
+        const users = this.shared.delete(tab.page.id);
         this.forget(tab);
-        this.pages.close(tab.page.id);
+        if (users) this.pages.release(tab.page.id);
+        else this.pages.close(tab.page.id);
         return;
+      }
       case "cdp":
         if (typeof raw.message !== "string") return;
         if (AGENT_INPUT.test(raw.message)) this.pages.used(tab.page.id);

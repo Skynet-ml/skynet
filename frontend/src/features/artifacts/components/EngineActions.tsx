@@ -4,28 +4,55 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { engineCall, useEngineRead } from "@/features/local-engine";
-import type { ProjectsApi, SettleAction } from "@/features/local-engine/types";
+import type { SettleAction, SetupAction } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
+import { Switch } from "@/shared/ui/primitives/switch";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { BusyLabel } from "@/shared/ui/spinner";
 
-type Actions = Awaited<ReturnType<ProjectsApi["settleActions"]>>;
+type Action = SettleAction & Partial<SetupAction>;
+interface Actions {
+  project: Action | null;
+  everywhere: Action | null;
+}
 
-/** One command to run when a chat is done. An empty command takes the action away. */
+const KINDS = {
+  settle: {
+    read: "settleActions",
+    save: "setSettleAction",
+    id: "when-done",
+    title: "project_actions.when_done",
+    more: "project_actions.when_done_more",
+    failed: "project_actions.when_done_failed",
+  },
+  setup: {
+    read: "setupActions",
+    save: "setSetupAction",
+    id: "setup",
+    title: "project_actions.setup",
+    more: "project_actions.setup_more",
+    failed: "project_actions.setup_failed",
+  },
+} as const;
+type Kind = keyof typeof KINDS;
+
+/** One command that the engine runs for a chat. An empty command takes the action away. */
 function CommandRow({
+  kind,
   label,
   hint,
   action,
   folder,
   onSaved,
 }: {
+  kind: Kind;
   label: string;
   hint?: string;
-  action: SettleAction | null;
+  action: Action | null;
   /** The project. Without it, the command is for all projects. */
   folder?: string;
   onSaved: () => Promise<unknown>;
@@ -35,18 +62,28 @@ function CommandRow({
   const [draft, setDraft] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const command = (draft ?? saved).trim();
+  const savedWaits = action?.waits ?? false;
+  const [waitsDraft, setWaitsDraft] = React.useState<boolean | null>(null);
+  const waits = waitsDraft ?? savedWaits;
+  const same = command === saved && (!command || waits === savedWaits);
 
   const save = async () => {
     setBusy(true);
     try {
-      await engineCall("projects", "setSettleAction", {
+      await engineCall("projects", KINDS[kind].save, {
         ...(folder !== undefined && { folder }),
         action: command
-          ? { id: action?.id ?? "when-done", name: action?.name ?? msg("project_actions.when_done"), command }
+          ? {
+              id: action?.id ?? KINDS[kind].id,
+              name: action?.name ?? msg(KINDS[kind].title),
+              command,
+              ...(kind === "setup" && { waits }),
+            }
           : null,
       });
       await onSaved();
       setDraft(null);
+      setWaitsDraft(null);
     } catch {
       toast.error(msg("project_actions.save_failed"));
     } finally {
@@ -81,7 +118,7 @@ function CommandRow({
           type="submit"
           variant="outline"
           size="sm"
-          disabled={busy || command === saved}
+          disabled={busy || same}
           aria-label={`${msg("project_actions.save")}: ${label}`}
         >
           <BusyLabel busy={busy} name="settle-action-save">
@@ -89,6 +126,14 @@ function CommandRow({
           </BusyLabel>
         </Button>
       </div>
+      {kind === "setup" && command && (
+        <div className="flex items-center gap-2">
+          <Switch id={`${id}-waits`} checked={waits} disabled={busy} onCheckedChange={setWaitsDraft} />
+          <Label htmlFor={`${id}-waits`} className="font-normal">
+            {msg("project_actions.setup_waits")}
+          </Label>
+        </div>
+      )}
       {hint && (
         <p id={`${id}-hint`} className="text-xs text-muted-foreground">
           {hint}
@@ -98,20 +143,27 @@ function CommandRow({
   );
 }
 
-/** The command that runs in a chat's worktree when the chat is done: for this project, and for all projects. */
-export function SettleActions({ project }: { project: string }) {
-  const read = React.useCallback(() => engineCall<Actions>("projects", "settleActions", project), [project]);
+/** The command that runs in a chat's worktree when the chat is done, or when the worktree is new: for this project, and for all projects. */
+export function EngineActions({ project, kind }: { project: string; kind: Kind }) {
+  const title = React.useId();
+  const texts = KINDS[kind];
+  const read = React.useCallback(
+    () => engineCall<Actions>("projects", texts.read, project),
+    [project, texts],
+  );
   const { data, failed, reload } = useEngineRead(read);
   if (!data && !failed) return null;
   return (
-    <section className="space-y-3 border-t border-border pt-4">
+    <section aria-labelledby={title} className="space-y-3 border-t border-border pt-4">
       <div className="space-y-1">
-        <h3 className="text-sm! font-medium!">{msg("project_actions.when_done")}</h3>
-        <p className="text-xs text-muted-foreground">{msg("project_actions.when_done_more")}</p>
+        <h3 id={title} className="text-sm! font-medium!">
+          {msg(texts.title)}
+        </h3>
+        <p className="text-xs text-muted-foreground">{msg(texts.more)}</p>
       </div>
       {!data ? (
         <InlineErrorRow
-          message={msg("project_actions.when_done_failed")}
+          message={msg(texts.failed)}
           action={
             <RetryIconButton label={msg("settings.notifications.retry")} onClick={() => void reload()} />
           }
@@ -119,12 +171,14 @@ export function SettleActions({ project }: { project: string }) {
       ) : (
         <>
           <CommandRow
+            kind={kind}
             label={msg("project_actions.when_done_project")}
             action={data.project}
             folder={project}
             onSaved={reload}
           />
           <CommandRow
+            kind={kind}
             label={msg("project_actions.when_done_everywhere")}
             hint={data.project ? msg("project_actions.when_done_replaced") : undefined}
             action={data.everywhere}

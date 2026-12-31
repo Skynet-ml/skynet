@@ -1,6 +1,6 @@
 /**
- * What a project keeps in T3 for its chats: the command that runs when a chat with a worktree is done,
- * and the model of a new chat. T3 runs the command on its own server, so the caller gives only a command
+ * What a project keeps in T3 for its chats: the commands that run in a new worktree and when
+ * a chat with a worktree is done, and the model of a new chat. T3 runs a command on its own server, so the caller gives only a command
  * that the user saved.
  */
 import type { Context } from "./context.ts";
@@ -8,25 +8,41 @@ import { fromModelSelection, toModelSelection } from "./ids.ts";
 import { projectFor } from "./project.ts";
 import { changeProjectSettings, overrideOf } from "./project-settings.ts";
 import { id, WS_METHODS, type RpcSuccess } from "./t3.ts";
-import { LocalChatError, type ProjectsApi, type SettleAction } from "./types.ts";
+import { LocalChatError, type ProjectsApi, type SettleAction, type SetupAction } from "./types.ts";
 import { requireModel } from "./writing-rules.ts";
 
-type ActionsApi = Pick<ProjectsApi, "settleActions" | "setSettleAction" | "defaultModel" | "setDefaultModel">;
+type ActionsApi = Pick<ProjectsApi, "settleActions" | "setSettleAction" | "setupActions" | "setSetupAction" | "defaultModel" | "setDefaultModel">;
 type Script = RpcSuccess<typeof WS_METHODS.serverGetSettings>["defaultProjectScripts"][number];
+type Role = "setup" | "settle";
 
-const settles = (script: Script) => script.runOnSettle === true;
-const plain = (scripts: readonly Script[]) => scripts.filter((script) => !settles(script));
+const has = (script: Script, role: Role) => (role === "setup" ? script.runOnWorktreeCreate : script.runOnSettle === true);
+const other = (role: Role): Role => (role === "setup" ? "settle" : "setup");
 
-function toAction(scripts: readonly Script[] | undefined): SettleAction | null {
-  const script = scripts?.find(settles);
-  return script ? { id: script.id, name: script.name, command: script.command } : null;
-}
+/** The scripts without the one of this role. A script that also has the other role stays for that one. */
+const without = (scripts: readonly Script[], role: Role): Script[] =>
+  scripts.flatMap((script) => {
+    if (!has(script, role)) return [script];
+    if (!has(script, other(role))) return [];
+    return [role === "setup" ? { ...script, runOnWorktreeCreate: false } : { ...script, runOnSettle: false }];
+  });
 
-function toScript(action: SettleAction): Script {
+const plain = ({ id: scriptId, name, command }: Script): SettleAction => ({ id: scriptId, name, command });
+const setup = (script: Script): SetupAction => ({ ...plain(script), waits: script.async === false });
+
+function toScript(action: SettleAction, role: Role, others: readonly Script[]): Script {
   const ok = (value: unknown, max: number) => typeof value === "string" && value.trim() !== "" && value.length <= max && !value.includes("\0");
   // T3 takes an id of 24 characters or less.
   if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(String(action?.id)) || !ok(action.name, 80) || !ok(action.command, 4000)) throw new LocalChatError("invalid", "The action is not valid.");
-  return { id: id(action.id), name: id(action.name.trim()), command: id(action.command.trim()), icon: "configure", runOnWorktreeCreate: false, runOnSettle: true };
+  // A script that keeps its other role keeps its id too.
+  const taken = others.some((script) => script.id === action.id);
+  return {
+    id: id(taken ? `${action.id.slice(0, 17)}-${role}` : action.id),
+    name: id(action.name.trim()),
+    command: id(action.command.trim()),
+    icon: "configure",
+    runOnWorktreeCreate: role === "setup",
+    ...(role === "settle" ? { runOnSettle: true } : {}),
+  };
 }
 
 export function createProjectActions(context: Context): ActionsApi {
@@ -41,27 +57,50 @@ export function createProjectActions(context: Context): ActionsApi {
     return { settings, override: project === undefined ? {} : overrideOf(settings, project) };
   }
 
+  async function actions<T>(folder: string, role: Role, show: (script: Script) => T) {
+    const { settings, override } = await own(folder);
+    const general = settings.defaultProjectScripts.find((script) => has(script, role));
+    const mine = override.defaultProjectScripts?.find((script) => has(script, role));
+    // The list of a project also holds copies of the general scripts. Such a copy is not its own command.
+    const copied = JSON.stringify(mine) === JSON.stringify(general);
+    return { project: mine && !copied ? show(mine) : null, everywhere: general ? show(general) : null };
+  }
+
+  /** T3 takes the full list, so two changes at the same time would each send the old part of the other. */
+  let turn: Promise<unknown> = Promise.resolve();
+
+  async function setAction(folder: string | undefined, role: Role, make: ((others: readonly Script[]) => Script) | null) {
+    if (folder === undefined) {
+      const change = turn.then(async () => {
+        const others = without((await read()).defaultProjectScripts, role);
+        await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: make ? [...others, make(others)] : others } });
+      });
+      turn = change.catch(() => undefined);
+      return change;
+    }
+    make?.([]);
+    await changeProjectSettings(connection, await projectFor(context, folder), (mine, { defaultProjectScripts: general }) => {
+      // A list of the project hides the general one in T3, so the general scripts go into it too.
+      const others = without(mine.defaultProjectScripts ?? general, role);
+      if (make) return { defaultProjectScripts: [...others, make(others)] };
+      // Without a command of its own, the project follows the general list again.
+      if (JSON.stringify(others) === JSON.stringify(without(general, role))) return { defaultProjectScripts: undefined };
+      const shared = general.find((script) => has(script, role));
+      return { defaultProjectScripts: shared && !others.some((script) => script.id === shared.id) ? [...others, shared] : others };
+    });
+  }
+
   return {
-    async settleActions(folder) {
-      const { settings, override } = await own(folder);
-      return { project: toAction(override.defaultProjectScripts), everywhere: toAction(settings.defaultProjectScripts) };
-    },
+    settleActions: (folder) => actions(folder, "settle", plain),
+    setupActions: (folder) => actions(folder, "setup", setup),
 
     async setSettleAction({ folder, action }) {
-      const added = action === null ? [] : [toScript(action)];
-      if (folder === undefined) {
-        const scripts = [...plain((await read()).defaultProjectScripts), ...added];
-        await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: scripts } });
-        return;
-      }
-      const project = await projectFor(context, folder);
-      await changeProjectSettings(connection, project, (own, { defaultProjectScripts: general }) => {
-        // A list of the project hides the general one in T3, so the general scripts go into it too.
-        const others = plain(own.defaultProjectScripts ?? general);
-        // Without a command of its own, the project follows the general list again.
-        const same = !added.length && JSON.stringify(others) === JSON.stringify(plain(general));
-        return { defaultProjectScripts: same ? undefined : [...others, ...added] };
-      });
+      await setAction(folder, "settle", action && ((others) => toScript(action, "settle", others)));
+    },
+
+    async setSetupAction({ folder, action }) {
+      if (action && typeof action.waits !== "boolean") throw new LocalChatError("invalid", "The action is not valid.");
+      await setAction(folder, "setup", action && ((others) => ({ ...toScript(action, "setup", others), ...(action.waits ? { async: false } : {}) })));
     },
 
     async defaultModel(folder) {
