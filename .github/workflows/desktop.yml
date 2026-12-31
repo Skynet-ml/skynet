@@ -351,6 +351,11 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: |
+          # This workflow does not build the chat engine yet, and a release must not ship without it.
+          if [ -z "${SKYNET_ENGINE_BUILD_T3:-}" ] || [ -z "${SKYNET_ENGINE_BUILD_NODE:-}" ]; then
+            echo "::error::Set SKYNET_ENGINE_BUILD_T3 and SKYNET_ENGINE_BUILD_NODE. A release without them has no chat engine."
+            exit 1
+          fi
           # Notarization turns on only when the Apple secrets and a Developer ID
           # certificate exist. Without them the release stays ad-hoc signed.
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$CSC_LINK" ]; then
