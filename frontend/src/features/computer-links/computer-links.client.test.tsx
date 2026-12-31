@@ -600,6 +600,7 @@ const NO_SSH: SshComputersState = { computers: [], adding: null, prompt: null };
 const OVER_SSH = {
   environmentId: "env-a",
   name: "Studio",
+  wsl: false,
   host: "studio",
   username: "me",
   port: 2222,
@@ -629,7 +630,7 @@ test("a computer is added by SSH only after the person reads what is installed a
   await press("Agree and connect");
   assert.deepEqual(called("sshComputers/add"), [[{ host: "studio", port: 2222, agreed: true }]]);
 
-  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", problem: null } });
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null } });
   assert.match(text(), /Connecting to studio/);
   const before = called("computerLinks/list").length;
   await send("sshComputers/watch", { ...NO_SSH, computers: [OVER_SSH] });
@@ -640,7 +641,7 @@ test("a computer is added by SSH only after the person reads what is installed a
 
 test("Stop ends an SSH connection that is under way", async () => {
   await open();
-  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", problem: null } });
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null } });
   await press("Stop");
   assert.equal(called("sshComputers/cancelAdd").length, 1);
 });
@@ -649,7 +650,7 @@ test("an unknown host key shows the command to run, and nobody answers for the p
   await open();
   await send("sshComputers/watch", {
     ...NO_SSH,
-    adding: { host: "studio", problem: { reason: "host_key", detail: null, command: "ssh studio" } },
+    adding: { host: "studio", wsl: false, problem: { reason: "host_key", detail: null, command: "ssh studio" } },
   });
   assert.match(text(), /does not know studio yet/);
   assert.match(text(), /ssh studio/);
@@ -659,7 +660,7 @@ test("an unknown host key shows the command to run, and nobody answers for the p
 test("SSH asks for a password, sends it once and keeps nothing on the page", async () => {
   await open();
   const prompt = { id: "p1", destination: "studio", username: "me", attempt: 1 };
-  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", problem: null }, prompt });
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null }, prompt });
   assert.match(text(), /sign in to me@studio/);
   assert.equal(field("Password or passphrase")?.type, "password");
   await type("Password or passphrase", "made-up");
@@ -689,4 +690,34 @@ test("an SSH computer is in one list, connects again and is removed through SSH"
   assert.deepEqual(called("sshComputers/remove"), [["env-a"]]);
   assert.deepEqual(called("computerLinks/disconnect"), []);
   assert.match(toasts.join(), /can still run/);
+});
+
+test("a Linux system in WSL is added after a yes, and a computer without WSL shows nothing of it", async () => {
+  answers["sshComputers/distros"] = () => null;
+  await open();
+  await send("sshComputers/watch", NO_SSH);
+  assert.equal(button("Add Linux"), undefined);
+
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  answers["sshComputers/distros"] = () => [
+    { name: "Debian", isDefault: false },
+    { name: "Ubuntu", isDefault: true },
+  ];
+  await open();
+  await send("sshComputers/watch", NO_SSH);
+  await press("Add Linux");
+  assert.match(text(), /Linux downloads it from GitHub/);
+  assert.deepEqual(called("sshComputers/addWsl"), []);
+  await press("Agree and connect");
+  assert.deepEqual(called("sshComputers/addWsl"), [[{ distro: "Ubuntu", agreed: true }]]);
+  await send("sshComputers/watch", { ...NO_SSH, adding: { host: "Ubuntu", wsl: true, problem: null } });
+  assert.match(text(), /Starting the engine in Ubuntu/);
+  assert.doesNotMatch(text(), /Choose a computer from your SSH settings/);
+  await send("sshComputers/watch", {
+    ...NO_SSH,
+    computers: [{ ...OVER_SSH, name: "Linux", wsl: true, host: "Ubuntu", username: null, port: null }],
+  });
+  assert.doesNotMatch(text(), /What happens in that Linux system/);
+  assert.match(text(), /Connected now · Ubuntu/);
 });

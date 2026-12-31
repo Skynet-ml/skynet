@@ -129,7 +129,7 @@ export const METHODS = {
   deviceHosts: { list: "", save: "o", remove: "s", check: "o", testComputer: "o", retry: "s", inspectTools: "", updateTool: "s", finishSetUp: "", turnOff: "", stopAll: "" },
   phoneAccess: { watch: STREAMED, setNetworkAccess: "b", setTailscale: "o", createLink: "o", cancelLink: "s", revokeDevice: "s", revokeAllDevices: "" },
   computerLinks: { list: "", here: "", changeHere: "o", looks: "", invite: "o", connect: "s", disconnect: "s", chats: "s", startOptions: "", start: "o" },
-  sshComputers: { hosts: "", watch: STREAMED, add: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
+  sshComputers: { hosts: "", watch: STREAMED, add: "o", distros: "", addWsl: "o", cancelAdd: "", answer: "ss", dismissPrompt: "s", reconnect: "s", remove: "s" },
   outsideApps: { watch: STREAMED, setEnabled: "b", allow: "ss", deny: "s" },
   diagnostics: { read: "b?", history: "n", retryMonitor: "", stopProcess: "ns", openLogs: "" },
   traceServer: { read: "", save: "o", check: "ss" },

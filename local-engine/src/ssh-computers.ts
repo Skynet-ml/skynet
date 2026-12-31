@@ -1,6 +1,7 @@
 /**
  * Other computers of the user, reached by SSH. T3's own launcher installs or reuses its server there, and T3's own tunnel
  * leads to it. The computer then becomes a normal computer link over the tunnel, so chats, moves and previews work the same.
+ * A Linux system in WSL is such a computer too, without `ssh` and without a tunnel.
  * A password stays in memory. It is never stored, logged or returned.
  */
 import { randomUUID } from "node:crypto";
@@ -30,6 +31,7 @@ import {
   type SshTarget,
 } from "./t3.ts";
 import { LocalChatError, type SshComputer, type SshComputersApi, type SshComputersState, type SshFailure, type SshProblem } from "./types.ts";
+import { findWsl, isDistro, WslError, type Wsl } from "./wsl.ts";
 
 const ACCESS = "full-access";
 const LONGEST_HOST = 255;
@@ -44,10 +46,13 @@ const PROMPT_MS = 3 * 60_000;
 /** `main.ts` ends the process after 14 seconds. */
 const CLOSE_MS = 10_000;
 
+/** For WSL, `alias` is the name of the Linux system. */
+type Target = SshTarget & { readonly wsl?: true };
+
 interface Saved {
   readonly environmentId: string;
   readonly name: string;
-  readonly target: SshTarget;
+  readonly target: Target;
 }
 
 interface Live extends Saved {
@@ -80,6 +85,8 @@ function toTarget(input: unknown): SshTarget {
   return { alias, hostname: alias, username: user ?? null, port: port ?? null };
 }
 
+const toWslTarget = (distro: string): Target => ({ alias: distro, hostname: distro, username: null, port: null, wsl: true });
+
 function readSaved(path: string): Saved[] {
   try {
     const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
@@ -88,6 +95,7 @@ function readSaved(path: string): Saved[] {
       const { environmentId, name, target } = item ?? {};
       if (typeof environmentId !== "string" || !environmentId || typeof name !== "string" || !target) return [];
       const { alias, hostname, username, port } = target;
+      if (target.wsl === true) return isDistro(alias) ? [{ environmentId, name, target: toWslTarget(alias) }] : [];
       if (!isHost(alias) || !isHost(hostname) || (username !== null && !isHost(username)) || (port !== null && !isPort(port))) return [];
       return [{ environmentId, name, target: { alias, hostname, username, port } }];
     });
@@ -139,6 +147,7 @@ function toFailure(error: unknown, target: SshTarget): SshFailure {
     if (stderr?.includes("Host key verification failed")) return failure(stderr.includes("REMOTE HOST IDENTIFICATION HAS CHANGED") ? "host_key_changed" : "host_key", stderr);
     return failure(UNREACHABLE.test(`${stderr}\n${message}`) ? "unreachable" : "start_failed", stderr || message);
   }
+  if (tag === "WslError") return failure("start_failed", stderr || message);
   // The output of the pairing holds a code, so none of its text goes on.
   if (tag === "SshPairingError") return failure("start_failed");
   if (tag === "SshLaunchError" || tag === "SshReadinessError" || tag === "SshHttpBridgeError") return failure("start_failed", message);
@@ -146,15 +155,17 @@ function toFailure(error: unknown, target: SshTarget): SshFailure {
 }
 
 /** Without `folder`, the computers last until the engine stops. */
-export function createSshComputers({ connection }: Pick<Context, "connection">, folder?: string): { readonly api: SshComputersApi; close(): Promise<void> } {
+export function createSshComputers({ connection }: Pick<Context, "connection">, folder?: string, lookForWsl: () => Promise<Wsl | null> = findWsl): { readonly api: SshComputersApi; close(): Promise<void> } {
   const file = folder && join(folder, "skynet-ssh-computers.json");
   const computers = new Map<string, Live>();
   for (const saved of file ? readSaved(file) : []) computers.set(saved.environmentId, { ...saved, status: "offline", problem: null, asks: false, failures: 0, nextTry: 0 });
   const prompts = new Map<string, Prompt>();
   const listeners = new Set<(state: SshComputersState) => void>();
-  let adding: { readonly target: SshTarget; readonly stop: AbortController; problem: SshFailure | null } | null = null;
+  let adding: { readonly target: Target; readonly stop: AbortController; problem: SshFailure | null } | null = null;
   let closed = false;
   let version = "";
+  let foundWsl: Promise<Wsl | null> | undefined;
+  const wsl = () => (foundWsl ??= lookForWsl());
 
   const runtime = ManagedRuntime.make(
     SshEnvironmentManager.layer({
@@ -172,8 +183,8 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
   const state = (): SshComputersState => {
     const [prompt] = prompts.values();
     return {
-      computers: [...computers.values()].map(({ environmentId, name, target, status, problem }) => ({ environmentId, name, host: target.alias, username: target.username, port: target.port, status, problem })),
-      adding: adding && { host: adding.target.alias, problem: adding.problem },
+      computers: [...computers.values()].map(({ environmentId, name, target, status, problem }) => ({ environmentId, name, wsl: target.wsl === true, host: target.alias, username: target.username, port: target.port, status, problem })),
+      adding: adding && { host: adding.target.alias, wsl: adding.target.wsl === true, problem: adding.problem },
       prompt: prompt ? { id: prompt.id, destination: prompt.destination, username: prompt.username, attempt: prompt.attempt } : null,
     };
   };
@@ -212,11 +223,23 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
         }),
     });
 
-  const ensure = async (target: SshTarget, mayAsk: () => boolean, signal: AbortSignal, options: { readonly issuePairingToken: boolean; readonly claimTunnel?: boolean }) => {
+  const ensure = async (
+    target: Target,
+    mayAsk: () => boolean,
+    signal: AbortSignal,
+    options: { readonly issuePairingToken: boolean; readonly claimTunnel?: boolean },
+  ): Promise<{ readonly target: Target; readonly httpBaseUrl: string; readonly pairingToken: string | null; readonly tunnelClaim?: string }> => {
     const { environment, managedPolicy } = await connection.call(WS_METHODS.serverGetConfig, {});
     // T3 refuses the link in the end. Nothing may be installed on the other computer before that.
     if (managedPolicy?.limits?.linkedEnvironments === false) throw new LocalChatError("refused", "Linked computers are off.", { reason: "disabled" });
     version = environment.serverVersion;
+    if (target.wsl) {
+      // A server in WSL reads the policy of Linux, not of this computer. T3 runs none on a managed computer.
+      if (managedPolicy !== undefined) throw new LocalChatError("refused", "WSL is off on a managed computer.", { reason: "disabled" });
+      const found = await wsl();
+      if (!found) throw new WslError("This computer has no WSL.");
+      return { target, ...(await found.ensure(target.alias, version, options, signal)) };
+    }
     return runtime.runPromise(
       Effect.flatMap(SshEnvironmentManager, (manager) => manager.ensureEnvironment(target, options)).pipe(Effect.provideService(SshPasswordPrompt, promptFor(mayAsk))),
       { signal },
@@ -327,11 +350,13 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       }
       computers.get(environmentId)?.running?.stop.abort();
       const { alias, hostname, username, port } = there.target;
-      computers.set(environmentId, { environmentId, name, target: { alias, hostname, username, port }, status: "connected", problem: null, url: there.httpBaseUrl, asks: false, failures: 0, nextTry: 0 });
+      computers.set(environmentId, { environmentId, name, target: target.wsl ? target : { alias, hostname, username, port }, status: "connected", problem: null, url: there.httpBaseUrl, asks: false, failures: 0, nextTry: 0 });
       kept = true;
       if (adding === one) adding = null;
       save();
     } catch (error) {
+      // A Linux system that is not in the list needs to stay awake no longer.
+      if (target.wsl && ![...computers.values()].some((other) => other.target.wsl && other.target.alias === target.alias)) (await foundWsl)?.release(target.alias);
       if (adding === one && !stop.signal.aborted) one.problem = toFailure(error, target);
     } finally {
       if (claim !== undefined) {
@@ -340,6 +365,13 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       }
       tell();
     }
+  };
+
+  const begin = (target: Target) => {
+    if (adding && !adding.problem) throw new LocalChatError("refused", "Another computer is being added.");
+    adding = { target, stop: new AbortController(), problem: null };
+    void runAdd(adding);
+    tell();
   };
 
   const api: SshComputersApi = {
@@ -356,11 +388,19 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
     },
     async add(input) {
       if ((input as Partial<typeof input> | null)?.agreed !== true) throw new LocalChatError("invalid", "The user must agree to the install on the other computer first.");
-      const target = toTarget(input);
-      if (adding && !adding.problem) throw new LocalChatError("refused", "Another computer is being added.");
-      adding = { target, stop: new AbortController(), problem: null };
-      void runAdd(adding);
-      tell();
+      begin(toTarget(input));
+    },
+    async distros() {
+      const found = await wsl();
+      return found && found.distros().catch((cause: unknown) => {
+        throw new LocalChatError("refused", "WSL cannot be read.", { cause });
+      });
+    },
+    async addWsl(input) {
+      const { distro, agreed } = (input ?? {}) as { readonly distro?: unknown; readonly agreed?: unknown };
+      if (agreed !== true) throw new LocalChatError("invalid", "The user must agree to the install in the Linux system first.");
+      if (!isDistro(distro)) throw new LocalChatError("invalid", "This is not the name of a Linux system.");
+      begin(toWslTarget(distro));
     },
     async cancelAdd() {
       adding?.stop.abort();
@@ -388,6 +428,11 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       const { links } = await connection.call(WS_METHODS.peerLinksList, {});
       if (links.some((one) => one.environmentId === environmentId)) await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id(environmentId) });
       try {
+        if (computer.target.wsl) {
+          const found = await wsl();
+          await found?.stop(computer.target.alias);
+          return { stoppedThere: found !== null };
+        }
         await runtime.runPromise(
           Effect.flatMap(SshEnvironmentManager, (manager) => manager.disconnectEnvironment(computer.target)).pipe(Effect.provideService(SshPasswordPrompt, promptFor(() => false))),
         );
@@ -407,6 +452,7 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       for (const computer of computers.values()) computer.running?.stop.abort();
       for (const prompt of [...prompts.values()]) prompt.settle(null);
       listeners.clear();
+      void foundWsl?.then((found) => found?.close());
       const late = Promise.withResolvers<void>();
       const limit = setTimeout(late.resolve, CLOSE_MS);
       await Promise.race([Effect.runPromise(runtime.disposeEffect.pipe(Effect.provide(silent))).catch(() => {}), late.promise]);

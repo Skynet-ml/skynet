@@ -20,6 +20,7 @@ _LARGEST_FILE = 2 * 1024**3
 _LONGEST_ID = 1_000
 _HIGHEST_PORT = 65_535
 _SSH_NAME = re.compile(r"[^\s-]\S*")
+_WSL_NAME = re.compile(r"(?!\.{1,2}$)[\w.](?:[\w .-]*[\w.-])?", re.ASCII)
 _LONGEST_SSH_NAME = 511
 _LONGEST_SSH_SECRET = 4_096
 _MOST_ANSWERS = 100
@@ -49,6 +50,21 @@ def _is_ssh_computer(value: dict[str, Any]) -> bool:
         and isinstance(port, int)
         and not isinstance(port, bool)
         and 1 <= port <= _HIGHEST_PORT
+    )
+
+
+def _is_wsl_system(value: dict[str, Any]) -> bool:
+    """Tell whether the value names a Linux system in WSL, and the user agreed to the install in it.
+
+    ``wsl.exe`` must not read a name as an option, so none starts with a hyphen.
+    """
+    distro = value.get("distro")
+    return (
+        value.keys() == {"distro", "agreed"}
+        and value["agreed"] is True
+        and isinstance(distro, str)
+        and len(distro) <= _LONGEST_SSH_NAME
+        and _WSL_NAME.fullmatch(distro) is not None
     )
 
 
@@ -239,10 +255,12 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return _is_id(chat_id)
         case "movedChat", "openPort" | "closePort", [chat_id, int(port)]:
             return _is_id(chat_id) and not isinstance(port, bool) and 1 <= port <= _HIGHEST_PORT
-        case "sshComputers", "hosts" | "cancelAdd", []:
+        case "sshComputers", "hosts" | "distros" | "cancelAdd", []:
             return True
         case "sshComputers", "add", [dict(computer)]:
             return _is_ssh_computer(computer)
+        case "sshComputers", "addWsl", [dict(system)]:
+            return _is_wsl_system(system)
         case "sshComputers", "answer", [prompt_id, str(secret)]:
             return is_text(prompt_id) and 0 < len(secret) <= _LONGEST_SSH_SECRET
         case "sshComputers", "dismissPrompt" | "reconnect" | "remove", [target]:

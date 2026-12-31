@@ -197,7 +197,8 @@ export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBoots
 export { isSshAuthFailure, SshPasswordPrompt } from "@t3tools/ssh/auth";
 export { discoverSshHosts } from "@t3tools/ssh/config";
 export { SshPasswordPromptError } from "@t3tools/ssh/errors";
-export { SshEnvironmentManager } from "@t3tools/ssh/tunnel";
+export { buildRemoteLaunchScript, SshEnvironmentManager } from "@t3tools/ssh/tunnel";
+export { isValidDistroName, parseWslDistroList } from "@t3tools/desktop/src/wsl/wslPathParsing.ts";
 export { layer as netLayer } from "@t3tools/shared/Net";
 export type { DesktopSshEnvironmentTarget as SshTarget } from "@t3tools/contracts/ipc";
 export { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";

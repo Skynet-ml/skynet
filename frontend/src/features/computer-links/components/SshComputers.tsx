@@ -15,6 +15,7 @@ import { ComputerRow } from "./ComputerRow";
 import { SshAddDialog } from "./SshAddDialog";
 import { SshFailureText } from "./SshFailureText";
 import { SshPromptDialog } from "./SshPromptDialog";
+import { WslAdd } from "./WslAdd";
 
 const address = ({ host, username, port }: SshComputer) =>
   `${username === null ? "" : `${username}@`}${host}${port === null ? "" : `:${port}`}`;
@@ -22,7 +23,7 @@ const address = ({ host, username, port }: SshComputer) =>
 const statusText = ({ status }: SshComputer) =>
   status === "connected" ? msg("phone_access.connected") : msg(`computer_links.ssh.status.${status}`);
 
-/** The computers that Skynet reaches by SSH, and the way to add one. */
+/** The computers that Skynet reaches by SSH, the Linux systems in WSL, and the ways to add one. */
 export function SshComputers({
   ssh,
   looks,
@@ -39,8 +40,9 @@ export function SshComputers({
   return (
     <>
       <SettingsRow icon={Desktop} label={msg("computer_links.ssh.title")} description={msg("computer_links.ssh.hint")}>
-        {state && <SshAddDialog ssh={ssh} adding={state.adding} covered={state.prompt !== null} />}
+        {state && <SshAddDialog ssh={ssh} adding={state.adding?.wsl ? null : state.adding} covered={state.prompt !== null} />}
       </SettingsRow>
+      {state && <WslAdd ssh={ssh} adding={state.adding?.wsl ? state.adding : null} />}
       {failed && (
         <InlineErrorRow
           message={msg("computer_links.load_failed")}

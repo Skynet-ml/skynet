@@ -190,7 +190,7 @@ _CALLS = {
         "setDefaultModel",
     },
     "outsideApps": {"setEnabled", "allow", "deny"},
-    "sshComputers": {"hosts", "add", "cancelAdd", "answer", "dismissPrompt", "reconnect", "remove"},
+    "sshComputers": {"hosts", "add", "distros", "addWsl", "cancelAdd", "answer", "dismissPrompt", "reconnect", "remove"},
     "requests": {
         "read",
         "saveSecret",

@@ -14,6 +14,8 @@ export interface SshComputers {
   retry: () => void;
   /** The text of the problem, or null when the engine works on it. */
   add: (input: SshComputerInput) => Promise<string | null>;
+  /** The same for a Linux system in WSL. The person said yes to the install in it. */
+  addWsl: (distro: string) => Promise<string | null>;
   cancelAdd: () => Promise<void>;
   /** False when the question is over. */
   answer: (promptId: string, secret: string) => Promise<boolean>;
@@ -61,6 +63,14 @@ export function useSshComputers(onChanged: () => void): SshComputers {
       } catch (error) {
         const wrong = error instanceof EngineError && error.code === "invalid";
         return msg(wrong ? "computer_links.ssh.invalid" : "computer_links.ssh.failed");
+      }
+    },
+    addWsl: async (distro) => {
+      try {
+        await engineCall<void>("sshComputers", "addWsl", { distro, agreed: true });
+        return null;
+      } catch {
+        return msg("computer_links.ssh.failed");
       }
     },
     cancelAdd: async () => {

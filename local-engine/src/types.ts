@@ -2680,6 +2680,8 @@ export interface SshFailure {
 export interface SshComputer {
   readonly environmentId: string;
   readonly name: string;
+  /** A Linux system in WSL on this Windows computer. `host` is its name there. */
+  readonly wsl: boolean;
   readonly host: string;
   readonly username: string | null;
   readonly port: number | null;
@@ -2690,7 +2692,7 @@ export interface SshComputer {
 export interface SshComputersState {
   readonly computers: readonly SshComputer[];
   /** The computer that the user adds now, or the last one that failed. */
-  readonly adding: { readonly host: string; readonly problem: SshFailure | null } | null;
+  readonly adding: { readonly host: string; readonly wsl: boolean; readonly problem: SshFailure | null } | null;
   /** `ssh` waits for a password or the passphrase of a key. `attempt` starts at 1. */
   readonly prompt: { readonly id: string; readonly destination: string; readonly username: string | null; readonly attempt: number } | null;
 }
@@ -2704,12 +2706,22 @@ export interface SshComputerInput {
   readonly agreed: true;
 }
 
+/** A Linux system that runs in WSL on this Windows computer. */
+export interface WslDistro {
+  readonly name: string;
+  readonly isDefault: boolean;
+}
+
 /** Other computers over SSH. The engine starts there, a tunnel leads to it, and a computer link with full access uses the tunnel. */
 export interface SshComputersApi {
   hosts(): Promise<readonly SshHost[]>;
   watch(onState: (state: SshComputersState) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Returns at once. `watch` tells how it goes. */
   add(input: SshComputerInput): Promise<void>;
+  /** Null when this computer has no WSL. */
+  distros(): Promise<readonly WslDistro[] | null>;
+  /** The same as `add` for a Linux system in WSL, which needs no tunnel and no password. */
+  addWsl(input: { readonly distro: string; readonly agreed: true }): Promise<void>;
   /** Stops an add, or takes a failed one away. */
   cancelAdd(): Promise<void>;
   /** The secret stays in memory until the engine stops. */
