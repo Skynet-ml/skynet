@@ -14,6 +14,9 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   pretendToBeVisual: true,
 });
 Object.assign(globalThis, {
+  // The policy note's imports load provider logos, which read these at import.
+  customElements: dom.window.customElements,
+  matchMedia: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
   React,
   window: dom.window,
   self: dom.window,
@@ -263,4 +266,17 @@ void test("the tooltip text gives the size and the time left", () => {
   assert.equal(formatTimeLeft(12, "en"), "15 sec");
   assert.equal(formatTimeLeft(0, "en"), "5 sec");
   assert.equal(formatTimeLeft(60, "en"), "1 min");
+});
+
+void test("an organization that turns the updates off shows who, with the version and no action", async () => {
+  const bridge = fakeBridge({ kind: "available", version: "2.0.0" }, { managedBy: "Acme" });
+  const view = await mount(<><AppUpdateControl /><AppUpdateSettings /></>);
+  assert.equal(named("Download version 2.0.0"), undefined);
+  assert.match(view.container.textContent ?? "", /1\.0\.0/);
+  assert.match(view.container.textContent ?? "", /Acme locked this setting\./);
+  const buttons = [...view.container.querySelectorAll("button")];
+  assert.equal(buttons.length, 1);
+  await React.act(async () => buttons[0]!.click());
+  assert.deepEqual(bridge.calls, []);
+  await view.unmount();
 });

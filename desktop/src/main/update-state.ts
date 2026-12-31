@@ -21,6 +21,8 @@ export type UpdateSnapshot = {
   channel: "stable" | "preview" | null;
   /** What the found version changes, one line each. */
   notes: string[];
+  /** The organization whose policy turns the updates off. */
+  managedBy?: string;
 };
 
 export type UpdateEvent =

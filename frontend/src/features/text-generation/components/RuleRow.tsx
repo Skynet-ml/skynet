@@ -37,6 +37,7 @@ const PATHS: Readonly<Record<Rule, string>> = {
   removeAgentCredits: "removeAgentCreditsOnMerge",
   permissionMode: "defaultRuntimeMode",
   responseStreaming: "responseStreamingMode",
+  continueAfterRestart: "continueThreadsAfterServerUpdate",
   startFromRemote: "newWorktreesStartFromOrigin",
   submodules: "worktreeSubmodules",
   worktreeCleanup: "worktreeCleanup",

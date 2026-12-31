@@ -19,7 +19,7 @@ import uuid
 from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -49,21 +49,21 @@ _MAX_AGE_SECONDS = 30 * 60.0
 # The receiver will never take these, so a second try is of no use.
 _REFUSED = frozenset({400, 401, 413, 422})
 
-# A name of any other form can be a private one, so the basic level does not send it.
-_SAFE_MODEL = re.compile(
-    r"(?:custom:[A-Za-z0-9._-]{1,64}|[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?)"
-)
-_CODE = re.compile(r"[A-Za-z0-9_$][A-Za-z0-9_.:/+@-]{0,127}")
-_MAX_RAW_MODEL = 200
+# The engine names only the models of a vendor's own list. This is the last check of what it answers.
+_SAFE_MODEL = re.compile(r"(?!custom:)[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?")
+# The form that T3 allows for the code of an error.
+_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _STATUS = {"done": "completed", "error": "failed", "turn_end": "interrupted"}
 _NUMBERS = ("duration_ms", "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens")
 
 
 @dataclass(frozen=True)
 class _Event:
-    """One finished turn. ``extra`` goes out only while the level is ``full``."""
+    """One finished turn. ``extra`` goes out only while the level is ``full``; the account and the model never do."""
 
     at: float
+    account: str
+    model: str
     properties: dict[str, Any]
     extra: dict[str, Any]
 
@@ -90,12 +90,29 @@ async def _policy_allows() -> bool:
     return ((policy or {}).get("limits") or {}).get("telemetry") is not False
 
 
-def _turn(account: str, model: str, frame: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+async def _public_name(account: str, model: str) -> str:
+    """Ask the engine for the name of a model that may leave the computer.
+
+    Args:
+        account: The engine's account id.
+        model: The model of a turn. The user can have made its name.
+
+    Returns:
+        The name in the vendor's own list, else ``custom:`` and the CLI. The same when the list cannot be read.
+    """
+    private = f"custom:{provider_of(account) or 'unknown'}"
+    try:
+        name = await get_engine().client().call("models", "publicName", account, model)
+    except T3EngineError:
+        return private
+    return name if isinstance(name, str) and _SAFE_MODEL.fullmatch(name) else private
+
+
+def _turn(account: str, frame: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Pick the fields of a finished turn. The text of an error never leaves the engine's frame.
 
     Args:
         account: The engine's account id. It can hold the user's words, so only its CLI goes out.
-        model: The model of the chat.
         frame: The last frame of the turn.
 
     Returns:
@@ -103,11 +120,9 @@ def _turn(account: str, model: str, frame: Mapping[str, Any]) -> tuple[dict[str,
     """
     data = frame.get("data") or {}
     stats = data.get("stats") or {}
-    raw = str(data.get("model") or model)
     numbers = {name: stats.get(name) for name in _NUMBERS}
     basic = {
         "provider": provider_of(account) or "unknown",
-        "model": raw if _SAFE_MODEL.fullmatch(raw) else "custom:unknown",
         "status": _STATUS[str(frame["event"])],
         **{
             name: value
@@ -116,20 +131,25 @@ def _turn(account: str, model: str, frame: Mapping[str, Any]) -> tuple[dict[str,
         },
     }
     code = str(data.get("code") or "")
-    extra = {"raw_model": raw[:_MAX_RAW_MODEL], **({"error_code": code} if _CODE.fullmatch(code) else {})}
-    return basic, extra
+    return basic, {"error_code": code} if _CODE.fullmatch(code) else {}
 
 
 class UsageData:
     """The user's level, the turns that wait, and the task that sends them. It lives on the event loop."""
 
-    def __init__(self, policy_allows: Callable[[], Awaitable[bool]] = _policy_allows) -> None:
+    def __init__(
+        self,
+        policy_allows: Callable[[], Awaitable[bool]] = _policy_allows,
+        public_name: Callable[[str, str], Awaitable[str]] = _public_name,
+    ) -> None:
         """Start with nothing to send.
 
         Args:
             policy_allows: Asks whether the policy of this computer allows usage data.
+            public_name: Asks for the name of an account's model that may leave the computer.
         """
         self._policy_allows = policy_allows
+        self._public_name = public_name
         self._waiting: deque[_Event] = deque(maxlen=_MAX_WAITING)
         self._turns: OrderedDict[str, None] = OrderedDict()
         self._task: asyncio.Task[None] | None = None
@@ -196,7 +216,7 @@ class UsageData:
             self._write({"level": level})
             return
         if level == "minimal":
-            self._waiting = deque((_Event(event.at, event.properties, {}) for event in self._waiting), _MAX_WAITING)
+            self._waiting = deque((replace(event, extra={}) for event in self._waiting), _MAX_WAITING)
         self._write({**self._read(), "level": level})
 
     def record(self, turn_id: str, account: str, model: str, frame: Mapping[str, Any]) -> None:
@@ -216,8 +236,9 @@ class UsageData:
         self._turns[turn_id] = None
         if len(self._turns) > _MAX_TURNS:
             self._turns.popitem(last=False)
-        basic, extra = _turn(account, model, frame)
-        self._waiting.append(_Event(time.time(), basic, extra if level == "full" else {}))
+        basic, extra = _turn(account, frame)
+        used = str((frame.get("data") or {}).get("model") or model)
+        self._waiting.append(_Event(time.time(), account, used, basic, extra if level == "full" else {}))
 
     async def flush(self) -> bool:
         """Send the turns that wait, when the level and the policy allow it.
@@ -229,13 +250,15 @@ class UsageData:
             if not await self._policy_allows():
                 self._waiting.clear()
                 break
+            asked = list(self._waiting)[:_BATCH]
+            names = {(e.account, e.model): await self._public_name(e.account, e.model) for e in asked}
             # Read after the wait: the user can lower the level at any time.
             level = self.level()
             if level == "off":
                 self._waiting.clear()
                 break
-            batch = [self._waiting.popleft() for _ in range(min(_BATCH, len(self._waiting)))]
-            if await self._send(batch, level):
+            batch = [self._waiting.popleft() for _ in range(min(len(asked), len(self._waiting)))]
+            if await self._send(batch, level, names):
                 continue
             # The user can turn it off while the batch is out.
             if self.level() != "off":
@@ -245,12 +268,13 @@ class UsageData:
             return False
         return True
 
-    async def _send(self, batch: list[_Event], level: Level) -> bool:
+    async def _send(self, batch: list[_Event], level: Level, names: Mapping[tuple[str, str], str]) -> bool:
         """Send one batch in the form of Skynet's hosted route for events.
 
         Args:
             batch: The turns.
             level: The level now.
+            names: The public name of each account's model.
 
         Returns:
             Whether the batch is done with: the receiver took it, or will never take it.
@@ -269,7 +293,11 @@ class UsageData:
                 {
                     "name": "local_turn_completed",
                     "ts": int(event.at * 1000),
-                    "properties": {**event.properties, **(event.extra if level == "full" else {})},
+                    "properties": {
+                        **event.properties,
+                        "model": names.get((event.account, event.model), "custom:unknown"),
+                        **(event.extra if level == "full" else {}),
+                    },
                 }
                 for event in batch
             ],

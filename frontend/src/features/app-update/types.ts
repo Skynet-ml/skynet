@@ -40,4 +40,6 @@ export interface UpdateSnapshot {
   channel: UpdateChannel | null;
   /** What the found version changes, one line each. */
   notes: string[];
+  /** The organization whose policy turns the updates off. */
+  managedBy?: string;
 }

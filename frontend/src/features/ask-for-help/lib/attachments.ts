@@ -1,6 +1,6 @@
 import { getConversation } from "@/features/agent-panel";
 import { msg } from "@/shared/lib/messages";
-import type { HelpAttachment } from "../types";
+import type { HelpAttachment, HelpKind } from "../types";
 
 /** The Mac app's part. It removes secrets, tokens, emails and home paths before it gives a text. */
 interface HelpBridge {
@@ -32,9 +32,10 @@ async function chatText(bridge: HelpBridge, chatId: string): Promise<string> {
 
 /**
  * Collect what can go with the user's words. A part that cannot be read is left out.
- * The conversation starts cleared: only the user adds it.
+ * The conversation starts cleared: only the user adds it. The log too in feedback, because its
+ * lines can name the user's projects and servers.
  */
-export async function readHelpAttachments(chatId: string | null): Promise<HelpAttachment[]> {
+export async function readHelpAttachments(chatId: string | null, kind: HelpKind): Promise<HelpAttachment[]> {
   const bridge = (window as unknown as { skynetDesktop?: HelpBridge }).skynetDesktop ?? {};
   const [details, chat] = await Promise.all([
     Promise.resolve(bridge.helpDetails?.()).catch(() => null),
@@ -47,7 +48,7 @@ export async function readHelpAttachments(chatId: string | null): Promise<HelpAt
       content: details ? `Skynet ${details.version}\n${details.system}` : "",
       included: true,
     },
-    { id: "log", label: msg("ask_for_help.item_log"), content: clip(details?.log ?? ""), included: true },
+    { id: "log", label: msg("ask_for_help.item_log"), content: clip(details?.log ?? ""), included: kind === "agent" },
     { id: "chat", label: msg("ask_for_help.item_chat"), content: clip(chat), included: false },
   ];
   return found.filter((item) => item.content);

@@ -1,11 +1,11 @@
-/** A request of the agent as the chat shows it: a secret, a link to a computer, a move of the chat, or a chat that the agent started. */
+/** A request of the agent as the chat shows it: a secret, a link to a computer, a move of the chat, a report of a problem, or a chat that the agent started. */
 import type { ChatStreamEvents } from "./chat-stream.ts";
 import type { Context } from "./context.ts";
 import { id, ORCHESTRATION, type T3TurnItem } from "./t3.ts";
 import { LocalChatError } from "./types.ts";
 
 export type AgentRequest = ChatStreamEvents["agent_request"];
-export type RequestItem = Extract<T3TurnItem, { type: "secret_request" | "link_request" | "handoff_request" | "thread_created" }>;
+export type RequestItem = Extract<T3TurnItem, { type: "secret_request" | "link_request" | "handoff_request" | "feedback_request" | "thread_created" }>;
 
 /**
  * The state of one request. It holds no secret and no pairing code: T3 keeps neither in the item.
@@ -62,6 +62,20 @@ export function agentRequest(item: RequestItem, chatId: string, answerable: bool
         ...given("label", item.label),
         ...given("name", item.acceptedLabel),
       };
+    case "feedback_request": {
+      const { trace, ...texts } = item.preview;
+      return {
+        ...base,
+        kind: "feedback",
+        status: item.feedbackStatus,
+        answerable: answerable && item.feedbackStatus === "pending",
+        report: {
+          ...texts,
+          ...(trace ? { outline: steps(trace) } : {}),
+          ...(item.conversationTrace ? { conversation: steps(item.conversationTrace) } : {}),
+        },
+      };
+    }
     case "thread_created":
       return { ...base, kind: "chat", status: "created", answerable: false, target_chat_id: item.targetThreadId };
   }
@@ -75,11 +89,19 @@ export async function readAgentRequest({ connection }: Context, chatId: string, 
     case "secret_request":
     case "link_request":
     case "handoff_request":
+    case "feedback_request":
     case "thread_created":
       return agentRequest(item, chatId, true);
     default:
       throw new LocalChatError("not_found", "This chat has no such request.", { reason: "not_found" });
   }
 }
+
+type Trace = NonNullable<Extract<T3TurnItem, { type: "feedback_request" }>["conversationTrace"]>;
+
+const steps = ({ entries, truncated }: Trace): NonNullable<AgentRequest["report"]>["outline"] & object => ({
+  truncated,
+  steps: entries.map(({ durationMs, ...entry }) => ({ ...entry, ...given("duration_ms", durationMs) })),
+});
 
 const given = <K extends string, V>(name: K, value: V | undefined) => (value === undefined ? {} : ({ [name]: value } as Record<K, V>));

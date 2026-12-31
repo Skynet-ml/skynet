@@ -16,7 +16,14 @@ import {
   startSideChat,
 } from "@/features/local-engine/chats";
 import type { ChatSummary } from "@/features/local-engine/types";
-import { chatAccountNote, chatAccountRows, useChatCliAccount, useChatCliAccounts } from "@/features/local-runtime";
+import {
+  chatAccountNote,
+  chatAccountRows,
+  hostCliProvider,
+  useChatCliAccount,
+  useChatCliAccounts,
+} from "@/features/local-runtime";
+import { cliPolicy, usePolicySummary } from "@/features/managed-policy";
 import {
   requestSideChat,
   SideChats,
@@ -24,7 +31,8 @@ import {
   type SideChat,
   type SideChatsProps,
 } from "@/features/side-chats";
-import { msg } from "@/shared/lib/messages";
+import { runCliLabel } from "@/shared/lib/cli-providers";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { chatHref } from "@/shared/ui/agent/file-mentions";
 import { emptyAnswers, type AskAnswer } from "@/shared/ui/agent/types";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
@@ -137,9 +145,19 @@ function Host({
   const [picks, setPicks] = React.useState<Readonly<Record<string, MenuPick>>>({});
   const live = openId !== null && side.conversationId === openId;
   const ownSide = rows.some((chat) => chat.id === openId && chat.sideChat);
-  const latest = React.useRef({ side, picks, mainPick, cliAccounts, fast, ultrafast, interactionMode, openId });
+  const orgPolicy = usePolicySummary();
+  /** Says that the organization does not allow the CLI of a model. False when the turn can go. */
+  const refusesCli = (model: string | null) => {
+    const cli = hostCliProvider(model);
+    const refused = cli && cliPolicy(orgPolicy, cli).refused;
+    if (!refused) return false;
+    toast.error(formatMsg("managed_policy.cli_refused", { organization: refused.organization, cli: runCliLabel(cli) }));
+    return true;
+  };
+  const now = { side, picks, mainPick, cliAccounts, fast, ultrafast, interactionMode, openId, refusesCli };
+  const latest = React.useRef(now);
   React.useLayoutEffect(() => {
-    latest.current = { side, picks, mainPick, cliAccounts, fast, ultrafast, interactionMode, openId };
+    latest.current = now;
   });
 
   /** Closes a side chat here. One without a message goes away; the turn of another one goes on. */
@@ -242,7 +260,9 @@ function Host({
     void create().then((ok) => {
       const id = latest.current.openId;
       if (!ok || !id) return;
-      if (asked.kind === "ask") latest.current.side.send(asked.text);
+      const { side: agent, mainPick: pick, refusesCli: refuses } = latest.current;
+      // A refused question waits in the message box.
+      if (asked.kind === "ask" && !refuses(pick.model)) agent.send(asked.text);
       else setSeed({ id, text: asked.text });
     });
   }, [asked, chatId, create, open]);
@@ -304,6 +324,8 @@ function Host({
       setAnswers((all) => ({ ...all, [requestId]: { answers: given, step: files.blockedStep } }));
       return;
     }
+    // A late answer starts a turn; any other one goes to the turn that runs.
+    if (late && refusesCli(side.model)) return;
     void side
       .answerInput(requestId, userInputAnswers(questions, given), files.attachments)
       .then((done) => done && files.discard());
@@ -353,7 +375,11 @@ function Host({
           seed={seed}
           actions={{
             create: () => void create(),
-            send: (_id, text) => void side.send(text),
+            send: (id, text) => {
+              // The view empties its message box, so a refused text goes back in it.
+              if (refusesCli(side.model)) setSeed({ id, text });
+              else side.send(text);
+            },
             stop: (id) => {
               if (live && id === openId && working) side.stop();
               else

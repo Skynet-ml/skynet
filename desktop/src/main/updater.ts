@@ -11,6 +11,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions, webContents, type WebContents } from "electron";
 import { hostedAppOrigin } from "./app-url";
 import { onWayBackChange, wayBackItems } from "./custom-frontend-menu";
+import type { UpdatesOff } from "./managed-policy";
 import { isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
 import { canDownload, canInstall, firstSnapshot, nextSnapshot, releaseNotes, type UpdateEvent, type UpdateProgress, type UpdateSnapshot } from "./update-state";
@@ -425,6 +426,7 @@ export async function startUpdater(
   resourcesDir: string,
   onAbout: () => void,
   platform?: Platform,
+  policy: () => Promise<UpdatesOff | null> = async () => null,
 ): Promise<void> {
   snapshot = null;
   if (isWindows(platform)) {
@@ -526,8 +528,16 @@ export async function startUpdater(
 
   const teamId = app.isPackaged ? await readTeamId() : null;
   updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId });
+  // An app that cannot update has no use for the policy, which can need the network.
+  const managed = updater.offReason ? null : await policy();
+  if (managed) updater.offReason = managed.reason;
   if (updater.offReason) {
     log(`updater off: ${updater.offReason}`);
+    // The settings then show the version and who turned the updates off.
+    if (managed?.managedBy) {
+      snapshot = { ...firstSnapshot(app.getVersion()), managedBy: managed.managedBy };
+      snapshotListener(snapshot);
+    }
     return;
   }
 

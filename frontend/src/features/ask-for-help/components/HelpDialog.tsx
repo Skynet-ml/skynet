@@ -4,23 +4,25 @@ import { useId, useState } from "react";
 import { msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
-import { Disclosure } from "@/shared/ui/disclosure";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { Textarea } from "@/shared/ui/primitives/textarea";
-import { SelectCheckbox } from "@/shared/ui/select-checkbox";
+import { Segmented } from "@/shared/ui/segmented";
 import { BusyLabel } from "@/shared/ui/spinner";
 import type { HelpAttachment, HelpKind, SendState } from "../types";
+import { Attachment } from "./Attachment";
 
 interface HelpDialogProps {
   /** Null while the dialog is closed. */
   kind: HelpKind | null;
   attachments: HelpAttachment[];
   send: SendState;
+  /** The open chat runs on Codex, so the report can also go to OpenAI, with the logs of that chat. */
+  canSendToMaker?: boolean;
   onOpenChange: (open: boolean) => void;
   /** Start the chat, or send the feedback, with only the selected attachments. */
-  onSubmit: (kind: HelpKind, message: string, attachmentIds: string[]) => void;
+  onSubmit: (kind: HelpKind, message: string, attachmentIds: string[], toMaker: boolean) => void;
 }
 
 /** Ask an agent about a problem, or send feedback. It shows everything that leaves the computer. */
@@ -38,6 +40,7 @@ function Body({
   kind,
   attachments,
   send,
+  canSendToMaker = false,
   onOpenChange,
   onSubmit,
 }: HelpDialogProps & { kind: HelpKind }) {
@@ -46,6 +49,8 @@ function Body({
   const [chosen, setChosen] = useState(() =>
     attachments.filter((a) => a.included).map((a) => a.id),
   );
+  const [receiver, setReceiver] = useState<"skynet" | "maker">("skynet");
+  const toMaker = receiver === "maker";
   const sending = send.status === "sending";
 
   if (send.status === "sent")
@@ -74,10 +79,26 @@ function Body({
       className="contents"
       onSubmit={(event) => {
         event.preventDefault();
-        if (message.trim() && !sending) onSubmit(kind, message.trim(), chosen);
+        if (message.trim() && !sending) onSubmit(kind, message.trim(), chosen, toMaker);
       }}
     >
-      <DialogTitleRow title={msg(`ask_for_help.${kind}_title`)} description={msg(`ask_for_help.${kind}_body`)} />
+      <DialogTitleRow
+        title={msg(`ask_for_help.${kind}_title`)}
+        description={msg(toMaker ? "ask_for_help.maker_body" : `ask_for_help.${kind}_body`)}
+      />
+      {kind === "feedback" && canSendToMaker && (
+        <fieldset disabled={sending} className="min-w-0">
+          <Segmented
+            label={msg("ask_for_help.receiver")}
+            value={receiver}
+            onChange={setReceiver}
+            options={[
+              { value: "skynet", label: msg("ask_for_help.receiver_skynet"), disabled: sending },
+              { value: "maker", label: msg("ask_for_help.receiver_maker"), disabled: sending },
+            ]}
+          />
+        </fieldset>
+      )}
       <Textarea
         dir="auto"
         rows={4}
@@ -88,26 +109,32 @@ function Body({
         placeholder={msg(`ask_for_help.${kind}_field`)}
         onChange={(event) => setMessage(event.target.value)}
       />
-      <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1">
-        <p id={id} className="text-xs text-muted-foreground">
-          {msg(attachments.length > 0 ? "ask_for_help.attached" : "ask_for_help.attached_none")}
+      {toMaker ? (
+        <p role="note" className="text-sm text-foreground">
+          {msg("ask_for_help.maker_logs")}
         </p>
-        {attachments.map((attachment) => (
-          <Attachment
-            key={attachment.id}
-            attachment={attachment}
-            checked={chosen.includes(attachment.id)}
-            disabled={sending}
-            onToggle={() =>
-              setChosen((now) =>
-                now.includes(attachment.id)
-                  ? now.filter((other) => other !== attachment.id)
-                  : [...now, attachment.id],
-              )
-            }
-          />
-        ))}
-      </section>
+      ) : (
+        <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1">
+          <p id={id} className="text-xs text-muted-foreground">
+            {msg(attachments.length > 0 ? "ask_for_help.attached" : "ask_for_help.attached_none")}
+          </p>
+          {attachments.map((attachment) => (
+            <Attachment
+              key={attachment.id}
+              attachment={attachment}
+              checked={chosen.includes(attachment.id)}
+              disabled={sending}
+              onToggle={() =>
+                setChosen((now) =>
+                  now.includes(attachment.id)
+                    ? now.filter((other) => other !== attachment.id)
+                    : [...now, attachment.id],
+                )
+              }
+            />
+          ))}
+        </section>
+      )}
       {send.status === "failed" && (
         <InlineErrorRow title={msg("ask_for_help.failed_title")} message={send.reason} />
       )}
@@ -117,48 +144,16 @@ function Body({
         </Button>
         <Button type="submit" disabled={!message.trim() || sending} aria-busy={sending}>
           <BusyLabel busy={sending} name="help-send">
-            {msg(send.status === "failed" ? "ask_for_help.retry" : `ask_for_help.${kind}_submit`)}
+            {msg(
+              toMaker
+                ? "ask_for_help.maker_submit"
+                : send.status === "failed"
+                  ? "ask_for_help.retry"
+                  : `ask_for_help.${kind}_submit`,
+            )}
           </BusyLabel>
         </Button>
       </DialogFooter>
     </form>
-  );
-}
-
-function Attachment({
-  attachment,
-  checked,
-  disabled,
-  onToggle,
-}: {
-  attachment: HelpAttachment;
-  checked: boolean;
-  disabled: boolean;
-  onToggle: () => void;
-}) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="flex min-w-0 items-start gap-3">
-      <span className="flex min-h-[44px] items-center lg:min-h-[28px]">
-        <SelectCheckbox
-          checked={checked}
-          disabled={disabled}
-          ariaLabel={attachment.label}
-          onToggle={onToggle}
-        />
-      </span>
-      <div className="min-w-0 flex-1 lg:pt-0.5">
-        <Disclosure id={id} label={attachment.label} open={open} onOpenChange={setOpen}>
-          <pre
-            dir="ltr"
-            tabIndex={open ? 0 : -1}
-            className="mb-2 max-h-40 overflow-auto border border-border/60 bg-muted/30 p-2 text-start font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]"
-          >
-            {attachment.content}
-          </pre>
-        </Disclosure>
-      </div>
-    </div>
   );
 }

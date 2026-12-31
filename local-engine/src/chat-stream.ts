@@ -123,8 +123,8 @@ export interface ChatStreamEvents {
     readonly id: string;
     /** The chat that answers. In a chat that was split off, `answerable` is false. */
     readonly chat_id: string;
-    readonly kind: "secret" | "link" | "handoff" | "chat";
-    readonly status: "pending" | "saved" | "declined" | "cancelled" | "linked" | "failed" | "accepted" | "created";
+    readonly kind: "secret" | "link" | "handoff" | "feedback" | "chat";
+    readonly status: "pending" | "saved" | "declined" | "cancelled" | "linked" | "failed" | "accepted" | "sent" | "created";
     readonly answerable: boolean;
     /** What the secret is, or the computer that the agent means. */
     readonly label?: string;
@@ -151,12 +151,38 @@ export interface ChatStreamEvents {
     readonly name?: string;
     /** The chat that the agent started. */
     readonly target_chat_id?: string;
+    /** A problem that the user asked the agent to report. T3 already took names, paths and secrets that it knows out of the texts. */
+    readonly report?: {
+      readonly kind: "bug" | "confusing" | "missing_capability" | "wrong_docs" | "other";
+      readonly subject: string;
+      readonly expected: string;
+      readonly actual: string;
+      readonly workaround: string;
+      /** The steps of the chat without a message text. */
+      readonly outline?: ReportSteps;
+      /** The same steps with the messages. The user adds them, or not. */
+      readonly conversation?: ReportSteps;
+    };
   };
   readonly prompt_suggestions: { readonly suggestions: readonly string[] };
   readonly conversation_title: { readonly conversation_id: string; readonly title: string; readonly cut_title: string };
   readonly done: { readonly assistant_message?: string; readonly model?: string; readonly stats: TurnStats };
   readonly error: { readonly error?: string; readonly code?: string };
   readonly turn_end: Readonly<Record<string, never>>;
+}
+
+export interface ReportSteps {
+  /** T3 left steps out or cut a text. */
+  readonly truncated: boolean;
+  readonly steps: ReadonlyArray<{
+    readonly turn: number;
+    readonly type: "user" | "assistant" | "tool";
+    readonly tool?: string;
+    readonly outcome?: "ok" | "error" | "unfinished";
+    readonly duration_ms?: number;
+    readonly length?: number;
+    readonly text?: string;
+  }>;
 }
 
 export type ChatStreamFrame = {

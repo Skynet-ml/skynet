@@ -181,6 +181,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "review_guides.setting",
       "settings.chat.streaming",
       "settings.chat.continue",
+      "settings.chat.agent_reports",
       "settings.chat.preview_width",
       "settings.chat.effort_display",
       "settings.chat.limits_as",

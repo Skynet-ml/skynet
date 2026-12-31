@@ -249,7 +249,7 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   return report;
 }
 
-const REQUEST_KINDS: readonly unknown[] = ["secret", "link", "handoff", "chat"] satisfies Array<AgentRequest["kind"]>;
+const REQUEST_KINDS: readonly unknown[] = ["secret", "link", "handoff", "feedback", "chat"] satisfies Array<AgentRequest["kind"]>;
 
 /** An `agent_request`, or null for a kind that this version cannot show. */
 function agentRequest(value: unknown): AgentRequest | null {

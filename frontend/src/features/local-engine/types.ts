@@ -546,6 +546,8 @@ export interface ChatSettings {
   readonly responseStreaming: "turn" | "paragraph";
   /** Whether a chat that an update, a crash or a restart stopped goes on by itself. */
   readonly continueAfterRestart: boolean;
+  /** Whether an agent can report a problem with its tools: never, when the user asks, or by itself. */
+  readonly agentReports: "off" | "on-request" | "auto";
 }
 
 export interface ChatSettingsApi {
@@ -682,6 +684,7 @@ export interface ProjectRules extends TextRules, Pick<ChatListSettings, "doneAft
   /** The mode of a new chat. */
   readonly permissionMode: PermissionMode;
   readonly responseStreaming: ChatSettings["responseStreaming"];
+  readonly continueAfterRestart: ChatSettings["continueAfterRestart"];
   readonly startFromRemote: WorktreeSettings["startFromRemote"];
   readonly submodules: WorktreeSettings["submodules"];
   readonly worktreeCleanup: WorktreeCleanupRules;
@@ -841,6 +844,8 @@ export interface ModelsApi {
   list(account: string): Promise<readonly ModelInfo[]>;
   /** Every CLI account that T3 knows, with its models. */
   listClis(): Promise<readonly CliInfo[]>;
+  /** The name of a model that may leave the computer: the one in the vendor's own list, else `custom:<driver>`. A name that the user or a gateway chose is private. */
+  publicName(account: string, model: string): Promise<string>;
   /** What the user keeps for every chat: the favourites, and the model of a new chat (`null`: none). */
   preferences(): Promise<{
     readonly favorites: ReadonlyArray<{ readonly account: string; readonly model: string }>;
@@ -2299,6 +2304,8 @@ export interface WrappedReport {
     readonly restUsd: number;
     /** Spend in the last 30 days of the year summary. Missing when it is less than a dollar. */
     readonly recentUsd?: number;
+    /** The place of `recentUsd` among other people. Only in the top 10%. */
+    readonly topPercent?: number;
     readonly peakDay?: { readonly day: string; readonly usd: number };
   };
   readonly handoffs?: ReadonlyArray<{ readonly from: string; readonly to: string; readonly tasks: number }>;
@@ -2312,6 +2319,17 @@ export interface WrappedReport {
   };
   readonly longestChat?: { readonly prompts: number; readonly days: ReadonlyArray<{ readonly day: string; readonly prompts: number }> };
   readonly workday?: { readonly day: string; readonly agentHours: number; readonly chats: readonly number[] };
+  /** The days of the comparisons with other people, both included. Only with a comparison. */
+  readonly compared?: { readonly from: string; readonly to: string };
+  /** The places in the top 10%, rarest first. `typical` is the median of the others. Shares are 0 to 1. */
+  readonly rankings?: ReadonlyArray<{
+    readonly stat: "agents" | "handoffs" | "minutes" | "busiest_day" | "night" | "early" | "weekend" | "phone";
+    readonly value: number;
+    readonly typical: number;
+    readonly topPercent: number;
+  }>;
+  /** The share of people who started later, from 0 to 100. */
+  readonly startedBeforePercent?: number;
   readonly title:
     | "controller"
     | "manager"
@@ -3076,6 +3094,16 @@ export interface RequestsApi {
   declineLink(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
   /** The yes is `handoff.start` with the id of the request. */
   declineHandoff(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
+  /**
+   * Closes a report of the agent in T3's own store on this computer. It sends nothing: T3 sends a report only
+   * with its usage data, and that is off. So after "send" the status is `cancelled`.
+   */
+  closeReport(chatId: string, requestId: string, answer: "send" | "decline"): Promise<ChatStreamEvents["agent_request"]>;
+  /**
+   * Asks the CLI of the chat to send a report WITH THE LOGS of the chat to the maker of the CLI. Only Codex can, to OpenAI.
+   * `reason` of the error: `no_session`, `session_ended` (send a message first) or `not_supported`.
+   */
+  sendToMaker(chatId: string, reason?: string): Promise<{ readonly id: string }>;
 }
 
 /** The one switch for the widgets: their settings section, its search row and the agent tools. */

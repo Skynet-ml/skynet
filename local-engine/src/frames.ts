@@ -266,12 +266,11 @@ export class FrameBuilder {
         return notice("handoff", `The chat continues with ${item.toModel ?? item.toProviderInstanceId}.`);
       case "fork":
         return notice("fork", "A new chat was split off here.");
-      case "feedback_request":
-        return notice("feedback_request", "The CLI offers to send feedback to its maker. Skynet does not send it.");
       // Chat frames are stored and shown, so the answer never passes through them: `requests` takes it.
       case "secret_request":
       case "link_request":
       case "handoff_request":
+      case "feedback_request":
       case "thread_created":
         return this.#request(item, own, sent, push);
       // Not frames. The snapshot holds user messages and checkpoints, `#pending` sends both requests,

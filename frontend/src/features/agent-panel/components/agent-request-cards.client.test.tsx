@@ -77,7 +77,10 @@ Object.assign(dom.window, { __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...
 type Answer = (...args: never[]) => unknown;
 const engine = new Map<string, Answer>();
 let calls: Array<[string, ...unknown[]]> = [];
+/** The Skynet team's inbox, or null when the app cannot reach it. */
+let inbox: ((body: { message: string; attachments: Array<{ label: string; content: string }> }) => Response) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  if (inbox && String(input).endsWith("/local/hosted/feedback")) return inbox(JSON.parse(String(init?.body)));
   const method = /\/local\/engine\/v1\/(\w+\/\w+)$/.exec(String(input))?.[1]?.replace("/", ".");
   const answer = method && engine.get(method);
   if (!answer) throw new TypeError("offline");
@@ -109,6 +112,7 @@ afterEach(async () => {
   await React.act(async () => unmounts.splice(0).forEach((unmount) => unmount()));
   engine.clear();
   calls = [];
+  inbox = null;
   pushed.length = 0;
   env.localMode = true;
   document.body.replaceChildren();
@@ -314,4 +318,81 @@ void test("the /secret window takes NAME=value, refuses a taken name, and forget
   assert.deepEqual(added, [{ name: "OTHER", value: "hush", text: "hush" }]);
   assert.equal(open, false);
   assert.equal(value?.value, "");
+});
+
+const report = {
+  kind: "bug",
+  subject: "The file tool lost a line",
+  expected: "All lines stay",
+  actual: "The last line went away",
+  workaround: "",
+  outline: { truncated: false, steps: [{ turn: 1, type: "tool", tool: "edit", outcome: "error", duration_ms: 12 }] },
+  conversation: { truncated: true, steps: [{ turn: 1, type: "user", text: "words of the user" }] },
+} as const satisfies AgentRequest["report"];
+
+void test("a report goes to the Skynet team only on a click, without the messages, and shows its reference", async () => {
+  const request = ask({ kind: "feedback", report });
+  engine.set("requests.read", () => request);
+  engine.set("requests.closeReport", () => ({ ...request, status: "cancelled", answerable: false }));
+  const posts: Array<{ message: string; attachments: Array<{ content: string }> }> = [];
+  inbox = (body) => {
+    posts.push(body);
+    return Response.json({ reference: "FB-9" }, { status: 201 });
+  };
+  await show(request);
+  assert.match(text(), /Nothing left this computer yet/);
+  assert.match(text(), /The last line went away/);
+  // The user can read the messages before the choice to send them.
+  assert.match(text(), /words of the user/);
+  assert.deepEqual([posts.length, calls.length], [0, 0]);
+  await press("Send report");
+  assert.equal(posts.length, 1);
+  assert.match(posts[0]!.message, /^Bug: The file tool lost a line\n\nExpected\nAll lines stay/);
+  assert.deepEqual(posts[0]!.attachments.map(({ content }) => content), ["#1 tool edit error 12 ms"]);
+  assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", request.id, "send"]);
+  assert.match(text(), /Reference: FB-9/);
+});
+
+void test("a report that did not go out stays, and the messages go only after their own choice", async () => {
+  const request = ask({ kind: "feedback", report });
+  engine.set("requests.read", () => request);
+  inbox = () => Response.json({ code: "hosted_link.not_linked" }, { status: 409 });
+  await show(request);
+  await press("Send report");
+  assert.match(text(), /Sign in to your Skynet account/);
+  assert.ok(!calls.some(([method]) => method === "requests.closeReport"));
+
+  const contents: string[] = [];
+  inbox = ({ attachments }) => {
+    contents.push(...attachments.map(({ content }) => content));
+    return Response.json({ reference: "FB-10" }, { status: 201 });
+  };
+  const box = document.querySelector<HTMLElement>('[aria-label="Steps of the chat, with messages"]');
+  await React.act(async () => box!.click());
+  await press("Send report");
+  assert.match(contents.join("|"), /words of the user/);
+  // The engine did not take the answer, but the report is out: no second send.
+  assert.match(text(), /Reference: FB-10/);
+  assert.equal(button("Send report"), undefined);
+});
+
+void test("a report that another window answered does not go out, and Skip sends nothing", async () => {
+  const first = ask({ kind: "feedback", report });
+  let sent = 0;
+  inbox = () => {
+    sent += 1;
+    return Response.json({ reference: "FB-11" }, { status: 201 });
+  };
+  engine.set("requests.read", () => ({ ...first, status: "declined", answerable: false }));
+  await show(first);
+  await press("Send report");
+  assert.match(text(), /You did not send the agent's report/);
+
+  const second = ask({ kind: "feedback", report });
+  engine.set("requests.closeReport", () => ({ ...second, status: "declined", answerable: false }));
+  document.body.replaceChildren();
+  await show(second);
+  await press("Skip");
+  assert.deepEqual(calls.at(-1), ["requests.closeReport", "c1", second.id, "decline"]);
+  assert.equal(sent, 0);
 });

@@ -94,6 +94,19 @@ async def _allowed() -> bool:
     return True
 
 
+async def _listed(account: str, model: str) -> str:
+    """Name a model as an engine whose vendors list ``gpt-5.5`` and ``opus`` only.
+
+    Args:
+        account: The engine's account id.
+        model: The model of a turn.
+
+    Returns:
+        The model, or the name of a private one.
+    """
+    return model if model in ("gpt-5.5", "opus") else f"custom:{provider_of(account) or 'unknown'}"
+
+
 def _done(model: str = "gpt-5.5", **stats: Any) -> dict[str, Any]:
     """Build the last frame of a turn that went well.
 
@@ -119,7 +132,7 @@ def _saved() -> dict[str, Any]:
 
 async def test_off_is_the_default_and_makes_nothing(receiver: _Receiver) -> None:
     """Without a choice no turn is kept, no id is made and no request goes out."""
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     assert usage.level() == "off"
     usage.record("t1", "codex", "gpt-5.5", _done())
     assert await usage.flush()
@@ -129,7 +142,7 @@ async def test_off_is_the_default_and_makes_nothing(receiver: _Receiver) -> None
 
 async def test_without_a_receiver_a_choice_sends_nothing(receiver: _Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
     """A saved level does nothing while the app has no address."""
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     usage.set_level("full")
     monkeypatch.setattr(settings, "data_receiver_url", "")
     assert usage.level() == "off"
@@ -142,7 +155,7 @@ async def test_without_a_receiver_a_choice_sends_nothing(receiver: _Receiver, mo
 
 async def test_the_basic_level_sends_a_fixed_list(receiver: _Receiver) -> None:
     """A turn goes out one time, without its id, the account's name, a private model name or the text of an error."""
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     usage.set_level("minimal")
     usage.record("t1", f"codex-{'a' * 32}", "", _done())
     usage.record("t1", "codex", "", _done())
@@ -165,29 +178,25 @@ async def test_the_basic_level_sends_a_fixed_list(receiver: _Receiver) -> None:
             "output_tokens": 4,
         },
         {"provider": "unknown", "model": "custom:unknown", "status": "interrupted"},
-        {"provider": "acp", "model": "m", "status": "failed"},
+        {"provider": "acp", "model": "custom:acp", "status": "failed"},
     ]
     assert "secret" not in json.dumps(body)
 
 
 async def test_a_lower_level_drops_what_waits(receiver: _Receiver) -> None:
-    """The full level adds two fields. A lower level takes them away before the send, and off removes everything."""
-    usage = UsageData(_allowed)
+    """The full level adds the code of an error. A lower level takes them away before the send, and off removes everything."""
+    usage = UsageData(_allowed, _listed)
     usage.set_level("full")
     failed = {"event": "error", "data": {"model": "my model", "error": "secret words", "code": "rate_limit"}}
     usage.record("t1", "codex", "", failed)
     assert await usage.flush()
-    assert receiver.events[0]["properties"]["raw_model"] == "my model"
-    assert receiver.events[0]["properties"]["error_code"] == "rate_limit"
+    private = {"provider": provider_of("codex"), "model": f"custom:{provider_of('codex')}", "status": "failed"}
+    assert receiver.events[0]["properties"] == {**private, "error_code": "rate_limit"}
     usage.record("t2", "codex", "", failed)
     usage.set_level("minimal")
     usage.set_level("full")
     assert await usage.flush()
-    assert receiver.events[1]["properties"] == {
-        "provider": provider_of("codex"),
-        "model": "custom:unknown",
-        "status": "failed",
-    }
+    assert receiver.events[1]["properties"] == private
     usage.record("t3", "codex", "", failed)
     usage.set_level("off")
     assert _saved() == {"level": "off"}
@@ -204,12 +213,18 @@ async def test_the_policy_of_the_computer_wins(receiver: _Receiver, monkeypatch:
 
         limits: Any = {"telemetry": False}
 
-        async def call(self, *_: Any) -> dict[str, Any]:
-            """Answer the policy.
+        async def call(self, group: str, *_: Any) -> Any:
+            """Answer the policy, or the name of a model.
+
+            Args:
+                group: The group of the engine's method.
+                *_: Not used.
 
             Returns:
-                The policy.
+                The policy, or the name.
             """
+            if group == "models":
+                return "gpt-5.5"
             if self.limits is None:
                 raise T3EngineError("disconnected", "off")
             return {"limits": self.limits}
@@ -225,9 +240,49 @@ async def test_the_policy_of_the_computer_wins(receiver: _Receiver, monkeypatch:
         assert len(receiver.requests) == sent
 
 
+@pytest.mark.parametrize("level", ["minimal", "full"])
+async def test_a_model_name_of_the_user_never_goes_out(
+    receiver: _Receiver, monkeypatch: pytest.MonkeyPatch, level: usage_data_mod.Level
+) -> None:
+    """The engine says which name is the vendor's. Without a good answer the name stays here, and only the CLI goes out."""
+    asked: list[tuple[Any, ...]] = []
+    answers: list[Any] = ["gpt-5.5", "custom:codex", T3EngineError("disconnected", "off"), "/Users/x/a file", None]
+
+    class Client:
+        """An engine that answers one name after the other."""
+
+        async def call(self, *args: Any) -> Any:
+            """Answer the next name.
+
+            Args:
+                *args: The group, the method and its arguments.
+
+            Returns:
+                The name.
+            """
+            asked.append(args)
+            answer = answers[len(asked) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    client = Client()
+    monkeypatch.setattr(usage_data_mod, "get_engine", lambda: SimpleNamespace(client=lambda: client))
+    usage = UsageData(_allowed)
+    usage.set_level(level)
+    models = ["gpt-5.5", "acme-secret-merger", "acme-other", "acme-third", "acme-last"]
+    for model in models:
+        usage.record(model, "codex", "", _done(model))
+    assert await usage.flush()
+    assert asked == [("models", "publicName", "codex", model) for model in models]
+    names = [event["properties"]["model"] for event in receiver.events]
+    assert names == ["gpt-5.5", *[f"custom:{provider_of('codex')}"] * 4]
+    assert "acme" not in json.dumps([body for _, _, body in receiver.requests])
+
+
 async def test_a_batch_waits_for_a_receiver_that_is_down(receiver: _Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed batch goes out later in its order, a refused one never again, and an old turn is dropped."""
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     usage.set_level("minimal")
     for number in range(25):
         usage.record(f"t{number}", "codex", "m", _done(input_tokens=number))
@@ -255,7 +310,7 @@ async def test_a_batch_waits_for_a_receiver_that_is_down(receiver: _Receiver, mo
 
 async def test_off_while_a_batch_is_out_does_not_keep_it(receiver: _Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
     """The user turns it off while the receiver is slow to fail: the batch does not come back."""
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     usage.set_level("minimal")
     usage.record("t1", "codex", "m", _done())
 
@@ -277,7 +332,7 @@ async def test_off_while_a_batch_is_out_does_not_keep_it(receiver: _Receiver, mo
 async def test_the_task_sends_and_the_stop_sends_the_rest(receiver: _Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
     """The task sends by itself. The end of the app sends what still waits."""
     monkeypatch.setattr(usage_data_mod, "_FLUSH_SECONDS", 0.01)
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     usage.set_level("minimal")
     usage.start()
     usage.record("t1", "codex", "m", _done())
@@ -317,7 +372,7 @@ async def test_a_followed_chat_passes_through_and_counts_its_turns(receiver: _Re
 
         yield each()
 
-    usage = UsageData(_allowed)
+    usage = UsageData(_allowed, _listed)
     usage.set_level("minimal")
     async with usage.watched(opened()) as followed:
         assert [update async for update in followed] == updates

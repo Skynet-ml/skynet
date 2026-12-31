@@ -1802,6 +1802,7 @@
             "secret",
             "link",
             "handoff",
+            "feedback",
             "chat"
           ]
         },
@@ -1814,6 +1815,7 @@
             "linked",
             "failed",
             "accepted",
+            "sent",
             "created"
           ]
         },
@@ -1885,6 +1887,165 @@
         },
         "target_chat_id": {
           "type": "string"
+        },
+        "report": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "bug",
+                "confusing",
+                "missing_capability",
+                "wrong_docs",
+                "other"
+              ]
+            },
+            "subject": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "actual": {
+              "type": "string"
+            },
+            "workaround": {
+              "type": "string"
+            },
+            "outline": {
+              "type": "object",
+              "properties": {
+                "truncated": {
+                  "type": "boolean"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "turn": {
+                        "type": "integer"
+                      },
+                      "type": {
+                        "enum": [
+                          "user",
+                          "assistant",
+                          "tool"
+                        ]
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "ok",
+                          "error",
+                          "unfinished"
+                        ]
+                      },
+                      "duration_ms": {
+                        "type": "number"
+                      },
+                      "length": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "turn",
+                      "type"
+                    ],
+                    "patternProperties": {
+                      "^x_": {}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "truncated",
+                "steps"
+              ],
+              "patternProperties": {
+                "^x_": {}
+              },
+              "additionalProperties": false
+            },
+            "conversation": {
+              "type": "object",
+              "properties": {
+                "truncated": {
+                  "type": "boolean"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "turn": {
+                        "type": "integer"
+                      },
+                      "type": {
+                        "enum": [
+                          "user",
+                          "assistant",
+                          "tool"
+                        ]
+                      },
+                      "tool": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "ok",
+                          "error",
+                          "unfinished"
+                        ]
+                      },
+                      "duration_ms": {
+                        "type": "number"
+                      },
+                      "length": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "turn",
+                      "type"
+                    ],
+                    "patternProperties": {
+                      "^x_": {}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "truncated",
+                "steps"
+              ],
+              "patternProperties": {
+                "^x_": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "expected",
+            "actual",
+            "workaround"
+          ],
+          "patternProperties": {
+            "^x_": {}
+          },
+          "additionalProperties": false
         }
       },
       "required": [

@@ -92,6 +92,7 @@ const { msg } = await import("@/shared/lib/messages");
 const { BackgroundActivityRows } = await import("./BackgroundActivityRows");
 const { EngineCleanupRows } = await import("./EngineCleanupRows");
 const { SidebarLinkRows } = await import("./SidebarLinkRows");
+const { AgentReportsRow } = await import("./AgentReportsRow");
 const { AnswerStreamingRow } = await import("./AnswerStreamingRow");
 const { ContinueChatsRow } = await import("./ContinueChatsRow");
 const { DatabaseRow } = await import("./DatabaseRow");
@@ -467,6 +468,21 @@ void test("the way an answer shows goes to the engine, and a refused change keep
     delete engine["chatSettings/change"];
     await pick("settings.chat.streaming", msg("settings.chat.streaming.paragraph"));
     assert.equal(shown(), msg("settings.chat.streaming.turn"));
+  });
+});
+
+void test("the agents write reports only as the user allows", () => {
+  let held = { agentReports: "on-request" };
+  engine = {
+    "chatSettings/get": () => held,
+    "chatSettings/change": (patch: object) => (held = { ...held, ...patch }),
+  };
+  return mounted(<AgentReportsRow />, async () => {
+    const shown = () => document.querySelector('[role="combobox"]')?.textContent;
+    assert.equal(shown(), msg("settings.chat.agent_reports.on_request"));
+    await pick("settings.chat.agent_reports", msg("settings.chat.agent_reports.off"));
+    assert.deepEqual(changes(), [{ call: "chatSettings/change", args: [{ agentReports: "off" }] }]);
+    assert.equal(shown(), msg("settings.chat.agent_reports.off"));
   });
 });
 

@@ -57,6 +57,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "open-in-editor/components/EditorSetting.tsx": ["code"],
   "open-in-editor/components/EditorSettingRow.tsx": ["code"],
   "settings/components/AccessRow.tsx": ["api", "security"],
+  "settings/components/AgentReportsRow.tsx": ["chat"],
   "settings/components/AnswerStreamingRow.tsx": ["chat"],
   "settings/components/ApiTab.tsx": ["api"],
   "settings/components/BrowserSettings.tsx": ["chat"],

@@ -200,6 +200,8 @@ _CALLS = {
         "useLinked",
         "declineLink",
         "declineHandoff",
+        "closeReport",
+        "sendToMaker",
     },
     "browser": {"stopServer", "agentAccess", "setAgentAccess", "report", "clearProfile"},
     "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},

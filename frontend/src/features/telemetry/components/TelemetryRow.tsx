@@ -65,7 +65,7 @@ export function TelemetryRow({ level: saved, onChange }: TelemetryRowProps) {
   const hint = (of: TelemetryLevel) =>
     of === "off"
       ? msg("telemetry.hint_off")
-      : `${host ? formatMsg("telemetry.sends_to", { host }) : msg("telemetry.not_yet")} ${msg(`telemetry.holds_${of}`)}`;
+      : `${host ? formatMsg("telemetry.sends_to", { host }) : msg("telemetry.not_yet")} ${msg(`telemetry.fields_${of}`)}`;
 
   const change = async (next: TelemetryLevel) => {
     if (host) {

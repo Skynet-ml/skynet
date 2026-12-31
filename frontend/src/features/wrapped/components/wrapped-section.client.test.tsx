@@ -278,3 +278,34 @@ void test("a year of one computer says nothing about computers or an empty month
   await click("Next");
   assert.doesNotMatch(document.body.textContent ?? "", /last 30 days/);
 });
+
+void test("the places among other people say with whom the year is compared", async () => {
+  answer = () => ({
+    body: {
+      result: report({
+        title: "night_shift",
+        compared: { from: "2026-11-22", to: "2026-12-21" },
+        startedBeforePercent: 75,
+        rankings: [
+          { stat: "night", value: 0.4, typical: 0.03, topPercent: 0.4 },
+          { stat: "busiest_day", value: 210, typical: 31.5, topPercent: 6 },
+        ],
+      }),
+    },
+  });
+  await mount();
+  await click("Open");
+  const text = () => document.body.textContent ?? "";
+  const source = /people who used T3 Code in 2026, for November 22 to December 21\..*sends nothing/;
+  assert.match(text(), /You started before 75% of people\./);
+  assert.match(text(), source);
+  await click("Next");
+  assert.match(text(), /You sent 210 prompts in one day\.That is more than 94% of people\./);
+  assert.match(text(), /You210Typical32/);
+  assert.match(text(), source);
+  await click("Next");
+  assert.doesNotMatch(text(), /Compared with/);
+  await click("Next");
+  assert.match(text(), /40% of your prompts come after midnight\. That is more than 99\.6% of people\./);
+  assert.match(text(), source);
+});

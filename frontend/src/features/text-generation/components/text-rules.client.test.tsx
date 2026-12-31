@@ -102,6 +102,7 @@ const PROJECT = {
     guideInstructions: "",
     permissionMode: "auto",
     responseStreaming: "paragraph",
+    continueAfterRestart: false,
     startFromRemote: false,
     submodules: null,
     worktreeCleanup: {
@@ -516,6 +517,17 @@ void test("automatic pull and agent credits change for all projects, and for one
     ["textGeneration/changeRules", [{ removeAgentCredits: true }]],
     ["projectRules/change", ["/work/alpha", { set: { removeAgentCredits: true } }]],
     ["projectRules/change", ["/work/alpha", { reset: ["removeAgentCredits"] }]],
+  ]);
+});
+
+void test("a project continues its chats after a restart, and goes back to the general rule", async () => {
+  await mount(<ProjectRulesSection />);
+  await click(msg("settings.chat.continue"));
+  assert.equal(named(msg("settings.chat.continue"), '[role="switch"]').getAttribute("aria-checked"), "true");
+  await click(`${msg("settings.worktrees.project.general")}: ${msg("settings.chat.continue")}`);
+  assert.deepEqual(engine.calls, [
+    ["projectRules/change", ["/work/alpha", { set: { continueAfterRestart: true } }]],
+    ["projectRules/change", ["/work/alpha", { reset: ["continueAfterRestart"] }]],
   ]);
 });
 

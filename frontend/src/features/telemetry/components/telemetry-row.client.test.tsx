@@ -130,7 +130,7 @@ void test("with a receiver the row names it, asks before it sends, and keeps the
   assert.ok(page().includes(msg("telemetry.hint_off")), page());
 
   await pick(msg("telemetry.minimal"));
-  const question = `${formatMsg("telemetry.sends_to", { host: receiver })} ${msg("telemetry.holds_minimal")}`;
+  const question = `${formatMsg("telemetry.sends_to", { host: receiver })} ${msg("telemetry.fields_minimal")}`;
   assert.ok(page().includes(msg("telemetry.confirm_send_title")), page());
   assert.ok(page().includes(question), page());
   assert.ok(!page().includes(msg("telemetry.not_yet")));
