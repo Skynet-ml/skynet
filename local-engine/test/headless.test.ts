@@ -91,6 +91,7 @@ test("the method list has every method of types.ts, and every stream has a route
     "phoneAccess.watch": ["GET", "watch/phoneAccess"],
     "projects.watchClones": ["GET", "watch/clones"],
     "outsideApps.watch": ["GET", "watch/outsideApps"],
+    "sshComputers.watch": ["GET", "watch/sshComputers"],
     "agentTheme.watch": ["GET", "watch/agentTheme"],
     "movedChat.watch": ["GET", "watch/movedChat/x"],
     "devices.openScreen": ["POST", "devices/openScreen", [{}]],

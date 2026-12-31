@@ -1023,6 +1023,14 @@ _PIECE = {**{key: _STORED[key] for key in ("name", "mimeType", "sizeBytes")}, "u
         ("computerLinks", "invite", [{"address": "http://192.0.2.7:3773", "access": "auto"}]),
         ("computerLinks", "connect", ["skynet-link:abc"]),
         ("computerLinks", "disconnect", ["e1"]),
+        ("sshComputers", "hosts", []),
+        ("sshComputers", "add", [{"host": "studio", "agreed": True}]),
+        ("sshComputers", "add", [{"host": "me@192.0.2.7", "username": "me", "port": 2222, "agreed": True}]),
+        ("sshComputers", "cancelAdd", []),
+        ("sshComputers", "answer", ["p1", "made-up"]),
+        ("sshComputers", "dismissPrompt", ["p1"]),
+        ("sshComputers", "reconnect", ["e1"]),
+        ("sshComputers", "remove", ["e1"]),
         ("outsideApps", "setEnabled", [True]),
         ("outsideApps", "allow", ["r1", "read-only"]),
         ("outsideApps", "deny", ["r1"]),
@@ -1078,7 +1086,7 @@ async def test_the_sharing_calls_reach_the_engine(
 
 @pytest.mark.parametrize(
     ("group", "args", "path"),
-    [("outsideApps", [], "/v1/watch/outsideApps"), ("agentTheme", [], "/v1/watch/agentTheme"), ("movedChat", ["c1"], "/v1/watch/movedChat/c1")],
+    [("outsideApps", [], "/v1/watch/outsideApps"), ("sshComputers", [], "/v1/watch/sshComputers"), ("agentTheme", [], "/v1/watch/agentTheme"), ("movedChat", ["c1"], "/v1/watch/movedChat/c1")],
 )
 async def test_the_sharing_states_stream(
     api: httpx.AsyncClient, noted: Noted, group: str, args: list[object], path: str
@@ -1105,6 +1113,16 @@ async def test_the_sharing_states_stream(
         ("computerLinks", "connect", [" "]),
         ("computerLinks", "connect", ["a" * 5000]),
         ("computerLinks", "disconnect", [""]),
+        ("sshComputers", "add", [{"host": "studio"}]),
+        ("sshComputers", "add", [{"host": "studio", "agreed": 1}]),
+        ("sshComputers", "add", [{"host": "-oProxyCommand=x", "agreed": True}]),
+        ("sshComputers", "add", [{"host": "studio", "username": "-l", "agreed": True}]),
+        ("sshComputers", "add", [{"host": "studio", "port": 0, "agreed": True}]),
+        ("sshComputers", "add", [{"host": "studio", "port": True, "agreed": True}]),
+        ("sshComputers", "add", [{"host": "studio", "command": "x", "agreed": True}]),
+        ("sshComputers", "answer", ["p1", ""]),
+        ("sshComputers", "answer", ["p1"]),
+        ("sshComputers", "remove", [""]),
         ("outsideApps", "setEnabled", ["true"]),
         ("outsideApps", "allow", ["r1"]),
         ("outsideApps", "allow", ["r1", "owner"]),

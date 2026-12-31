@@ -192,3 +192,16 @@ export { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remot
 // The pages and the MCP apps that tools draw in a chat.
 export { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBootstrap, injectMcpAppThemeBootstrap } from "@t3tools/shared/mcpApp";
+
+// Computers that the user reaches by SSH: T3's own launcher, tunnel and password prompt.
+export { isSshAuthFailure, SshPasswordPrompt } from "@t3tools/ssh/auth";
+export { discoverSshHosts } from "@t3tools/ssh/config";
+export { SshPasswordPromptError } from "@t3tools/ssh/errors";
+export { SshEnvironmentManager } from "@t3tools/ssh/tunnel";
+export { layer as netLayer } from "@t3tools/shared/Net";
+export type { DesktopSshEnvironmentTarget as SshTarget } from "@t3tools/contracts/ipc";
+export { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
+export { layer as nodeServicesLayer } from "@effect/platform-node/NodeServices";
+export { layer as fetchHttpLayer } from "effect/http/FetchHttpClient";
+export * as Logger from "effect/Logger";
+export * as ManagedRuntime from "effect/ManagedRuntime";

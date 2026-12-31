@@ -2653,6 +2653,73 @@ export interface ComputerLinksApi {
   start(input: LinkedStartInput): Promise<LinkedStart>;
 }
 
+/** A host of the user's own SSH files. Only its name and address are read, never a key. */
+export interface SshHost {
+  /** What the user types after `ssh`. */
+  readonly alias: string;
+  readonly hostname: string;
+  readonly port: number | null;
+  readonly source: "ssh-config" | "known-hosts";
+}
+
+/**
+ * `host_key`: this computer does not know the other one yet. `host_key_changed`: it answers with another key than before.
+ * `password`: the other computer refused the sign-in. `start_failed`: the engine did not install or start there.
+ * `disabled`: the policy of the organization allows no linked computers.
+ */
+export type SshProblem = "host_key" | "host_key_changed" | "password" | "unreachable" | "start_failed" | "self" | "link_refused" | "disabled" | "unknown";
+
+export interface SshFailure {
+  readonly reason: SshProblem;
+  /** What `ssh` or the other computer said, in English. */
+  readonly detail: string | null;
+  /** For a host key: the command that the user runs in a terminal to check it. */
+  readonly command: string | null;
+}
+
+export interface SshComputer {
+  readonly environmentId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly username: string | null;
+  readonly port: number | null;
+  readonly status: "connected" | "connecting" | "offline" | "needs_password";
+  readonly problem: SshFailure | null;
+}
+
+export interface SshComputersState {
+  readonly computers: readonly SshComputer[];
+  /** The computer that the user adds now, or the last one that failed. */
+  readonly adding: { readonly host: string; readonly problem: SshFailure | null } | null;
+  /** `ssh` waits for a password or the passphrase of a key. `attempt` starts at 1. */
+  readonly prompt: { readonly id: string; readonly destination: string; readonly username: string | null; readonly attempt: number } | null;
+}
+
+export interface SshComputerInput {
+  /** A name of the user's SSH file, an address, or `user@address`. */
+  readonly host: string;
+  readonly username?: string;
+  readonly port?: number;
+  /** The user read what gets installed on the other computer, and agreed. */
+  readonly agreed: true;
+}
+
+/** Other computers over SSH. The engine starts there, a tunnel leads to it, and a computer link with full access uses the tunnel. */
+export interface SshComputersApi {
+  hosts(): Promise<readonly SshHost[]>;
+  watch(onState: (state: SshComputersState) => void, onError: (error: LocalChatError) => void): Unsubscribe;
+  /** Returns at once. `watch` tells how it goes. */
+  add(input: SshComputerInput): Promise<void>;
+  /** Stops an add, or takes a failed one away. */
+  cancelAdd(): Promise<void>;
+  /** The secret stays in memory until the engine stops. */
+  answer(promptId: string, secret: string): Promise<void>;
+  dismissPrompt(promptId: string): Promise<void>;
+  reconnect(environmentId: string): Promise<void>;
+  /** `stoppedThere` is false when the engine there may still run. What was installed there stays. */
+  remove(environmentId: string): Promise<{ readonly stoppedThere: boolean }>;
+}
+
 /** An app on this computer that waits for the user's answer. */
 export interface OutsideAppRequest {
   readonly id: string;
@@ -3340,6 +3407,7 @@ export interface LocalChat {
   readonly deviceHosts: DeviceHostsApi;
   readonly phoneAccess: PhoneAccessApi;
   readonly computerLinks: ComputerLinksApi;
+  readonly sshComputers: SshComputersApi;
   readonly outsideApps: OutsideAppsApi;
   readonly diagnostics: DiagnosticsApi;
   readonly traceServer: TraceServerApi;

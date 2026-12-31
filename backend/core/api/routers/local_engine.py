@@ -190,6 +190,7 @@ _CALLS = {
         "setDefaultModel",
     },
     "outsideApps": {"setEnabled", "allow", "deny"},
+    "sshComputers": {"hosts", "add", "cancelAdd", "answer", "dismissPrompt", "reconnect", "remove"},
     "requests": {
         "read",
         "saveSecret",
@@ -363,6 +364,7 @@ _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
     ("phoneAccess", "watch"): lambda client: client.watch("phoneAccess"),
     ("projects", "watchClones"): lambda client: client.watch("clones"),
     ("outsideApps", "watch"): lambda client: client.watch("outsideApps"),
+    ("sshComputers", "watch"): lambda client: client.watch("sshComputers"),
     ("movedChat", "watch"): lambda client, chat_id: client.watch("movedChat", chat_id),
     ("schedules", "watch"): lambda client: client.watch("schedules"),
     ("workflows", "watch"): lambda client: client.watch("workflows"),
