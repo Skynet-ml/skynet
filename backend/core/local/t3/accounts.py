@@ -11,7 +11,7 @@ import contextlib
 import logging
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,7 @@ from .. import cli_accounts, cli_quota, cli_settings
 from ..chat_providers import acp_registry, registry
 from ..cli_accounts import FIRST
 from ..cli_probe import cli_folder_env
-from .client import T3Client, T3InvalidError, T3NotFoundError
+from .client import T3Client, T3EngineError, T3InvalidError, T3NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ _ACP_DRIVER = "acpRegistry"
 _ACP_ACCOUNT = "acp-"
 # These two take the account's folder as a setting; the other CLIs take it from the environment.
 _HOME_VARIABLES = {"claude-code": "CLAUDE_CONFIG_DIR", "codex-cli": "CODEX_HOME"}
+# The sign-ins of Antigravity that use the saved key.
+_KEY_SIGN_INS = frozenset({"gemini-api-key", "agent-platform"})
 _MAX_ACCOUNT = 64
 _ADDED_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -192,13 +194,17 @@ def _config(provider_id: str, account_id: str) -> dict[str, Any] | None:
         config["launchArgs"] = launch_args
     if provider_id == "claude-code":
         config["autoCompactWindow"] = str(saved.get("autoCompactTokens") or cli_settings.AUTO_COMPACT_DEFAULT)
-    if provider_id == "opencode" and saved.get("serverUrl"):
+    # The user's own server has the sign-in of its own data folder, so an added account needs its own server.
+    if provider_id == "opencode" and account_id == FIRST and saved.get("serverUrl"):
         config["serverUrl"] = saved["serverUrl"]
+        config["serverPassword"] = cli_settings.secret_for(provider_id, "serverPassword") or ""
     if provider_id == "antigravity":
         # The engine has no list of the user's own models for this CLI.
         del config["customModels"]
         names = {"signInType": "authMethod", "gcpProject": "gcpProject", "gcpLocation": "gcpLocation"}
         config.update({name: saved[key] for key, name in names.items() if saved.get(key)})
+        if saved.get("signInType") in _KEY_SIGN_INS:
+            config["apiKey"] = cli_settings.secret_for(provider_id, "apiKey") or ""
     return config
 
 
@@ -254,6 +260,44 @@ def _specs(providers: list[dict[str, Any]]) -> list[tuple[EngineAccount, dict[st
             if spec is not None:
                 found.append((EngineAccount(provider_id, row.id if row else FIRST, spec["account"]), spec))
     return found
+
+
+@contextlib.asynccontextmanager
+async def held_off(provider_id: str, account_id: str = FIRST) -> AsyncGenerator[None]:
+    """Keep an account off in the engine during its sign-out. The engine then ends the CLIs that hold the login.
+
+    T3 closes the sessions of an account that is turned off. A CLI that still runs could write its login again.
+    No sync runs in the meantime, because it would turn the account on.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Yields:
+        Nothing.
+    """
+    if provider_id not in _DRIVERS and not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        # The engine never runs this CLI.
+        yield
+        return
+    async with _lock:
+        engine_id = engine_account(provider_id, account_id)
+        client, spec = _Saved.client, _Saved.specs.get(engine_id)
+        if client is None or spec is None or not spec["enabled"]:
+            yield
+            return
+        # When a save fails, the next sync finds no saved settings and saves the account again.
+        del _Saved.specs[engine_id]
+        try:
+            await client.call("providers", "save", {**spec, "enabled": False})
+        except T3EngineError as error:
+            logger.warning("The chat engine did not stop %s for its sign-out: %s", engine_id, error.code)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(T3EngineError):
+                await client.call("providers", "save", spec)
+                _Saved.specs[engine_id] = spec
 
 
 async def sync(client: T3Client) -> list[EngineAccount]:

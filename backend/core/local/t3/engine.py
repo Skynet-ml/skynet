@@ -65,12 +65,15 @@ class T3Engine:
         self._process: Process | None = None
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
+        # The event loop of the client, for a caller in another thread.
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     async def start(self) -> None:
         """Start the engine in the background. It never fails: :meth:`status` tells what is wrong."""
         if self._task is not None:
             return
         self._stopping = False
+        self.loop = asyncio.get_running_loop()
         problem = _missing_path()
         if problem is not None:
             self._set("off", problem)
@@ -223,7 +226,7 @@ class T3Engine:
             line = await asyncio.wait_for(process.stdout.readline(), _READY_SECONDS)
             if not line:
                 return await process.wait()
-            port = json.loads(line)["port"]
+            port = _ready_port(line)
             client = self._client = T3Client(f"http://127.0.0.1:{port}", token)
             self._set("ready", None)
             logger.info("Chat engine is ready")
@@ -246,6 +249,24 @@ class T3Engine:
             await _end_leftovers(process, 0.0 if self._stopping else _LEFTOVER_SECONDS)
             self._process = None
             await log
+
+
+def _ready_port(line: bytes) -> int:
+    """Read the port from the engine's ready line.
+
+    Args:
+        line: The first line of the engine.
+
+    Returns:
+        The port.
+
+    Raises:
+        ValueError: The line is something else.
+    """
+    try:
+        return int(json.loads(line)["port"])
+    except (KeyError, TypeError) as error:
+        raise ValueError("The first line of the chat engine names no port.") from error
 
 
 def _browser_file(state_dir: str) -> str:

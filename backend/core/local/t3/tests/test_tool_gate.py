@@ -117,3 +117,107 @@ async def test_the_open_cards_are_those_of_one_chat(servers) -> None:
         assert (servers.open_cards("one"), servers.open_cards("two")) == (["a"], [])
         servers._emit(servers._chats["one"], {"event": "approval_resolved", "data": {"id": "a"}})
         assert servers.open_cards("one") == []
+
+
+class _Turns(_Client):
+    """An engine whose chat has the messages of a schedule and of the user."""
+
+    def __init__(self) -> None:
+        """Start with the schedule's turn."""
+        super().__init__()
+        self.active = "t1"
+        self.registered: list[Any] = []
+
+    async def call(self, _group: str, _method: str, *_args: Any) -> Any:
+        """Return the chat with its messages, and note each tool server."""
+        if (_group, _method) == ("mcp", "register"):
+            self.registered.append(_args)
+        if (_group, _method) == ("threads", "get"):
+            messages = [{"id": "m1", "turnId": "t1"}, {"id": "m2", "turnId": "t2"}]
+            return {"messages": messages, "activeTurnId": self.active}
+        return await super().call(_group, _method, *_args)
+
+
+async def test_only_the_unattended_turn_itself_asks_nobody(tmp_path, servers) -> None:
+    """A message of the user behind the schedule's turn gets its cards, also after a restart of the app."""
+    engine: Any = _Turns()
+    servers._client = lambda: engine
+    await servers.renew("one", away="m1")
+    again = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: engine)
+    for made in (servers, again):
+        engine.active = "t1"
+        assert await made._away("one")
+        engine.active = "t2"
+        assert not await made._away("one")
+        assert not await made._away("two")
+    await servers.renew("one", away=None)
+    engine.active = "t1"
+    assert not await servers._away("one")
+
+
+async def test_a_card_rule_follows_the_turn_of_now(servers) -> None:
+    """The tool list outlives a turn, so each call sets again whether somebody can answer."""
+    engine: Any = _Turns()
+    servers._client = lambda: engine
+    await servers.renew("one", away="m1")
+    flag = _TurnAuthoringFlag()
+
+    async def run() -> str:
+        """Do the work."""
+        return "done"
+
+    gated = _wrap_tool_with_approval(
+        dspy.Tool(run, name="ask"),
+        trust_mode="supervised",
+        registry=get_approval_registry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+        needs_approval=lambda _name, _mode: True,
+    )
+    for engine.active, away in (("t1", True), ("t2", False)):
+        assert await servers._refusal("one", {"ask": gated}) is None
+        assert flag.away is away
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"port": 5}', '{"port": 5, "chats": 3}'])
+async def test_a_chat_gets_a_new_token_after_a_damaged_file(tmp_path, monkeypatch: pytest.MonkeyPatch, text) -> None:
+    """The next message gives the chat its tools back. A chat of an agent and a CLI without tools get none."""
+    (tmp_path / tools.STATE_FILE).write_text(text)
+    engine: Any = _Turns()
+    made = tools.ChatToolServers(str(tmp_path), build=_build, client=lambda: engine)
+    assert (made._port, made._owners) == (0, {})
+
+    async def listen() -> None:
+        """Open no port."""
+        made._port = 7
+
+    monkeypatch.setattr(made, "_listen", listen)
+    await made.before_turn(engine, {"id": "one", "status": "idle"}, username=None)
+    await made.before_turn(engine, {"id": "thread:mcp:1", "status": "idle"}, username="user")
+    await made.before_turn(engine, {"id": "one", "status": "running"}, username="user")
+    assert engine.registered == []
+    await made.before_turn(engine, {"id": "one", "status": "idle"}, username="user")
+    [(chat, server)] = engine.registered
+    assert (chat, server["url"], made._owners[chat]["username"]) == ("one", "http://127.0.0.1:7/chats/one/mcp", "user")
+    assert server["token"] == made._owners[chat]["token"]
+
+
+async def test_a_chat_that_the_list_misses_keeps_its_token(servers, client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine can list a new chat late, so the CLI can ask again."""
+    monkeypatch.setattr(client, "call", _no_chats)
+    sent: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        """Keep the answer."""
+        sent.append(message)
+
+    scope = {"type": "http", "path": "/chats/one/mcp", "headers": [(b"authorization", b"Bearer t")]}
+    await servers.asgi(scope, None, send)
+    assert sent[0]["status"] == 503
+    assert servers.knows("one")
+
+
+async def _no_chats(*_args: Any) -> list[Any]:
+    """Return an empty list of chats."""
+    return []

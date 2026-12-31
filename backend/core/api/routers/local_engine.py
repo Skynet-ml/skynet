@@ -32,7 +32,7 @@ from ...local import worktrees
 from ...local.picked_folders import is_picked
 from ...local.t3 import accounts
 from ...local.t3.arguments import check_arguments
-from ...local.t3.client import T3Client, T3EngineError
+from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
 from ...local.t3.devices import check_device, check_device_host
 from ...local.t3.engine import get_engine
 from ...local.t3.issues import check_issue
@@ -44,7 +44,7 @@ from ...local.t3.schedules import check_schedule, scheduled_worktree
 from ...local.t3.sharing import check_sharing
 from ...local.t3.source_control import check_source_control
 from ...local.t3.text_rules import check_text_rules
-from ...local.t3.tools import tool_server_for
+from ...local.t3.tools import get_chat_tools, tool_server_for
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
 from ...local.t3.visuals import check_visual
@@ -811,6 +811,8 @@ def create_local_engine_router() -> APIRouter:
             result = await get_engine().client().call(group, method, *body.args)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
+            if (group, method) == ("threads", "delete") and settings.local_state_dir:
+                await get_chat_tools().forget(body.args[0])
             return JSONResponse({"result": result})
         except T3EngineError as error:
             return _refusal(error)
@@ -893,10 +895,17 @@ def create_local_engine_router() -> APIRouter:
                 folder = next((chat["folder"] for chat in chats if chat["id"] == body.chat_id), "")
                 await asyncio.to_thread(_check_worktree, folder, body.workspace)
             request = body.model_dump(by_alias=True, exclude_none=True)
+            known = bool(settings.local_state_dir) and get_chat_tools().knows(body.new_chat_id)
             tool_server = await tool_server_for(body.new_chat_id, user.username)
             if tool_server is not None:
                 request["toolServer"] = tool_server
-            return JSONResponse({"result": await client.call("threads", "fork", request)})
+            try:
+                return JSONResponse({"result": await client.call("threads", "fork", request)})
+            except T3EngineError as error:
+                # After a lost answer the copy can exist, and then it needs its token.
+                if tool_server is not None and not known and not isinstance(error, T3DisconnectedError):
+                    await get_chat_tools().forget(body.new_chat_id)
+                raise
         except T3EngineError as error:
             return _refusal(error)
 
