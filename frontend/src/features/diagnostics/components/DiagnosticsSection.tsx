@@ -69,6 +69,7 @@ export function DiagnosticsSection() {
           samples: measured
             ? [...measured]
             : data.samples.filter((sample) => Date.parse(sample.at) >= oldest),
+          heavy: measured ? [...history.data!.processes] : [],
           errors: data.errors && [...data.errors],
           logs: data.logs && [...data.logs],
           slowSteps: data.slowSteps,

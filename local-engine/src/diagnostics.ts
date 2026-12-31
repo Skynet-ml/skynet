@@ -1,10 +1,10 @@
 /**
  * What the T3 server and its processes do now, and what went wrong.
  *
- * T3 gets its process list from a native monitor. A Windows build and a development engine have
- * none, so T3's own list can be empty and its `signalProcess` can refuse. T3 still tells its
- * process id. This file reads the rest from `ps`, with T3's limits: only the server's own
- * children, and never the server itself.
+ * T3 gets its process list from a native monitor. A development engine has none, so T3's own list
+ * can be empty and its `signalProcess` can refuse. T3 still tells its process id. This file reads
+ * the rest from `ps`, with T3's limits: only the server's own children, and never the server
+ * itself. Windows has no `ps`: there, the list is what T3's monitor gives.
  */
 import { execFile } from "node:child_process";
 import { release } from "node:os";
@@ -26,7 +26,8 @@ export interface PsRow {
 
 /** The parts of the computer that a test replaces. */
 export interface Machine {
-  list(): Promise<ReadonlyArray<PsRow>>;
+  /** Null on a computer without `ps`. */
+  list(): Promise<ReadonlyArray<PsRow> | null>;
   signal(pid: number, signal: "SIGINT" | "SIGKILL"): void;
   now(): number;
   system(): string;
@@ -34,6 +35,8 @@ export interface Machine {
   heat(): Promise<ComputerLoad["heat"]>;
   /** How long a process may take to stop by itself. */
   readonly graceMs: number;
+  /** How long the monitor goes on after the last question for the history. */
+  readonly watchMs: number;
 }
 
 const HISTORY_MS = 60 * 60_000;
@@ -123,7 +126,7 @@ const thisMachine: Machine = {
     return HEAT[Number.parseInt(await ask("/usr/bin/osascript", ["-l", "JavaScript", "-e", HEAT_SCRIPT]), 10)] ?? null;
   },
   async list() {
-    if (process.platform === "win32") throw new LocalChatError("unsupported", "Windows has no ps.");
+    if (process.platform === "win32") return null;
     const [lines, programs] = await Promise.all([ps("pid=,ppid=,lstart=,%cpu=,rss=,command="), ps("pid=,comm=")]);
     return parsePs(lines, programs);
   },
@@ -131,6 +134,8 @@ const thisMachine: Machine = {
   now: Date.now,
   system: () => `${process.platform === "darwin" ? "macOS (Darwin)" : process.platform} ${release()} ${process.arch}`,
   graceMs: 3_000,
+  // Three times the pause between two questions of the screen.
+  watchMs: 15_000,
 };
 
 /** The CLI or tool as the user knows it. The arguments themselves never leave this file: they can hold a prompt. */
@@ -144,6 +149,12 @@ export function processName({ program, line }: Pick<PsRow, "program" | "line">):
   return known ? NAMES[known]! : basename(script).replace(/\.[cm]?[jt]s$|\.py$/, "");
 }
 
+/** T3's monitor gives only a name, and on Windows the name of the file. */
+function monitorName(command: string): string {
+  const own = command.replace(/\.exe$/i, "");
+  return NAMES[own.toLowerCase()] ?? own;
+}
+
 /** The server and all processes below it. */
 export function family(rows: ReadonlyArray<PsRow>, serverPid: number): PsRow[] {
   const found = rows.filter((row) => row.pid === serverPid);
@@ -154,6 +165,7 @@ export function family(rows: ReadonlyArray<PsRow>, serverPid: number): PsRow[] {
 
 export function createDiagnostics({ connection }: Pick<Context, "connection">, machine: Machine = thisMachine): DiagnosticsApi {
   let samples: Array<DiagnosticsReport["samples"][number]> = [];
+  let watch = null as { readonly end: () => void; timer?: NodeJS.Timeout } | null;
   let trace: { readonly at: number; readonly answer: Promise<T3TraceDiagnostics> } | null = null;
 
   const readTrace = (fresh: boolean) => {
@@ -166,16 +178,55 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
     }
     return trace.answer;
   };
-  const readFamily = async () => {
-    const [{ serverPid }, rows] = await Promise.all([connection.call(WS_METHODS.serverGetProcessDiagnostics, {}), machine.list()]);
+  /** T3's monitor measures only while a client follows it. So this follows it while a screen asks, and no longer. */
+  const keepWatching = () => {
+    let current = watch;
+    if (!current) {
+      const entry: NonNullable<typeof watch> = {
+        end: connection.subscribe(
+          WS_METHODS.subscribeResourceTelemetry,
+          () => ({}),
+          () => {},
+          () => {
+            clearTimeout(entry.timer);
+            if (watch === entry) watch = null;
+          },
+        ),
+      };
+      watch = current = entry;
+    }
+    const { end } = current;
+    clearTimeout(current.timer);
+    current.timer = setTimeout(() => {
+      end();
+      watch = null;
+    }, machine.watchMs);
+    current.timer.unref();
+  };
+  const readFamily = async (): Promise<{ serverPid: number; server: PsRow | null; children: PsRow[] }> => {
+    const [{ serverPid, processes }, rows] = await Promise.all([connection.call(WS_METHODS.serverGetProcessDiagnostics, {}), machine.list()]);
+    if (!rows)
+      return {
+        serverPid,
+        server: null,
+        children: processes.map((entry) => ({
+          pid: entry.pid,
+          parent: entry.ppid,
+          startedAt: entry.startTimeMs,
+          cpu: entry.cpuPercent,
+          memoryBytes: entry.rssBytes,
+          program: monitorName(entry.command),
+          line: "",
+        })),
+      };
     const [server, ...children] = family(rows, serverPid);
     if (!server) throw new LocalChatError("unsupported", "The server is not in the process list.");
-    return { server, children };
+    return { serverPid, server, children };
   };
 
   return {
     async read(fresh = false) {
-      const [{ server, children }, found, config, resources, power, heat] = await Promise.all([
+      const [{ serverPid, server, children }, found, config, resources, power, heat] = await Promise.all([
         readFamily(),
         readTrace(fresh),
         connection.call(WS_METHODS.serverGetConfig, {}),
@@ -185,9 +236,9 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
         machine.heat().catch(() => null),
       ]);
       const now = machine.now();
-      const all = [server, ...children];
+      const all = server ? [server, ...children] : children;
       samples = samples.filter((sample) => now - Date.parse(sample.at) <= HISTORY_MS);
-      if (now - Date.parse(samples.at(-1)?.at ?? "1970-01-01") >= SAMPLE_GAP_MS)
+      if (all.length && now - Date.parse(samples.at(-1)?.at ?? "1970-01-01") >= SAMPLE_GAP_MS)
         samples.push({
           at: new Date(now).toISOString(),
           cpu: all.reduce((sum, row) => sum + row.cpu, 0),
@@ -198,8 +249,8 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
         service: {
           version: config.environment.serverVersion,
           system: machine.system(),
-          pid: server.pid,
-          startedAt: new Date(server.startedAt).toISOString(),
+          pid: serverPid,
+          startedAt: server && new Date(server.startedAt).toISOString(),
         },
         processes: all.map((row) => ({
           pid: row.pid,
@@ -218,10 +269,12 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
     },
 
     async history(minutes) {
-      const { buckets, health } = await connection.call(WS_METHODS.serverGetResourceTelemetryHistory, {
-        windowMs: minutes * 60_000,
-        bucketMs: HISTORY_STEPS[minutes] * 1000,
-      });
+      keepWatching();
+      const input = { windowMs: minutes * 60_000, bucketMs: HISTORY_STEPS[minutes] * 1000 };
+      const [{ buckets, health }, { topProcesses }] = await Promise.all([
+        connection.call(WS_METHODS.serverGetResourceTelemetryHistory, input),
+        connection.call(WS_METHODS.serverGetProcessResourceHistory, input),
+      ]);
       const { status, lastSampleAt } = health.native;
       return {
         // The monitor's own error text can hold paths, so only its state goes on.
@@ -232,6 +285,16 @@ export function createDiagnostics({ connection }: Pick<Context, "connection">, m
           memoryBytes: bucket.maxRssBytes,
           readBytes: bucket.ioReadBytes,
           writtenBytes: bucket.ioWriteBytes,
+        })),
+        processes: topProcesses.map((entry) => ({
+          id: entry.processKey,
+          pid: entry.pid,
+          name: entry.isServerRoot ? "Skynet" : monitorName(entry.command),
+          cpuSeconds: entry.cpuSecondsApprox,
+          cpu: entry.currentCpuPercent,
+          averageCpu: entry.avgCpuPercent,
+          peakCpu: entry.maxCpuPercent,
+          peakMemoryBytes: entry.maxRssBytes,
         })),
       };
     },

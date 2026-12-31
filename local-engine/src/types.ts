@@ -2080,8 +2080,12 @@ export interface VisualsApi {
 /** What the T3 server and its processes do now. */
 export interface DiagnosticsReport {
   readonly checkedAt: string;
-  readonly service: { readonly version: string; readonly system: string; readonly pid: number; readonly startedAt: string };
-  /** The server first, then its children. `cpu` is percent of one core. `command` is the program without its arguments. */
+  /** `startedAt` is null on Windows: there, only T3's monitor lists processes, and it leaves out the server. */
+  readonly service: { readonly version: string; readonly system: string; readonly pid: number; readonly startedAt: string | null };
+  /**
+   * The server first, then its children. `cpu` is percent of one core. `command` is the program without its arguments.
+   * On Windows only the children, and empty while the monitor does not run.
+   */
   readonly processes: ReadonlyArray<{
     readonly pid: number;
     readonly startedAt: string;
@@ -2160,7 +2164,7 @@ export interface DiagnosticsError {
 
 export type HistoryMinutes = 5 | 15 | 30 | 60;
 
-/** What the server's own monitor measured, also while no screen was open. */
+/** What the server's own monitor measured. It measures only while something asks for the history, and a few seconds more. */
 export interface DiagnosticsHistory {
   readonly monitor: {
     readonly state: "starting" | "healthy" | "degraded" | "unavailable" | "stopped";
@@ -2174,6 +2178,17 @@ export interface DiagnosticsHistory {
     readonly memoryBytes: number;
     readonly readBytes: number;
     readonly writtenBytes: number;
+  }>;
+  /** The processes that used most in this time, also those that ended. */
+  readonly processes: ReadonlyArray<{
+    readonly id: string;
+    readonly pid: number;
+    readonly name: string;
+    readonly cpuSeconds: number;
+    readonly cpu: number;
+    readonly averageCpu: number;
+    readonly peakCpu: number;
+    readonly peakMemoryBytes: number;
   }>;
 }
 

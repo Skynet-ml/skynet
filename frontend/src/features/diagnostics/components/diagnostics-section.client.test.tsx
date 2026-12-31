@@ -116,6 +116,7 @@ let historyCalls: unknown[][] = [];
 const NO_MONITOR: DiagnosticsHistory = {
   monitor: { state: "unavailable", restarts: 0, sampledAt: null },
   points: [],
+  processes: [],
 };
 history = NO_MONITOR;
 let calls: Array<{ method: string; args: unknown[] }> = [];
@@ -268,6 +269,15 @@ void test("the processes show, and only the owned one can stop", async () => {
   assert.equal(calls.at(-1)?.method, "diagnostics/read", "the list is read again");
 });
 
+void test("a computer without a process list says so, and the rest still shows", async () => {
+  const service = { ...report().service, startedAt: null };
+  answer = () => ({ body: { result: report({ service, processes: [] }) } });
+  const page = await mount();
+  assert.match(page.textContent ?? "", /1\.2\.3/);
+  assert.match(page.textContent ?? "", /This computer gives no process list/);
+  assert.doesNotMatch(page.textContent ?? "", /Invalid|1970/);
+});
+
 void test("the export has the values, without the stop column and the commands", async () => {
   answer = () => ({ body: { result: report() } });
   await mount();
@@ -381,11 +391,15 @@ void test("the monitor's own history shows, for the chosen time, and a stopped m
       { at: minutesAgo(2), ...point },
       { at: minutesAgo(1), ...point },
     ],
+    processes: [
+      { id: "9:1", pid: 9, name: "OpenCode", cpuSeconds: 75, cpu: 1, averageCpu: 2.5, peakCpu: 40, peakMemoryBytes: 1024 ** 2 },
+    ],
   };
   const page = await mount();
   const text = () => page.textContent ?? "";
   assert.match(text(), /Monitor runs · 1 restarts/);
   assert.match(text(), /Disk reads.*Disk writes/);
+  assert.match(text(), /OpenCode.*1:15.*1\.0%.*2\.5%.*40\.0%.*1.*MB/, "a process that ended still shows");
   assert.equal(page.querySelector('[aria-label="Start the monitor"]'), null);
   await React.act(async () => {
     [...page.querySelectorAll<HTMLElement>("button, [role=radio], [role=tab]")]
@@ -400,6 +414,7 @@ void test("the monitor's own history shows, for the chosen time, and a stopped m
   await click("15 min");
   assert.match(text(), /Monitor missing/);
   assert.doesNotMatch(text(), /Disk reads/);
+  assert.doesNotMatch(text(), /OpenCode/);
   toasts = [];
   answer = (method) =>
     method === "diagnostics/retryMonitor"

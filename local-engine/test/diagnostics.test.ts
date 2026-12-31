@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Context } from "../src/context.ts";
 import { createDiagnostics, family, parsePower, parsePs, problems, processName, type Machine, type PsRow } from "../src/diagnostics.ts";
 import { openLocalChat } from "../src/index.ts";
@@ -18,11 +19,11 @@ const row = (pid: number, parent: number, program = "/bin/tool", line = program)
 function setup(rows: PsRow[], answer: () => T3TraceDiagnostics = trace) {
   const calls: Array<[string, unknown]> = [];
   const signals: Array<[number, string]> = [];
-  const state = { resources: { sampledAt: 1, cpuUtilization: 0.25, cpuCount: 8, availableMemoryBytes: 2, totalMemoryBytes: 8, disks: [{ mount: "/", freeBytes: 3, totalBytes: 9, isT3Storage: true }, { mount: "/Volumes/X", label: "Backup", freeBytes: 1, totalBytes: 4 }] } as object | null, rows, now: 1_000_000, onSignal: (_signal: string) => {} };
+  const state = { resources: { sampledAt: 1, cpuUtilization: 0.25, cpuCount: 8, availableMemoryBytes: 2, totalMemoryBytes: 8, disks: [{ mount: "/", freeBytes: 3, totalBytes: 9, isT3Storage: true }, { mount: "/Volumes/X", label: "Backup", freeBytes: 1, totalBytes: 4 }] } as object | null, rows, windows: false, monitored: [] as object[], now: 1_000_000, onSignal: (_signal: string) => {} };
   const connection = {
     call: async (tag: string, input: unknown) => {
       calls.push([tag, input]);
-      if (tag === WS_METHODS.serverGetProcessDiagnostics) return { serverPid: 10 };
+      if (tag === WS_METHODS.serverGetProcessDiagnostics) return { serverPid: 10, processes: state.monitored };
       if (tag === WS_METHODS.serverGetTraceDiagnostics) return answer();
       if (tag === WS_METHODS.serverGetConfig) return { environment: { serverVersion: "1.2.3" }, observability: { logsDirectoryPath: "/data/logs" }, hostPressure: { memory: "severe", cpu: "elevated", io: "none", disk: "none" } };
       if (tag === WS_METHODS.serverGetHostResources) {
@@ -33,13 +34,14 @@ function setup(rows: PsRow[], answer: () => T3TraceDiagnostics = trace) {
     },
   };
   const machine: Machine = {
-    list: async () => state.rows,
+    list: async () => (state.windows ? null : state.rows),
     signal: (pid, signal) => { signals.push([pid, signal]); state.onSignal(signal); },
     now: () => (state.now += 10),
     system: () => "test",
     power: async () => ({ onBattery: true, charge: 40, lowPowerMode: false }),
     heat: async () => "serious",
     graceMs: 30,
+    watchMs: 40,
   };
   return { api: createDiagnostics({ connection } as unknown as Context, machine), calls, signals, state };
 }
@@ -161,18 +163,81 @@ test("the history is the monitor's own, without its error text, and a build with
       health: { native: { status: "degraded", lastSampleAt: { _tag: "Some", value: at("2026-01-01T00:00:30Z") }, lastError: { _tag: "Some", value: "/secret/path" } }, restartCount: 3 },
     },
     [WS_METHODS.serverRetryResourceTelemetry]: { accepted: false },
+    [WS_METHODS.serverGetProcessResourceHistory]: {
+      topProcesses: [
+        { processKey: "10:1", pid: 10, command: "node", isServerRoot: true, cpuSecondsApprox: 3, currentCpuPercent: 1, avgCpuPercent: 2, maxCpuPercent: 4, maxRssBytes: 8 },
+        { processKey: "11:1", pid: 11, command: "codex.exe", isServerRoot: false, cpuSecondsApprox: 5, currentCpuPercent: 6, avgCpuPercent: 7, maxCpuPercent: 9, maxRssBytes: 10 },
+      ],
+      error: { _tag: "Some", value: { message: "/secret/path" } },
+    },
   };
   const calls: unknown[] = [];
-  const api = createDiagnostics({ connection: { call: async (tag: string, input: unknown) => { calls.push(input); return answers[tag]; } } } as unknown as Context);
+  const api = createDiagnostics({ connection: { subscribe: () => () => {}, call: async (tag: string, input: unknown) => { calls.push(input); return answers[tag]; } } } as unknown as Context);
   const history = await api.history(30);
-  assert.deepEqual(calls, [{ windowMs: 1_800_000, bucketMs: 60_000 }]);
+  assert.deepEqual(calls, [{ windowMs: 1_800_000, bucketMs: 60_000 }, { windowMs: 1_800_000, bucketMs: 60_000 }]);
   assert.deepEqual(history, {
     monitor: { state: "degraded", restarts: 3, sampledAt: "2026-01-01T00:00:30.000Z" },
     points: [{ at: "2026-01-01T00:00:00.000Z", cpu: 12, memoryBytes: 7, readBytes: 5, writtenBytes: 6 }],
+    processes: [
+      { id: "10:1", pid: 10, name: "Skynet", cpuSeconds: 3, cpu: 1, averageCpu: 2, peakCpu: 4, peakMemoryBytes: 8 },
+      { id: "11:1", pid: 11, name: "Codex", cpuSeconds: 5, cpu: 6, averageCpu: 7, peakCpu: 9, peakMemoryBytes: 10 },
+    ],
   });
   await assert.rejects(api.retryMonitor(), { code: "unsupported" });
   answers[WS_METHODS.serverRetryResourceTelemetry] = { accepted: true };
   await api.retryMonitor();
+});
+
+test("the monitor measures while a screen asks, one time for all questions, and stops after the last one", async () => {
+  const { state } = setup([]);
+  let started = 0;
+  let ended = 0;
+  let refuse = (_error: Error) => {};
+  const connection = {
+    subscribe: (tag: string, _input: unknown, _onItem: unknown, onError: typeof refuse) => {
+      assert.equal(tag, WS_METHODS.subscribeResourceTelemetry);
+      started += 1;
+      refuse = onError;
+      return () => { ended += 1; };
+    },
+    call: async (tag: string) =>
+      tag === WS_METHODS.serverGetProcessResourceHistory
+        ? { topProcesses: [] }
+        : { buckets: [], health: { native: { status: "healthy", lastSampleAt: NONE }, restartCount: 0 } },
+  };
+  const api = createDiagnostics({ connection } as unknown as Context, { watchMs: 200, now: () => state.now } as Machine);
+  assert.equal(started, 0);
+  await Promise.all([api.history(5), api.history(60)]);
+  for (let turn = 0; turn < 4; turn++) {
+    await sleep(80);
+    await api.history(5);
+  }
+  assert.deepEqual([started, ended], [1, 0]);
+  await sleep(300);
+  assert.deepEqual([started, ended], [1, 1]);
+  await api.history(5);
+  assert.deepEqual([started, ended], [2, 1]);
+  // The server ended it, so the next question starts a new one.
+  refuse(new Error("gone"));
+  await api.history(5);
+  assert.equal(started, 3);
+  await sleep(300);
+  assert.equal(ended, 2);
+});
+
+test("Windows shows the processes of T3's monitor, and the rest of the report without a monitor", async () => {
+  const { api, state, signals } = setup([]);
+  state.windows = true;
+  const empty = await api.read();
+  assert.deepEqual([empty.processes, empty.samples, empty.service.pid, empty.service.startedAt], [[], [], 10, null]);
+  state.monitored = [{ pid: 11, ppid: 10, startTimeMs: 11_000, cpuPercent: 5, rssBytes: 7, command: "claude.exe" }];
+  const { processes, samples } = await api.read();
+  assert.deepEqual(processes, [{ pid: 11, startedAt: started(11), name: "Claude Code", command: "Claude Code", cpu: 5, memoryBytes: 7, canStop: true }]);
+  assert.deepEqual(samples.map(({ cpu, memoryBytes }) => [cpu, memoryBytes]), [[5, 7]]);
+  await assert.rejects(api.stopProcess(11, started(12)), { code: "not_found" });
+  state.onSignal = () => { state.monitored = []; };
+  await api.stopProcess(11, started(11));
+  assert.deepEqual(signals, [[11, "SIGINT"]]);
 });
 
 test("the logs folder is the server's own", async () => {
@@ -190,7 +255,7 @@ test("a real T3 answers both features, and a process outside it is safe", { time
       const report = await chat.diagnostics.read();
       assert.equal(report.processes[0]!.pid, report.service.pid);
       assert.ok(report.processes[0]!.memoryBytes > 1_000_000 && report.service.version);
-      assert.ok(Date.now() - Date.parse(report.service.startedAt) < 90_000);
+      assert.ok(Date.now() - Date.parse(report.service.startedAt!) < 90_000);
       assert.ok(Array.isArray(report.errors) && Array.isArray(report.logs));
       assert.ok(!report.processes.some(({ pid }) => pid === stranger.pid));
       await assert.rejects(chat.diagnostics.stopProcess(stranger.pid!, new Date().toISOString()), { code: "not_found" });

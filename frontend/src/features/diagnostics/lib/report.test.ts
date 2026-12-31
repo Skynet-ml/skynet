@@ -18,6 +18,7 @@ test("the report leaves out commands, logs and error texts", () => {
       },
     ],
     samples: [],
+    heavy: [],
     errors: [
       { id: "1", message: "secret-error", count: 2, lastAt: "2026-01-01T09:30:00Z" },
       {
