@@ -1,4 +1,4 @@
-"""Check of the upkeep calls: worktree settings, clean-up, background activity, and the user's own prices."""
+"""Check of the upkeep calls: worktree settings, clean-up, background activity, own prices and usage sources."""
 
 import math
 from typing import Any
@@ -12,6 +12,10 @@ _MOST_DAYS = 3650
 # One day. A longer wait would stop the work, and the engine has a level for that.
 _MOST_SECONDS = 86_400
 _LONGEST_WINDOW_ID = 128
+_LONGEST_SOURCE_ID = 200
+_LONGEST_SOURCE_NAME = 64
+_LONGEST_SOURCE_ADDRESS = 2048
+_LONGEST_SOURCE_KEY = 4096
 _HIGHEST_PRICE = 1_000_000
 _KEEP_WHEN = {"any-local-files", "uncommitted-changes", "tracked-changes"}
 _POLICIES = {"balanced", "performance", "battery-saver"}
@@ -32,6 +36,21 @@ def _is_whole(value: Any, least: int, most: int) -> bool:
 def _is_text(value: Any, longest: int) -> bool:
     """Tell whether the value is a text with a letter and of a normal length."""
     return isinstance(value, str) and bool(value.strip()) and len(value) <= longest
+
+
+def _is_usage_source(value: dict[str, Any]) -> bool:
+    """Tell whether the value is the engine's ``UsageSourceInput``. The engine checks the address itself."""
+    name, key = value.get("name", ""), value.get("key", "")
+    return (
+        value.keys() <= {"id", "name", "kind", "url", "key"}
+        and ("id" not in value or _is_text(value["id"], _LONGEST_SOURCE_ID))
+        and isinstance(name, str)
+        and len(name) <= _LONGEST_SOURCE_NAME
+        and value.get("kind") in ("http", "cliproxy")
+        and _is_text(value.get("url"), _LONGEST_SOURCE_ADDRESS)
+        and isinstance(key, str)
+        and len(key) <= _LONGEST_SOURCE_KEY
+    )
 
 
 def _is_folder(value: Any) -> bool:
@@ -93,6 +112,7 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             ("worktrees", "settings", [])
             | ("keepAwake", "activity" | "lastFreeze" | "load", [])
             | ("usage", "prices", [])
+            | ("usageSources", "list" | "refresh", [])
             | ("storage", "cleanup" | "runCleanup" | "lastCleanup" | "database" | "shrinkDatabase", [])
         ):
             return True
@@ -115,6 +135,14 @@ def _fits(group: str, method: str, args: list[Any]) -> bool:
             return not rest and _is_text(model, _LONGEST_MODEL) and (price is None or _is_price(price))
         case "usage", "setName", [{"model": model, "countAs": name, **rest}]:
             return not rest and _is_text(model, _LONGEST_MODEL) and (name is None or _is_text(name, _LONGEST_MODEL))
+        case "usageSources", "save", [dict(source)]:
+            return _is_usage_source(source)
+        case "usageSources", "setEnabled", [source, bool()]:
+            return _is_text(source, _LONGEST_SOURCE_ID)
+        case "usageSources", "remove", [source]:
+            return _is_text(source, _LONGEST_SOURCE_ID)
+        case "usageSources", "redeemReset", [source, account, credit]:
+            return all(_is_text(value, _LONGEST_SOURCE_ID) for value in (source, account, credit))
         case "storage", "changeCleanup", [dict(change)]:
             return _is_cleanup_change(change)
     return False
@@ -142,7 +170,7 @@ def check_upkeep(group: str, method: str, args: list[Any]) -> None:
     Raises:
         T3EngineError: ``invalid`` when the arguments do not fit.
     """
-    if group not in {"keepAwake", "storage"} and (group, method) not in _CHECKED:
+    if group not in {"keepAwake", "storage", "usageSources"} and (group, method) not in _CHECKED:
         return
     try:
         fits = _fits(group, method, args)

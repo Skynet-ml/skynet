@@ -137,6 +137,7 @@ _CALLS = {
         "setUsageAccess",
     },
     "usage": {"limits", "accounts", "context", "redeemReset", "prices", "setPrice", "setName"},
+    "usageSources": {"list", "refresh", "save", "setEnabled", "remove", "redeemReset"},
     "keepAwake": {"activity", "setActivity", "seen", "lastFreeze", "load"},
     "storage": {"cleanup", "changeCleanup", "runCleanup", "lastCleanup", "database", "shrinkDatabase"},
     "suggestions": {"enabled"},

@@ -2,7 +2,7 @@
  * The only file that imports T3 Code (and T3's patched copy of Effect).
  * A T3 update shows its breakage here first. Other files import from "./t3.ts".
  */
-import { ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import { CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY, ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { OrchestrationV2ThreadHistoryPage } from "@t3tools/contracts/orchestrationV2";
@@ -15,7 +15,7 @@ import { initializeGT } from "gt-i18n";
 // T3 words its errors through gt-i18n. Without this, each error becomes "Cannot read I18nConfig".
 await initializeGT({ defaultLocale: "en" });
 
-export { ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION };
+export { CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY, ORCHESTRATION_PROTOCOL_QUERY_PARAM, ORCHESTRATION_PROTOCOL_VERSION };
 export { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts/environment";
 
 /** T3 does not export its own client factory, so the client is built from the public RPC group. */
@@ -109,6 +109,7 @@ export { draftOf, draftProblem, initialDraft, saveServerDraft, siblingServers, t
 export { canSetMcpStartup, isAgentMcpServerInT3 } from "@t3tools/client-runtime/tools-settings";
 export { suggestMcpServerName } from "@t3tools/contracts/agentTools";
 export { secretForUrlOrSaved } from "@t3tools/client-runtime/secret-request";
+export { usageSourceId, usageSourceKeyProblem, usageSourceName, usageSourceUrlProblem, usageSourceWithUrl } from "@t3tools/client-runtime/usage-sources";
 export { presentThreadShell } from "@t3tools/client-runtime/state/models";
 export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 export {

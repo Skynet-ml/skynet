@@ -1087,6 +1087,67 @@ export interface UsageApi {
   setName(input: { readonly model: string; readonly countAs: string | null }): Promise<UsagePrices>;
 }
 
+/** `http`: an address that answers with limits. `cliproxy`: a CLIProxyAPI hub, which knows the limits of its accounts. */
+export type UsageSourceKind = "http" | "cliproxy";
+
+export interface UsageSourceAccount {
+  readonly id: string;
+  readonly name: string;
+  /** The CLI of the account, or `null` when the source does not say it. */
+  readonly driver: string | null;
+  readonly plan: string | null;
+  readonly limits: ReadonlyArray<Omit<UsageLimit, "account">>;
+  readonly unavailable: string | null;
+  readonly resetCredits: number;
+  /** Give it to `redeemReset`. `null`: this account cannot be reset from here. */
+  readonly nextCreditId: string | null;
+  readonly creditExpiresAt: string | null;
+}
+
+export interface UsageSource {
+  readonly id: string;
+  /** The user's name for it, or its host. */
+  readonly name: string;
+  readonly label: string | null;
+  readonly kind: UsageSourceKind;
+  readonly url: string;
+  /** The key itself never leaves T3. */
+  readonly hasKey: boolean;
+  readonly enabled: boolean;
+  readonly checkedAt: string | null;
+  /** T3's English reason why the last read failed. */
+  readonly error: string | null;
+  /** Providers of the hub whose limits T3 cannot read. */
+  readonly unread: readonly string[];
+  readonly accounts: readonly UsageSourceAccount[];
+}
+
+export interface UsageSourceInput {
+  /** Without it, the source is new. */
+  readonly id?: string;
+  readonly name?: string;
+  readonly kind: UsageSourceKind;
+  readonly url: string;
+  /** Empty or left out keeps the saved key while the address stays the same. */
+  readonly key?: string;
+}
+
+export interface UsageSourcesApi {
+  /** The saved sources with their last reading. */
+  list(): Promise<readonly UsageSource[]>;
+  /** Reads every enabled source now, which is also the test of a source. */
+  refresh(): Promise<readonly UsageSource[]>;
+  save(input: UsageSourceInput): Promise<readonly UsageSource[]>;
+  setEnabled(source: string, enabled: boolean): Promise<readonly UsageSource[]>;
+  remove(source: string): Promise<readonly UsageSource[]>;
+  /** Spends one reset of an account of a hub and cannot be undone. Call it only from the user's own click. */
+  redeemReset(
+    source: string,
+    account: string,
+    creditId: string,
+  ): Promise<{ readonly outcome: "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed"; readonly warning: string | null }>;
+}
+
 /** US dollars for a million tokens. A cache price without a value is the input price. */
 export interface ModelPrice {
   readonly input: number;
@@ -3312,6 +3373,7 @@ export interface LocalChat {
   readonly projects: ProjectsApi;
   readonly providers: ProvidersApi;
   readonly usage: UsageApi;
+  readonly usageSources: UsageSourcesApi;
   readonly suggestions: SuggestionsApi;
   readonly terminal: TerminalApi;
   readonly mcp: McpApi;

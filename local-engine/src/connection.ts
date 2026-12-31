@@ -1,9 +1,11 @@
 /** One authenticated WebSocket to a T3 server, with reconnect. Feature files use only this class. */
 import {
   AuthStandardClientScopes,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
   Cause,
   Effect,
   Exit,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   Layer,
   ORCHESTRATION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -185,6 +187,8 @@ export class T3Connection {
     );
     const url = new URL(ticketUrl);
     url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
+    // Without it, T3 hides the HTTP usage sources from the settings.
+    url.searchParams.set(CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY);
 
     const scope = await Effect.runPromise(Scope.make());
     let opened: () => void = () => {};

@@ -61,6 +61,7 @@ import { createTurns } from "./turns.ts";
 import { createWorkflowStart, type WorkflowServer } from "./workflow-start.ts";
 import type { LocalChat } from "./types.ts";
 import { createUsage } from "./usage.ts";
+import { createUsageSources } from "./usage-sources.ts";
 import { createWorkflows } from "./workflows.ts";
 import { createWorktrees } from "./worktrees.ts";
 import { createWrapped } from "./wrapped.ts";
@@ -118,6 +119,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     projects: createProjects(context),
     providers: createProviders(context),
     usage: createUsage(context),
+    usageSources: createUsageSources(context),
     suggestions: createSuggestions(context),
     terminal: createTerminal(context),
     mcp,
