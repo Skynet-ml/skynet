@@ -14,6 +14,7 @@ import {
   recordPickedFolder,
   rememberPickedFolder,
   resolvePickedFile,
+  resolvePickedFolder,
   resolveWithPickedRoot,
   revealPickedFolder,
   type FolderSender,
@@ -475,5 +476,42 @@ describe("pickSettingsPath", () => {
 
   it("returns null when the user cancels", async () => {
     expect(await pickSettingsPath(true, "file", dialog(true))).toBeNull();
+  });
+});
+
+describe("the scratch folder of the chat engine", () => {
+  let data: string;
+  let state: string;
+  let chat: string;
+  beforeEach(() => {
+    data = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "data-")));
+    state = path.join(data, "local");
+    chat = path.join(data, "engine", "scratch", "2027-01-01-chat");
+    fs.mkdirSync(chat, { recursive: true });
+    fs.mkdirSync(state);
+    fs.mkdirSync(path.join(data, "engine", "userdata"));
+    fs.writeFileSync(path.join(data, "engine", "userdata", "settings.json"), "{}");
+    fs.writeFileSync(path.join(chat, "note.md"), "x");
+  });
+  afterEach(() => fs.rmSync(data, { recursive: true, force: true }));
+
+  it("opens without a pick", () => {
+    expect(resolvePickedFolder(state, chat)).toBe(chat);
+    expect(resolvePickedFile(state, chat, "note.md")).toBe(path.join(chat, "note.md"));
+  });
+
+  it("opens nothing beside it", () => {
+    fs.mkdirSync(path.join(data, "engine", "scratch-other"));
+    for (const folder of [data, state, path.join(data, "engine"), path.join(data, "engine", "userdata"), path.join(data, "engine", "scratch-other")])
+      expect(resolvePickedFolder(state, folder), folder).toBeNull();
+    expect(resolvePickedFile(state, chat, "../../userdata/settings.json")).toBeNull();
+  });
+
+  it("stays closed when a link leads out of it", () => {
+    fs.symlinkSync(path.join(data, "engine", "userdata"), path.join(chat, "out"));
+    expect(resolvePickedFolder(state, path.join(chat, "out"))).toBeNull();
+    fs.rmSync(path.join(data, "engine", "scratch"), { recursive: true });
+    fs.symlinkSync(path.join(data, "engine", "userdata"), path.join(data, "engine", "scratch"));
+    expect(resolvePickedFolder(state, path.join(data, "engine", "scratch"))).toBeNull();
   });
 });

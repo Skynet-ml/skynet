@@ -8,6 +8,9 @@ only when the user approves the agent's ``use_folder`` call. It never adds the
 home folder, a system root, ~/Library, a hidden home folder, or a path that a
 link or ``..`` sends somewhere else. On Windows it also never adds a drive
 root, a system folder or ``AppData``, nor a folder in one of them.
+
+One more folder is open without a pick: the chat engine's own folder for the
+chats that have no project. Nothing else in the engine's data folder is.
 """
 
 from __future__ import annotations
@@ -17,12 +20,15 @@ import os
 import threading
 from pathlib import Path, PureWindowsPath
 
+from ..config import settings
 from ..platform_compat import IS_WINDOWS
 from ..safe_paths import check_links, replace_file
 
 PICKED_FOLDERS_FILE = "picked-folders.json"
 # The Git worktrees of picked projects that a chat works in: ``{worktree: project folder}``.
 WORKTREE_FOLDERS_FILE = "worktree-folders.json"
+# The same name as in ``scratchFolderRoot`` of the chat engine. Each chat without a project gets a folder in it.
+_ENGINE_SCRATCH = "scratch"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.
 MAX_PICKED_FOLDERS = 200
 # A grant of one of these would open every folder of the user's, or the system, to the chat.
@@ -253,6 +259,24 @@ def _worktree_roots(state_dir: str, picked: list[Path]) -> list[Path]:
     return roots
 
 
+def _scratch_roots() -> list[Path]:
+    """Give the chat engine's own folder for the chats that have no project.
+
+    Returns:
+        The folder, or nothing when there is no engine data folder, or when the folder is a link: a link could open
+        any other folder.
+    """
+    if not settings.engine_data_dir or not Path(settings.engine_data_dir).is_absolute():
+        return []
+    try:
+        check_links(settings.engine_data_dir)
+        folder = Path(settings.engine_data_dir).resolve() / _ENGINE_SCRATCH
+        check_links(folder)
+        return [folder] if folder.resolve() == folder else []
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
 def record_worktree(path: str | Path, project: str | Path, state_dir: str) -> None:
     """Open a project's worktree to the chats, for as long as the project itself is picked.
 
@@ -272,14 +296,14 @@ def record_worktree(path: str | Path, project: str | Path, state_dir: str) -> No
 
 
 def is_picked(path: str | Path, state_dir: str) -> bool:
-    """Tell whether a folder is a picked folder or below one, after both are resolved.
+    """Tell whether a folder is a picked folder, the engine's scratch folder or below one, after both are resolved.
 
     Args:
         path: The folder's absolute path.
         state_dir: The desktop app's local state folder; empty refuses every path.
 
     Returns:
-        True when the resolved path is a picked folder or inside one.
+        True when the resolved path is one of these folders or inside one.
     """
     return picked_root(path, state_dir) is not None
 
@@ -292,7 +316,7 @@ def picked_root(path: str | Path, state_dir: str) -> Path | None:
         state_dir: The desktop app's local state folder; empty refuses every path.
 
     Returns:
-        The outermost picked folder that is or holds the resolved path, or ``None``.
+        The outermost picked or scratch folder that is or holds the resolved path, or ``None``.
     """
     if not state_dir or not Path(path).is_absolute():
         return None
@@ -301,7 +325,7 @@ def picked_root(path: str | Path, state_dir: str) -> Path | None:
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
         return None
-    roots = [root for root in _picked_roots(state_dir) if resolved.is_relative_to(root)]
+    roots = [root for root in (*_picked_roots(state_dir), *_scratch_roots()) if resolved.is_relative_to(root)]
     return min(roots, key=lambda root: len(root.parts), default=None)
 
 

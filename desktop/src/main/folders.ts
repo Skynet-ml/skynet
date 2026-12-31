@@ -133,6 +133,31 @@ const DOCUMENT_EXTS = new Set([
   "mp3", "wav", "m4a", "mp4", "mov",
 ]);
 
+/** The entries of the picked-folder list. A missing or damaged list picks nothing. */
+function pickedFolders(stateDir: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The chat engine's own folder for the chats without a project. It is open
+ * without a pick, and the backend has the same rule in `picked_folders.py`. A
+ * scratch folder that is a link stays closed: it could open any other folder.
+ */
+function engineScratch(stateDir: string): string[] {
+  try {
+    // The engine's data folder is next to the state folder, see `engineEnv`.
+    const scratch = path.join(fs.realpathSync(path.dirname(stateDir)), "engine", "scratch");
+    return fs.realpathSync(scratch) === scratch ? [scratch] : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Resolve `file` inside `folder` for the chat's file links. Return its real
  * path, or null when `folder` is not on the picked-folder list (or below an
@@ -178,18 +203,13 @@ export function resolveWithPickedRoot(
   const { isAbsolute, join, resolve } = pathOf(platform);
   if (typeof folder !== "string" || typeof file !== "string" || !isAbsolute(folder) || !file) return null;
   if ([folder, file].some((name) => name.includes("\0") || namesStream(name, platform))) return null;
-  let picked: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
-    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
-  } catch {
-    return null;
-  }
+  const picked = pickedFolders(stateDir);
   if ([folder, file].some((name) => isUnpickedNetworkPath(name, picked, platform))) return null;
   try {
     const root = fs.realpathSync(folder);
     // The outermost entry, so a second pick below it cannot hide a part either.
-    const pickedRoot = picked.filter((entry) => isInside(root, entry, platform)).sort((a, b) => a.length - b.length)[0];
+    const open = [...picked, ...engineScratch(stateDir)].filter((entry) => isInside(root, entry, platform));
+    const pickedRoot = open.sort((a, b) => a.length - b.length)[0];
     if (pickedRoot === undefined) return null;
     const target = fs.realpathSync(file.startsWith("~/") ? join(os.homedir(), file.slice(2)) : resolve(root, file));
     return isInside(target, root, platform) && fs.statSync(target).isFile() ? { target, pickedRoot } : null;
@@ -206,13 +226,12 @@ export function resolveWithPickedRoot(
 export function resolvePickedFolder(stateDir: string, folder: unknown, platform?: Platform): string | null {
   if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return null;
   if (folder.includes("\0") || namesStream(folder, platform)) return null;
-  let picked: string[] = [];
+  const picked = pickedFolders(stateDir);
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
-    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
     if (isUnpickedNetworkPath(folder, picked, platform)) return null;
     const root = fs.realpathSync(folder);
-    return picked.some((entry) => isInside(root, entry, platform)) && fs.statSync(root).isDirectory() ? root : null;
+    const open = [...picked, ...engineScratch(stateDir)];
+    return open.some((entry) => isInside(root, entry, platform)) && fs.statSync(root).isDirectory() ? root : null;
   } catch {
     return null;
   }

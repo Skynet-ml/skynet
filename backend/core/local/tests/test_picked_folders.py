@@ -9,6 +9,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from core.config import settings
 from core.local import picked_folders
 from core.local.picked_folders import (
     MAX_PICKED_FOLDERS,
@@ -410,3 +411,63 @@ def test_a_link_to_a_server_gets_no_grant_and_no_look(tmp_path: Path, monkeypatc
     for path in (tmp_path / "door", tmp_path / "door" / "app"):
         assert folder_refusal(str(path)) == "The path is not a folder."
         assert not is_picked(path, state)
+
+
+@pytest.fixture
+def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make an engine data folder with a chat's own folder in its scratch folder.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Points the engine setting at the data folder.
+
+    Returns:
+        The scratch folder.
+    """
+    folder = tmp_path / "app" / "engine" / "scratch"
+    (folder / "2027-01-01-chat").mkdir(parents=True)
+    monkeypatch.setattr(settings, "engine_data_dir", str(folder.parent))
+    return folder
+
+
+def test_the_scratch_folder_of_the_engine_passes_without_a_pick(tmp_path: Path, scratch: Path) -> None:
+    """Accept the folder for chats without a project, and each chat's folder in it."""
+    state = _pick(tmp_path / "state")
+    assert is_picked(scratch, state)
+    assert is_picked(scratch / "2027-01-01-chat", state)
+    # A local mode without a state folder still refuses every path.
+    assert not is_picked(scratch, "")
+
+
+def test_the_scratch_folder_opens_nothing_beside_it(tmp_path: Path, scratch: Path) -> None:
+    """Refuse the engine's data, a name that only starts the same, and a way out with ``..``."""
+    state = _pick(tmp_path / "state")
+    data = scratch.parent
+    for name in ("userdata", "scratch-other", "worktrees"):
+        (data / name).mkdir()
+        assert not is_picked(data / name, state)
+    assert not is_picked(data, state)
+    assert not is_picked(data.parent, state)
+    assert not is_picked(scratch / ".." / "userdata", state)
+
+
+def test_a_link_in_or_at_the_scratch_folder_opens_nothing(tmp_path: Path, scratch: Path) -> None:
+    """Refuse a folder that a link in the scratch folder leads to, and a scratch folder that is itself a link."""
+    state = _pick(tmp_path / "state")
+    private = tmp_path / "private"
+    private.mkdir()
+    (scratch / "out").symlink_to(private)
+    assert not is_picked(scratch / "out", state)
+    scratch.rename(tmp_path / "moved")
+    scratch.symlink_to(private)
+    assert not is_picked(scratch, state)
+    assert not is_picked(private, state)
+
+
+@pytest.mark.parametrize("data", ["", "engine"])
+def test_no_full_engine_folder_opens_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: str) -> None:
+    """Refuse a ``scratch`` folder in the working folder when the engine's folder is not set or not absolute."""
+    (tmp_path / data / "scratch").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "engine_data_dir", data)
+    assert not is_picked(tmp_path / data / "scratch", _pick(tmp_path / "state"))
