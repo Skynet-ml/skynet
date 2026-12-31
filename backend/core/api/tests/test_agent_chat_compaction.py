@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ...models.common import ModelConfig
@@ -2182,3 +2183,31 @@ def test_work_that_an_earlier_process_lost_reaches_the_next_prompt_once(
         stored = session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "assistant")).all()[-1]
         assert stored.tool_calls is not None
         assert stored.tool_calls[0]["payload"]["backgroundEnd"] == "lost"
+
+
+def test_a_failed_read_keeps_the_lost_work_for_the_next_turn(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first turn could not read the rows, so the second turn still tells the lost work."""
+    engine = compaction_env["engine"]
+    monkeypatch.setattr(agent_mod, "_LOST_WORK_TOLD", set())
+    payload = {"arguments": {"command": "run open", "run_in_background": True}}
+    calls = [{"id": "open", "tool": "Bash", "status": "done", "payload": payload}]
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="lost-read", username="alice"))
+        session.flush()
+        author = {"author": author_mark("alice")}
+        session.add(AgentMessageModel(conversation_id="lost-read", role="user", content="go", router_metadata=author))
+        session.add(AgentMessageModel(conversation_id="lost-read", role="assistant", content="", tool_calls=calls))
+        session.commit()
+
+    def failed(*_: Any) -> Any:
+        """Fail as a database that is away."""
+        raise OperationalError("SELECT", {}, Exception("away"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_mod, "chat_rows", failed)
+        with pytest.raises(OperationalError):
+            agent_mod._tell_lost_work(engine, "lost-read", "alice")
+    agent_mod._tell_lost_work(engine, "lost-read", "alice")
+    assert "run open" in command_notices_block("lost-read")

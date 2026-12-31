@@ -125,7 +125,10 @@ def others_could_write(session: Session, conversation_id: str) -> bool:
 
 
 def watch(engine: Any, conversation_id: str, pull: WatchedPull, options: dict[str, Any]) -> bool:
-    """Watch a pull request for a local chat from now on; what is on it already wakes nobody.
+    """Watch a pull request for a local chat from now on; what GitHub lists on it already wakes nobody.
+
+    A conflict that GitHub still works out is not listed, so it wakes the agent when GitHub knows it. The agent
+    could not handle it before: the tool told it ``None``.
 
     Args:
         engine: The SQLAlchemy engine.

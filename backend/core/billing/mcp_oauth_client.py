@@ -1814,6 +1814,7 @@ def redeem_handle(username: str, connection_id: str, handle: str) -> dict[str, A
     Returns:
         The pending sign-in with its ``code``. A dataset sign-in
         (SKY-1240) has a ``dataset`` key with the provider slug.
+        ``was_signed_in`` tells whether the connection held credentials.
 
     Raises:
         McpOAuthError: ``not_found`` (404) for an unknown or foreign connection;
@@ -1835,12 +1836,13 @@ def redeem_handle(username: str, connection_id: str, handle: str) -> dict[str, A
         ):
             raise McpOAuthError("mcp_connection.state_invalid", 400)
         pending, expired = _take_pending(row)
+        was_signed_in = row.credentials_encrypted is not None
         session.commit()
         if expired:
             raise McpOAuthError("mcp_connection.state_expired", 400)
     if "code" not in pending:
         raise McpOAuthError("mcp_connection.state_invalid", 400)
-    return pending
+    return {**pending, "was_signed_in": was_signed_in}
 
 
 def complete_connection(username: str, connection_id: str, pending: dict[str, Any]) -> str:
@@ -1856,11 +1858,13 @@ def complete_connection(username: str, connection_id: str, pending: dict[str, An
 
     Raises:
         McpOAuthError: ``exchange_failed`` when the token endpoint refuses the code;
+            ``state_invalid`` when the user signed out during the exchange;
             ``name_reserved`` (409) when a dataset connection of another
             preset took the name after the sign-in started; ``provider_taken``
             (409) when another connection took the preset's provider.
     """
     pending = dict(pending)
+    was_signed_in = pending.pop("was_signed_in", False)
     code = pending.pop("code", None)
     if code is None:
         raise McpOAuthError("mcp_connection.state_invalid", 400)
@@ -1883,8 +1887,13 @@ def complete_connection(username: str, connection_id: str, pending: dict[str, An
     now = datetime.now(UTC)
     with Session(_db()) as session:
         lock_user_connections(session, username)
-        row = session.get(McpServerConnectionModel, connection_id)
+        row = session.get(McpServerConnectionModel, connection_id, with_for_update=True)
         if row is None:
+            raise McpOAuthError("mcp_connection.state_invalid", 400)
+        if was_signed_in and row.credentials_encrypted is None:
+            # The user signed out while the server traded the code, and that later choice wins.
+            session.rollback()
+            _revoke(_encrypt(credentials))
             raise McpOAuthError("mcp_connection.state_invalid", 400)
         # A sign-in with the provider's own preset turns its dataset row into
         # the provider's one connection (SKY-1240 decision D1). The dataset

@@ -71,6 +71,7 @@ from ...storage.models import (
     ChatPullRequestModel,
     ChatScheduleModel,
     ChatWorkspaceModel,
+    ChatWorktreeModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     DatasetModel,
@@ -838,6 +839,38 @@ def test_delete_drops_only_the_account_sandbox_images(
         "mcp_servers": False,
     }
     assert "sealed" not in str(environment)
+
+
+def test_export_and_delete_include_the_chat_worktrees(harness: SimpleNamespace) -> None:
+    """The deletion takes the account out of its worktree records, and keeps them for the cleanup of their folders.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for owner, name in ((_EMAIL, "mine"), (_OTHER, "theirs")):
+            session.add(
+                ChatWorktreeModel(
+                    conversation_id=name,
+                    username=owner,
+                    project_path="/code/shop",
+                    worktree_path=f"/trees/{name}",
+                    branch=name,
+                )
+            )
+        session.commit()
+
+    (tree,) = download_export(harness.client).json()["chat_worktrees"]
+    assert (tree["conversation_id"], tree["project_path"], tree["worktree_path"], tree["branch"]) == (
+        "mine",
+        "/code/shop",
+        "/trees/mine",
+        "mine",
+    )
+    assert harness.client.post("/account/delete").status_code == 200
+    with Session(harness.engine) as session:
+        rows = session.execute(select(ChatWorktreeModel.conversation_id, ChatWorktreeModel.username)).all()
+    assert sorted(map(tuple, rows)) == [("mine", ""), ("theirs", _OTHER)]
 
 
 def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) -> None:
