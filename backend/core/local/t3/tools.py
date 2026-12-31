@@ -35,6 +35,7 @@ from ...service_gateway.agents.artifact_manage import delete_artifacts_tool
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import _ToolServer
 from ...service_gateway.agents.computer_tools import computer_available, computer_needs_approval, computer_tools
+from ...service_gateway.agents.connector_tools import DATASET_IMPORT_TOOLS
 from ...service_gateway.agents.deferred_tools import CALL_TOOL, proxied_call
 from ...service_gateway.agents.docs_tools import build_docs_tools
 from ...service_gateway.agents.feedback import FeedbackTarget, send_feedback_tool
@@ -857,7 +858,10 @@ async def build_tools(chat: ChatTools, stack: AsyncExitStack) -> list[dspy.Tool]
         switches=chat.mcp_switches,
     )
     stack.callback(connectors.close)
-    tools += [wrap(tool, needs_approval=connectors.needs_approval) for tool in connectors.tools]
+    tools += [
+        wrap(tool, needs_approval=connectors.needs_approval, external=tool.name not in DATASET_IMPORT_TOOLS)
+        for tool in connectors.tools
+    ]
     tools += [wrap(tool, needs_approval=_never_ask) for tool in await _skill_tools(chat, folder, env)]
     if await asyncio.to_thread(computer_available, settings.local_state_dir):
         computer = computer_tools(settings.local_state_dir, chat_id)

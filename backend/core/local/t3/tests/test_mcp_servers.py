@@ -182,6 +182,35 @@ async def test_a_change_in_the_settings_reaches_the_next_message(
     assert await _tools() == set()
 
 
+async def test_only_the_users_own_servers_count_as_outside_tools(
+    manager: local_mcp.LocalMcpManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their results get no ``own`` mark, so the panel does not act on them."""
+    wrap = tools_mod._wrap_tool_with_approval
+    outside: set[str] = set()
+
+    def record(tool: Any, *, external: bool = False, **more: Any) -> Any:
+        """Note an outside tool.
+
+        Args:
+            tool: The tool.
+            external: Whether it comes from outside.
+            **more: The other settings.
+
+        Returns:
+            The wrapped tool.
+        """
+        if external:
+            outside.add(str(tool.name))
+        return wrap(tool, external=external, **more)
+
+    monkeypatch.setattr(tools_mod, "_wrap_tool_with_approval", record)
+    manager.add_server(_server(tmp_path, "notes"))
+    names = await _all_tools()
+    assert outside
+    assert outside == {name for name in names if name.startswith("notes__")}
+
+
 async def test_a_server_that_the_cli_loads_itself_does_not_come_twice(
     manager: local_mcp.LocalMcpManager, tmp_path: Path
 ) -> None:

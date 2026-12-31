@@ -403,6 +403,7 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         status: String(data.status ?? "ok"),
         result: data.result,
+        ...(data.own === true ? { own: true } : {}),
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),
