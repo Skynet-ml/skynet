@@ -648,3 +648,15 @@ def test_the_user_adds_and_removes_an_agent_by_its_command(state: Path, monkeypa
 def test_every_built_in_cli_has_an_install_link() -> None:
     """Add provider can link to the install page of each built-in CLI."""
     assert set(registry.PROVIDERS) <= set(provider_choices.INSTALL_URLS)
+
+
+def test_a_program_that_goes_away_is_not_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can delete their own agent between the search and the look at its file.
+
+    Args:
+        tmp_path: The test folder.
+        monkeypatch: Gives the path of a program that is gone.
+    """
+    catalog = acp_registry.Catalog(tmp_path)
+    monkeypatch.setattr(catalog, "installed_command", lambda _agent: tmp_path / "gone")
+    assert catalog.installed_versions({"id": "x", "version": "1", "distribution": {"local": {}}}) == set()

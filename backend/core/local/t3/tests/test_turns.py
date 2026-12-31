@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -203,3 +206,94 @@ async def test_a_turn_that_leaves_the_queue_is_not_over(active: str | None, take
     run._earlier.add("old")
     assert await run._read(client, {"type": "chat"}) is False
     assert await run._read(client, {"type": "chat"}) is over
+
+
+@pytest.mark.parametrize(
+    ("now", "after"), [("full-access", SUPERVISED), (AUTO, AUTO)], ids=["unchanged", "changed by the user"]
+)
+async def test_an_unattended_turn_gives_the_chat_its_own_mode_back(
+    engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, now: str, after: str
+) -> None:
+    """The mode of a schedule is only for its turn, and a later choice of the user stays."""
+    runs: list[turns.EngineRun] = []
+
+    async def start(run: turns.EngineRun, _client: Any, _message: dict[str, Any]) -> None:
+        """Take the message, and keep the run."""
+        runs.append(run)
+
+    async def call(group: str, method: str, *args: Any) -> Any:
+        """Answer the list, and set the mode of the chat."""
+        if (group, method) == ("turns", "setPermissionMode"):
+            engine.chats[0]["permissionMode"] = args[1]
+        return engine.chats
+
+    engine.client.call = call
+    monkeypatch.setattr(turns.EngineRun, "start", start)
+    turn = turns.EngineTurn(chat_id="c1", message_id="m1", text="go", permission_mode="full-access", unattended=True)
+    await turns.open_turn("user", turn)
+    engine.chats[0]["permissionMode"] = now
+    restore = runs[0]._restore
+    assert restore is not None
+    await restore()
+    assert engine.chats[0]["permissionMode"] == after
+
+
+async def test_a_message_of_the_user_keeps_its_mode(engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user chose the mode for the chat, so nothing gives the old one back."""
+    restore = AsyncMock()
+    monkeypatch.setattr(turns, "_restore_mode", restore)
+    turn = turns.EngineTurn(chat_id="c1", message_id="m1", text="go", permission_mode="full-access")
+    run = await turns.open_turn("user", turn)
+    assert run._restore is None
+
+
+async def test_a_turn_that_does_not_start_gives_the_mode_back(
+    engine: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mode is set before the message, so a failure between the two must not keep it."""
+    restore = AsyncMock()
+    monkeypatch.setattr(turns, "_restore_mode", restore)
+    monkeypatch.setattr(turns, "_update", AsyncMock(side_effect=T3InvalidError("invalid", "no")))
+    turn = turns.EngineTurn(chat_id="c1", message_id="m1", text="go", permission_mode="full-access", unattended=True)
+    with pytest.raises(T3InvalidError):
+        await turns.open_turn("user", turn)
+    restore.assert_awaited_once_with(engine.client, "c1", SUPERVISED, "full-access")
+
+
+async def test_a_caller_that_goes_away_does_not_end_the_follower() -> None:
+    """The engine has the message, so its turn is followed to the end, and then the mode goes back."""
+    sending, answer = asyncio.Event(), asyncio.Event()
+
+    async def call(_group: str, method: str, *_args: Any) -> dict[str, Any]:
+        """Hold the answer to the message."""
+        if method == "send":
+            sending.set()
+            await answer.wait()
+        return {"activeTurnId": None, "queued": []}
+
+    @contextlib.asynccontextmanager
+    async def stream(_chat_id: str) -> AsyncGenerator[AsyncGenerator[dict[str, Any]]]:
+        """Give one change of the chat."""
+
+        async def updates() -> AsyncGenerator[dict[str, Any]]:
+            """Give the change."""
+            yield {"type": "chat"}
+
+        yield updates()
+
+    restore = AsyncMock()
+    turn = turns.EngineTurn(chat_id="c1", message_id="m1", text="hello")
+    run = turns.EngineRun("user", turn, None, restore)
+    run._find = AsyncMock(return_value="t1")
+    run._read = AsyncMock(return_value=True)
+    client: Any = SimpleNamespace(call=call, stream=stream)
+    caller = asyncio.create_task(run.start(client, {"text": "hello"}))
+    await sending.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    answer.set()
+    assert run._task is not None
+    await run._task
+    assert (run.turn_id, run.finished) == ("t1", True)
+    restore.assert_awaited_once_with()

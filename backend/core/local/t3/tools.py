@@ -118,7 +118,6 @@ class ChatTools:
 class _Chat:
     """The state of one chat in this process."""
 
-    away: bool = False
     # The "allow for this chat" answers; they outlive one build of the tool list.
     allowed: set[str] = field(default_factory=set)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -379,6 +378,7 @@ class ChatToolServers:
                 stored = json.loads(self._file.read_text(encoding="utf-8"))
                 self._port, self._owners = int(stored["port"]), dict(stored["chats"])
             except (ValueError, KeyError, TypeError):
+                self._port, self._owners = 0, {}
                 # The chats get new tokens before their next message.
                 logger.warning("The token file of the engine chats is damaged.")
 
@@ -457,20 +457,28 @@ class ChatToolServers:
             self._save()
         return {"url": f"http://127.0.0.1:{self._port}/chats/{chat_id}/mcp", "token": self._owners[chat_id]["token"]}
 
-    async def before_turn(self, client: T3Client, chat: Mapping[str, Any], *, away: bool) -> None:
+    async def before_turn(
+        self, client: T3Client, chat: Mapping[str, Any], *, away: str | None = None, username: str | None = None
+    ) -> None:
         """Make an existing chat's tools ready for a message.
 
         Args:
             client: The engine's client.
             chat: The engine's summary of the chat.
-            away: Whether nobody can answer a card in this turn.
+            away: The message's id when nobody can answer a card in its turn.
+            username: The chat's owner, so that a chat whose token was lost gets a new one. ``None`` when the
+                chat's CLI takes no tool server.
         """
         chat_id = str(chat["id"])
-        owner = self._owners.get(chat_id)
-        if owner is None or chat.get("status") in WORKING:
-            # A running turn keeps its tools and its rule about cards.
+        if chat.get("status") in WORKING:
+            # A running turn keeps its tools.
             return
-        server = await self.server_for(chat_id, owner["username"])
+        owner = self._owners.get(chat_id)
+        # A chat that an agent started can hold the token of its parent, so it gets none of its own.
+        if owner is None and (username is None or chat_id.startswith("thread:")):
+            return
+        server = await self.server_for(chat_id, owner["username"] if owner else str(username))
+        owner = self._owners[chat_id]
         if owner.get("url") != server["url"]:
             await client.call("mcp", "register", chat_id, server)
             owner["url"] = server["url"]
@@ -486,16 +494,40 @@ class ChatToolServers:
         self._owners[chat_id]["url"] = f"http://127.0.0.1:{self._port}/chats/{chat_id}/mcp"
         self._save()
 
-    async def renew(self, chat_id: str, *, away: bool) -> None:
+    async def renew(self, chat_id: str, *, away: str | None) -> None:
         """Drop the tool list, so the next request builds it with the settings of now.
 
         Args:
             chat_id: The chat.
-            away: Whether nobody can answer a card.
+            away: The message's id when nobody can answer a card in its turn.
         """
-        state = self._chats.setdefault(chat_id, _Chat())
-        state.away = away
-        await self._close(state)
+        owner = self._owners[chat_id]
+        if owner.get("away") != away:
+            # In the file, because the engine can continue the turn after a restart of the app.
+            owner.pop("away", None)
+            if away is not None:
+                owner["away"] = away
+            self._save()
+        await self._close(self._chats.setdefault(chat_id, _Chat()))
+
+    async def _away(self, chat_id: str) -> bool:
+        """Tell whether nobody can answer a card of the turn that works now.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            False also for a message of the user that waited behind the unattended turn.
+
+        Raises:
+            T3EngineError: The engine does not answer.
+        """
+        message_id = self._owners[chat_id].get("away")
+        if message_id is None:
+            return False
+        snapshot = await self._client().call("threads", "get", chat_id)
+        turn_id = next((row.get("turnId") for row in snapshot["messages"] if row["id"] == message_id), None)
+        return turn_id is None or turn_id == snapshot.get("activeTurnId")
 
     async def _close(self, state: _Chat) -> None:
         """Close the present tool list of a chat.
@@ -552,10 +584,11 @@ class ChatToolServers:
             stray = _unattributed(chats, self._owners) and _started_chats(
                 await self._client().call("threads", "get", chat_id)
             )
+            if chat is None or chat_id not in self._owners:
+                return "This chat does not exist."
+            away = await self._away(chat_id)
         except T3EngineError:
             return _UNCHECKED
-        if chat is None or chat_id not in self._owners:
-            return "This chat does not exist."
         if stray or lent(chat_id, chats, self._owners):
             return _LENT
         mode = chat_mode(chat)
@@ -563,6 +596,7 @@ class ChatToolServers:
             # The user can change the mode while the turn runs.
             if isinstance(tool.func, _ApprovalGatedTool):
                 tool.func._trust_mode = mode.value
+                tool.func._authoring_flag.away = away
         return None
 
     async def _tools(self, chat_id: str, chat: Mapping[str, Any]) -> _ChatServer:
@@ -603,7 +637,7 @@ class ChatToolServers:
                         model=str(choice.get("model") or ""),
                         folder=str(chat.get("worktreePath") or chat.get("folder") or ""),
                         mode=chat_mode(chat),
-                        away=state.away,
+                        away=await self._away(chat_id),
                         allowed=state.allowed,
                         emit=partial(self._emit, state),
                         engine_mode=engine_mode,
@@ -670,8 +704,8 @@ class ChatToolServers:
         try:
             chat, _chats = await self._summary(chat_id)
             if chat is None:
-                await self.forget(chat_id)
-                await _answer(send, 401)
+                # The engine's list can miss a new chat for a moment, so the token stays.
+                await _answer(send, 503)
                 return
             server = await self._tools(chat_id, chat)
         except Exception as error:

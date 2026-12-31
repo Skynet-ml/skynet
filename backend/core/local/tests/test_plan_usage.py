@@ -465,3 +465,8 @@ def test_junie_reads_only_its_sessions_folder(home: Path) -> None:
     """A session id with a path does not lead out of the folder."""
     _junie_sessions(home, {"../outside": [_junie_event(5, "USD")]})
     assert _read("acp:junie")["status"] == "none"
+
+
+def test_a_number_that_is_too_large_is_an_unreadable_answer() -> None:
+    """JSON allows ``1e999``, which is infinite, and no whole number holds that."""
+    assert plan_usage._guarded("codex-cli", lambda _id: {"used": int(float("inf"))})["status"] == "unavailable"

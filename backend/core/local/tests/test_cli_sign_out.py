@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import subprocess
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -391,3 +392,27 @@ async def test_the_sign_in_state_offers_the_engines_sign_out(monkeypatch: pytest
         engine = _Engine(can=can)
         monkeypatch.setattr(cli_sign_out, "get_engine", lambda engine=engine: engine)
         assert (await run_clis.sign_in_state("acp:fake"))["sign_out"] is can
+
+
+async def test_the_account_is_off_in_the_engine_while_the_cli_signs_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI of the engine could write its login again after the command."""
+    order: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def held_off(provider_id: str) -> AsyncGenerator[None]:
+        """Record the start and the end.
+
+        Args:
+            provider_id: The provider.
+
+        Yields:
+            Nothing.
+        """
+        order.append(f"off {provider_id}")
+        yield
+        order.append("on")
+
+    monkeypatch.setattr(cli_sign_out.engine_accounts, "held_off", held_off)
+    monkeypatch.setattr(cli_sign_out, "_command", lambda _provider: order.append("command"))
+    await cli_sign_out.sign_out("muse")
+    assert order == ["off muse", "command", "on"]

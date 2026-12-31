@@ -281,7 +281,7 @@ async def test_a_new_mode_changes_the_cursor_servers_from_the_next_message(
     try:
         assert await names() == []
         chat["permissionMode"] = "approval-required"
-        await servers.before_turn(client, chat, away=False)
+        await servers.before_turn(client, chat)
         assert await names()
         chat["permissionMode"] = "full-access"
         built = await servers._tools("chat-1", chat)

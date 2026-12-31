@@ -24,22 +24,50 @@ _DECISIONS = frozenset({"accept", "accept_for_session", "accept_always", "declin
 
 
 def _is_access(value: Any) -> bool:
-    """Tell whether the value is a limit that the engine knows."""
+    """Tell whether the value is a limit that the engine knows.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and value in _ACCESS
 
 
 def _is_message(value: Any) -> bool:
-    """Tell whether the value is a text that another computer can get."""
+    """Tell whether the value is a text that another computer can get.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and bool(value.strip()) and len(value) <= _LONGEST_MESSAGE
 
 
 def _is_id(value: Any) -> bool:
-    """Tell whether the value is the id of a chat or a request. The id of a linked chat holds two ids."""
+    """Tell whether the value is the id of a chat or a request. The id of a linked chat holds two ids.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and bool(value.strip()) and len(value) <= _LONGEST_ID
 
 
 def _are_files(value: Any) -> bool:
-    """Tell whether the value is a list of files for a message."""
+    """Tell whether the value is a list of files for a message.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         isinstance(value, list)
         and len(value) <= _MOST_FILES
@@ -54,7 +82,14 @@ def _are_files(value: Any) -> bool:
 
 
 def _is_file(value: dict[str, Any]) -> bool:
-    """Tell whether the value has the name, the type and the size of a file that T3 takes."""
+    """Tell whether the value has the name, the type and the size of a file that T3 takes.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     name, kind, size = value.get("name"), value.get("mimeType"), value.get("sizeBytes")
     return (
         isinstance(name, str)
@@ -67,7 +102,14 @@ def _is_file(value: dict[str, Any]) -> bool:
 
 
 def _is_piece(piece: dict[str, Any]) -> bool:
-    """Tell whether the value is the engine's ``LinkedFilePiece``, with base64 ``data``."""
+    """Tell whether the value is the engine's ``LinkedFilePiece``, with base64 ``data``.
+
+    Args:
+        piece: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         piece.keys() == {"uploadId", "name", "mimeType", "sizeBytes", "offset", "data"}
         and is_text(piece["uploadId"])
@@ -80,7 +122,14 @@ def _is_piece(piece: dict[str, Any]) -> bool:
 
 
 def _are_uploads(value: Any) -> bool:
-    """Tell whether the value is a list of files that the other computer stored."""
+    """Tell whether the value is a list of files that the other computer stored.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, list) and all(
         isinstance(file, dict)
         and file.keys() == {"type", "id", "name", "mimeType", "sizeBytes"}
@@ -92,7 +141,14 @@ def _are_uploads(value: Any) -> bool:
 
 
 def _is_linked_message(message: dict[str, Any]) -> bool:
-    """Tell whether the value is a message for a chat on another computer. Files can come without a text."""
+    """Tell whether the value is a message for a chat on another computer. Files can come without a text.
+
+    Args:
+        message: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if not {"messageId", "text"} <= message.keys() <= {"messageId", "text", "attachments", "uploads"}:
         return False
     files, uploads = message.get("attachments", []), message.get("uploads", [])
@@ -107,7 +163,14 @@ def _is_linked_message(message: dict[str, Any]) -> bool:
 
 
 def _is_decision(answer: dict[str, Any]) -> bool:
-    """Tell whether the value is an answer to a permission request."""
+    """Tell whether the value is an answer to a permission request.
+
+    Args:
+        answer: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         {"requestId", "decision"} <= answer.keys() <= {"requestId", "decision", "feedback"}
         and _is_id(answer["requestId"])
@@ -119,7 +182,14 @@ def _is_decision(answer: dict[str, Any]) -> bool:
 
 
 def _is_question_answer(answer: dict[str, Any]) -> bool:
-    """Tell whether the value holds the answers to the questions of an agent."""
+    """Tell whether the value holds the answers to the questions of an agent.
+
+    Args:
+        answer: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if not {"requestId", "answers"} <= answer.keys() <= {"requestId", "answers", "attachments", "uploads"}:
         return False
     answers, files, uploads = answer["answers"], answer.get("attachments", {}), answer.get("uploads", {})
@@ -136,7 +206,14 @@ def _is_question_answer(answer: dict[str, Any]) -> bool:
 
 
 def _are_weights(value: Any) -> bool:
-    """Tell whether the value says how much each computer is preferred."""
+    """Tell whether the value says how much each computer is preferred.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         isinstance(value, dict)
         and len(value) <= _MOST_COMPUTERS
@@ -145,7 +222,14 @@ def _are_weights(value: Any) -> bool:
 
 
 def _is_worktree(value: Any) -> bool:
-    """Tell whether the value says how to make the new worktree of a chat on another computer."""
+    """Tell whether the value says how to make the new worktree of a chat on another computer.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         isinstance(value, dict)
         and value.keys() <= {"baseRef", "fromOrigin"}
@@ -156,7 +240,14 @@ def _is_worktree(value: Any) -> bool:
 
 
 def _is_start(start: dict[str, Any]) -> bool:
-    """Tell whether the value is the engine's ``LinkedStartInput``."""
+    """Tell whether the value is the engine's ``LinkedStartInput``.
+
+    Args:
+        start: The object from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     needed = {"chatId", "project", "model", "text", "permissionMode"}
     more = {"weights", "computer", "options", "interactionMode", "attachments", "worktree"}
     if not needed <= start.keys() <= needed | more:
@@ -179,7 +270,16 @@ def _is_start(start: dict[str, Any]) -> bool:
 
 
 def _fits(group: str, method: str, args: list[Any]) -> bool:
-    """Tell whether the arguments fit the method."""
+    """Tell whether the arguments fit the method.
+
+    Args:
+        group: The method's group.
+        method: The method.
+        args: The arguments from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     match group, method, args:
         case "computerLinks", "list" | "here" | "looks" | "startOptions", []:
             return True

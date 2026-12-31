@@ -9,12 +9,26 @@ _LONGEST_TEXT = 256
 
 
 def is_text(value: Any) -> bool:
-    """Tell whether the value is a short text that is not empty."""
+    """Tell whether the value is a short text that is not empty.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and len(value.strip()) > 0 and len(value) <= _LONGEST_TEXT
 
 
 def is_address(value: Any) -> bool:
-    """Tell whether the value is a web address with a host."""
+    """Tell whether the value is a web address with a host.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if not is_text(value):
         return False
     try:
@@ -25,7 +39,15 @@ def is_address(value: Any) -> bool:
 
 
 def _fits(method: str, args: list[Any]) -> bool:
-    """Tell whether the arguments fit the method of the ``phoneAccess`` group."""
+    """Tell whether the arguments fit the method of the ``phoneAccess`` group.
+
+    Args:
+        method: The method.
+        args: The arguments from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     match method, args:
         case "setNetworkAccess", [bool()]:
             return True

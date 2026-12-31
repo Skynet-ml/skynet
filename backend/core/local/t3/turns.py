@@ -9,8 +9,9 @@ import contextlib
 import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -357,20 +358,29 @@ async def _create(
         server = await tool_server_for(turn.chat_id, username)
         if server is not None:
             chat["toolServer"] = server
-            await get_chat_tools().renew(turn.chat_id, away=turn.unattended)
+            await get_chat_tools().renew(turn.chat_id, away=turn.message_id if turn.unattended else None)
     continues = await create_chat(client, turn.chat_id, chat, old)
     if turn.mcp_servers:
         await client.call("mcpScope", "setChat", turn.chat_id, dict(turn.mcp_servers))
     return turn.text if continues or old is None else first_message(old, turn.text)
 
 
-async def _update(client: T3Client, chat: Mapping[str, Any], turn: EngineTurn, permission_mode: str) -> None:
+async def _update(
+    client: T3Client,
+    username: str,
+    chat: Mapping[str, Any],
+    turn: EngineTurn,
+    account: EngineAccount,
+    permission_mode: str,
+) -> None:
     """Give an existing chat the choices of the new message, and make its tools ready.
 
     Args:
         client: The engine's client.
+        username: The chat's owner.
         chat: The engine's summary of the chat.
         turn: The message.
+        account: The account of the turn.
         permission_mode: The permission mode of the message.
     """
     chat_id = turn.chat_id
@@ -381,7 +391,29 @@ async def _update(client: T3Client, chat: Mapping[str, Any], turn: EngineTurn, p
     if turn.interaction_mode is not None and turn.interaction_mode != chat.get("interactionMode"):
         await client.call("turns", "setInteractionMode", chat_id, turn.interaction_mode)
     if settings.local_state_dir:
-        await get_chat_tools().before_turn(client, chat, away=turn.unattended)
+        await get_chat_tools().before_turn(
+            client,
+            chat,
+            away=turn.message_id if turn.unattended else None,
+            username=None if account.provider_id in _NO_TOOL_SERVER else username,
+        )
+
+
+async def _restore_mode(client: T3Client, chat_id: str, own: str, given: str) -> None:
+    """Give a chat its own permission mode back after a turn that nobody watched.
+
+    Args:
+        client: The engine's client.
+        chat_id: The chat.
+        own: The chat's mode before the turn.
+        given: The mode of the turn. Another mode now is a later choice of the user, and stays.
+    """
+    try:
+        chat = next((row for row in await client.call("threads", "list") if row["id"] == chat_id), None)
+        if chat is not None and chat["permissionMode"] == given:
+            await client.call("turns", "setPermissionMode", chat_id, own)
+    except T3EngineError as error:
+        logger.warning("A chat did not get its own permission mode back: %s", error.code)
 
 
 def _choice(model: Mapping[str, Any]) -> tuple[Any, Any, dict[str, Any]]:
@@ -423,10 +455,11 @@ async def open_turn(username: str, turn: EngineTurn, *, on_event: OnEvent | None
     asked = turn.permission_mode or (chat["permissionMode"] if chat else PERMISSION_MODES[ChatMode.SUPERVISED.value])
     permission_mode = await asyncio.to_thread(_allowed_mode, asked, account)
     text = turn.text
+    restore = None
     if chat is None:
         text = await _create(client, username, turn, account, permission_mode)
-    else:
-        await _update(client, chat, turn, permission_mode)
+    elif turn.unattended and permission_mode != chat["permissionMode"]:
+        restore = partial(_restore_mode, client, turn.chat_id, chat["permissionMode"], permission_mode)
     message: dict[str, Any] = {
         "messageId": turn.message_id,
         "text": text,
@@ -435,9 +468,16 @@ async def open_turn(username: str, turn: EngineTurn, *, on_event: OnEvent | None
     }
     if turn.delivery is not None:
         message["delivery"] = turn.delivery
-    # The runners store the chat's id at the first event, and that needs Skynet's own row.
-    await asyncio.to_thread(_link, username, await client.call("threads", "list"), turn.chat_id)
-    run = EngineRun(username, turn, on_event)
+    try:
+        if chat is not None:
+            await _update(client, username, chat, turn, account, permission_mode)
+        # The runners store the chat's id at the first event, and that needs Skynet's own row.
+        await asyncio.to_thread(_link, username, await client.call("threads", "list"), turn.chat_id)
+    except Exception:
+        if restore is not None:
+            await restore()
+        raise
+    run = EngineRun(username, turn, on_event, restore)
     await run.start(client, message)
     await _open_worktree(turn.chat_id)
     return run
@@ -535,13 +575,20 @@ class EngineRun:
     # Holds the tasks, because the loop itself keeps only a weak reference.
     _tasks: set[asyncio.Task[None]] = set()
 
-    def __init__(self, username: str, turn: EngineTurn, on_event: OnEvent | None) -> None:
+    def __init__(
+        self,
+        username: str,
+        turn: EngineTurn,
+        on_event: OnEvent | None,
+        restore: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Store the turn.
 
         Args:
             username: The chat's owner.
             turn: The message.
             on_event: Gets each event.
+            restore: Gives the chat its own permission mode back when the turn ends.
         """
         self.conversation_id = turn.chat_id
         self.turn_end = TurnEnd(owner=username)
@@ -551,6 +598,7 @@ class EngineRun:
         self.cards: set[str] = set()
         self._turn = turn
         self._on_event = on_event
+        self._restore = restore
         self._events: list[dict[str, Any]] = []
         self._news = asyncio.Condition()
         self._placed = asyncio.Event()
@@ -577,7 +625,8 @@ class EngineRun:
         self._task = asyncio.create_task(self._follow(client, message, sent))
         self._tasks.add(self._task)
         self._task.add_done_callback(self._tasks.discard)
-        await sent
+        # A caller that goes away must not end the turn's follower.
+        await asyncio.shield(sent)
 
     async def _follow(self, client: T3Client, message: dict[str, Any], sent: asyncio.Future[None]) -> None:
         """Send the message and read the chat until the turn ends.
@@ -618,10 +667,14 @@ class EngineRun:
                 gate.cancel()
             if not sent.done():
                 sent.cancel()
-            self.finished = True
-            self._placed.set()
-            async with self._news:
-                self._news.notify_all()
+            try:
+                if self._restore is not None:
+                    await self._restore()
+            finally:
+                self.finished = True
+                self._placed.set()
+                async with self._news:
+                    self._news.notify_all()
 
     async def _find(self, client: T3Client, text: str, known: set[str]) -> str:
         """Find the engine's id of the turn.

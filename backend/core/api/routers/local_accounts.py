@@ -247,7 +247,8 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
         _known(provider_id)
         await asyncio.to_thread(host_login.cancel, f"{provider_id}@{account_id}")
         try:
-            await cli_accounts.sign_out(provider_id, account_id)
+            async with engine_accounts.held_off(provider_id, account_id):
+                await cli_accounts.sign_out(provider_id, account_id)
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
         return {"signed_in": False}

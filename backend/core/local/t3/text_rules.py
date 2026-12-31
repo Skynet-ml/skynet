@@ -13,17 +13,39 @@ _KINDS = {"openaiCompatible", "anthropic"}
 
 
 def _is_text(value: Any, longest: int) -> bool:
-    """Tell whether the value is a text of a normal length."""
+    """Tell whether the value is a text of a normal length.
+
+    Args:
+        value: The value from the request.
+        longest: The most characters it may have.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return isinstance(value, str) and len(value) <= longest
 
 
 def _is_id(value: Any) -> bool:
-    """Tell whether the value can be an id of the engine."""
+    """Tell whether the value can be an id of the engine.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return _is_text(value, _LONGEST_ID) and bool(value.strip())
 
 
 def _is_address(value: Any) -> bool:
-    """Tell whether the value is the web address of an API, without a sign-in, a query or a fragment."""
+    """Tell whether the value is the web address of an API, without a sign-in, a query or a fragment.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     if not _is_text(value, _LONGEST_ADDRESS):
         return False
     try:
@@ -40,19 +62,34 @@ def _is_address(value: Any) -> bool:
 
 
 def _is_generator(value: dict[str, Any]) -> bool:
-    """Tell whether the value is the engine's ``TextGeneratorInput``."""
+    """Tell whether the value is the engine's ``TextGeneratorInput``.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         value.keys() <= {"id", "name", "kind", "url", "key"}
         and ("id" not in value or _is_id(value["id"]))
         and _is_text(value.get("name"), _LONGEST_NAME)
-        and value.get("kind") in _KINDS
+        and _is_text(value.get("kind"), _LONGEST_NAME)
+        and value["kind"] in _KINDS
         and _is_address(value.get("url"))
         and _is_text(value.get("key", ""), _LONGEST_KEY)
     )
 
 
 def _is_word(value: Any) -> bool:
-    """Tell whether the value is the engine's ``VoiceWord``. The engine checks the lengths and the double spellings."""
+    """Tell whether the value is the engine's ``VoiceWord``. The engine checks the lengths and the double spellings.
+
+    Args:
+        value: The value from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     return (
         isinstance(value, dict)
         and value.keys() == {"term", "aliases"}
@@ -63,7 +100,16 @@ def _is_word(value: Any) -> bool:
 
 
 def _fits(group: str, method: str, args: list[Any]) -> bool:
-    """Tell whether the arguments fit the method. The engine checks the value of each rule itself."""
+    """Tell whether the arguments fit the method. The engine checks the value of each rule itself.
+
+    Args:
+        group: The method's group.
+        method: The method.
+        args: The arguments from the request.
+
+    Returns:
+        ``True`` when it fits.
+    """
     match group, method, args:
         case "textGeneration", "get" | "rules" | "generators", []:
             return True

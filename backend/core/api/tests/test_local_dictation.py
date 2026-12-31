@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -456,3 +457,22 @@ def test_every_app_language_has_a_pinned_model() -> None:
         "zh",
     ]
     assert set(app_languages) <= set(dictation_models.MODELS)
+
+
+def test_a_download_can_start_again_right_after_its_cancel(
+    packed: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new download waits for the cancelled one, because both write the same part files."""
+    old = dictation_models._Download(dictation_models.language_files("he"))
+    name = dictation_models.MODELS["he"].name
+    dictation_models._downloads[name] = old
+    ran = threading.Event()
+    monkeypatch.setattr(dictation_models._Download, "run", lambda _download: ran.set())
+    dictation_models.start_download("he")
+    assert dictation_models._downloads[name] is old
+    dictation_models.cancel_download("he")
+    dictation_models.start_download("he")
+    assert dictation_models._downloads[name] is not old
+    assert not ran.wait(0.1)
+    old.ended.set()
+    assert ran.wait(5)

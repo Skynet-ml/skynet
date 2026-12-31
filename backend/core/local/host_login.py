@@ -823,11 +823,11 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             # A sign-in to another account says nothing about the account that runs use.
             if account_id in ("", FIRST):
                 run_clis.remember_sign_in(vendor)
-            session.settled.set()
             if vendor == "antigravity" and account_id in ("", FIRST):
                 # The terminal signs in with Google, so a sign-in type that was saved before must not hide it.
                 with contextlib.suppress(cli_settings.CliSettingsError, OSError):
                     await asyncio.to_thread(cli_settings.save_settings, vendor, {"values": {"signInType": None}})
+            session.settled.set()
             if account_id:
                 # The new sign-in can be another subscription, so the old limit says nothing about it.
                 await asyncio.to_thread(clear_limit, vendor, account_id)

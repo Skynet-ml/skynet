@@ -98,7 +98,11 @@ def _describe(engine: Engine, conversation_id: str, username: str) -> Conversati
         path, branch = record.worktree_path, record.branch
         if worktrees.is_removed(path):
             return None
-        only_chat = not chat_worktrees.in_use(session, conversation_id, path)
+        try:
+            only_chat = not chat_worktrees.in_use(session, conversation_id, path)
+        except WorktreeError:
+            # Nobody knows, so the user gets no offer to delete it.
+            only_chat = False
     return ConversationWorktree(worktree_path=path, branch=branch, only_chat=only_chat, dirty=worktrees.is_dirty(path))
 
 
@@ -124,9 +128,9 @@ def _delete(engine: Engine, conversation_id: str, username: str, force: bool) ->
             chat = session.get(AgentConversationModel, conversation_id)
             if chat is not None and turn_may_run(chat):
                 raise worktree_error(WorktreeError("agent.worktree.in_use", f"This chat still works in {path}."))
-            if chat_worktrees.in_use(session, conversation_id, path):
-                raise worktree_error(WorktreeError("agent.worktree.in_use", f"Another chat works in {path}."))
             try:
+                if chat_worktrees.in_use(session, conversation_id, path):
+                    raise WorktreeError("agent.worktree.in_use", f"Another chat works in {path}.")
                 worktrees.remove(project, path, force=force)
             except WorktreeError as error:
                 raise worktree_error(error) from error

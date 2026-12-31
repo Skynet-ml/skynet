@@ -9,6 +9,7 @@ import stat
 import sys
 import textwrap
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock
@@ -335,7 +336,7 @@ def new_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch: Replaces the store.
     """
-    monkeypatch.setattr(fx, "_INSTRUCTED", {})
+    monkeypatch.setattr(fx, "_INSTRUCTED", OrderedDict())
 
 
 @pytest.fixture
@@ -1483,3 +1484,21 @@ def test_a_form_never_goes_with_too_many_choices() -> None:
     assert form.content({"tags": ["a", "b", "c"]}) is None
     assert form.content({"tags": ["a", "b"]}) == {"tags": ["a", "b"]}
     assert form.content({}) == {}
+
+
+async def test_the_oldest_held_instructions_go(tmp_path: Path, fake_fx: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app can run for weeks, so the list of sessions has a limit.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        monkeypatch: Sets the limit.
+    """
+    monkeypatch.setattr(fx, "_MAX_INSTRUCTED", 1)
+    monkeypatch.setattr(fx, "_INSTRUCTED", OrderedDict({"older": "a"}))
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        await _run(session, _config(tmp_path, "text", system_prompt="b"), prompt="hi")
+    finally:
+        await session.close()
+    assert fx._INSTRUCTED == {"sess-1": "b"}

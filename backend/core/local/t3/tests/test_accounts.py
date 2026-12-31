@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import shlex
 from collections.abc import Iterator
@@ -204,3 +205,40 @@ def test_a_reset_ends_the_limit_of_only_its_own_account(added: bool, monkeypatch
     assert forgotten == [("codex-cli", account_id)] * 2
     accounts.limits_reset("githubCopilot")
     assert len(forgotten) == 2
+
+
+def test_the_secrets_go_only_to_the_account_that_uses_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The password goes with the user's OpenCode server, and the key with a key sign-in of Antigravity."""
+    values: dict[str, Any] = {"serverUrl": "http://127.0.0.1:4096"}
+    monkeypatch.setattr(cli_settings, "settings_for", lambda _id: cli_settings.CliSettings(None, {}, values))
+    monkeypatch.setattr(cli_settings, "secret_for", lambda provider, field: f"made-up {provider} {field}")
+    first, added = (accounts._config("opencode", account) for account in ("first", "0" * 32))
+    assert first is not None
+    assert added is not None
+    assert (first["serverUrl"], first["serverPassword"]) == (values["serverUrl"], "made-up opencode serverPassword")
+    assert not {"serverUrl", "serverPassword"} & added.keys()
+    for sign_in, key in {"gemini-api-key": "made-up antigravity apiKey", "oauth-personal": None}.items():
+        values["signInType"] = sign_in
+        config = accounts._config("antigravity", "first")
+        assert config is not None
+        assert config.get("apiKey") == key
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_account_is_off_in_the_engine_during_its_sign_out(fails: bool) -> None:
+    """The engine then ends the CLIs that hold the login, and the account comes back also after a failure."""
+    engine = FakeEngine()
+
+    async def sign_out() -> list[bool]:
+        """Sign out, and read the switch of the account during it."""
+        await accounts.sync(engine)  # ty: ignore[invalid-argument-type]
+        [name] = [name for name in engine.rows if name.startswith("pi")]
+        seen = [engine.rows[name]["enabled"]]
+        with contextlib.suppress(OSError):
+            async with accounts.held_off("pi"):
+                seen.append(engine.rows[name]["enabled"])
+                if fails:
+                    raise OSError
+        return [*seen, engine.rows[name]["enabled"]]
+
+    assert asyncio.run(sign_out()) == [True, False, True]
